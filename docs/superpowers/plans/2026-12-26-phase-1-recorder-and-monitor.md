@@ -134,6 +134,9 @@ CREATE TABLE s1(t INTEGER PRIMARY KEY, n INTEGER NOT NULL, <each SYS_COLS name> 
 
 The 23 system columns are generated from `SYS_COLS`, so the list exists once.
 
+**Interfaces in code win.** The stubs merged with T0 fix the exact names and signatures. Where they differ from this
+plan, follow the code.
+
 ## 3. Tasks
 
 Parallel groups are in section 4. Each task: files, consumes, produces, steps, tests, proof, commit.
@@ -194,7 +197,7 @@ impl Db {
   pub fn write_rows(&mut self, level: Level, rows: &[Row]) -> Result<()>;      // one transaction, INSERT OR REPLACE
   pub fn roll_and_prune(&mut self, now: i64) -> Result<()>;
   pub fn bounds(&self) -> Result<[Option<(i64, i64)>; 3]>;                       // oldest, newest per level
-  pub fn graph(&self, level: Level, from: i64, to: i64, buckets: u32, col: usize) -> Result<Vec<Pt>>;
+  pub fn graph(&self, level: Level, from: i64, to: i64, buckets: u32, measure: Measure, device: Option<u32>) -> Result<Vec<Pt>>;
   pub fn rows(&self, level: Level, from: i64, to: i64, max_rows: u32) -> Result<Vec<Row>>;
   pub fn moment(&self, level: Level, t: i64) -> Result<Option<(Row, Vec<Entry>)>>;
   pub fn get_setting(&self, key: &str) -> Result<Option<String>>;  pub fn set_setting(&self, key: &str, v: &str) -> Result<()>;
@@ -212,7 +215,7 @@ pub fn disk_ok(free_bytes: u64, was_ok: bool) -> bool;   // stop below 1 GiB, re
      c. Transaction B: `DELETE FROM s1 WHERE t < min(now-259200, m1_done)`; `DELETE FROM m1 WHERE t < min(now-2592000, m5_done)`. Commit. Deleting can therefore never pass what a committed rollup covers.
      d. At start, the same function catches up any minutes left unrolled by a crash (bounded to 3 days of S1).
   3. Clock moved back: `write_rows` receives a row with `t` at or before the newest stored. It is written with REPLACE, and `m1_done`/`m5_done` are lowered to the start of that row's minute and 5-minute bucket, so those buckets are rolled again. No bulk delete: a clock reset to an old year must not erase history.
-  4. `graph`: `SELECT (t-?from)*?buckets/(?to-?from) b, min(t), sum(col*n)/sum(n), max(coalesce(col_pk, col)), sum(n) ... GROUP BY b`; for Sum columns `sum(col)`. NULL rows give no point.
+  4. `graph`: `SELECT (t-?from)*?buckets/(?to-?from) b, min(t), sum(col*n)/sum(n), max(coalesce(col_pk, col)), sum(n) ... GROUP BY b`; for Sum columns `sum(col)/sum(n)`, a rate per second. Disk is `disk_r+disk_w` with peak `disk_pk`, Net is `net_rx+net_tx` with peak `net_pk`; at S1 the peak is the value itself. With a `device`, decode the `dev` lists in range and bucket them in Rust. NULL rows give no point.
   5. `rows`: at S1 returns every row in range. At M1 and M5 returns at most `max_rows` evenly spaced rows (`shortcut: mini graphs on long ranges sample rows instead of aggregating them, upgrade if spikes are missed`).
   6. `moment`: at S1, load from the last full row at or before `t` (at most 61 rows) and `reconstruct`. At M1 and M5, decode the row whose bucket contains `t`.
   7. Schema upgrades: `open` has one `migrate(from)` match with only the version 1 arm. The copy to `history.v<N>.bak` before altering is written with the first real migration; note this in a comment.
@@ -378,7 +381,7 @@ pub enum TickTime { Normal(i64), Back(i64) }
 - **Files:** `src/single.rs`. **Consumes:** nothing.
 - **Steps:**
   1. Not elevated (`TokenElevation`): `OpenEventW(EVENT_MODIFY_STATE, false, "Local\\TaskControl.Show")`. Success: `SetEvent`, return `Signalled` (exit 0, no admin prompt). Failure: `ShellExecuteW` with verb `runas` on our own path, return `Relaunched`.
-  2. Elevated: open `C:\ProgramData\Task Control\lock` with share mode 0. The data folder is created with a security descriptor allowing only Administrators and SYSTEM (`O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)`), so a normal program cannot hold this file. If the folder already exists, check that it is a real folder and not a link, that Administrators or SYSTEM own it, and that nobody else can write to it. If not, do not use it: any program may create folders in ProgramData, and an elevated process must not write into one it does not control. Run without recording and show a notice naming the folder. If the open fails with a sharing violation, a real copy is running: open the event, `SetEvent`, return `Signalled`.
+  2. Elevated: open `C:\ProgramData\Task Control\lock` with share mode 0. The data folder is created with a security descriptor allowing only Administrators and SYSTEM (`O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)`), so a normal program cannot hold this file. If the folder already exists, check that it is a real folder and not a link, that Administrators or SYSTEM own it, and that nobody else can write to it. If not, do not use it: any program may create folders in ProgramData, and an elevated process must not write into one it does not control. Run without recording: `Guard::data_dir()` returns `None`, `Shared.data_dir` is `None`, and the program pushes `Notice::FolderRefused(path)`. The show event alone then decides whether a copy is running. If the open fails with a sharing violation, a real copy is running: open the event, `SetEvent`, return `Signalled`.
   3. Otherwise create the event with `CreateEventW(Some(&sa), false /*auto reset*/, false, name)`, where `sa` comes from `ConvertStringSecurityDescriptorToSecurityDescriptorW("D:(A;;GA;;;BA)(A;;GA;;;SY)(A;;0x0002;;;AU)S:(ML;;NW;;;ME)", SDDL_REVISION_1, ..)`. `0x0002` is `EVENT_MODIFY_STATE` and nothing else, so signed-in users can set the event and cannot wait on, reset, or change it. The `ML` entry labels it medium integrity so a normal-privilege copy may write to an object owned by the elevated one. `LocalFree` the descriptor.
   4. If the event already existed (`ERROR_ALREADY_EXISTS`) although we hold the lock, another program created the name first. Use the handle anyway and log it: the event carries no data, so the worst outcome is that someone else can show our window.
   5. `enable_debug_privilege()`: `OpenProcessToken`, `LookupPrivilegeValueW(SE_DEBUG_NAME)`, `AdjustTokenPrivileges`.
