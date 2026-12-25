@@ -1,0 +1,7 @@
+/target/
+*.db
+*.db-wal
+*.db-shm
+*.dmp
+# Screenshots of another product and of this PC: local reference only
+/docs/ui-reference/
