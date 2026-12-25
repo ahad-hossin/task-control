@@ -1,5 +1,7 @@
 //! Single copy, show event, elevation, privilege. T10.
 
+use std::path::Path;
+
 use windows::core::Result;
 use windows::Win32::Foundation::HANDLE;
 
@@ -20,6 +22,11 @@ pub fn start() -> Start {
 }
 
 impl Guard {
+    /// The checked data folder, or `None` if it was refused (see `Notice::FolderRefused`).
+    pub fn data_dir(&self) -> Option<&Path> {
+        todo!()
+    }
+
     /// Auto-reset event that another copy sets to ask for the window.
     pub fn show_event(&self) -> HANDLE {
         todo!()

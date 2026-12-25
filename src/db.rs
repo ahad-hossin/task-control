@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, Result};
 
-use crate::model::{Entry, Level, Row};
+use crate::model::{Entry, Level, Measure, Row};
 use crate::ui::graph::Pt;
 
 pub struct Db {
@@ -65,14 +65,15 @@ impl Db {
         todo!()
     }
 
-    /// `col` is an index into `SYS_COLS`.
+    /// Disk and Net plot read plus write and received plus sent. `device` reads one entry of the packed `dev` list.
     pub fn graph(
         &self,
         _level: Level,
         _from: i64,
         _to: i64,
         _buckets: u32,
-        _col: usize,
+        _measure: Measure,
+        _device: Option<u32>,
     ) -> Result<Vec<Pt>> {
         todo!()
     }

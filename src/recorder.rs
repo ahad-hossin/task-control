@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
 use crate::apps::Registry;
-use crate::model::{Entry, Level, ProcKey, Row, SysVals};
+use crate::model::{Entry, Level, Measure, ProcKey, Row, SysVals};
 use crate::sample::SamplerCmd;
 use crate::ui::graph::Pt;
 
@@ -51,7 +51,8 @@ pub struct Live {
 }
 
 pub struct Shared {
-    pub data_dir: PathBuf,
+    /// `None` when the data folder was refused: live view only, nothing is stored.
+    pub data_dir: Option<PathBuf>,
     pub live: Mutex<Live>,
     pub apps: Mutex<Registry>,
     pub notices: Mutex<Vec<Notice>>,
@@ -69,7 +70,7 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn new(_data_dir: PathBuf) -> Arc<Shared> {
+    pub fn new(_data_dir: Option<PathBuf>) -> Arc<Shared> {
         todo!()
     }
 }
@@ -82,7 +83,9 @@ pub enum Query {
         from: i64,
         to: i64,
         buckets: u32,
-        col: usize,
+        measure: Measure,
+        /// One device instead of the total. Disk and GPU only.
+        device: Option<u32>,
     },
     Rows {
         level: Level,
@@ -127,6 +130,8 @@ pub enum WriterMsg {
 pub enum Notice {
     DbRecovered(PathBuf),
     DbTooNew(u32),
+    /// The data folder is not under our control, so it is not used.
+    FolderRefused(PathBuf),
     DiskLow,
     DiskOk,
     SourceOff(&'static str),
