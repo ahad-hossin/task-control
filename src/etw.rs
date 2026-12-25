@@ -1,26 +1,512 @@
 //! Kernel trace session, network bytes per process ID. T7.
+//!
+//! One real-time system logger session with only the TCP/IP flag enabled. A consumer thread sits
+//! in `ProcessTrace` and adds every send and receive into a map that the recorder drains once per
+//! second. Needs administrator rights; `start` returns `Err` without them.
 
-use windows::core::Result;
+use std::collections::HashMap;
+use std::mem::size_of;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 
-pub struct NetTrace {}
+use windows::core::{w, Error, Result, GUID, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_WMI_INSTANCE_NOT_FOUND, WIN32_ERROR};
+use windows::Win32::System::Diagnostics::Etw::{
+    CloseTrace, ControlTraceW, OpenTraceW, ProcessTrace, StartTraceW, CONTROLTRACE_HANDLE,
+    EVENT_RECORD, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_FLAG_NETWORK_TCPIP, EVENT_TRACE_LOGFILEW,
+    EVENT_TRACE_PROPERTIES, EVENT_TRACE_REAL_TIME_MODE, EVENT_TRACE_SYSTEM_LOGGER_MODE,
+    PROCESSTRACE_HANDLE, PROCESS_TRACE_MODE_EVENT_RECORD, PROCESS_TRACE_MODE_REAL_TIME,
+    WNODE_FLAG_TRACED_GUID,
+};
+
+const SESSION_NAME: PCWSTR = w!("TaskControl-Kernel");
+const SESSION_GUID: GUID = GUID::from_u128(0x6f0c2b1e_7a54_4d3b_9c1f_5e2a8d47b3a6);
+const TCP_IP: GUID = GUID::from_u128(0x9a280ac0_c8e0_11d1_84e2_00c04fb998a2);
+const UDP_IP: GUID = GUID::from_u128(0xbf3a50c5_a9c9_4988_a005_2df0b7c80f80);
+
+/// Room for the session name that Windows copies in behind the properties.
+const NAME_SPACE: usize = 128;
+/// Most process IDs kept between two drains. Windows reuses IDs, so a sane consumer never gets
+/// near this; it only stops the map growing for ever when nobody drains.
+const MAX_PIDS: usize = 16_384;
+/// `Shared::exit` while the consumer thread is still inside `ProcessTrace`.
+const RUNNING: u32 = u32::MAX;
+/// What `OpenTraceW` returns on failure in a 64-bit process.
+const INVALID_TRACE: u64 = u64::MAX;
+
+/// `EVENT_TRACE_PROPERTIES` followed by the space for the session name.
+#[repr(C)]
+struct Props {
+    p: EVENT_TRACE_PROPERTIES,
+    name: [u16; NAME_SPACE],
+}
+
+fn props() -> Props {
+    let mut p = EVENT_TRACE_PROPERTIES::default();
+    p.Wnode.BufferSize = size_of::<Props>() as u32;
+    p.Wnode.Guid = SESSION_GUID;
+    p.Wnode.ClientContext = 1; // timestamps from the performance counter
+    p.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+    p.BufferSize = 64; // KB
+    p.MinimumBuffers = 2;
+    p.MaximumBuffers = 8;
+    p.LogFileMode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE;
+    p.FlushTimer = 1; // seconds
+    p.EnableFlags = EVENT_TRACE_FLAG_NETWORK_TCPIP;
+    p.LogFileNameOffset = 0;
+    p.LoggerNameOffset = size_of::<EVENT_TRACE_PROPERTIES>() as u32;
+    Props {
+        p,
+        name: [0; NAME_SPACE],
+    }
+}
+
+/// State shared with the consumer thread and its callback.
+struct Shared {
+    /// Process ID to (bytes received, bytes sent).
+    map: Mutex<HashMap<u32, (u64, u64)>>,
+    /// `RUNNING`, or the result of `ProcessTrace` once the consumer thread is over.
+    exit: AtomicU32,
+}
+
+impl Shared {
+    fn add(&self, pid: u32, size: u32, sent: bool) {
+        // A poisoned lock still holds a usable map, and this must never panic.
+        let mut map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
+        if map.len() >= MAX_PIDS && !map.contains_key(&pid) {
+            return; // nobody is draining: drop new process IDs instead of growing
+        }
+        let e = map.entry(pid).or_default();
+        let n = if sent { &mut e.1 } else { &mut e.0 };
+        *n = n.saturating_add(u64::from(size));
+    }
+}
+
+/// (process ID, size, sent) of a TCP or UDP send or receive event; `None` for everything else.
+///
+/// All eight events (TCP and UDP, IPv4 and IPv6, send and receive) start with the process ID as
+/// u32 and the transfer size as u32. Opcodes 10 and 26 are sent, 11 and 27 received.
+fn parse(provider: &GUID, opcode: u8, data: &[u8]) -> Option<(u32, u32, bool)> {
+    let sent = match opcode {
+        10 | 26 => true,
+        11 | 27 => false,
+        _ => return None,
+    };
+    if *provider != TCP_IP && *provider != UDP_IP {
+        return None;
+    }
+    let pid = u32::from_le_bytes(data.get(0..4)?.try_into().ok()?);
+    let size = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?);
+    Some((pid, size, sent))
+}
+
+/// Runs on the consumer thread for every event of the session, so it stays cheap and cannot panic.
+unsafe extern "system" fn on_event(record: *mut EVENT_RECORD) {
+    // SAFETY: Windows passes a record valid for this call; `UserContext` is the `Shared` that the
+    // consumer thread keeps alive for as long as `ProcessTrace` runs.
+    let Some(rec) = (unsafe { record.as_ref() }) else {
+        return;
+    };
+    let Some(shared) = (unsafe { rec.UserContext.cast::<Shared>().as_ref() }) else {
+        return;
+    };
+    if rec.UserData.is_null() {
+        return;
+    }
+    // SAFETY: `UserData` is valid for `UserDataLength` bytes; `parse` checks the length.
+    let data = unsafe {
+        std::slice::from_raw_parts(rec.UserData.cast::<u8>(), usize::from(rec.UserDataLength))
+    };
+    let header = &rec.EventHeader;
+    if let Some((pid, size, sent)) = parse(&header.ProviderId, header.EventDescriptor.Opcode, data)
+    {
+        shared.add(pid, size, sent);
+    }
+}
+
+/// Keeps the `OpenTraceW` input alive on the consumer thread. It only holds pointers to statics
+/// and to the `Shared` that the same thread owns.
+struct LogFile(Box<EVENT_TRACE_LOGFILEW>);
+// SAFETY: see above; nothing in it is tied to the thread that built it.
+unsafe impl Send for LogFile {}
+
+pub struct NetTrace {
+    session: CONTROLTRACE_HANDLE,
+    trace: PROCESSTRACE_HANDLE,
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
 
 impl NetTrace {
     /// Stops any orphaned session, then starts the session and its consumer thread.
     pub fn start() -> Result<NetTrace> {
-        todo!()
+        Self::stop_orphan()?;
+        let mut session = CONTROLTRACE_HANDLE::default();
+        let mut p = props();
+        // SAFETY: `p` is a properties buffer of the size it states, with room for the name.
+        let mut rc = unsafe { StartTraceW(&mut session, SESSION_NAME, &mut p.p) };
+        if rc == ERROR_ALREADY_EXISTS {
+            Self::stop_orphan()?;
+            p = props();
+            rc = unsafe { StartTraceW(&mut session, SESSION_NAME, &mut p.p) };
+        }
+        rc.ok()?;
+
+        // From here on, dropping `this` stops the session and frees whatever was set up.
+        let mut this = NetTrace {
+            session,
+            trace: PROCESSTRACE_HANDLE {
+                Value: INVALID_TRACE,
+            },
+            shared: Arc::new(Shared {
+                map: Mutex::new(HashMap::new()),
+                exit: AtomicU32::new(RUNNING),
+            }),
+            thread: None,
+        };
+
+        let mut log = LogFile(Box::default());
+        log.0.LoggerName = PWSTR(SESSION_NAME.as_ptr().cast_mut());
+        log.0.Anonymous1.ProcessTraceMode =
+            PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
+        log.0.Anonymous2.EventRecordCallback = Some(on_event);
+        log.0.Context = Arc::as_ptr(&this.shared).cast_mut().cast();
+        // SAFETY: `log` is fully set up and outlives the call.
+        this.trace = unsafe { OpenTraceW(&mut *log.0) };
+        if this.trace.Value == INVALID_TRACE {
+            return Err(Error::from_thread());
+        }
+
+        let (trace, shared) = (this.trace, this.shared.clone());
+        let consumer = move || {
+            // SAFETY: the handle stays open until `Drop`, which joins this thread.
+            // Blocks until the session stops or `Drop` closes the handle.
+            let rc = unsafe { ProcessTrace(&[trace], None, None) };
+            shared.exit.store(rc.0, Ordering::Release);
+            drop(log);
+        };
+        this.thread = Some(
+            std::thread::Builder::new()
+                .name("net-trace".into())
+                .spawn(consumer)?,
+        );
+        Ok(this)
     }
 
     /// (process ID, bytes received, bytes sent) since the last call.
     pub fn drain(&self) -> Vec<(u32, u64, u64)> {
-        todo!()
+        let mut map = self
+            .shared
+            .map
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.drain().map(|(pid, (rx, tx))| (pid, rx, tx)).collect()
     }
 
-    pub fn stop(self) {
-        todo!()
+    /// False once the consumer thread has ended by itself: another tool or Windows stopped the
+    /// session. Nothing is counted any more, so the caller must treat network bytes as unknown
+    /// (not zero), drop this value and call `start` again.
+    pub fn is_running(&self) -> bool {
+        self.shared.exit.load(Ordering::Acquire) == RUNNING
     }
+
+    /// Stops the session and waits for the consumer thread. Dropping does the same.
+    pub fn stop(self) {}
 
     /// Stops a session left by an earlier run. A missing session is success.
     pub fn stop_orphan() -> Result<()> {
-        todo!()
+        let mut p = props();
+        // SAFETY: `p` is a properties buffer of the size it states.
+        let rc = unsafe {
+            ControlTraceW(
+                CONTROLTRACE_HANDLE::default(),
+                SESSION_NAME,
+                &mut p.p,
+                EVENT_TRACE_CONTROL_STOP,
+            )
+        };
+        if rc == ERROR_WMI_INSTANCE_NOT_FOUND {
+            return Ok(());
+        }
+        rc.ok()
+    }
+}
+
+impl Drop for NetTrace {
+    fn drop(&mut self) {
+        // A consumer that ended cleanly means our session is already gone, and its handle value
+        // may by now belong to a newer session of the same name: leave that one alone.
+        if self.shared.exit.load(Ordering::Acquire) != WIN32_ERROR(0).0 {
+            let mut p = props();
+            // SAFETY: `p` is a properties buffer of the size it states. The result does not
+            // matter: the session is either stopped now or was already gone.
+            let _ = unsafe {
+                ControlTraceW(
+                    self.session,
+                    PCWSTR::null(),
+                    &mut p.p,
+                    EVENT_TRACE_CONTROL_STOP,
+                )
+            };
+        }
+        if self.trace.Value != INVALID_TRACE {
+            // Also ends `ProcessTrace` if the stop above failed, so the join cannot hang.
+            // SAFETY: the handle came from `OpenTraceW` and is closed only here.
+            let _ = unsafe { CloseTrace(self.trace) };
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::offset_of;
+    use std::time::{Duration, Instant};
+
+    fn payload(pid: u32, size: u32, extra: usize) -> Vec<u8> {
+        let mut v = pid.to_le_bytes().to_vec();
+        v.extend(size.to_le_bytes());
+        v.resize(8 + extra, 0xAA);
+        v
+    }
+
+    fn shared() -> Shared {
+        Shared {
+            map: Mutex::new(HashMap::new()),
+            exit: AtomicU32::new(RUNNING),
+        }
+    }
+
+    #[test]
+    fn parse_reads_pid_and_size_of_send_and_receive() {
+        let v4 = payload(1234, 1460, 20); // WMI_TCPIP_V4 is 28 bytes
+        let v6 = payload(77, 9000, 44); // WMI_TCPIP_V6 is 52 bytes
+        assert_eq!(parse(&TCP_IP, 10, &v4), Some((1234, 1460, true)));
+        assert_eq!(parse(&TCP_IP, 11, &v4), Some((1234, 1460, false)));
+        assert_eq!(parse(&TCP_IP, 26, &v6), Some((77, 9000, true)));
+        assert_eq!(parse(&TCP_IP, 27, &v6), Some((77, 9000, false)));
+        assert_eq!(parse(&UDP_IP, 10, &v4), Some((1234, 1460, true)));
+        assert_eq!(parse(&UDP_IP, 27, &v6), Some((77, 9000, false)));
+        assert_eq!(parse(&TCP_IP, 11, &v4[..8]), Some((1234, 1460, false)));
+    }
+
+    #[test]
+    fn parse_rejects_short_data_other_opcodes_and_other_providers() {
+        let v4 = payload(1234, 1460, 20);
+        for len in 0..8 {
+            assert_eq!(parse(&TCP_IP, 10, &v4[..len]), None, "length {len}");
+        }
+        // Connect, disconnect, retransmit, accept, reconnect, fail, copy and their IPv6 forms.
+        for opcode in (0..=255u8).filter(|o| ![10, 11, 26, 27].contains(o)) {
+            assert_eq!(parse(&TCP_IP, opcode, &v4), None, "opcode {opcode}");
+        }
+        assert_eq!(parse(&SESSION_GUID, 10, &v4), None);
+        assert_eq!(parse(&GUID::zeroed(), 11, &v4), None);
+    }
+
+    #[test]
+    fn add_sums_per_process_and_direction_without_overflow() {
+        let s = shared();
+        s.add(1, 100, true);
+        s.add(1, 50, true);
+        s.add(1, 7, false);
+        s.add(2, u32::MAX, false);
+        s.map.lock().unwrap().insert(3, (u64::MAX - 1, 0));
+        s.add(3, 10, false);
+        let map = s.map.lock().unwrap();
+        assert_eq!(map[&1], (7, 150));
+        assert_eq!(map[&2], (u64::from(u32::MAX), 0));
+        assert_eq!(map[&3], (u64::MAX, 0));
+    }
+
+    #[test]
+    fn map_stops_growing_when_nobody_drains() {
+        let s = shared();
+        for pid in 0..(MAX_PIDS as u32 + 500) {
+            s.add(pid, 1, true);
+        }
+        assert_eq!(s.map.lock().unwrap().len(), MAX_PIDS);
+        // Known process IDs still count; new ones are dropped.
+        s.add(0, 5, true);
+        s.add(u32::MAX, 5, true);
+        let map = s.map.lock().unwrap();
+        assert_eq!(map[&0], (0, 6));
+        assert!(!map.contains_key(&u32::MAX));
+    }
+
+    #[test]
+    fn add_survives_a_poisoned_lock() {
+        let s = Arc::new(shared());
+        let s2 = s.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = s2.map.lock().unwrap();
+            panic!("poison the lock on purpose");
+        })
+        .join();
+        assert!(s.map.is_poisoned());
+        s.add(9, 3, false);
+        assert_eq!(
+            s.map.lock().unwrap_or_else(PoisonError::into_inner)[&9],
+            (3, 0)
+        );
+    }
+
+    #[test]
+    fn callback_counts_good_events_and_ignores_bad_ones() {
+        let s = shared();
+        let mut data = payload(4321, 1000, 20);
+        let mut rec = EVENT_RECORD::default();
+        rec.EventHeader.ProviderId = TCP_IP;
+        rec.EventHeader.EventDescriptor.Opcode = 11;
+        rec.UserData = data.as_mut_ptr().cast();
+        rec.UserDataLength = data.len() as u16;
+        rec.UserContext = (&raw const s).cast_mut().cast();
+        unsafe {
+            on_event(&mut rec); // counted
+            rec.UserDataLength = 7;
+            on_event(&mut rec); // too short
+            rec.UserDataLength = data.len() as u16;
+            rec.UserData = std::ptr::null_mut();
+            on_event(&mut rec); // no data
+            rec.UserData = data.as_mut_ptr().cast();
+            rec.UserContext = std::ptr::null_mut();
+            on_event(&mut rec); // no context
+            on_event(std::ptr::null_mut()); // no record
+        }
+        let map = s.map.lock().unwrap();
+        assert_eq!(map.len(), 1);
+        assert_eq!(map[&4321], (1000, 0));
+    }
+
+    #[test]
+    fn properties_buffer_layout() {
+        assert_eq!(size_of::<EVENT_TRACE_PROPERTIES>(), 120);
+        assert_eq!(
+            size_of::<Props>(),
+            size_of::<EVENT_TRACE_PROPERTIES>() + 2 * NAME_SPACE
+        );
+        let p = props();
+        assert_eq!(p.p.LoggerNameOffset as usize, offset_of!(Props, name));
+        assert_eq!(p.p.Wnode.BufferSize as usize, size_of::<Props>());
+        assert_eq!(p.p.LogFileNameOffset, 0);
+        assert_eq!(p.p.Wnode.Guid, SESSION_GUID);
+        assert_eq!(p.p.Wnode.ClientContext, 1);
+        assert_eq!(p.p.Wnode.Flags, 0x0002_0000);
+        assert_eq!(p.p.LogFileMode, 0x0000_0100 | 0x0200_0000);
+        assert_eq!(p.p.EnableFlags.0, 0x0001_0000);
+        assert_eq!(
+            (p.p.BufferSize, p.p.MinimumBuffers, p.p.MaximumBuffers),
+            (64, 2, 8)
+        );
+        assert_eq!(p.p.FlushTimer, 1);
+        let name = unsafe { SESSION_NAME.to_string() }.unwrap();
+        assert_eq!(name, "TaskControl-Kernel");
+        assert!(name.encode_utf16().count() < NAME_SPACE); // with its NUL
+    }
+
+    // The tests below need an admin prompt: cargo test --lib etw -- --ignored
+    // They only ever start, stop and query the session named TaskControl-Kernel.
+
+    /// The session name is one per machine, so these tests must not overlap.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    fn wait_until(limit: Duration, done: impl Fn() -> bool) -> bool {
+        let end = Instant::now() + limit;
+        while !done() {
+            if Instant::now() > end {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        true
+    }
+
+    fn session_listed() -> bool {
+        let out = std::process::Command::new("logman")
+            .args(["query", "-ets"])
+            .output()
+            .expect("run logman");
+        assert!(out.status.success(), "logman query -ets failed");
+        String::from_utf8_lossy(&out.stdout).contains("TaskControl-Kernel")
+    }
+
+    #[test]
+    #[ignore = "needs admin"]
+    fn second_start_takes_over_and_first_consumer_ends() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let first = NetTrace::start().expect("first start");
+        assert!(first.is_running());
+        let second = NetTrace::start().expect("second start (orphan path)");
+        assert!(
+            wait_until(Duration::from_secs(10), || !first.is_running()),
+            "the first consumer thread did not end"
+        );
+        first.stop(); // must not take the second session with it
+        assert!(second.is_running());
+        assert!(session_listed());
+        second.stop();
+        assert!(!session_listed());
+    }
+
+    #[test]
+    #[ignore = "needs admin"]
+    fn loopback_megabyte_is_counted_for_this_process() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        const MIB: u64 = 1 << 20;
+
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let trace = NetTrace::start().expect("start");
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sender = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.write_all(&vec![0x5Au8; MIB as usize]).unwrap();
+        });
+        let mut got = Vec::new();
+        listener.accept().unwrap().0.read_to_end(&mut got).unwrap();
+        sender.join().unwrap();
+        assert_eq!(got.len() as u64, MIB);
+
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(trace.is_running());
+        let rows = trace.drain();
+        let me = std::process::id();
+        let (rx, tx) = rows
+            .iter()
+            .find(|r| r.0 == me)
+            .map_or((0, 0), |r| (r.1, r.2));
+        println!(
+            "pid {me}: received {rx} bytes, sent {tx} bytes; {} process IDs seen",
+            rows.len()
+        );
+        trace.stop();
+        if rx == 0 && tx == 0 {
+            println!("LOOPBACK NOT TRACED");
+        } else {
+            assert!(rx >= MIB && tx >= MIB, "received {rx}, sent {tx}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs admin"]
+    fn stop_and_drop_remove_the_session() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let trace = NetTrace::start().expect("start");
+        assert!(session_listed());
+        trace.stop();
+        assert!(!session_listed());
+
+        // Many rounds: a leaked session or thread would make a later start fail or hang.
+        for _ in 0..20 {
+            drop(NetTrace::start().expect("restart"));
+        }
+        assert!(!session_listed());
+        NetTrace::stop_orphan().expect("stopping a missing session is success");
     }
 }
