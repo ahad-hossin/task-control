@@ -3193,11 +3193,11 @@ mod tests {
             hover(name);
             // The app list follows a pinned moment.
             let p = plot(&m.borrow());
-            let (x, y) = (p.x + p.w * 0.6, p.y + 40.0);
+            let (x, y) = (p.x + p.w * 0.3, p.y + 40.0);
             send(Event::MouseDown { x, y });
             send(Event::MouseUp { x, y });
             live_for(500);
-            println!("{name}, pinned at {:?}", m.borrow().view.pinned);
+            assert!(m.borrow().view.pinned.is_some());
             window::with_ui(hwnd, |ui| {
                 let rows = ui.widgets.iter().filter(|w| w.role == Role::ListItem);
                 let rows: Vec<_> = rows.map(|w| (&w.name, &w.value)).collect();
