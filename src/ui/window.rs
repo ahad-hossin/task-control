@@ -1,28 +1,2507 @@
 //! Main window lifetime, title bar, hit test, scaling, input routing. T14.
+//!
+//! No state is borrowed while Windows is asked to do something that sends messages back, and a
+//! message that arrives in the middle of another one gets default handling (see `wndproc`).
 
+use std::cell::{Cell, RefCell};
+use std::mem::ManuallyDrop;
+use std::rc::Rc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use windows::core::Result;
-use windows::Win32::Foundation::HWND;
+use windows::core::{w, Owned, Result};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::{
+    GetDpiForMonitor, GetDpiForWindow, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETAUTOHIDEBAREX, APPBARDATA};
+use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::recorder::Shared;
+use crate::recorder::{lock, Query, Reply, Shared, WriterMsg};
+use crate::ui::gfx::{Align, Font, Gfx, Rect};
+use crate::ui::monitor::Monitor;
+use crate::ui::theme::{self, Accent, Color, Mode, Theme};
+use crate::ui::widgets::{
+    high_contrast_theme, inside, popup, Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID,
+    WINDOW_IDS,
+};
+use crate::ui::{make_icon, uia, WM_QUERY_DONE, WM_TICK};
 
-/// All per-window state, boxed in `GWLP_USERDATA` and dropped in `WM_NCDESTROY`.
-pub struct Window {}
+/// Whether `WM_GETOBJECT` and `WM_NCDESTROY` go to `uia`. T19 sets this to true.
+const SCREEN_READER: bool = false;
+
+/// Runs (`lparam` 0) or focuses (`lparam` 1) the widget whose ID is `wparam`. For `uia`.
+pub const WM_WIDGET: u32 = WM_APP + 16;
+
+/// What fills the area between the title bar and the navigation bar.
+///
+/// It is called while the window's state is in use, so it must not show a dialog or run a
+/// message loop.
+pub trait Screen {
+    /// Draws into `r`, in the window's DIPs, and adds the widgets to `ui`.
+    fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, theme: &Theme);
+    /// True when the screen must be redrawn. For a `Key`, also that the window shall not use it
+    /// to move the focus.
+    fn on_event(&mut self, ev: &Event) -> bool;
+}
+
+impl Screen for Monitor {
+    fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, theme: &Theme) {
+        Monitor::draw(self, g, ui, r, theme);
+    }
+
+    fn on_event(&mut self, ev: &Event) -> bool {
+        Monitor::on_event(self, ev)
+    }
+}
+
+/// Empty screen, until T16 fills in `Monitor`.
+impl Screen for () {
+    fn draw(&mut self, _: &mut Gfx, _: &mut Ui, _: Rect, _: &Theme) {}
+
+    fn on_event(&mut self, _: &Event) -> bool {
+        false
+    }
+}
+
+/// T16 returns `Box::new(Monitor::new(shared))` here.
+fn screen(_shared: Arc<Shared>) -> Box<dyn Screen> {
+    Box::new(())
+}
+
+// Sizes in DIPs.
+const DEFAULT: (f32, f32) = (853.0, 959.0);
+const MINIMUM: (f32, f32) = (640.0, 600.0);
+const TITLE_H: f32 = 44.0;
+const BUTTON_W: f32 = 48.0;
+const NAV_H: f32 = 72.0;
+
+// Widget IDs of the window. For all but `CARD` the action has the same number.
+const COG: u32 = WINDOW_IDS + 1;
+const MIN: u32 = WINDOW_IDS + 2;
+const MAX: u32 = WINDOW_IDS + 3;
+const CLOSE: u32 = WINDOW_IDS + 4;
+const NAV_MONITOR: u32 = WINDOW_IDS + 5;
+const DISMISS: u32 = WINDOW_IDS + 6;
+/// First line of the About card.
+const CARD: u32 = WINDOW_IDS + 0x20;
+// Actions of the cog menu.
+const ABOUT: u32 = WINDOW_IDS + 0x40;
+const EXIT: u32 = WINDOW_IDS + 0x41;
+const THEME: u32 = WINDOW_IDS + 0x50;
+const ACCENT: u32 = WINDOW_IDS + 0x60;
+
+const RETRY_TIMER: usize = 1;
+/// A saved position that arrives later than this after opening is kept for the next time.
+const LATE: Duration = Duration::from_millis(500);
+
+const MODES: [(&str, &str, Mode); 3] = [
+    ("light", "Light", Mode::Light),
+    ("dark", "Dark", Mode::Dark),
+    ("system", "System", Mode::System),
+];
+const ACCENTS: [(&str, &str, Accent); 6] = [
+    ("teal", "Teal", Accent::Teal),
+    ("purple", "Purple", Accent::Purple),
+    ("blue", "Blue", Accent::Blue),
+    ("green", "Green", Accent::Green),
+    ("orange", "Orange", Accent::Orange),
+    ("pink", "Pink", Accent::Pink),
+];
+/// Setting keys. The accent of the light theme is at `ACCENT_KEYS[0]`, of the dark one at 1.
+const PLACE_KEY: &str = "window";
+const THEME_KEY: &str = "theme";
+const ACCENT_KEYS: [&str; 2] = ["accent_light", "accent_dark"];
+
+/// Position of the window when not maximized, in screen pixels at `dpi`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Place {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    dpi: u32,
+    max: bool,
+}
+
+impl Place {
+    fn save(&self) -> String {
+        let Place {
+            x,
+            y,
+            w,
+            h,
+            dpi,
+            max,
+        } = self;
+        format!("{x} {y} {w} {h} {dpi} {}", u8::from(*max))
+    }
+
+    /// `None` for anything that is not a usable position.
+    fn parse(s: &str) -> Option<Place> {
+        let v: Vec<i32> = s
+            .split(' ')
+            .map(|n| n.parse().ok())
+            .collect::<Option<_>>()?;
+        let &[x, y, w, h, dpi, max] = v.as_slice() else {
+            return None;
+        };
+        let sane = [x, y].iter().all(|v| v.abs() < 1 << 20)
+            && [w, h].iter().all(|v| (1..1 << 20).contains(v))
+            && (48..=960).contains(&dpi);
+        sane.then_some(Place {
+            x,
+            y,
+            w,
+            h,
+            dpi: dpi as u32,
+            max: max != 0,
+        })
+    }
+}
+
+/// The settings as last read or changed in this run, so that only the first window of a run
+/// depends on how fast the database answers.
+#[derive(Clone, Copy)]
+struct Saved {
+    place: Option<Place>,
+    mode: Option<Mode>,
+    accents: [Option<Accent>; 2],
+}
+
+/// Handle and state of the window.
+type Open = (HWND, Rc<RefCell<Window>>);
+
+thread_local! {
+    static SAVED: Cell<Saved> = const {
+        Cell::new(Saved { place: None, mode: None, accents: [None; 2] })
+    };
+    /// The one open window. Its handle is null while it is being created.
+    ///
+    /// Never dropped with the thread: by then Windows holds a lock under which letting go of
+    /// Direct2D hangs. A window still open at the end of the thread is left to Windows.
+    static OPEN: ManuallyDrop<RefCell<Option<Open>>> =
+        const { ManuallyDrop::new(RefCell::new(None)) };
+}
+
+fn update_saved(f: impl FnOnce(&mut Saved)) {
+    let mut saved = SAVED.get();
+    f(&mut saved);
+    SAVED.set(saved);
+}
+
+/// All per-window state. Dropped, with every graphics object, in `WM_NCDESTROY`.
+pub struct Window {
+    hwnd: HWND,
+    shared: Arc<Shared>,
+    screen: Box<dyn Screen>,
+    /// Made by the first paint, and again after it was lost.
+    gfx: Option<Gfx>,
+    /// Frames in a row that could not be drawn.
+    lost: u32,
+    ui: Ui,
+    theme: Theme,
+    mode: Mode,
+    accents: [Accent; 2],
+    dpi_override: Option<u32>,
+    about: bool,
+    /// Has the keyboard.
+    active: bool,
+    /// The frame on screen is out of date.
+    dirty: bool,
+    /// Focus as last told to the screen.
+    told: Option<u32>,
+    /// Widget the mouse button went down on.
+    press: Option<u32>,
+    /// The mouse button went down on the screen, which gets every move until it is released.
+    drag: bool,
+    /// The pointer is over the screen.
+    over: bool,
+    /// Last pointer position, while Windows tracks it.
+    pointer: Option<(f32, f32)>,
+    /// The key just pressed was used up, so the character it types is dropped.
+    eat: bool,
+    /// First half of a character outside the basic plane.
+    high: u16,
+    /// Settings asked for, with their request IDs.
+    asked: Vec<(u64, &'static str)>,
+    /// Settings to ask for again.
+    failed: Vec<&'static str>,
+    tries: u32,
+    opened: Instant,
+    /// Position after opening. It is saved on closing only when it changed.
+    placed: Option<Place>,
+    /// For the taskbar and Alt+Tab, which do not make copies.
+    icons: Vec<Owned<HICON>>,
+}
 
 impl Window {
     /// Creates and shows the main window. `dpi_override` forces a scale for screenshots.
-    pub fn open(_shared: Arc<Shared>, _dpi_override: Option<u32>) -> Result<HWND> {
-        todo!()
+    ///
+    /// Call it on the thread that runs the message loop. With a window already open it returns
+    /// that one. Bringing it to the front is up to the caller.
+    pub fn open(shared: Arc<Shared>, dpi_override: Option<u32>) -> Result<HWND> {
+        let screen = screen(shared.clone());
+        open_with(shared, screen, dpi_override, true)
     }
 
     /// Destroys the window, which frees every graphics object.
-    pub fn close(_hwnd: HWND) {
-        todo!()
+    pub fn close(hwnd: HWND) {
+        // SAFETY: fails and does nothing else when the window is gone.
+        let _ = unsafe { DestroyWindow(hwnd) };
+    }
+
+    fn new(shared: Arc<Shared>, screen: Box<dyn Screen>, dpi_override: Option<u32>) -> Window {
+        let mut win = Window {
+            hwnd: HWND::default(),
+            shared,
+            screen,
+            gfx: None,
+            lost: 0,
+            ui: Ui::default(),
+            theme: theme::resolve(Mode::Light, Accent::Teal),
+            mode: Mode::System,
+            accents: [Accent::Teal; 2],
+            dpi_override: dpi_override.map(|d| d.clamp(48, 960)),
+            about: false,
+            active: false,
+            dirty: false,
+            told: None,
+            press: None,
+            drag: false,
+            over: false,
+            pointer: None,
+            eat: false,
+            high: 0,
+            asked: Vec::new(),
+            failed: Vec::new(),
+            tries: 0,
+            opened: Instant::now(),
+            placed: None,
+            icons: Vec::new(),
+        };
+        win.retheme();
+        win
+    }
+
+    // --- Settings ---
+
+    /// Asks the database for `keys`. The answers come with `WM_QUERY_DONE`.
+    fn ask(&mut self, keys: Vec<&'static str>) {
+        static NEXT: AtomicU64 = AtomicU64::new(OWN);
+        let Some(writer) = self.shared.writer.get() else {
+            return;
+        };
+        for key in keys {
+            let id = NEXT.fetch_add(1, Relaxed);
+            if writer
+                .send(WriterMsg::Query(Query::Setting(key.into()), id))
+                .is_ok()
+            {
+                self.asked.push((id, key));
+            }
+        }
+    }
+
+    /// Takes the answers that have arrived. True when the saved position is among them.
+    fn take_replies(&mut self) -> bool {
+        let mut mine = Vec::new();
+        // Answers to a window that was closed before they came are dropped here too.
+        lock(&self.shared.replies).retain_mut(|(id, reply)| {
+            if own(*id) {
+                mine.push((*id, std::mem::replace(reply, Reply::Failed)));
+            }
+            !own(*id)
+        });
+        let mut placed = false;
+        for (id, reply) in mine {
+            let Some(at) = self.asked.iter().position(|a| a.0 == id) else {
+                continue;
+            };
+            let (_, key) = self.asked.swap_remove(at);
+            let Reply::Setting(value) = reply else {
+                self.failed.push(key);
+                continue;
+            };
+            let Some(value) = value else { continue };
+            update_saved(|s| match key {
+                PLACE_KEY => {
+                    s.place = Place::parse(&value);
+                    placed = s.place.is_some();
+                }
+                THEME_KEY => s.mode = MODES.iter().find(|m| m.0 == value).map(|m| m.2),
+                _ => {
+                    let accent = ACCENTS.iter().find(|a| a.0 == value).map(|a| a.2);
+                    s.accents[usize::from(key == ACCENT_KEYS[1])] = accent;
+                }
+            });
+        }
+        self.retheme();
+        // The database is still being opened. Without one there is nothing to wait for.
+        if !self.failed.is_empty() && self.shared.recording.load(Relaxed) && self.tries < 60 {
+            let wait = 50 << self.tries.min(5);
+            self.tries += 1;
+            // SAFETY: plain call. The timer ends with the window at the latest.
+            unsafe { SetTimer(Some(self.hwnd), RETRY_TIMER, wait, None) };
+        }
+        placed
+    }
+
+    /// Stores a setting the user has just chosen. An answer still on its way is older.
+    fn store(&mut self, key: &'static str, value: &str) {
+        self.asked.retain(|a| a.1 != key);
+        self.failed.retain(|k| *k != key);
+        if let Some(writer) = self.shared.writer.get() {
+            let _ = writer.send(WriterMsg::Setting(key.into(), value.into()));
+        }
+    }
+
+    /// Works out the colors again, from the settings and from Windows.
+    fn retheme(&mut self) {
+        let saved = SAVED.get();
+        self.mode = saved.mode.unwrap_or(Mode::System);
+        self.accents = saved.accents.map(|a| a.unwrap_or(Accent::Teal));
+        let dark = match self.mode {
+            Mode::Light => false,
+            Mode::Dark => true,
+            Mode::System => theme::system_is_dark(),
+        };
+        let mode = if dark { Mode::Dark } else { Mode::Light };
+        let mut theme = theme::resolve(mode, self.accents[usize::from(dark)]);
+        if high_contrast() {
+            // SAFETY: plain call.
+            contrast_theme(&mut theme, |i| Color::from_ref(unsafe { GetSysColor(i) }));
+        }
+        if theme != self.theme {
+            self.theme = theme;
+            self.dirty = true;
+            self.dark_frame();
+        }
+    }
+
+    /// Lets Windows draw the window border and the system menu to match.
+    fn dark_frame(&self) {
+        attribute(
+            self.hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            i32::from(self.theme.dark),
+        );
+    }
+
+    // --- Actions ---
+
+    fn popup_open(&self) -> bool {
+        self.about || self.ui.menu.is_some()
+    }
+
+    /// Closes the menu or card in front.
+    fn dismiss(&mut self) {
+        if self.ui.close_menu() {
+            self.dirty = true;
+        } else if std::mem::take(&mut self.about) {
+            self.ui.focus = Some(COG);
+            self.ui.hot = None;
+            self.dirty = true;
+        }
+    }
+
+    /// Runs the action of a widget in use.
+    fn activate(&mut self, id: u32) {
+        let Some(action) = self.ui.get(id).filter(|w| w.enabled).map(|w| w.action) else {
+            return;
+        };
+        self.ui.close_menu();
+        self.run(action);
+    }
+
+    fn run(&mut self, action: u32) {
+        self.dirty = true;
+        match action {
+            0 | NAV_MONITOR => {}
+            COG => {
+                let anchor = self.ui.get(COG).map(|w| w.rect).unwrap_or_default();
+                let menu = Menu {
+                    owner: COG,
+                    anchor: Rect {
+                        h: anchor.h - 4.0,
+                        ..anchor
+                    },
+                    items: self.cog_items(),
+                };
+                self.ui.open_menu(menu);
+            }
+            MIN => self.command(SC_MINIMIZE),
+            MAX if self.zoomed() => self.command(SC_RESTORE),
+            MAX => self.command(SC_MAXIMIZE),
+            CLOSE => self.command(SC_CLOSE),
+            DISMISS => self.dismiss(),
+            ABOUT => {
+                self.about = true;
+                self.ui.focus = self.ui.keyboard.then_some(DISMISS);
+            }
+            EXIT => self.shared.post(WM_CLOSE),
+            a if (THEME..THEME + MODES.len() as u32).contains(&a) => {
+                let (key, _, mode) = MODES[(a - THEME) as usize];
+                update_saved(|s| s.mode = Some(mode));
+                self.store(THEME_KEY, key);
+                self.retheme();
+            }
+            a if (ACCENT..ACCENT + ACCENTS.len() as u32).contains(&a) => {
+                let (key, _, accent) = ACCENTS[(a - ACCENT) as usize];
+                let slot = usize::from(self.theme.dark);
+                update_saved(|s| s.accents[slot] = Some(accent));
+                self.store(ACCENT_KEYS[slot], key);
+                self.retheme();
+            }
+            a => {
+                self.screen.on_event(&Event::Action(a));
+            }
+        }
+    }
+
+    /// Posted, because Windows sends messages back while it carries these out.
+    fn command(&self, command: u32) {
+        // SAFETY: plain call.
+        let _ = unsafe {
+            PostMessageW(
+                Some(self.hwnd),
+                WM_SYSCOMMAND,
+                WPARAM(command as usize),
+                LPARAM(0),
+            )
+        };
+    }
+
+    fn zoomed(&self) -> bool {
+        // SAFETY: plain call.
+        unsafe { IsZoomed(self.hwnd) }.as_bool()
+    }
+
+    fn cog_items(&self) -> Vec<MenuItem> {
+        let mut items = vec![MenuItem::note("Theme")];
+        for (i, (_, name, mode)) in MODES.iter().enumerate() {
+            items.push(MenuItem::new(*name, THEME + i as u32).checked(*mode == self.mode));
+        }
+        items.extend([MenuItem::separator(), MenuItem::note("Accent")]);
+        let dark = self.theme.dark;
+        let mode = if dark { Mode::Dark } else { Mode::Light };
+        for (i, (_, name, accent)) in ACCENTS.iter().enumerate() {
+            items.push(
+                MenuItem::new(*name, ACCENT + i as u32)
+                    .checked(*accent == self.accents[usize::from(dark)])
+                    .swatch(theme::resolve(mode, *accent).accent),
+            );
+        }
+        items.extend([
+            MenuItem::separator(),
+            MenuItem::note(self.history_size()),
+            MenuItem::new("About", ABOUT),
+            MenuItem::new("Exit", EXIT),
+        ]);
+        items
+    }
+
+    fn history_size(&self) -> String {
+        let Some(dir) = &self.shared.data_dir else {
+            return "History: off".into();
+        };
+        let size = |name: &str| std::fs::metadata(dir.join(name)).map_or(0, |m| m.len());
+        let bytes = size("history.db") + size("history.db-wal");
+        format!("History: {} MB", bytes.div_ceil(1 << 20))
+    }
+
+    // --- Input. Points are in DIPs. ---
+
+    /// Tells the screen about a changed focus.
+    fn tell_focus(&mut self) {
+        if self.told != self.ui.focus {
+            self.told = self.ui.focus;
+            self.screen.on_event(&Event::Focus(self.told));
+            self.dirty = true;
+        }
+    }
+
+    /// Area between the title bar and the navigation bar, as last drawn.
+    fn in_screen(&self, x: f32, y: f32) -> bool {
+        inside(content(client_dips(self.hwnd, self.scale())), x, y)
+    }
+
+    fn mouse_move(&mut self, x: f32, y: f32) {
+        // Windows also sends moves that are none; they must not undo what the keyboard did.
+        if self.pointer == Some((x, y)) {
+            return;
+        }
+        self.pointer = Some((x, y));
+        let hot = self.ui.hit(x, y);
+        if hot != self.ui.hot {
+            self.ui.hot = hot;
+            self.dirty = true;
+        }
+        if self.popup_open() {
+            let row = hot.and_then(|id| self.ui.get(id));
+            if self.ui.menu.is_some() && row.is_some_and(Widget::focusable) {
+                self.ui.focus = hot;
+                self.ui.keyboard = false;
+            }
+            return;
+        }
+        if self.drag || self.in_screen(x, y) {
+            self.over = true;
+            self.dirty |= self.screen.on_event(&Event::MouseMove { x, y });
+        } else {
+            self.leave_screen();
+        }
+    }
+
+    fn leave_screen(&mut self) {
+        if std::mem::take(&mut self.over) {
+            self.dirty |= self.screen.on_event(&Event::MouseLeave);
+        }
+    }
+
+    fn mouse_leave(&mut self) {
+        self.pointer = None;
+        self.dirty |= self.ui.hot.take().is_some();
+        if !self.drag {
+            self.leave_screen();
+        }
+    }
+
+    fn mouse_down(&mut self, x: f32, y: f32) {
+        let hit = self.ui.hit(x, y);
+        self.dirty |= std::mem::take(&mut self.ui.keyboard);
+        self.press = hit;
+        if self.popup_open() {
+            if !self.ui.in_front(x, y) {
+                self.press = None;
+                self.dismiss();
+            }
+            return;
+        }
+        self.ui.focus = hit.filter(|id| self.ui.get(*id).is_some_and(Widget::focusable));
+        self.tell_focus();
+        if self.in_screen(x, y) {
+            self.drag = true;
+            self.over = true;
+            self.dirty |= self.screen.on_event(&Event::MouseDown { x, y });
+        }
+    }
+
+    fn mouse_up(&mut self, x: f32, y: f32) {
+        if std::mem::take(&mut self.drag) {
+            self.dirty |= self.screen.on_event(&Event::MouseUp { x, y });
+        }
+        if let Some(id) = self.press.take() {
+            if self.ui.hit(x, y) == Some(id) {
+                self.activate(id);
+            }
+        }
+    }
+
+    /// The mouse was taken away while a button was down.
+    fn mouse_cancel(&mut self) {
+        self.press = None;
+        if std::mem::take(&mut self.drag) {
+            self.over = true;
+            self.leave_screen();
+        }
+    }
+
+    fn key(&mut self, vk: u16, ctrl: bool, shift: bool, repeat: bool) {
+        self.eat = true;
+        let focused = self.ui.focused();
+        match VIRTUAL_KEY(vk) {
+            VK_TAB if !ctrl => {
+                if shift {
+                    self.ui.focus_prev();
+                } else {
+                    self.ui.focus_next();
+                }
+                self.dirty = true;
+            }
+            VK_ESCAPE if self.popup_open() => self.dismiss(),
+            VK_RETURN | VK_SPACE if focused.is_some_and(|w| w.action != 0 && !is_edit(w)) => {
+                if let (Some(id), false) = (self.ui.focus, repeat) {
+                    self.ui.keyboard = true;
+                    self.activate(id);
+                }
+            }
+            VK_F if ctrl && self.ui.get(SEARCH_ID).is_some() => {
+                self.ui.focus = Some(SEARCH_ID);
+                self.ui.keyboard = true;
+                self.dirty = true;
+            }
+            _ if self.popup_open() => self.dirty |= self.ui.arrow(vk),
+            _ => {
+                self.eat = false;
+                let used = self.screen.on_event(&Event::Key { vk, ctrl, shift });
+                self.dirty |= used || (!ctrl && !shift && self.ui.arrow(vk));
+            }
+        }
+        self.tell_focus();
+    }
+
+    /// One UTF-16 unit of typed text.
+    fn char(&mut self, unit: u16) {
+        let high = std::mem::take(&mut self.high);
+        let Some(c) = char::decode_utf16([high, unit]).last().and_then(|c| c.ok()) else {
+            self.high = unit; // a first half; a second half alone decodes to nothing next time
+            return;
+        };
+        let typing = self.ui.focused().is_some_and(is_edit);
+        if typing && !self.eat && !c.is_control() {
+            self.dirty |= self.screen.on_event(&Event::Char(c));
+        }
+    }
+
+    // --- Drawing ---
+
+    fn dpi(&self) -> u32 {
+        // SAFETY: plain call, 0 for a window that is gone.
+        let dpi = || unsafe { GetDpiForWindow(self.hwnd) };
+        match self.dpi_override.unwrap_or_else(dpi) {
+            0 => 96,
+            dpi => dpi,
+        }
+    }
+
+    fn scale(&self) -> f32 {
+        self.dpi() as f32 / 96.0
+    }
+
+    fn paint(&mut self) {
+        self.dirty = false;
+        let mut client = RECT::default();
+        // SAFETY: `client` outlives the call.
+        let _ = unsafe { GetClientRect(self.hwnd, &mut client) };
+        if client.right <= 0 || client.bottom <= 0 {
+            return;
+        }
+        let scale = self.scale();
+        // Size and scale are taken here, so no message about them can be missed.
+        let mut gfx = match self.gfx.take() {
+            Some(mut g) => {
+                g.resize(client.right as u32, client.bottom as u32);
+                if g.scale() != scale {
+                    g.set_dpi(96.0 * scale);
+                }
+                g
+            }
+            None => match Gfx::new(self.hwnd, 96.0 * scale) {
+                Ok(g) => g,
+                Err(_) => return, // the theme's color stays; the next redraw tries again
+            },
+        };
+        let size = (client.right as f32 / scale, client.bottom as f32 / scale);
+        let zoomed = self.zoomed();
+        self.frame(&mut gfx, size, zoomed);
+        if gfx.end() {
+            // Built again on the next paint. A target that is lost at once waits for new input.
+            self.lost += 1;
+            self.dirty |= self.lost < 3;
+        } else {
+            self.lost = 0;
+            self.gfx = Some(gfx);
+        }
+        self.tell_focus();
+    }
+
+    /// Draws everything and rebuilds the widget list. `size` is in DIPs.
+    fn frame(&mut self, g: &mut Gfx, size: (f32, f32), zoomed: bool) {
+        let t = self.theme.clone();
+        let (w, h) = size;
+        g.begin(t.bg_bottom);
+        if t.bg_top != t.bg_bottom {
+            let all = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
+            g.gradient_fill(&all, t.bg_top, t.bg_bottom);
+        }
+        self.ui.begin();
+        let r = content(size);
+        g.push_clip(r);
+        self.screen.draw(g, &mut self.ui, r, &t);
+        g.pop_clip();
+        self.draw_nav(g, size, &t);
+        self.draw_title(g, w, zoomed, &t);
+        if self.popup_open() {
+            self.leave_screen();
+        }
+        if let Some(menu) = self.ui.menu.take() {
+            menu.draw(g, &mut self.ui, size, &t);
+            self.ui.menu = Some(menu);
+        } else if self.about {
+            self.draw_about(g, size, &t);
+        }
+        if self.ui.keyboard && self.active {
+            if let Some(w) = self.ui.focused() {
+                focus_ring(g, w, size, &t);
+            }
+        }
+    }
+
+    fn draw_title(&mut self, g: &mut Gfx, w: f32, zoomed: bool, t: &Theme) {
+        let logo = rect(15.0, 13.0, 18.0, 18.0);
+        g.rrect(logo, 5.0, Some(t.accent), None);
+        g.icon("pulse", rect(17.0, 15.0, 14.0, 14.0), t.on_accent);
+        let name = rect(40.0, 10.0, 160.0, 24.0);
+        g.text("Task Control", name, font(14, 700), t.text, Align::Left);
+
+        let scale = g.scale();
+        let names = [
+            "Settings",
+            "Minimize",
+            if zoomed { "Restore" } else { "Maximize" },
+            "Close",
+        ];
+        for (i, r) in title_buttons(w).into_iter().enumerate() {
+            let id = COG + i as u32;
+            let open = self.ui.menu.as_ref().is_some_and(|m| m.owner == id);
+            let hot = self.ui.hot == Some(id) || open;
+            let mut color = t.text;
+            if hot && id == COG {
+                let pill = rect(r.x + 6.0, r.y + 6.0, r.w - 12.0, r.h - 12.0);
+                g.rrect(pill, 16.0, Some(t.nav_pill), edge(t));
+            } else if hot && id == CLOSE && !high_contrast_theme(t) {
+                g.rrect(r, 0.0, Some(Color(0xFFC4_2B1C)), None);
+                color = Color(0xFFFF_FFFF);
+            } else if hot {
+                g.rrect(r, 0.0, Some(t.nav_pill), edge(t));
+            }
+            let mid = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+            if id == COG {
+                g.icon(
+                    "settings",
+                    rect(mid.0 - 9.0, mid.1 - 9.0, 18.0, 18.0),
+                    color,
+                );
+            } else {
+                title_glyph(g, id, mid, zoomed, scale, color);
+            }
+            self.ui.add(Widget {
+                action: id,
+                expanded: (id == COG).then_some(false),
+                ..Widget::new(id, Role::Button, r, names[i])
+            });
+        }
+    }
+
+    fn draw_nav(&mut self, g: &mut Gfx, (w, h): (f32, f32), t: &Theme) {
+        let top = h - NAV_H;
+        g.rrect(rect(0.0, top, w, NAV_H), 0.0, Some(t.nav), None);
+        if high_contrast_theme(t) {
+            g.line((0.0, top), (w, top), t.text, 1.0, false);
+        }
+        // One item, 104 wide, in phase 1. More go side by side, centered.
+        let x = (w - 104.0) / 2.0;
+        let pill = rect(x + 20.0, top + 11.0, 64.0, 32.0);
+        g.rrect(pill, 16.0, Some(t.nav_pill), edge(t));
+        let icon = rect(x + 40.0, top + 15.0, 24.0, 24.0);
+        g.icon("pulse", icon, t.text);
+        let label = rect(x, top + 45.0, 104.0, 18.0);
+        g.text("Monitor", label, font(12, 500), t.text, Align::Center);
+        let r = rect(x + 12.0, top + 6.0, 80.0, 60.0);
+        self.ui.add(Widget {
+            action: NAV_MONITOR,
+            selected: true,
+            ..Widget::new(NAV_MONITOR, Role::Tab, r, "Monitor")
+        });
+    }
+
+    fn draw_about(&mut self, g: &mut Gfx, (w, h): (f32, f32), t: &Theme) {
+        const LINES: [(&str, bool); 9] = [
+            (concat!("Version ", env!("CARGO_PKG_VERSION")), false),
+            ("Icons", true),
+            ("Solar by 480 Design, CC BY 4.0, recolored", false),
+            ("https://creativecommons.org/licenses/by/4.0/", false),
+            ("Font", true),
+            ("Roboto, SIL Open Font License 1.1", false),
+            ("Copyright 2011 The Roboto Project Authors", false),
+            ("Database", true),
+            ("SQLite, public domain", false),
+        ];
+        g.rrect(rect(0.0, 0.0, w, h), 0.0, Some(Color(0x5A00_0000)), None);
+        let (cw, ch) = (400.0f32.min(w - 16.0), 332.0f32.min(h - 16.0));
+        let card = rect(((w - cw) / 2.0).round(), ((h - ch) / 2.0).round(), cw, ch);
+        self.ui.begin_modal(card);
+        popup(g, card, 12.0, t);
+        let (x, wide) = (card.x + 24.0, cw - 48.0);
+        g.rrect(
+            rect(x, card.y + 22.0, 28.0, 28.0),
+            8.0,
+            Some(t.accent),
+            None,
+        );
+        g.icon(
+            "pulse",
+            rect(x + 4.0, card.y + 26.0, 20.0, 20.0),
+            t.on_accent,
+        );
+        let title = rect(x + 40.0, card.y + 24.0, wide - 80.0, 24.0);
+        g.text("Task Control", title, font(14, 700), t.text, Align::Left);
+        self.ui
+            .add(Widget::new(CARD, Role::Text, title, "Task Control"));
+        let mut y = card.y + 62.0;
+        for (i, (line, head)) in LINES.into_iter().enumerate() {
+            y += if head { 12.0 } else { 0.0 };
+            let r = rect(x, y, wide, 22.0);
+            let (f, color) = if head {
+                (font(13, 700), t.text)
+            } else {
+                (font(13, 400), t.text_secondary)
+            };
+            g.text(line, r, f, color, Align::Left);
+            let id = CARD + 1 + i as u32;
+            self.ui.add(Widget::new(id, Role::Text, r, line));
+            y += 22.0;
+        }
+        let close = rect(card.x + cw - 48.0, card.y + 20.0, 32.0, 32.0);
+        if self.ui.hot == Some(DISMISS) {
+            g.rrect(close, 16.0, Some(t.nav_pill), edge(t));
+        }
+        let icon = rect(close.x + 8.0, close.y + 8.0, 16.0, 16.0);
+        g.icon("close", icon, t.text);
+        self.ui.add(Widget {
+            action: DISMISS,
+            ..Widget::new(DISMISS, Role::Button, close, "Close")
+        });
+    }
+
+    // --- Messages ---
+
+    /// `None` leaves the message to Windows.
+    fn handle(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        const DONE: Option<LRESULT> = Some(LRESULT(0));
+        let scale = self.scale();
+        let point = |p: POINT| (p.x as f32 / scale, p.y as f32 / scale);
+        let max_button = wp.0 == HTMAXBUTTON as usize;
+        match msg {
+            WM_MOUSEMOVE => {
+                self.track(TME_LEAVE);
+                let (x, y) = point(point_of(lp));
+                self.mouse_move(x, y);
+                DONE
+            }
+            // The maximize button is not part of the client area, for the snap layouts. Its
+            // messages go the same way as the others; Windows still gets the moves.
+            WM_NCMOUSEMOVE if max_button => {
+                self.track(TME_LEAVE | TME_NONCLIENT);
+                let (x, y) = point(self.to_client(lp));
+                self.mouse_move(x, y);
+                None
+            }
+            WM_NCMOUSEMOVE | WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
+                self.mouse_leave();
+                None
+            }
+            WM_LBUTTONDOWN => {
+                // Moves go to this window until the button is released.
+                // SAFETY: plain call.
+                unsafe { SetCapture(self.hwnd) };
+                let (x, y) = point(point_of(lp));
+                self.mouse_down(x, y);
+                DONE
+            }
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if max_button => {
+                // SAFETY: plain call.
+                unsafe { SetCapture(self.hwnd) };
+                let (x, y) = point(self.to_client(lp));
+                self.mouse_down(x, y);
+                DONE
+            }
+            WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN => {
+                self.dismiss();
+                None
+            }
+            WM_LBUTTONUP => {
+                // Its WM_CAPTURECHANGED comes at once and is not for us: see `wndproc`.
+                // SAFETY: plain call.
+                let _ = unsafe { ReleaseCapture() };
+                let (x, y) = point(point_of(lp));
+                self.mouse_up(x, y);
+                DONE
+            }
+            WM_CAPTURECHANGED => {
+                self.mouse_cancel();
+                None
+            }
+            WM_MOUSEWHEEL => {
+                let (x, y) = point(self.to_client(lp));
+                if !self.popup_open() && self.in_screen(x, y) {
+                    let delta = f32::from((wp.0 >> 16) as i16) / WHEEL_DELTA as f32;
+                    self.dirty |= self.screen.on_event(&Event::Wheel { x, y, delta });
+                }
+                DONE
+            }
+            WM_SETCURSOR if lp.0 as u16 == HTCLIENT as u16 => {
+                let hot = self.ui.hot.and_then(|id| self.ui.get(id));
+                if !hot.is_some_and(is_edit) {
+                    return None;
+                }
+                // SAFETY: a cursor of the system, which is not to be freed.
+                unsafe { SetCursor(LoadCursorW(None, IDC_IBEAM).ok()) };
+                Some(LRESULT(1))
+            }
+            WM_KEYDOWN => {
+                // SAFETY: plain calls.
+                let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(k.0)) } < 0;
+                // Ctrl with Alt is AltGr, which types characters.
+                let ctrl = down(VK_CONTROL) && !down(VK_MENU);
+                self.key(wp.0 as u16, ctrl, down(VK_SHIFT), lp.0 >> 30 & 1 != 0);
+                DONE
+            }
+            WM_KEYUP => {
+                let vk = wp.0 as u16;
+                self.dirty |= self.screen.on_event(&Event::KeyUp { vk });
+                DONE
+            }
+            WM_CHAR => {
+                self.char(wp.0 as u16);
+                DONE
+            }
+            // Alt alone would wait for a key of a menu bar there is none of. Alt+Space goes on.
+            WM_SYSCOMMAND if wp.0 as u32 & 0xFFF0 == SC_KEYMENU && lp.0 == 0 => DONE,
+            WM_SETFOCUS => {
+                self.active = true;
+                self.dirty = true;
+                None
+            }
+            WM_KILLFOCUS => {
+                self.active = false;
+                self.dirty = true;
+                if self.ui.menu.is_some() {
+                    self.dismiss();
+                }
+                // Its release goes to another window.
+                let vk = VK_CONTROL.0;
+                self.screen.on_event(&Event::KeyUp { vk });
+                None
+            }
+            WM_SIZE => {
+                if wp.0 != SIZE_MINIMIZED as usize {
+                    self.dirty = true;
+                    if self.ui.menu.is_some() {
+                        self.dismiss();
+                    }
+                }
+                DONE
+            }
+            WM_DISPLAYCHANGE => {
+                self.gfx = None;
+                self.dirty = true;
+                None
+            }
+            WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
+                self.retheme();
+                None
+            }
+            WM_TIMER if wp.0 == RETRY_TIMER => {
+                // SAFETY: plain call.
+                let _ = unsafe { KillTimer(Some(self.hwnd), RETRY_TIMER) };
+                let keys = std::mem::take(&mut self.failed);
+                self.ask(keys);
+                DONE
+            }
+            WM_TICK => {
+                self.dirty |= self.screen.on_event(&Event::Tick);
+                DONE
+            }
+            WM_WIDGET => {
+                let id = wp.0 as u32;
+                if lp.0 == 0 {
+                    self.activate(id);
+                } else if self.ui.get(id).is_some_and(Widget::focusable) {
+                    self.ui.focus = Some(id);
+                    self.ui.keyboard = true;
+                    self.dirty = true;
+                }
+                DONE
+            }
+            _ => None,
+        }
+    }
+
+    /// Asks Windows to say when the pointer leaves.
+    fn track(&self, flags: TRACKMOUSEEVENT_FLAGS) {
+        if self.pointer.is_some() {
+            return;
+        }
+        let mut event = TRACKMOUSEEVENT {
+            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: flags,
+            hwndTrack: self.hwnd,
+            dwHoverTime: 0,
+        };
+        // SAFETY: `event` outlives the call.
+        let _ = unsafe { TrackMouseEvent(&mut event) };
+    }
+
+    fn to_client(&self, lp: LPARAM) -> POINT {
+        let mut p = point_of(lp);
+        // SAFETY: `p` outlives the call.
+        let _ = unsafe { ScreenToClient(self.hwnd, &mut p) };
+        p
+    }
+}
+
+/// First request ID of the window. Screens number theirs from 1, and the controller uses
+/// `u64::MAX`, so this is the quarter of the numbers whose top two bits are 1 and 0.
+const OWN: u64 = 1 << 63;
+
+fn own(id: u64) -> bool {
+    id >> 62 == OWN >> 62
+}
+
+impl Color {
+    /// From Windows' 0x00BBGGRR.
+    fn from_ref(c: u32) -> Color {
+        let [r, g, b, _] = c.to_le_bytes();
+        Color(u32::from_be_bytes([0xFF, r, g, b]))
+    }
+
+    /// The same without alpha as Windows' 0x00BBGGRR.
+    fn to_ref(self) -> COLORREF {
+        let [_, r, g, b] = self.0.to_be_bytes();
+        COLORREF(u32::from_le_bytes([r, g, b, 0]))
+    }
+}
+
+fn is_edit(w: &Widget) -> bool {
+    w.role == Role::Edit
+}
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect { x, y, w, h }
+}
+
+fn font(size: u8, weight: u16) -> Font {
+    Font { size, weight }
+}
+
+/// Client coordinates, or screen coordinates, packed in a mouse message.
+fn point_of(lp: LPARAM) -> POINT {
+    POINT {
+        x: i32::from(lp.0 as i16),
+        y: i32::from((lp.0 >> 16) as i16),
+    }
+}
+
+fn client_dips(hwnd: HWND, scale: f32) -> (f32, f32) {
+    let mut r = RECT::default();
+    // SAFETY: `r` outlives the call.
+    let _ = unsafe { GetClientRect(hwnd, &mut r) };
+    (r.right as f32 / scale, r.bottom as f32 / scale)
+}
+
+/// Area of the screen in a window of `size` DIPs.
+fn content((w, h): (f32, f32)) -> Rect {
+    rect(0.0, TITLE_H, w, (h - TITLE_H - NAV_H).max(0.0))
+}
+
+/// Cog, minimize, maximize and close, in a window `w` DIPs wide.
+fn title_buttons(w: f32) -> [Rect; 4] {
+    [4.0, 3.0, 2.0, 1.0].map(|n| rect(w - n * BUTTON_W, 0.0, BUTTON_W, TITLE_H))
+}
+
+/// Minimize, maximize, restore and close signs in thin lines that fall on whole pixels.
+fn title_glyph(g: &mut Gfx, id: u32, mid: (f32, f32), zoomed: bool, scale: f32, color: Color) {
+    let width = scale.round().max(1.0);
+    // Lines an odd number of pixels wide are centered in a pixel, others between two.
+    let half = (width % 2.0) / 2.0;
+    let snap = |v: f32| ((v * scale).floor() + half) / scale;
+    let at = |dx: f32, dy: f32| (snap(mid.0 + dx), snap(mid.1 + dy));
+    let width = width / scale;
+    let square = |g: &mut Gfx, a: (f32, f32), b: (f32, f32)| {
+        let r = rect(a.0, a.1, b.0 - a.0, b.1 - a.1);
+        g.rrect(r, 0.5, None, Some((color, width)));
+    };
+    match id {
+        MIN => g.line(at(-6.0, 0.0), at(6.0, 0.0), color, width, false),
+        MAX if zoomed => {
+            square(g, at(-6.0, -3.0), at(3.0, 6.0));
+            let back = [at(-3.0, -3.0), at(-3.0, -6.0), at(6.0, -6.0), at(6.0, 3.0)];
+            g.polyline(&back, color, width);
+            g.line(at(6.0, 3.0), at(3.0, 3.0), color, width, false);
+        }
+        MAX => square(g, at(-6.0, -6.0), at(6.0, 6.0)),
+        _ => {
+            let width = width * 1.2;
+            g.line(at(-5.0, -5.0), at(5.0, 5.0), color, width, false);
+            g.line(at(-5.0, 5.0), at(5.0, -5.0), color, width, false);
+        }
+    }
+}
+
+/// Outline that stands in for the fill of a pill in high contrast mode.
+fn edge(t: &Theme) -> Option<(Color, f32)> {
+    high_contrast_theme(t).then_some((t.text, 1.0))
+}
+
+/// 2 px outline around the focused widget, kept inside the window. In a menu row it goes inside.
+fn focus_ring(g: &mut Gfx, w: &Widget, win: (f32, f32), t: &Theme) {
+    let row = w.role == Role::MenuItem;
+    let out = if row { -3.0 } else { 2.0 };
+    let (x0, y0) = ((w.rect.x - out).max(2.0), (w.rect.y - out).max(2.0));
+    let x1 = (w.rect.x + w.rect.w + out).min(win.0 - 2.0);
+    let y1 = (w.rect.y + w.rect.h + out).min(win.1 - 2.0);
+    let r = rect(x0, y0, x1 - x0, y1 - y0);
+    let radius = if row {
+        4.0
+    } else if r.h <= 40.0 {
+        r.h / 2.0
+    } else {
+        8.0
+    };
+    // On the filled row of high contrast mode only the text color of that fill is visible.
+    let color = if row && high_contrast_theme(t) {
+        t.on_accent
+    } else {
+        t.focus
+    };
+    g.rrect(r, radius, None, Some((color, 2.0)));
+}
+
+fn high_contrast() -> bool {
+    let mut hc = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `hc` is the struct this action fills, and says its own size.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            hc.cbSize,
+            Some((&raw mut hc).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    read.is_ok() && hc.dwFlags.contains(HCF_HIGHCONTRASTON)
+}
+
+/// Puts the user's high contrast colors in place of ours: one background and one text color
+/// everywhere, and the selection colors for the accent and the focus mark.
+fn contrast_theme(t: &mut Theme, sys: impl Fn(SYS_COLOR_INDEX) -> Color) {
+    let (back, text) = (sys(COLOR_WINDOW), sys(COLOR_WINDOWTEXT));
+    let (mark, on_mark) = (sys(COLOR_HIGHLIGHT), sys(COLOR_HIGHLIGHTTEXT));
+    for c in [
+        &mut t.bg_top,
+        &mut t.bg_bottom,
+        &mut t.nav,
+        &mut t.nav_pill,
+        &mut t.tab_idle,
+        &mut t.period_button,
+        &mut t.menu_button,
+        &mut t.value_pill,
+        &mut t.search,
+        &mut t.panel,
+        &mut t.card,
+        &mut t.tile,
+        &mut t.action_button,
+        &mut t.action_button_disabled,
+        &mut t.tooltip,
+        &mut t.unread_row,
+        &mut t.unsigned,
+    ] {
+        *c = back;
+    }
+    for c in [
+        &mut t.text,
+        &mut t.text_secondary,
+        &mut t.on_tooltip,
+        &mut t.on_unsigned,
+        &mut t.switch_off,
+        &mut t.focus,
+    ] {
+        *c = text;
+    }
+    for c in [
+        &mut t.accent,
+        &mut t.event_badge,
+        &mut t.new_badge,
+        &mut t.return_live,
+        &mut t.clear_all,
+        &mut t.switch_on,
+    ] {
+        *c = mark;
+    }
+    for c in [
+        &mut t.on_accent,
+        &mut t.on_badge,
+        &mut t.on_return_live,
+        &mut t.on_clear_all,
+    ] {
+        *c = on_mark;
+    }
+}
+
+/// Width of the border that a window is resized by, in pixels. At the left, right and bottom it
+/// lies outside of what is visible; at the top it is the edge of the title bar.
+fn frame_px(dpi: u32) -> i32 {
+    // SAFETY: plain calls.
+    unsafe {
+        GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
     }
 }
 
 /// `WM_NCHITTEST` result (an `HT*` value) for a point in window pixels.
-pub fn hit_test_frame(_x: i32, _y: i32, _w: i32, _h: i32, _dpi: u32, _maximized: bool) -> u32 {
-    todo!()
+///
+/// `w` and `h` are the size of the whole window, with the invisible border around it.
+pub fn hit_test_frame(x: i32, y: i32, w: i32, h: i32, dpi: u32, maximized: bool) -> u32 {
+    let f = frame_px(dpi);
+    if !maximized {
+        // Corners reach twice as far along the edges, so that they are easy to grab.
+        let (near_l, near_r) = (x < 2 * f, x >= w - 2 * f);
+        let (near_t, near_b) = (y < 2 * f, y >= h - 2 * f);
+        let (l, r, t, b) = (x < f, x >= w - f, y < f, y >= h - f);
+        if (t && near_l) || (l && near_t) {
+            return HTTOPLEFT;
+        } else if (t && near_r) || (r && near_t) {
+            return HTTOPRIGHT;
+        } else if (b && near_l) || (l && near_b) {
+            return HTBOTTOMLEFT;
+        } else if (b && near_r) || (r && near_b) {
+            return HTBOTTOMRIGHT;
+        } else if l {
+            return HTLEFT;
+        } else if r {
+            return HTRIGHT;
+        } else if t {
+            return HTTOP;
+        } else if b {
+            return HTBOTTOM;
+        }
+    }
+    // The part of the frame that sticks out of the screen when maximized is cut off at the top.
+    let top = if maximized { f } else { 0 };
+    let scale = dpi.max(1) as f32 / 96.0;
+    let (cx, cy) = ((x - f) as f32 / scale, (y - top).max(0) as f32 / scale);
+    if cy >= TITLE_H {
+        return HTCLIENT;
+    }
+    let buttons = title_buttons((w - 2 * f) as f32 / scale);
+    match buttons.iter().position(|b| inside(*b, cx, cy)) {
+        Some(2) => HTMAXBUTTON,
+        Some(_) => HTCLIENT,
+        None => HTCAPTION,
+    }
+}
+
+/// Window size in pixels for a client area of `size` DIPs.
+fn window_size(size: (f32, f32), dpi: u32) -> (i32, i32) {
+    let px = |v: f32| (v * dpi as f32 / 96.0).round() as i32;
+    let f = frame_px(dpi);
+    (px(size.0) + 2 * f, px(size.1) + f)
+}
+
+/// Moves and shrinks the window `r` so that all that is visible of it lies inside `work`.
+fn fit(r: RECT, work: RECT, frame: i32) -> RECT {
+    let (left, right) = (work.left - frame, work.right + frame);
+    let (top, bottom) = (work.top, work.bottom + frame);
+    let w = (r.right - r.left).min(right - left);
+    let h = (r.bottom - r.top).min(bottom - top);
+    let x = r.left.min(right - w).max(left);
+    let y = r.top.min(bottom - h).max(top);
+    RECT {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
+}
+
+fn monitor_info(m: HMONITOR) -> MONITORINFO {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` outlives the call and says its own size.
+    let _ = unsafe { GetMonitorInfoW(m, &mut info) };
+    info
+}
+
+/// Where to put the window: as saved, on the nearest monitor there is, or else in the middle of
+/// the monitor the pointer is on.
+fn target(saved: Option<Place>, dpi_override: Option<u32>) -> RECT {
+    // SAFETY: plain calls with pointers to locals.
+    unsafe {
+        let monitor = match saved {
+            Some(p) => MonitorFromRect(&bounds(p.x, p.y, p.w, p.h), MONITOR_DEFAULTTONEAREST),
+            None => {
+                let mut pointer = POINT::default();
+                let _ = GetCursorPos(&mut pointer);
+                MonitorFromPoint(pointer, MONITOR_DEFAULTTOPRIMARY)
+            }
+        };
+        let (mut dpi, mut same) = (96, 96);
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut same);
+        let work = monitor_info(monitor).rcWork;
+        let want = match saved {
+            Some(p) => {
+                let scaled = |v: i32| (i64::from(v) * i64::from(dpi) / i64::from(p.dpi)) as i32;
+                bounds(p.x, p.y, scaled(p.w), scaled(p.h))
+            }
+            None => {
+                let (w, h) = window_size(DEFAULT, dpi_override.unwrap_or(dpi));
+                let x = (work.left + work.right - w) / 2;
+                let y = (work.top + work.bottom - h) / 2;
+                bounds(x, y, w, h)
+            }
+        };
+        fit(want, work, frame_px(dpi))
+    }
+}
+
+fn bounds(x: i32, y: i32, w: i32, h: i32) -> RECT {
+    RECT {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
+}
+
+/// Where the window is now, or would be if it were not maximized or minimized.
+fn place_of(hwnd: HWND) -> Option<Place> {
+    let mut wp = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `wp` outlives the call and says its own size.
+    unsafe {
+        GetWindowPlacement(hwnd, &mut wp).ok()?;
+        let r = wp.rcNormalPosition;
+        // This rectangle counts from the corner of the work area, not of the monitor.
+        let info = monitor_info(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST));
+        let max = wp.showCmd == SW_SHOWMAXIMIZED.0 as u32
+            || (wp.showCmd == SW_SHOWMINIMIZED.0 as u32
+                && wp.flags.contains(WPF_RESTORETOMAXIMIZED));
+        Some(Place {
+            x: r.left + info.rcWork.left - info.rcMonitor.left,
+            y: r.top + info.rcWork.top - info.rcMonitor.top,
+            w: r.right - r.left,
+            h: r.bottom - r.top,
+            dpi: GetDpiForWindow(hwnd).max(48),
+            max,
+        })
+    }
+}
+
+fn attribute(hwnd: HWND, which: DWMWINDOWATTRIBUTE, value: i32) {
+    // SAFETY: each attribute used here takes 4 bytes.
+    let _ = unsafe { DwmSetWindowAttribute(hwnd, which, (&raw const value).cast(), 4) };
+}
+
+/// Moves the window to its saved position. Not to be called with the state borrowed.
+fn restore_place(hwnd: HWND, dpi_override: Option<u32>) {
+    let r = target(SAVED.get().place, dpi_override);
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    // Twice: a move to a monitor of another scale makes Windows change the size once more.
+    for _ in 0..2 {
+        // SAFETY: plain call.
+        let _ = unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                r.left,
+                r.top,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        };
+    }
+}
+
+/// `activate` is false in tests, which must not take the focus from the user.
+fn open_with(
+    shared: Arc<Shared>,
+    screen: Box<dyn Screen>,
+    dpi_override: Option<u32>,
+    activate: bool,
+) -> Result<HWND> {
+    if let Some(hwnd) = OPEN.with(|open| open.borrow().as_ref().map(|o| o.0)) {
+        return Ok(hwnd);
+    }
+    let saved = SAVED.get();
+    let mut win = Window::new(shared, screen, dpi_override);
+    let mut keys = Vec::new();
+    if saved.place.is_none() {
+        keys.push(PLACE_KEY);
+    }
+    if saved.mode.is_none() {
+        keys.push(THEME_KEY);
+    }
+    for (key, accent) in ACCENT_KEYS.into_iter().zip(saved.accents) {
+        if accent.is_none() {
+            keys.push(key);
+        }
+    }
+    win.ask(keys);
+    let dpi_override = win.dpi_override;
+    let win = Rc::new(RefCell::new(win));
+    let r = target(saved.place, dpi_override);
+    // SAFETY: plain window calls with static strings. The state is not borrowed during any call
+    // that sends messages.
+    unsafe {
+        let module = GetModuleHandleW(None)?;
+        let class = w!("TaskControl.Main");
+        // Registered once and kept: later calls fail and change nothing.
+        RegisterClassExW(&WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wndproc),
+            hInstance: module.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: class,
+            ..Default::default()
+        });
+        OPEN.with(|open| open.replace(Some((HWND::default(), win.clone()))));
+        let made = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            w!("Task Control"),
+            WS_OVERLAPPEDWINDOW,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            None,
+            None,
+            Some(module.into()),
+            None,
+        );
+        let hwnd = match made {
+            Ok(hwnd) => hwnd,
+            Err(e) => {
+                OPEN.with(|open| open.take());
+                return Err(e);
+            }
+        };
+        attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
+        let mut icons = Vec::new();
+        for (which, side) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            let px = GetSystemMetricsForDpi(side, GetDpiForWindow(hwnd).max(96));
+            if let Ok(icon) = make_icon(px.clamp(16, 256)) {
+                let (which, handle) = (WPARAM(which as usize), LPARAM(icon.0 as isize));
+                SendMessageW(hwnd, WM_SETICON, Some(which), Some(handle));
+                icons.push(icon);
+            }
+        }
+        win.borrow_mut().icons = icons;
+        // The writer usually has answered by now, and the window opens right the first time.
+        if win.borrow_mut().take_replies() {
+            restore_place(hwnd, dpi_override);
+        }
+        win.borrow().dark_frame();
+        // Hidden until the first frame is there, so that no empty window is ever seen.
+        attribute(hwnd, DWMWA_CLOAK, 1);
+        let maximized = SAVED.get().place.is_some_and(|p| p.max);
+        let _ = ShowWindow(
+            hwnd,
+            match (activate, maximized) {
+                (false, _) => SW_SHOWNOACTIVATE,
+                (true, true) => SW_SHOWMAXIMIZED,
+                (true, false) => SW_SHOW,
+            },
+        );
+        let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
+        attribute(hwnd, DWMWA_CLOAK, 0);
+        let mut state = win.borrow_mut();
+        state.placed = place_of(hwnd);
+        state.opened = Instant::now();
+        Ok(hwnd)
+    }
+}
+
+/// The state behind `hwnd`, if it is the main window of this thread.
+fn state(hwnd: HWND) -> Option<Rc<RefCell<Window>>> {
+    OPEN.with(|open| {
+        let open = open.try_borrow().ok()?;
+        open.as_ref().filter(|o| o.0 == hwnd).map(|o| o.1.clone())
+    })
+}
+
+/// Reads the widget list of the last frame. `None` when `hwnd` is not the main window of this
+/// thread, or is busy.
+pub fn with_ui<R>(hwnd: HWND, f: impl FnOnce(&Ui) -> R) -> Option<R> {
+    let state = state(hwnd)?;
+    let win = state.try_borrow().ok()?;
+    Some(f(&win.ui))
+}
+
+/// Removes the standard title bar and keeps the invisible borders that Windows resizes by.
+unsafe fn calc_size(hwnd: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // SAFETY: for this message `lp` points to a RECT, or to a struct that starts with one.
+    let r = &mut *(lp.0 as *mut RECT);
+    let top = r.top;
+    let result = DefWindowProcW(hwnd, WM_NCCALCSIZE, wp, lp);
+    r.top = top;
+    if !IsZoomed(hwnd).as_bool() {
+        return result;
+    }
+    // A maximized window sticks out of the screen by its border.
+    r.top += frame_px(GetDpiForWindow(hwnd));
+    // Over a taskbar that hides itself the window must leave a line free, or it never shows up.
+    let monitor = monitor_info(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)).rcMonitor;
+    for (edge, side) in [&mut r.left, &mut r.top, &mut r.right, &mut r.bottom]
+        .into_iter()
+        .enumerate()
+    {
+        let mut bar = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            uEdge: edge as u32, // ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM
+            rc: monitor,
+            ..Default::default()
+        };
+        if SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut bar) != 0 {
+            *side += if edge < 2 { 2 } else { -2 };
+        }
+    }
+    result
+}
+
+/// Colors what a growing window uncovers, until the next frame is drawn over it.
+unsafe fn erase(hwnd: HWND, hdc: HDC) {
+    let Some(state) = state(hwnd) else { return };
+    let Ok(win) = state.try_borrow() else { return };
+    let mut all = RECT::default();
+    let _ = GetClientRect(hwnd, &mut all);
+    let brush = CreateSolidBrush(win.theme.bg_bottom.to_ref());
+    FillRect(hdc, &all, brush);
+    let _ = DeleteObject(brush.into());
+}
+
+unsafe fn min_size(hwnd: HWND, lp: LPARAM) {
+    let dpi = GetDpiForWindow(hwnd).max(48);
+    let forced = state(hwnd).and_then(|s| s.try_borrow().ok()?.dpi_override);
+    let (w, h) = window_size(MINIMUM, forced.unwrap_or(dpi));
+    let work = monitor_info(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)).rcWork;
+    // Never more than the screen has room for.
+    // SAFETY: for this message `lp` points to a MINMAXINFO.
+    (*(lp.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT {
+        x: w.min(work.right - work.left),
+        y: h.min(work.bottom - work.top),
+    };
+}
+
+/// Every message is handled with the state borrowed only inside `Window::handle` and `paint`.
+/// A message that Windows sends in the middle of that finds the state in use and gets default
+/// handling. Nothing is lost by it: size and scale are read again by each paint.
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let default = || DefWindowProcW(hwnd, msg, wp, lp);
+    match msg {
+        WM_NCCREATE => {
+            OPEN.with(|open| {
+                if let Some(open) = &mut *open.borrow_mut() {
+                    open.0 = hwnd;
+                    open.1.borrow_mut().hwnd = hwnd;
+                }
+            });
+            return default();
+        }
+        WM_NCCALCSIZE => return calc_size(hwnd, wp, lp),
+        WM_GETMINMAXINFO => {
+            min_size(hwnd, lp);
+            return LRESULT(0);
+        }
+        WM_ERASEBKGND => {
+            erase(hwnd, HDC(wp.0 as _));
+            return LRESULT(1);
+        }
+        WM_DPICHANGED => {
+            // SAFETY: for this message `lp` points to the rectangle Windows suggests.
+            let r = *(lp.0 as *const RECT);
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+            let _ = SetWindowPos(hwnd, None, r.left, r.top, w, h, flags);
+            let _ = InvalidateRect(Some(hwnd), None, false);
+            return LRESULT(0);
+        }
+        // The user acts on what is about to be drawn: a menu just opened gets its rows first.
+        WM_KEYDOWN | WM_LBUTTONDOWN | WM_NCLBUTTONDOWN | WM_WIDGET => {
+            let _ = UpdateWindow(hwnd);
+        }
+        _ => {}
+    }
+    let Some(state) = state(hwnd) else {
+        return default();
+    };
+    match msg {
+        WM_NCHITTEST => {
+            let mut r = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut r);
+            let p = point_of(lp);
+            let dpi = GetDpiForWindow(hwnd);
+            let Ok(win) = state.try_borrow() else {
+                return default();
+            };
+            let hit = hit_test_frame(
+                p.x - r.left,
+                p.y - r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                win.dpi_override.unwrap_or(dpi),
+                IsZoomed(hwnd).as_bool(),
+            );
+            // A menu or card may lie over the title bar.
+            let at = win.to_client(lp);
+            let scale = win.scale();
+            let covered = win.popup_open()
+                && win.ui.in_front(at.x as f32 / scale, at.y as f32 / scale)
+                && matches!(hit, HTCAPTION | HTMAXBUTTON);
+            return LRESULT(if covered { HTCLIENT } else { hit } as isize);
+        }
+        WM_PAINT => {
+            // Not `BeginPaint`, which may erase what is on screen before the new frame is ready.
+            let _ = ValidateRect(Some(hwnd), None);
+            let mut again = true;
+            if let Ok(mut win) = state.try_borrow_mut() {
+                win.paint();
+                again = win.dirty;
+            }
+            if again {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            return LRESULT(0);
+        }
+        WM_GETOBJECT if SCREEN_READER => {
+            let answer = match state.try_borrow() {
+                Ok(win) => uia::handle_getobject(hwnd, wp, lp, &win.ui),
+                Err(_) => None,
+            };
+            return answer.unwrap_or_else(default);
+        }
+        WM_QUERY_DONE => {
+            let Ok(mut win) = state.try_borrow_mut() else {
+                // Not to be lost: the answers wait until someone looks.
+                let _ = PostMessageW(Some(hwnd), msg, wp, lp);
+                return LRESULT(0);
+            };
+            let fresh = win.take_replies()
+                && win.opened.elapsed() < LATE
+                && win.placed.is_some()
+                && win.placed == place_of(hwnd);
+            let used = win.screen.on_event(&Event::QueryDone);
+            let redraw = std::mem::take(&mut win.dirty) || used;
+            let dpi_override = win.dpi_override;
+            drop(win);
+            if fresh {
+                restore_place(hwnd, dpi_override);
+                if SAVED.get().place.is_some_and(|p| p.max) {
+                    let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+                }
+                let now = place_of(hwnd);
+                if let Ok(mut win) = state.try_borrow_mut() {
+                    win.placed = now;
+                }
+            }
+            if redraw {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            return LRESULT(0);
+        }
+        WM_DESTROY => {
+            let now = place_of(hwnd);
+            if let Ok(mut win) = state.try_borrow_mut() {
+                // What was not changed is not saved, so a failed read costs nothing.
+                if let Some(place) = now.filter(|_| now != win.placed) {
+                    update_saved(|s| s.place = Some(place));
+                    win.store(PLACE_KEY, &place.save());
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_NCDESTROY => {
+            if SCREEN_READER {
+                uia::disconnect(hwnd);
+            }
+            let _ = KillTimer(Some(hwnd), RETRY_TIMER);
+            // Frees everything here, or, if the window was destroyed from inside a handler, as
+            // soon as that handler returns.
+            drop(OPEN.with(|open| open.take()));
+            drop(state);
+            return default();
+        }
+        _ => {}
+    }
+    let (handled, redraw) = match state.try_borrow_mut() {
+        Ok(mut win) => {
+            let handled = win.handle(msg, wp, lp);
+            (handled, std::mem::take(&mut win.dirty))
+        }
+        Err(_) => return default(),
+    };
+    if redraw {
+        // A new size is drawn before Windows shows it.
+        let now = if msg == WM_SIZE {
+            RDW_UPDATENOW
+        } else {
+            REDRAW_WINDOW_FLAGS(0)
+        };
+        let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | now);
+    }
+    handled.unwrap_or_else(default)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::mpsc::{channel, Receiver};
+
+    use windows::Win32::UI::HiDpi::{
+        SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+
+    use super::*;
+    use crate::ui::gfx::testutil::{gui_objects, mb, median, memory, out_dir, pump};
+    use crate::ui::widgets::TextBox;
+
+    const TAB: u32 = 10;
+    const GRAPH: u32 = 20;
+    const PERIOD: u32 = 21;
+    const SORT: u32 = 22;
+    const ROW: u32 = 100;
+
+    /// Stand-in for the Monitor screen: something of every kind, at the places of the notes.
+    #[derive(Default)]
+    struct Fake {
+        log: Rc<RefCell<Vec<Event>>>,
+        tab: u32,
+        search: TextBox,
+        focus: Option<u32>,
+        sort_menu: bool,
+    }
+
+    impl Screen for Fake {
+        fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
+            let mut x = 16.0;
+            for (i, (name, value)) in [("CPU", "11%"), ("Memory", "35%"), ("Disk", "0%")]
+                .into_iter()
+                .enumerate()
+            {
+                let id = TAB + i as u32;
+                let on = i as u32 == self.tab;
+                let name_w = g.text_width(name, font(14, 700));
+                let w = name_w + g.text_width(value, font(13, 400)) + 28.0;
+                let pill = rect(x, r.y + 18.0, w, 28.0);
+                let (fill, ink) = if on {
+                    (t.accent, t.on_accent)
+                } else {
+                    (t.tab_idle, t.text)
+                };
+                g.rrect(pill, 14.0, Some(fill), None);
+                let text = rect(x + 12.0, pill.y, w, 28.0);
+                g.text(name, text, font(14, 700), ink, Align::Left);
+                let text = rect(x, pill.y, w - 12.0, 28.0);
+                g.text(value, text, font(13, 400), ink, Align::Right);
+                ui.add(Widget {
+                    action: id,
+                    selected: on,
+                    value: value.into(),
+                    ..Widget::new(id, Role::Tab, pill, name)
+                });
+                x += w + 8.0;
+            }
+            let graph = rect(20.0, r.y + 61.0, r.w - 70.0, 300.0);
+            g.rrect(graph, 8.0, Some(t.card), None);
+            ui.add(Widget::new(GRAPH, Role::Image, graph, "CPU 11%"));
+            let period = rect(12.0, r.y + 403.0, 113.0, 32.0);
+            g.rrect(period, 16.0, Some(t.period_button), None);
+            g.text("5 minutes", period, font(14, 500), t.text, Align::Center);
+            ui.add(Widget {
+                action: PERIOD,
+                expanded: Some(false),
+                ..Widget::new(PERIOD, Role::Button, period, "Period, 5 minutes")
+            });
+            let search = rect(48.0, r.y + 455.0, 300.0, 28.0);
+            g.icon(
+                "magnifier",
+                rect(24.0, search.y + 6.0, 16.0, 16.0),
+                t.text_secondary,
+            );
+            let typing = self.focus == Some(SEARCH_ID);
+            self.search.draw(g, search, "Search", typing, t);
+            ui.add(Widget {
+                value: self.search.text.clone(),
+                ..Widget::new(SEARCH_ID, Role::Edit, search, "Search")
+            });
+            let sort = rect(r.w - 150.0, r.y + 455.0, 130.0, 28.0);
+            g.text(
+                "Sort by: App Type",
+                sort,
+                font(14, 400),
+                t.text_secondary,
+                Align::Right,
+            );
+            ui.add(Widget {
+                action: SORT,
+                expanded: Some(false),
+                ..Widget::new(SORT, Role::Button, sort, "Sort by, App Type")
+            });
+            let mut y = search.y + 58.0;
+            for i in 0..20u32 {
+                let row = rect(24.0, y, r.w - 48.0, 40.0);
+                if y > r.y + r.h {
+                    break;
+                }
+                let name = format!("Application {i}");
+                g.text(
+                    &name,
+                    rect(116.0, y, 300.0, 40.0),
+                    font(14, 400),
+                    t.text,
+                    Align::Left,
+                );
+                let pill = rect(r.w - 64.0, y + 6.0, 41.0, 28.0);
+                g.rrect(pill, 14.0, Some(t.value_pill), None);
+                g.text("0%", pill, font(13, 400), t.text, Align::Center);
+                ui.add(Widget::new(ROW + i, Role::ListItem, row, name));
+                y += 40.0;
+            }
+            if std::mem::take(&mut self.sort_menu) {
+                ui.open_menu(Menu {
+                    owner: SORT,
+                    anchor: sort,
+                    items: vec![
+                        MenuItem::new("CPU", 60),
+                        MenuItem::new("Publisher", 61),
+                        MenuItem::new("App Type", 62).checked(true),
+                    ],
+                });
+            }
+        }
+
+        fn on_event(&mut self, ev: &Event) -> bool {
+            self.log.borrow_mut().push(*ev);
+            match *ev {
+                Event::Focus(id) => self.focus = id,
+                Event::Action(SORT) => self.sort_menu = true,
+                Event::Action(a) if (TAB..TAB + 3).contains(&a) => self.tab = a - TAB,
+                Event::Key { .. } | Event::Char(_) if self.focus == Some(SEARCH_ID) => {
+                    return self.search.on_event(ev)
+                }
+                _ => return false,
+            }
+            true
+        }
+    }
+
+    fn reset() {
+        SAVED.set(Saved {
+            place: None,
+            mode: None,
+            accents: [None; 2],
+        });
+    }
+
+    /// A window's state without a window, with a menu button, a text box and a row.
+    fn stateless() -> (Window, Rc<RefCell<Vec<Event>>>) {
+        reset();
+        let fake = Fake::default();
+        let log = fake.log.clone();
+        let mut win = Window::new(Shared::new(None), Box::new(fake), Some(96));
+        for (id, role, action) in [
+            (TAB, Role::Tab, TAB),
+            (SEARCH_ID, Role::Edit, 0),
+            (ROW, Role::ListItem, 0),
+            (COG, Role::Button, COG),
+        ] {
+            let r = rect(id as f32 % 1000.0 * 10.0, 100.0, 10.0, 10.0);
+            win.ui.add(Widget {
+                action,
+                ..Widget::new(id, role, r, "")
+            });
+        }
+        (win, log)
+    }
+
+    fn press(win: &mut Window, vk: VIRTUAL_KEY) {
+        win.key(vk.0, false, false, false);
+    }
+
+    #[test]
+    fn frame_hit_test() {
+        // The whole window, 853 DIPs of client area wide, with 8 px borders around it.
+        let f = frame_px(96);
+        let (w, h) = window_size(DEFAULT, 96);
+        assert_eq!((w, h), (853 + 2 * f, 959 + f));
+        let at = |x, y| hit_test_frame(x, y, w, h, 96, false);
+        assert_eq!(at(2, 2), HTTOPLEFT);
+        assert_eq!(at(400, f + 2), HTCAPTION);
+        assert_eq!(at(400, 1), HTTOP);
+        assert_eq!(at(w - 1, 1), HTTOPRIGHT);
+        assert_eq!(at(1, 400), HTLEFT);
+        assert_eq!(at(w - 1, 400), HTRIGHT);
+        assert_eq!(at(400, h - 1), HTBOTTOM);
+        assert_eq!(at(1, h - 1), HTBOTTOMLEFT);
+        assert_eq!(at(w - 1, h - 1), HTBOTTOMRIGHT);
+        assert_eq!(at(400, 400), HTCLIENT);
+        // From the right: close, maximize, minimize, cog, each 48 wide.
+        let button = |n: i32| w - f - 48 * n - 24;
+        assert_eq!(at(button(0), 20), HTCLIENT);
+        assert_eq!(at(button(1), 20), HTMAXBUTTON);
+        assert_eq!(at(button(2), 20), HTCLIENT);
+        assert_eq!(at(button(3), 20), HTCLIENT);
+        assert_eq!(at(button(4), 20), HTCAPTION);
+        assert_eq!(at(button(1), 43), HTMAXBUTTON);
+        assert_eq!(at(button(1), 44), HTCLIENT);
+    }
+
+    #[test]
+    fn frame_hit_test_maximized_and_scaled() {
+        for dpi in [96, 120, 144, 192] {
+            let f = frame_px(dpi);
+            let (w, h) = (2560 + 2 * f, 1400 + 2 * f);
+            let at = |x, y| hit_test_frame(x, y, w, h, dpi, true);
+            // The corners of the screen: no resizing, and close reaches into the corner.
+            assert_eq!(at(f, f), HTCAPTION);
+            assert_eq!(at(w - f - 1, f), HTCLIENT);
+            assert_eq!(at(f, h - f - 1), HTCLIENT);
+            let px = |v: i32| v * dpi as i32 / 96;
+            assert_eq!(at(w - f - px(72), f), HTMAXBUTTON);
+            assert_eq!(at(w - f - px(72), f + px(44) - 1), HTMAXBUTTON);
+            assert_eq!(at(w - f - px(72), f + px(44)), HTCLIENT);
+        }
+        // Nonsense from Windows is no reason to stop.
+        hit_test_frame(i32::MAX, i32::MAX, 0, 0, 0, false);
+        hit_test_frame(-5, -5, -1, -1, 1, true);
+    }
+
+    #[test]
+    fn windows_come_back_onto_a_screen() {
+        let work = bounds(0, 0, 1920, 1040);
+        let ok = bounds(500, 40, 869, 967);
+        assert_eq!(fit(ok, work, 8), ok);
+        // Its left border may stick out, as in a window at the left half of the screen.
+        let left = bounds(-8, 0, 976, 1048);
+        assert_eq!(fit(left, work, 8), left);
+        // On a monitor that is gone.
+        assert_eq!(
+            fit(bounds(4000, -900, 869, 967), work, 8),
+            bounds(1059, 0, 869, 967)
+        );
+        // Larger than the screen.
+        assert_eq!(
+            fit(bounds(100, 100, 5000, 5000), work, 8),
+            bounds(-8, 0, 1936, 1048)
+        );
+        // A screen at the left of the main one, with a taskbar at the top.
+        let second = bounds(-1280, 40, 1280, 984);
+        let r = fit(bounds(-2000, 0, 700, 700), second, 8);
+        assert_eq!(r, bounds(-1288, 40, 700, 700));
+    }
+
+    #[test]
+    fn saved_position_round_trips() {
+        let p = Place {
+            x: -1200,
+            y: 40,
+            w: 869,
+            h: 967,
+            dpi: 144,
+            max: true,
+        };
+        assert_eq!(Place::parse(&p.save()), Some(p));
+        for junk in [
+            "",
+            "1 2 3",
+            "1 2 3 4 96 0 7",
+            "a b c d e f",
+            "0 0 0 10 96 0",
+            "0 0 10 10 0 0",
+            "0 0 99999999999 10 96 0",
+            "2000000000 0 10 10 96 0",
+        ] {
+            assert_eq!(Place::parse(junk), None, "{junk:?}");
+        }
+    }
+
+    #[test]
+    fn high_contrast_uses_the_users_colors() {
+        let mut t = theme::resolve(Mode::Light, Accent::Pink);
+        contrast_theme(&mut t, |i| match i {
+            COLOR_WINDOW => Color(0xFF00_0000),
+            COLOR_WINDOWTEXT => Color(0xFFFF_FFFF),
+            COLOR_HIGHLIGHT => Color(0xFF1A_EBFF),
+            _ => Color(0xFF00_0000),
+        });
+        assert!(high_contrast_theme(&t));
+        for back in [t.bg_top, t.bg_bottom, t.nav, t.nav_pill, t.panel, t.tile] {
+            assert_eq!(back, Color(0xFF00_0000));
+            assert_ne!(back, t.text);
+            assert_ne!(back, t.text_secondary);
+            assert_ne!(back, t.focus);
+        }
+        assert_ne!(t.accent, t.on_accent);
+        for mode in [Mode::Light, Mode::Dark] {
+            assert!(!high_contrast_theme(&theme::resolve(mode, Accent::Teal)));
+        }
+        assert_eq!(Color::from_ref(0x0011_2233), Color(0xFF33_2211));
+        assert_eq!(Color(0xFF33_2211).to_ref().0, 0x0011_2233);
+    }
+
+    #[test]
+    fn keys_go_to_the_focused_widget() {
+        let (mut win, log) = stateless();
+        assert!(!win.ui.keyboard);
+        press(&mut win, VK_TAB);
+        assert_eq!(win.ui.focus, Some(TAB));
+        assert!(win.ui.keyboard && win.dirty);
+        press(&mut win, VK_RETURN);
+        assert_eq!(log.borrow().last(), Some(&Event::Action(TAB)));
+        // A key held down runs it once.
+        let n = log.borrow().len();
+        win.key(VK_SPACE.0, false, false, true);
+        assert_eq!(log.borrow().len(), n);
+        // Letters are for the text box only.
+        win.char(u16::from(b'a'));
+        assert_eq!(log.borrow().len(), n);
+        win.key(VK_F.0, true, false, false);
+        assert_eq!(win.ui.focus, Some(SEARCH_ID));
+        assert_eq!(log.borrow().last(), Some(&Event::Focus(Some(SEARCH_ID))));
+        win.char(6); // what Ctrl+F types
+        press(&mut win, VK_A);
+        win.char(u16::from(b'a'));
+        assert_eq!(log.borrow().last(), Some(&Event::Char('a')));
+        press(&mut win, VK_PACKET);
+        for unit in "\u{1F600}".encode_utf16() {
+            win.char(unit);
+        }
+        assert_eq!(log.borrow().last(), Some(&Event::Char('\u{1F600}')));
+        // Half a character is dropped and does not harm the next one.
+        win.char(0xD83D);
+        win.char(u16::from(b'b'));
+        win.char(0xDE00);
+        win.char(u16::from(b'c'));
+        let last: Vec<Event> = log.borrow().iter().rev().take(2).rev().copied().collect();
+        assert_eq!(last, [Event::Char('b'), Event::Char('c')]);
+        // A row that has no action gets its Enter as a key.
+        press(&mut win, VK_TAB);
+        assert_eq!(win.ui.focus, Some(ROW));
+        press(&mut win, VK_RETURN);
+        assert!(matches!(
+            log.borrow().last(),
+            Some(Event::Key { vk: 13, .. })
+        ));
+    }
+
+    #[test]
+    fn mouse_runs_a_widget_only_when_released_on_it() {
+        let (mut win, log) = stateless();
+        win.ui.keyboard = true;
+        win.mouse_down(105.0, 105.0);
+        assert_eq!(win.ui.focus, Some(TAB));
+        assert!(!win.ui.keyboard, "no focus mark after a click");
+        win.mouse_up(300.0, 300.0);
+        assert!(!log.borrow().contains(&Event::Action(TAB)));
+        win.mouse_down(105.0, 105.0);
+        win.mouse_cancel();
+        win.mouse_up(105.0, 105.0);
+        assert!(!log.borrow().contains(&Event::Action(TAB)));
+        win.mouse_down(105.0, 105.0);
+        win.mouse_up(105.0, 105.0);
+        assert!(log.borrow().contains(&Event::Action(TAB)));
+        win.ui.widgets[0].enabled = false;
+        log.borrow_mut().clear();
+        win.mouse_down(105.0, 105.0);
+        win.mouse_up(105.0, 105.0);
+        assert!(!log.borrow().contains(&Event::Action(TAB)));
+    }
+
+    /// Answers every query with `reply` and returns what was stored.
+    fn serve(
+        win: &Window,
+        rx: &Receiver<WriterMsg>,
+        reply: impl Fn(&str) -> Reply,
+    ) -> Vec<(String, String)> {
+        let mut stored = Vec::new();
+        for msg in rx.try_iter() {
+            match msg {
+                WriterMsg::Query(Query::Setting(key), id) => {
+                    lock(&win.shared.replies).push((id, reply(&key)));
+                }
+                WriterMsg::Setting(key, value) => stored.push((key, value)),
+                _ => panic!("unexpected message"),
+            }
+        }
+        stored
+    }
+
+    #[test]
+    fn settings_are_read_late_and_never_overwritten() {
+        let (mut win, _log) = stateless();
+        let (tx, rx) = channel();
+        win.shared.writer.set(tx).ok().unwrap();
+        win.shared.recording.store(true, Relaxed);
+        lock(&win.shared.replies).push((7, Reply::Setting(Some("of a screen".into()))));
+        lock(&win.shared.replies).push((u64::MAX, Reply::Failed)); // of the controller
+        win.ask(vec![PLACE_KEY, THEME_KEY, ACCENT_KEYS[0], ACCENT_KEYS[1]]);
+        // The database is not open yet.
+        assert_eq!(serve(&win, &rx, |_| Reply::Failed), []);
+        assert!(!win.take_replies());
+        assert_eq!((win.failed.len(), win.asked.len()), (4, 0));
+        assert_eq!(lock(&win.shared.replies).len(), 2, "others keep theirs");
+        // The user chooses an accent before the second try: the old one must not come back.
+        win.ask(vec![PLACE_KEY, THEME_KEY, ACCENT_KEYS[0], ACCENT_KEYS[1]]);
+        win.failed.clear();
+        win.theme.dark = false;
+        win.run(ACCENT + 4);
+        let answer = |key: &str| {
+            Reply::Setting(match key {
+                PLACE_KEY => Some("10 20 900 1000 96 0".into()),
+                THEME_KEY => Some("dark".into()),
+                "accent_light" => Some("pink".into()),
+                _ => Some("no such color".into()),
+            })
+        };
+        assert_eq!(
+            serve(&win, &rx, answer),
+            [("accent_light".into(), "orange".into())]
+        );
+        assert!(win.take_replies(), "the position has come");
+        assert!(win.theme.dark && win.mode == Mode::Dark);
+        assert_eq!(win.accents, [Accent::Orange, Accent::Teal]);
+        assert_eq!(SAVED.get().place.unwrap().w, 900);
+        // An answer to an earlier window is thrown away.
+        lock(&win.shared.replies).push((OWN | 1 << 40, Reply::Setting(Some("light".into()))));
+        win.take_replies();
+        assert!(win.theme.dark);
+        assert_eq!(lock(&win.shared.replies).len(), 2);
+        reset();
+    }
+
+    // --- Tests with real windows or pictures. Run them by hand. ---
+
+    fn aware() {
+        // SAFETY: plain call for this thread.
+        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    }
+
+    fn picture(
+        name: &str,
+        size: (f32, f32),
+        scale: u32,
+        mode: Mode,
+        set: impl FnOnce(&mut Window),
+    ) {
+        reset();
+        update_saved(|s| s.mode = Some(mode));
+        let mut win = Window::new(Shared::new(None), Box::new(Fake::default()), Some(96));
+        win.active = true;
+        let s = scale as f32 / 100.0;
+        let (w, h) = ((size.0 * s) as u32, (size.1 * s) as u32);
+        let mut g = Gfx::offscreen(w, h, 96.0 * s).expect("gfx");
+        let zoomed = size.0 > 1000.0;
+        win.frame(&mut g, size, zoomed);
+        assert!(!g.end());
+        set(&mut win);
+        // Twice: a menu may be opened by the first.
+        for _ in 0..2 {
+            win.frame(&mut g, size, zoomed);
+            assert!(!g.end());
+        }
+        let path = out_dir().join(format!("window-{name}.bmp"));
+        g.save_bmp(&path);
+        println!("{}", path.display());
+    }
+
+    #[test]
+    #[ignore = "writes pictures to the temp folder"]
+    fn window_visual() {
+        let big = (1920.0, 1032.0);
+        for (mode, m) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
+            for scale in [100, 150] {
+                picture(&format!("{m}-{scale}"), DEFAULT, scale, mode, |_| {});
+            }
+            picture(&format!("{m}-max"), big, 100, mode, |_| {});
+            picture(&format!("{m}-cog"), DEFAULT, 100, mode, |w| {
+                w.ui.focus = Some(COG);
+                w.ui.keyboard = true;
+                w.activate(COG);
+            });
+            picture(&format!("{m}-about"), DEFAULT, 100, mode, |w| {
+                w.about = true;
+            });
+            picture(&format!("{m}-nav-focus"), DEFAULT, 100, mode, |w| {
+                w.ui.focus = Some(NAV_MONITOR);
+                w.ui.keyboard = true;
+            });
+            picture(&format!("{m}-hover-close"), MINIMUM, 100, mode, |w| {
+                w.ui.hot = Some(CLOSE);
+                w.ui.focus = Some(SEARCH_ID);
+                for c in "Micro\u{65E5}\u{672C}".chars() {
+                    w.tell_focus();
+                    w.screen.on_event(&Event::Char(c));
+                }
+            });
+        }
+        picture("light-150-cog", MINIMUM, 150, Mode::Light, |w| {
+            w.activate(COG)
+        });
+        picture("light-sort", DEFAULT, 100, Mode::Light, |w| {
+            w.activate(SORT);
+        });
+        picture("contrast-cog", MINIMUM, 100, Mode::Light, |w| {
+            contrast_theme(&mut w.theme, |i| {
+                Color(match i {
+                    COLOR_WINDOWTEXT => 0xFFFF_FFFF,
+                    COLOR_HIGHLIGHT => 0xFF1A_EBFF,
+                    _ => 0xFF00_0000,
+                })
+            });
+            w.ui.focus = Some(COG);
+            w.ui.keyboard = true;
+            w.activate(COG);
+        });
+        assert!(Path::new(&out_dir()).is_dir());
+    }
+
+    fn open_test(shared: &Arc<Shared>, fake: Fake) -> HWND {
+        let hwnd = open_with(shared.clone(), Box::new(fake), None, false).expect("window");
+        pump();
+        hwnd
+    }
+
+    fn send(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+        // SAFETY: plain call to a window of this thread.
+        unsafe { SendMessageW(hwnd, msg, Some(WPARAM(wp)), Some(LPARAM(lp))) }.0
+    }
+
+    /// Plan test 5.
+    #[test]
+    #[ignore = "opens windows and measures memory"]
+    fn window_memory() {
+        aware();
+        reset();
+        let shared = Shared::new(None);
+        let report = |what: &str| {
+            let (m, (gdi, user)) = (memory(), gui_objects());
+            println!(
+                "{what}: {:.2} MB private bytes, {:.2} MB private working set, {gdi} GDI, {user} USER",
+                mb(m.private),
+                mb(m.private_ws)
+            );
+            (mb(m.private), mb(m.private_ws), gdi, user)
+        };
+        report("before the first window");
+        let mut closed = Vec::new();
+        for round in 1..=20 {
+            let hwnd = open_test(&shared, Fake::default());
+            for _ in 0..5 {
+                send(hwnd, WM_TICK, 0, 0);
+                send(hwnd, WM_WIDGET, COG as usize, 0);
+                pump();
+                send(hwnd, WM_WIDGET, ABOUT as usize, 0);
+                pump();
+            }
+            if round == 1 || round == 20 {
+                report(&format!("open {round:2}"));
+            }
+            Window::close(hwnd);
+            pump();
+            assert!(OPEN.with(|open| open.borrow().is_none()));
+            closed.push(report(&format!("closed {round:2}")));
+        }
+        assert_eq!(
+            Arc::strong_count(&shared),
+            1,
+            "nothing holds the shared state"
+        );
+        let (first, last) = (closed[0], closed[19]);
+        assert!(last.2.abs_diff(first.2) <= 2 && last.3.abs_diff(first.3) <= 2);
+        // The first few closes fill caches inside Windows' own libraries, as in `gfx_memory`.
+        // After that it is flat, also over 300 rounds.
+        let level = |rounds: &[(f64, f64, u32, u32)]| {
+            (
+                median(rounds.iter().map(|r| r.0).collect()),
+                median(rounds.iter().map(|r| r.1).collect()),
+            )
+        };
+        let (early, late) = (level(&closed[5..12]), level(&closed[13..]));
+        println!("median after closing 6 to 12 and 14 to 20: {early:.2?}, {late:.2?}");
+        assert!(late.0 - early.0 < 0.5, "private bytes climb");
+        assert!(late.1 - early.1 < 0.5, "private working set climbs");
+    }
+
+    #[test]
+    #[ignore = "opens windows"]
+    fn window_behaves() {
+        aware();
+        reset();
+        // SAFETY: plain calls on windows of this thread, with pointers to locals.
+        unsafe {
+            let front = GetForegroundWindow();
+            let shared = Shared::new(None);
+            let fake = Fake::default();
+            let log = fake.log.clone();
+            let hwnd = open_test(&shared, fake);
+            let dpi = GetDpiForWindow(hwnd);
+            let f = frame_px(dpi);
+            let info = monitor_info(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+            let rects = || {
+                let (mut outer, mut client) = (RECT::default(), RECT::default());
+                GetWindowRect(hwnd, &mut outer).unwrap();
+                GetClientRect(hwnd, &mut client).unwrap();
+                (outer, client)
+            };
+            let (outer, client) = rects();
+            println!("dpi {dpi}, frame {f}, window {outer:?}, client {client:?}");
+            assert_eq!(client.bottom, outer.bottom - outer.top - f);
+            assert_eq!(client.right, outer.right - outer.left - 2 * f);
+            let mut seen = RECT::default();
+            let size = size_of::<RECT>() as u32;
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS,
+                (&raw mut seen).cast(),
+                size,
+            )
+            .unwrap();
+            println!("visible {seen:?}");
+            assert_eq!(seen.top, outer.top);
+
+            // Smaller than allowed.
+            let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+            SetWindowPos(hwnd, None, 0, 0, 50, 50, flags).unwrap();
+            let (outer, _) = rects();
+            let (w, h) = window_size(MINIMUM, dpi);
+            assert_eq!((outer.right - outer.left, outer.bottom - outer.top), (w, h));
+
+            // Maximized: exactly the work area is client area.
+            send(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE as usize, 0);
+            pump();
+            assert!(IsZoomed(hwnd).as_bool());
+            let (outer, client) = rects();
+            let mut corner = POINT::default();
+            let _ = ClientToScreen(hwnd, &mut corner);
+            println!("maximized: window {outer:?}, client {client:?} at {corner:?}");
+            println!("work area {:?}", info.rcWork);
+            assert_eq!((corner.x, corner.y), (info.rcWork.left, info.rcWork.top));
+            assert_eq!(client.right, info.rcWork.right - info.rcWork.left);
+            // A taskbar that hides itself takes nothing from the work area, only this line.
+            let line = info.rcWork.bottom - info.rcWork.top - client.bottom;
+            assert!(line == 0 || (line == 2 && info.rcWork.bottom == info.rcMonitor.bottom));
+            assert!(place_of(hwnd).unwrap().max);
+            send(hwnd, WM_SYSCOMMAND, SC_RESTORE as usize, 0);
+            pump();
+            assert!(!IsZoomed(hwnd).as_bool());
+
+            // The maximize button answers as one, for the snap layouts, and works when clicked.
+            let at = |x: i32, y: i32| (y as isize) << 16 | (x as u16) as isize;
+            let (outer, _) = rects();
+            let px = |v: f32| (v * dpi as f32 / 96.0) as i32;
+            let (x, y) = (outer.right - f - px(72.0), outer.top + px(20.0));
+            assert_eq!(send(hwnd, WM_NCHITTEST, 0, at(x, y)), HTMAXBUTTON as isize);
+            send(hwnd, WM_NCLBUTTONDOWN, HTMAXBUTTON as usize, at(x, y));
+            let (cx, cy) = (x - outer.left - f, y - outer.top);
+            send(hwnd, WM_LBUTTONUP, 0, at(cx, cy));
+            pump();
+            assert!(IsZoomed(hwnd).as_bool(), "a click on maximize");
+            send(hwnd, WM_NCLBUTTONDBLCLK, HTCAPTION as usize, at(200, 10));
+            pump();
+            assert!(!IsZoomed(hwnd).as_bool(), "a double click on the title bar");
+
+            // Messages in odd places: a drag cut off, a menu closed by a resize, Alt alone.
+            log.borrow_mut().clear();
+            let (x, y) = (px(300.0), px(200.0));
+            send(hwnd, WM_LBUTTONDOWN, 1, at(x, y));
+            send(hwnd, WM_CANCELMODE, 0, 0);
+            assert_eq!(log.borrow().last(), Some(&Event::MouseLeave));
+            send(hwnd, WM_WIDGET, COG as usize, 0);
+            pump();
+            assert!(with_ui(hwnd, |ui| ui.menu.is_some()).unwrap());
+            SetWindowPos(hwnd, None, 0, 0, w + 90, h + 90, flags).unwrap();
+            assert!(!with_ui(hwnd, |ui| ui.menu.is_some()).unwrap());
+            assert_eq!(send(hwnd, WM_SYSCOMMAND, SC_KEYMENU as usize, 0), 0);
+            assert_eq!(send(hwnd, WM_GETOBJECT, 0, -25), 0, "no UI Automation yet");
+            for msg in [
+                WM_DISPLAYCHANGE,
+                WM_SETTINGCHANGE,
+                WM_THEMECHANGED,
+                WM_QUERY_DONE,
+                WM_TICK,
+            ] {
+                send(hwnd, msg, 0, 0);
+                pump();
+            }
+            // Another scale: Windows gives the new rectangle.
+            let to = bounds(100, 100, 1200, 1000);
+            send(hwnd, WM_DPICHANGED, 144 << 16 | 144, &raw const to as isize);
+            assert_eq!(rects().0, to);
+            // Every key, and every kind of mouse message at the edges.
+            for vk in 1..255usize {
+                if vk != usize::from(VK_CAPITAL.0) {
+                    send(hwnd, WM_KEYDOWN, vk, 0);
+                    send(hwnd, WM_KEYUP, vk, 0);
+                }
+            }
+            for c in 0..=0xFFFFusize {
+                send(hwnd, WM_CHAR, c, 0);
+            }
+            pump();
+            // Closed from inside, while the menu is open.
+            assert!(IsWindow(Some(hwnd)).as_bool());
+            send(hwnd, WM_WIDGET, COG as usize, 0);
+            send(hwnd, WM_SYSCOMMAND, SC_CLOSE as usize, 0);
+            pump();
+            assert!(!IsWindow(Some(hwnd)).as_bool());
+            assert!(OPEN.with(|open| open.borrow().is_none()));
+            assert!(with_ui(hwnd, |_| ()).is_none());
+            Window::close(hwnd);
+            assert_eq!(GetForegroundWindow(), front, "the focus was taken");
+        }
+    }
+
+    /// The saved position is used, an unchanged one is not written again.
+    #[test]
+    #[ignore = "opens windows"]
+    fn window_remembers_its_place() {
+        aware();
+        reset();
+        let shared = Shared::new(None);
+        let (tx, rx) = channel();
+        shared.writer.set(tx).ok().unwrap();
+        let answer = shared.clone();
+        let writer = std::thread::spawn(move || {
+            let mut stored = Vec::new();
+            for msg in rx {
+                match msg {
+                    WriterMsg::Query(Query::Setting(key), id) => {
+                        let value = (key == PLACE_KEY).then(|| "90 80 800 700 96 0".to_string());
+                        lock(&answer.replies).push((id, Reply::Setting(value)));
+                    }
+                    WriterMsg::Setting(key, value) => stored.push((key, value)),
+                    _ => break,
+                }
+            }
+            stored
+        });
+        let hwnd = open_test(&shared, Fake::default());
+        send(hwnd, WM_QUERY_DONE, 0, 0); // in case the answer came after the window
+        let p = place_of(hwnd).unwrap();
+        println!("opened at {p:?}");
+        assert_eq!((p.x, p.y), (90, 80));
+        assert_eq!(p.w, 800 * p.dpi as i32 / 96);
+        Window::close(hwnd);
+        // Again, now from memory, and moved this time.
+        let hwnd = open_test(&shared, Fake::default());
+        assert_eq!(place_of(hwnd), Some(p));
+        let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        // SAFETY: plain call.
+        unsafe { SetWindowPos(hwnd, None, 120, 90, 0, 0, flags) }.unwrap();
+        Window::close(hwnd);
+        shared.writer.get().unwrap().send(WriterMsg::Stop).unwrap();
+        let moved = Place { x: 120, y: 90, ..p };
+        assert_eq!(
+            writer.join().unwrap(),
+            [(PLACE_KEY.to_string(), moved.save())],
+            "written once, for the move"
+        );
+        reset();
+    }
 }
