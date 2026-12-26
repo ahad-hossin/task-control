@@ -532,7 +532,7 @@ fn admin_user_cannot_change() {
     let Some(_clean) = Clean::start() else { return };
     let _com = Com::new();
     put_in(|_| Ok(())).unwrap();
-    let before = seen();
+    let _before = seen();
     assert_eq!(run_child_unelevated("setup::tests::child", "change"), 0);
     println!(
         "PROBE running after stop: {} closed {}",
