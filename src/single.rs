@@ -7,8 +7,9 @@
 
 use std::ffi::{c_void, OsStr, OsString};
 use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::{addr_of, null_mut};
+use std::time::{Duration, Instant};
 
 use windows::core::{w, Owned, Result, BOOL, PCWSTR};
 use windows::Win32::Foundation::{
@@ -30,11 +31,12 @@ use windows::Win32::Security::{
     TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateDirectoryW, CreateFileW, FileAttributeTagInfo, GetFileInformationByHandleEx,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_NONE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL,
+    CreateDirectoryW, CreateFileW, FileAttributeTagInfo, GetDriveTypeW,
+    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, VOLUME_NAME_DOS,
 };
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, OpenEventW, OpenProcessToken, SetEvent, EVENT_MODIFY_STATE,
@@ -51,12 +53,13 @@ const SHOW_EVENT: &str = r"Local\TaskControl.Show";
 /// Administrators and SYSTEM only, owned by Administrators, nothing inherited from ProgramData.
 const FOLDER_SDDL: &str = "O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)";
 /// Full access (0x1f0003, written out so the stored rule equals this text) for Administrators and
-/// SYSTEM; signed-in users get 0x0002, `EVENT_MODIFY_STATE`, and nothing else: they can set the event
-/// and cannot wait on it, reset it, read it or change it. The label lets a medium-integrity copy write.
+/// SYSTEM; signed-in users get 0x20002, `EVENT_MODIFY_STATE` and `READ_CONTROL`, and nothing else.
+/// They can set the event, and read its owner and rules so a normal start can tell our event from a
+/// squatter's. They cannot wait on it or change it. The label lets a medium-integrity copy write.
 const EVENT_SDDL: &str =
-    "O:BAD:P(A;;0x1f0003;;;BA)(A;;0x1f0003;;;SY)(A;;0x0002;;;AU)S:(ML;;NW;;;ME)";
+    "O:BAD:P(A;;0x1f0003;;;BA)(A;;0x1f0003;;;SY)(A;;0x20002;;;AU)S:(ML;;NW;;;ME)";
 const EVENT_ALL: u32 = 0x1f0003;
-const EVENT_SET: u32 = 0x0002;
+const EVENT_USER: u32 = 0x20002;
 /// `ACCESS_ALLOWED_ACE_TYPE` and `SYSTEM_MANDATORY_LABEL_ACE_TYPE`: the two rule types read here.
 /// Both are a header, a mask and a SID.
 const RULE_ALLOW: u8 = 0;
@@ -81,11 +84,20 @@ pub enum Start {
     Relaunched,
 }
 
-pub fn start() -> Start {
+/// `data` is the folder from `--data`; `None` means `DATA_DIR`. Either one goes through the same
+/// check, so an elevated run only ever writes to a folder that Administrators and SYSTEM alone
+/// control. It must be a full path on a local drive (`X:\...`); anything else is a refused folder.
+///
+/// A given folder may sit under a parent that normal users can write to. That is safe while we run:
+/// our open handle stops the folder and every folder above it from being renamed or swapped. Before
+/// we start, whoever controls the parent chooses what the name points at, but it still has to pass
+/// the check, so the most they can do is point us at some other existing admin-only folder, where
+/// we would create `lock` and the database files.
+pub fn start(data: Option<&Path>) -> Start {
     if is_elevated() {
-        return start_in(Path::new(DATA_DIR), SHOW_EVENT);
+        return start_in(data.unwrap_or(Path::new(DATA_DIR)), SHOW_EVENT);
     }
-    if signal(SHOW_EVENT, false) {
+    if signal(SHOW_EVENT) {
         return Start::Signalled;
     }
     relaunch();
@@ -128,18 +140,26 @@ pub fn enable_debug_privilege() -> Result<()> {
 
 /// The elevated start, with the folder and event name as parameters so tests stay out of ProgramData.
 fn start_in(dir: &Path, event_name: &str) -> Start {
-    let folder = match claim(dir) {
-        Folder::Held(folder, lock) => Some((folder, lock)),
-        Folder::Busy => {
-            signal(event_name, true);
-            return Start::Signalled;
-        }
-        Folder::Refused(why) => {
-            eprintln!(
-                "data folder {} refused ({why:?}): running without recording",
-                dir.display()
-            );
-            None
+    let give_up = Instant::now() + Duration::from_secs(2);
+    let folder = loop {
+        match claim(dir) {
+            Folder::Held(folder, lock) => break Some((folder, lock)),
+            Folder::Refused(why) => {
+                eprintln!(
+                    "data folder {} refused ({why:?}): running without recording",
+                    dir.display()
+                );
+                break None;
+            }
+            // Usually a running copy, which we signal. With no event of ours to signal it may be
+            // antivirus or a backup tool holding the lock file for a moment, so try again for a
+            // while. A copy that never gets an event of ours (name taken) still ends up here.
+            Folder::Busy => {
+                if signal(event_name) || Instant::now() >= give_up {
+                    return Start::Signalled;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
     };
     // Without the lock (folder refused), the event alone decides whether a copy is running.
@@ -155,6 +175,8 @@ fn start_in(dir: &Path, event_name: &str) -> Start {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Why {
+    /// Not a full path on a local fixed drive.
+    Path,
     /// Could not be created or opened.
     Open,
     /// A junction, symlink or other reparse point.
@@ -205,7 +227,32 @@ fn claim(dir: &Path) -> Folder {
     }
 }
 
+/// `X:\...` only: no UNC, device or relative path, no `..`, no stream name.
+fn local_path(dir: &Path) -> bool {
+    let mut parts = dir.components();
+    matches!(parts.next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+        && parts.next() == Some(Component::RootDir)
+        && parts.all(|c| matches!(c, Component::Normal(n) if !n.to_string_lossy().contains(':')))
+}
+
+/// Where the open handle really is must be `\\?\X:\...` on a fixed drive. This follows any links
+/// in the folders above, and a drive letter can itself be pointed at a network share, whose server
+/// could report any owner and rules it likes.
+fn on_fixed_drive(h: HANDLE) -> bool {
+    let mut buf = [0u16; 1024];
+    let len = unsafe { GetFinalPathNameByHandleW(h, &mut buf, VOLUME_NAME_DOS) } as usize;
+    let ok = (7..buf.len()).contains(&len)
+        && buf[..4] == [92, 92, 63, 92]
+        && buf[5] == b':' as u16
+        && buf[6] == 92;
+    // DRIVE_FIXED
+    ok && unsafe { GetDriveTypeW(PCWSTR([buf[4], buf[5], 92, 0].as_ptr())) } == 3
+}
+
 fn open_folder(dir: &Path) -> std::result::Result<Owned<HANDLE>, Why> {
+    if !local_path(dir) {
+        return Err(Why::Path);
+    }
     let path = wide(dir);
     let sd = Sd::parse(FOLDER_SDDL).ok_or(Why::Open)?;
     unsafe {
@@ -241,6 +288,9 @@ fn open_folder(dir: &Path) -> std::result::Result<Owned<HANDLE>, Why> {
         }
         if tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
             return Err(Why::NotFolder);
+        }
+        if !on_fixed_drive(*h) {
+            return Err(Why::Path);
         }
         folder_ok(&describe_handle(*h, SE_FILE_OBJECT).ok_or(Why::Open)?)?;
         Ok(h)
@@ -289,14 +339,15 @@ fn folder_ok(d: &Desc) -> std::result::Result<(), Why> {
 
 /// True only for an event with exactly the owner and rules of `EVENT_SDDL`, which a
 /// normal-privilege program cannot produce. Anything else under our name is somebody else's object
-/// (or a link to one), and the elevated side must neither wait on it nor set it.
+/// (or a link to one): the elevated side must neither wait on it nor set it, and a normal start must
+/// not take it for a running copy.
 fn event_is_ours(d: &Desc) -> bool {
     d.owner == Who::Admins
         && d.rules.as_deref()
             == Some(&[
                 (RULE_ALLOW, EVENT_ALL, Who::Admins),
                 (RULE_ALLOW, EVENT_ALL, Who::System),
-                (RULE_ALLOW, EVENT_SET, Who::AuthUsers),
+                (RULE_ALLOW, EVENT_USER, Who::AuthUsers),
             ])
 }
 
@@ -331,24 +382,19 @@ fn show_event(name: &str) -> Option<Owned<HANDLE>> {
     }
 }
 
-/// Sets the named show event. The elevated side passes `ours_only`, so it cannot be steered into
-/// setting some other program's event.
-fn signal(name: &str, ours_only: bool) -> bool {
+/// Sets the named show event, but only if it is exactly ours. A missing, foreign or unreadable
+/// event gives false: the elevated side cannot be steered into setting some other program's event,
+/// and a squatter cannot make a normal start exit as if a copy were running.
+fn signal(name: &str) -> bool {
     let name = wide(name);
-    let access = if ours_only {
-        EVENT_MODIFY_STATE | SYNCHRONIZATION_ACCESS_RIGHTS(READ_CONTROL.0)
-    } else {
-        EVENT_MODIFY_STATE
-    };
+    let access = EVENT_MODIFY_STATE | SYNCHRONIZATION_ACCESS_RIGHTS(READ_CONTROL.0);
     unsafe {
         let Ok(h) = OpenEventW(access, false, PCWSTR(name.as_ptr())) else {
             return false;
         };
         let h = Owned::new(h);
-        if ours_only && !describe_handle(*h, SE_KERNEL_OBJECT).is_some_and(|d| event_is_ours(&d)) {
-            return false;
-        }
-        SetEvent(*h).is_ok()
+        describe_handle(*h, SE_KERNEL_OBJECT).is_some_and(|d| event_is_ours(&d))
+            && SetEvent(*h).is_ok()
     }
 }
 
@@ -655,7 +701,11 @@ mod tests {
         // Signed-in users can set the event and do nothing else.
         assert_eq!(
             event.rules.unwrap()[2],
-            (RULE_ALLOW, EVENT_MODIFY_STATE.0, Who::AuthUsers)
+            (
+                RULE_ALLOW,
+                EVENT_MODIFY_STATE.0 | READ_CONTROL.0,
+                Who::AuthUsers
+            )
         );
 
         // Medium label, no write up (mask 1).
@@ -679,15 +729,41 @@ mod tests {
             "O:BAD:P(A;;0x1f0003;;;BA)(A;;0x1f0003;;;SY)(A;;0x100002;;;AU)"
         )));
         assert!(!event_is_ours(&desc(
-            "O:BUD:P(A;;0x1f0003;;;BA)(A;;0x1f0003;;;SY)(A;;0x0002;;;AU)"
+            "O:BUD:P(A;;0x1f0003;;;BA)(A;;0x1f0003;;;SY)(A;;0x20002;;;AU)"
         )));
         assert!(!event_is_ours(&desc(
-            "O:BAD:P(A;;0x1f0003;;;BA)(A;;0x1f0003;;;SY)(A;;0x0002;;;WD)"
+            "O:BAD:P(A;;0x1f0003;;;BA)(A;;0x1f0003;;;SY)(A;;0x20002;;;WD)"
         )));
         assert!(!event_is_ours(&desc(
             "O:BAD:P(A;;0x1f0003;;;BA)(A;;0x1f0003;;;SY)"
         )));
         assert!(!event_is_ours(&desc("O:BA")));
+    }
+
+    #[test]
+    fn only_full_local_paths() {
+        assert!(local_path(Path::new(DATA_DIR)));
+        assert!(local_path(Path::new(r"d:\data")));
+        for bad in [
+            r"\\server\share\data",
+            r"\\?\C:\data",
+            r"\\.\C:\data",
+            r"\\?\UNC\server\share",
+            r"C:data",
+            r"data",
+            r".\data",
+            r"\data",
+            r"C:\a\..\data",
+            r"C:\data:stream",
+            r"C:",
+            "",
+        ] {
+            assert!(!local_path(Path::new(bad)), "{bad}");
+            assert!(
+                matches!(claim(Path::new(bad)), Folder::Refused(Why::Path)),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
@@ -787,7 +863,7 @@ mod tests {
         // Manual reset and signalled: waiting on it would spin forever.
         let theirs =
             unsafe { Owned::new(CreateEventW(None, true, true, PCWSTR(wname.as_ptr())).unwrap()) };
-        assert!(!signal(&name, true));
+        assert!(!signal(&name));
         let Start::Run(guard) = start_in(&dir, &name) else {
             panic!("expected Run");
         };
@@ -905,7 +981,8 @@ mod tests {
         let (mode, name) = job.split_once('|').unwrap();
         match mode {
             "ping" => {}
-            "signal" => assert!(signal(name, false)),
+            "signal" => assert!(signal(name)),
+            "foreign" => assert!(!signal(name)),
             "wait" => {
                 let wname = wide(name);
                 let opened = unsafe {
@@ -986,6 +1063,51 @@ mod tests {
             panic!("expected Run");
         };
         assert_eq!(run_unelevated("wait", &name), 0);
+        drop(guard);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs admin"]
+    fn admin_parent_cannot_be_swapped() {
+        // The parent is an ordinary folder that normal users can write to.
+        let (parent, moved, name) = (temp("parent"), temp("parent-moved"), event_name("parent"));
+        let dir = parent.join("data");
+        fs::create_dir(&parent).unwrap();
+        let Start::Run(guard) = start_in(&dir, &name) else {
+            panic!("expected Run");
+        };
+        assert_eq!(guard.data_dir(), Some(dir.as_path()));
+        assert!(fs::rename(&parent, &moved).is_err(), "parent renamed");
+        assert!(
+            fs::rename(&dir, parent.join("data2")).is_err(),
+            "folder renamed"
+        );
+        assert!(fs::remove_dir_all(&parent).is_err(), "parent deleted");
+        assert!(dir.join("lock").exists() && !moved.exists());
+        drop(guard);
+        fs::rename(&parent, &moved).unwrap();
+        fs::remove_dir_all(&moved).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs admin"]
+    fn admin_busy_lock_and_foreign_event() {
+        let (dir, name) = (temp("busy"), event_name("busy"));
+        let Start::Run(guard) = start_in(&dir, &name) else {
+            panic!("expected Run");
+        };
+        // A squatter's event: a normal start must not take it for a running copy.
+        let other = event_name("busy-foreign");
+        let wother = wide(&other);
+        let _theirs =
+            unsafe { Owned::new(CreateEventW(None, true, true, PCWSTR(wother.as_ptr())).unwrap()) };
+        assert_eq!(run_unelevated("foreign", &other), 0);
+        // Lock held and no event of ours under that name: retried for about 2 s, then Signalled.
+        let began = Instant::now();
+        assert!(matches!(start_in(&dir, &other), Start::Signalled));
+        assert!(began.elapsed() >= Duration::from_millis(1900));
+        assert!(!signalled(guard.show_event(), 0));
         drop(guard);
         fs::remove_dir_all(&dir).unwrap();
     }
