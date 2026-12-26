@@ -534,7 +534,7 @@ mod tests {
 
     #[test]
     #[ignore = "needs admin"]
-    fn second_start_takes_over_and_first_consumer_ends() {
+    fn admin_second_start_takes_over_and_first_consumer_ends() {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let first = NetTrace::start().expect("first start");
         assert!(first.is_running());
@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     #[ignore = "needs admin"]
-    fn loopback_megabyte_is_counted_for_this_process() {
+    fn admin_loopback_megabyte_is_counted_for_this_process() {
         const MIB: u64 = 1 << 20;
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let trace = NetTrace::start().expect("start");
@@ -570,7 +570,7 @@ mod tests {
 
     #[test]
     #[ignore = "needs admin"]
-    fn fast_two_gibibytes_lose_no_events() {
+    fn admin_fast_two_gibibytes_lose_no_events() {
         const TOTAL: u64 = 2 << 30;
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let trace = NetTrace::start().expect("start");
@@ -613,7 +613,7 @@ mod tests {
 
     #[test]
     #[ignore = "needs admin"]
-    fn stop_and_drop_remove_the_session() {
+    fn admin_stop_and_drop_remove_the_session() {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let trace = NetTrace::start().expect("start");
         assert!(session_listed());
