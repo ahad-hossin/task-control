@@ -16,7 +16,7 @@ Budgets, measured on the owner's PC (Ryzen 9 9900X, RTX 5080, about 345 processe
 | Private memory, tray only | under 15 MB | not measured |
 | Private memory, window open | under 40 MB | about 328 MB |
 | CPU, whole processor | under 0.5% | about 2.3% |
-| Installed size | about 5 MB | 78 MB |
+| Installed size | about 5 MB, not counting the carried driver files (about 3.4 MB, section 4) | 78 MB |
 
 Each build phase ends by measuring these. A missed budget is reported and fixed before the next phase.
 
@@ -37,7 +37,9 @@ The app makes no network requests.
 
 ## 3. Structure
 
-One executable, one long-running process, no service and no driver of its own.
+One executable, one long-running process and no service. It needs nothing else installed: no runtime, no
+separate download, no second installer. We write no driver, but the program carries one third-party driver
+(see section 4).
 
 - A scheduled task starts it at logon with highest privileges, so there is no admin prompt each time.
 - It records from the tray. The window and its graphics resources are created on open and freed on close.
@@ -70,8 +72,9 @@ One executable, one long-running process, no service and no driver of its own.
   since it holds a history of what was used and when.
 
 The installed copy must not run from the Z: folder: every signed-in program can write there, so it could
-replace a program that runs as administrator. For the same reason, NVIDIA and PawnIO libraries are loaded only
-by full path from their protected install folders.
+replace a program that runs as administrator. For the same reason, NVIDIA libraries are loaded only by full
+path from their protected install folder. The PawnIO driver files are carried inside the program, and their
+signature and hash are checked before use.
 
 ## 4. Data sources
 
@@ -81,13 +84,27 @@ by full path from their protected install folders.
 | GPU use and VRAM, total and per process | `D3DKMTQueryStatistics` |
 | Network per process, process start and stop | ETW kernel providers |
 | CPU watts | Windows Energy Meter counter (`RAPL_Package0_PKG`), confirmed working on this PC |
-| GPU watts and temperature | NVIDIA's NVML, loaded only if present |
-| CPU temperature | PawnIO with its official signed AMD module, only if PawnIO is installed |
+| GPU temperature | Windows itself: `D3DKMTQueryAdapterInfo` with `KMTQAITYPE_ADAPTERPERFDATA`. Needs no vendor library if the graphics driver reports it. Not yet tested on this PC |
+| GPU watts | NVIDIA's NVML, which comes with the NVIDIA graphics driver. Without it, the percent of the power limit that Windows reports is shown instead of watts |
+| CPU temperature | The PawnIO driver and its official signed AMD module, carried inside Task Control |
 | Disk temperature and health | Storage IOCTLs |
 | Camera, microphone and location use | Windows consent store in the registry |
 
-A missing source hides its tab or value. It never shows zero in place of "unknown". Task Control does not
-install PawnIO; without it, CPU temperature is unavailable and Settings says why.
+A missing source hides its tab or value. It never shows zero in place of "unknown".
+
+**CPU temperature driver.** Windows gives no usable CPU temperature to normal programs; it takes a kernel
+driver. 64-bit Windows only loads drivers signed by Microsoft, which a private project cannot get for its own
+driver. So Task Control carries the official, unmodified, signed PawnIO files.
+
+- **Setup:** Task Control sets the driver up itself the first time CPU temperature is turned on, after one
+  question that says a driver will be installed.
+- **Removal:** removing Task Control removes the driver too, if Task Control installed it and no other program
+  needs it. A copy that was there before is used and left alone.
+- **Refused or blocked:** if the user says no, or the driver is blocked, CPU temperature is unavailable,
+  Settings says why, and everything else works.
+- **License:** PawnIO is GPL 2 or later, with an exception for programs that talk to it only through device IO
+  control. Its modules are LGPL 2.1. Whoever passes Task Control on to others must include those licenses and
+  offer the matching source. This is checked in full in phase 4, before release.
 
 **An app** is a group of processes with the same executable path. Its name and publisher come from the
 file's version info and its digital signature. Signature results are cached by path, size and modified time.
@@ -226,8 +243,9 @@ On first run, existing apps, startup items, services and extensions are recorded
 ## 11. Install and uninstall
 
 `taskcontrol.exe --install` copies itself, creates the data folder and scheduled task, and registers an entry
-in Installed apps. `--uninstall` removes the redirect first, then disable rules, firewall rules, the task and
-the program. It asks whether to keep the history. Both work without an installer framework.
+in Installed apps. `--uninstall` removes the redirect first, then disable rules, firewall rules, the task, the
+CPU temperature driver (under the conditions in section 4) and the program. It asks whether to keep the
+history. Both work without an installer framework.
 
 ## 12. Pause
 
@@ -274,8 +292,8 @@ prompt and stops at logoff.
 1. **Recorder and Monitor:** sampling, database, CPU, Memory, Disk, GPU, VRAM, Net and Processes tabs, themes, tray, Win+Ctrl+A.
 2. **Apps:** Apps screen, details panel, kill, suspend, disable, block network, priority.
 3. **Events:** all events except temperature and disk health, badges, slowdowns, crash log.
-4. **Temp and Power:** sensors, both tabs, cost, temperature event.
-5. **System and setup:** System screen, disk health event, remaining settings, custom shortcuts, pause, Task Manager replacement, install and uninstall.
+4. **Temp and Power:** sensors, built-in driver setup, both tabs, cost, temperature event.
+5. **System and setup:** System screen, disk health event, remaining settings, custom shortcuts, pause, Task Manager replacement, install, and uninstall including the driver.
 6. **Advanced:** the eight features in section 18.
 
 The 24 hour soak test runs after phase 5 and again after phase 6.
@@ -304,6 +322,7 @@ Each is tested at the start of its phase, before other work depends on it.
 | 2 | Does the disable rule stop Store apps? | Kill on launch |
 | 2 | Does a firewall rule cut connections that are already open? | Say so, and offer to restart the app |
 | 4 | Does PawnIO's module read this CPU's temperature? | Temp tab shows GPU and disks only |
+| 4 | Can the carried PawnIO files be set up without PawnIO's own installer window? | Run its installer silently from inside Task Control |
 | 5 | Can the original Task Manager be opened while the redirect is on? | Remove the redirect briefly, open it, then restore it |
 | 5 | Does the redirect cover every way of opening Task Manager? | List the ones it does not cover |
 

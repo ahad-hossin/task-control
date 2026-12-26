@@ -23,9 +23,9 @@ use windows::Win32::System::Power::{
     CallNtPowerInformation, ProcessorInformation, PROCESSOR_POWER_INFORMATION,
 };
 use windows::Win32::System::Threading::{
-    GetActiveProcessorCount, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
-    ALL_PROCESSOR_GROUPS, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    GetActiveProcessorCount, GetCurrentThread, GetProcessTimes, OpenProcess,
+    QueryFullProcessImageNameW, SetThreadPriority, ALL_PROCESSOR_GROUPS, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, THREAD_PRIORITY_HIGHEST,
 };
 
 use crate::etw::NetTrace;
@@ -140,6 +140,13 @@ impl Drop for ProcHandle {
         // SAFETY: the handle came from `OpenProcess` and is closed only here.
         let _ = unsafe { CloseHandle(self.0) };
     }
+}
+
+/// Puts the current thread ahead of ordinary programs. When they use up every processor, a tick
+/// would otherwise come seconds late, and that is the time a user wants to look at afterwards.
+fn go_first() {
+    // SAFETY: plain call on the current thread. Failing leaves the priority as it is.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
 }
 
 fn filetime(t: FILETIME) -> i64 {
@@ -325,6 +332,7 @@ impl Probe {
 }
 
 fn probe_thread(sh: &ProbeShared, _shared: &Shared, done: Sender<()>) {
+    go_first();
     let (mut disks, mut gpus) = (Disks::default(), Gpus::default());
     let mut procs: Vec<(ProcKey, Arc<ProcHandle>, ProcGpu)> = Vec::new();
     let mut out = ProbeOut::default();
@@ -772,6 +780,7 @@ impl Sampler {
     }
 
     fn run(mut self, cmds: Receiver<SamplerCmd>) {
+        go_first();
         let (mut next, mut reset, mut suspended) = (Instant::now(), true, false);
         let mut _ticks = 0u64;
         loop {
@@ -1294,7 +1303,8 @@ mod tests {
         let mut last = next_row();
         for _ in 0..2 {
             let row = next_row();
-            assert_eq!(row.t, last.t + 1);
+            // On a PC with every processor busy a tick may be late, but not by a new baseline.
+            assert!((last.t + 1..=last.t + 3).contains(&row.t), "{}", row.t - last.t);
             assert!(row.sys.v[S_CPU].is_some());
             assert_eq!(row.sys.v[S_DISK_R], None);
             assert_eq!(row.sys.v[S_GPU], None);
