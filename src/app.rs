@@ -33,7 +33,7 @@ use crate::ui;
 const CRASH_MAX: u64 = 256 * 1024;
 
 const USAGE: &str = "usage: taskcontrol [--headless | --dbinfo] [--data <dir>] [--dpi <n>]
-       taskcontrol --install | --uninstall [--quiet]
+       taskcontrol --install | --uninstall | --restore [--quiet]
        taskcontrol --version";
 
 #[derive(PartialEq)]
@@ -43,6 +43,7 @@ enum Mode {
     DbInfo,
     Install,
     Uninstall,
+    Restore,
 }
 
 /// What the running copy works with.
@@ -90,6 +91,10 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
                 mode = Mode::Uninstall;
                 true
             }
+            Some("--restore") => {
+                mode = Mode::Restore;
+                true
+            }
             Some("--quiet") => {
                 quiet = true;
                 true
@@ -105,7 +110,7 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
                 return 0;
             }
             // Ends here: what follows `--taskmgr` comes from any program and is never read.
-            Some(later @ ("--restore" | "--taskmgr" | "--pick")) => {
+            Some(later @ ("--taskmgr" | "--pick")) => {
                 use_console(false);
                 eprintln!("{later} is not available in this version.");
                 return 1;
@@ -118,10 +123,10 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
             return 2;
         }
     }
-    let setup = matches!(mode, Mode::Install | Mode::Uninstall);
+    let setup = matches!(mode, Mode::Install | Mode::Uninstall | Mode::Restore);
     if (setup && data.is_some()) || (quiet && !setup) {
         use_console(false);
-        eprintln!("--data does not go with --install or --uninstall, and only they take --quiet.\n{USAGE}");
+        eprintln!("--data does not go with --install, --uninstall or --restore, and only they take --quiet.\n{USAGE}");
         return 2;
     }
     // Before anything that asks Windows for a size. Failing leaves a blurry window.
@@ -133,6 +138,7 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
     match mode {
         Mode::Install => return setup::install(quiet),
         Mode::Uninstall => return setup::uninstall(quiet),
+        Mode::Restore => return setup::restore(quiet),
         _ => {}
     }
     if let Some(pid) = crashed {
