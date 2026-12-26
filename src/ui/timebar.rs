@@ -28,6 +28,9 @@ use std::sync::atomic::Ordering::Relaxed;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_A, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    MsgWaitForMultipleObjectsEx, MWMO_NONE, QS_POSTMESSAGE,
+};
 
 use crate::db::pick_level;
 use crate::model::*;
@@ -986,8 +989,21 @@ fn mouse_move(m: &mut Monitor, x: f32, y: f32) -> bool {
     if next.is_some() || changed {
         m.timebar.hover = next;
     }
+    let asked = m.timebar.moment_asked;
     look(m);
-    changed
+    let new = asked != m.timebar.moment_asked;
+    changed | (new && wait_a_little(m))
+}
+
+/// Gives the question just asked a moment to be answered, which mostly takes less than 1 ms. Then
+/// one frame is enough for the line and the apps, which would fade in between. True when the
+/// screen must be redrawn.
+fn wait_a_little(m: &mut Monitor) -> bool {
+    const MOST_MS: u32 = 3;
+    // The answer comes with a message, which stays where it is.
+    // SAFETY: plain call. It handles no messages.
+    unsafe { MsgWaitForMultipleObjectsEx(None, MOST_MS, QS_POSTMESSAGE, MWMO_NONE) };
+    m.take_replies()
 }
 
 /// `part` after one of its edges, or all of it, has moved by `by` seconds.

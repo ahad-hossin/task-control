@@ -652,7 +652,7 @@ impl Monitor {
     }
 
     /// Passes the answers that have arrived on to whoever asked.
-    fn take_replies(&mut self) -> bool {
+    pub fn take_replies(&mut self) -> bool {
         let mut mine = Vec::new();
         // The window and the controller use the upper half of the numbers.
         lock(&self.shared.replies).retain_mut(|(id, reply)| {
