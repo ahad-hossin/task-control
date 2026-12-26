@@ -1,37 +1,68 @@
-//! Argument handling and thread start/stop order. T9 (`--headless`, `--dbinfo`, `--data`), T13 (default run).
+//! Argument handling, thread start/stop order, and the start after a crash.
 
 use std::fmt::Write as _;
 use std::fs::OpenOptions;
 use std::io::{Cursor, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags};
+use windows::core::{Owned, PCWSTR, PWSTR};
+use windows::Win32::System::Diagnostics::Debug::{SetUnhandledExceptionFilter, EXCEPTION_POINTERS};
+use windows::Win32::System::LibraryLoader::{
+    SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
+use windows::Win32::System::Threading::{
+    CreateProcessW, OpenProcess, WaitForSingleObject, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
+    PROCESS_SYNCHRONIZE, STARTUPINFOW,
+};
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 
 use crate::model::Level;
 use crate::recorder::{self, Notice, Shared};
-use crate::single::{self, Start, DATA_DIR};
+use crate::setup;
+use crate::single::{self, Guard, Start, DATA_DIR};
 use crate::ui;
 
 /// `crash.log` starts again from empty before it would pass this size.
 const CRASH_MAX: u64 = 256 * 1024;
+
+const USAGE: &str = "usage: taskcontrol [--headless | --dbinfo] [--data <dir>] [--dpi <n>]
+       taskcontrol --install | --uninstall [--quiet]
+       taskcontrol --version";
 
 #[derive(PartialEq)]
 enum Mode {
     Tray,
     Headless,
     DbInfo,
+    Install,
+    Uninstall,
+}
+
+/// What the running copy works with.
+pub(crate) struct Copy {
+    pub guard: Guard,
+    pub shared: Arc<Shared>,
+    headless: bool,
+    dpi: Option<u32>,
 }
 
 /// Runs the program and returns its exit code.
-/// Arguments: none, `--headless`, `--dbinfo`, `--dpi <n>`, `--data <dir>`.
 pub fn run() -> i32 {
+    start(record)
+}
+
+/// Everything around the running copy, which `main` is: tests put a small one there.
+pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
+    trust_only_windows();
     let (mut mode, mut data, mut dpi) = (Mode::Tray, None::<PathBuf>, None::<u32>);
+    let (mut quiet, mut crashed) = (false, None::<u32>);
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         let known = match arg.to_str() {
@@ -51,16 +82,64 @@ pub fn run() -> i32 {
                 dpi = args.next().and_then(|v| v.to_str()?.parse().ok());
                 dpi.is_some()
             }
+            Some("--install") => {
+                mode = Mode::Install;
+                true
+            }
+            Some("--uninstall") => {
+                mode = Mode::Uninstall;
+                true
+            }
+            Some("--quiet") => {
+                quiet = true;
+                true
+            }
+            Some("--after-crash") => {
+                crashed = args.next().and_then(|v| v.to_str()?.parse().ok());
+                crashed.is_some()
+            }
+            Some("--version") => {
+                use_console(false);
+                println!("{}", env!("CARGO_PKG_VERSION"));
+                return 0;
+            }
+            // Ends here: what follows `--taskmgr` comes from any program and is never read.
+            Some(later @ ("--restore" | "--taskmgr" | "--pick")) => {
+                use_console(false);
+                eprintln!("{later} is not available in this version.");
+                return 1;
+            }
             _ => false,
         };
         if !known {
             use_console(false);
-            eprintln!("usage: taskcontrol [--headless | --dbinfo] [--data <dir>] [--dpi <n>]");
+            eprintln!("{USAGE}");
             return 2;
         }
     }
+    let setup = matches!(mode, Mode::Install | Mode::Uninstall);
+    if (setup && data.is_some()) || (quiet && !setup) {
+        use_console(false);
+        eprintln!("--data does not go with --install or --uninstall, and only they take --quiet.\n{USAGE}");
+        return 2;
+    }
+    // Before anything that asks Windows for a size. Failing leaves a blurry window.
+    // SAFETY: plain call.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     if mode != Mode::Tray {
         use_console(mode == Mode::Headless);
+    }
+    match mode {
+        Mode::Install => return setup::install(quiet),
+        Mode::Uninstall => return setup::uninstall(quiet),
+        _ => {}
+    }
+    if let Some(pid) = crashed {
+        wait_for_end(pid);
+        let log = std::fs::read_to_string(Path::new(DATA_DIR).join("crash.log"));
+        if !may_start_again(&log.unwrap_or_default(), unix_now()) {
+            return 1;
+        }
     }
     let fallback = || PathBuf::from(DATA_DIR);
     if mode == Mode::DbInfo {
@@ -69,6 +148,7 @@ pub fn run() -> i32 {
     }
 
     // `single::start` alone decides which folder is written to.
+    let own_folder = data.is_some();
     let guard = match single::start(data.as_deref()) {
         Start::Run(guard) => guard,
         Start::Signalled | Start::Relaunched => return 0,
@@ -76,24 +156,151 @@ pub fn run() -> i32 {
     let dir = guard.data_dir().map(Path::to_path_buf);
     if let Some(dir) = &dir {
         log_crashes(dir);
+        // Only from the folder nobody else can write to: the new copy gets our rights.
+        if mode == Mode::Tray && !own_folder && setup::installed() {
+            start_again_after_crash();
+        }
     }
-    // Without it, processes of other users cannot be opened and are named by their image name.
-    let _ = single::enable_debug_privilege();
     let shared = Shared::new(dir.clone());
     if dir.is_none() {
         shared.notify(Notice::FolderRefused(data.unwrap_or_else(fallback)));
     }
-    if mode == Mode::Headless {
-        let threads = recorder::start(shared);
-        wait_for_ctrl_c();
+    setup::started(&shared);
+    main(Copy {
+        guard,
+        shared,
+        headless: mode == Mode::Headless,
+        dpi,
+    })
+}
+
+/// The running copy: records until Exit or the end of the session.
+fn record(copy: Copy) -> i32 {
+    // Without it, processes of other users cannot be opened and are named by their image name.
+    let _ = single::enable_debug_privilege();
+    let threads = recorder::start(copy.shared.clone());
+    let stop = move || {
+        setup::ended();
         threads.stop();
+    };
+    if copy.headless {
+        wait_for_ctrl_c();
+        stop();
         return 0;
     }
-    // Before anything that asks Windows for a size. Failing leaves a blurry window.
-    // SAFETY: plain call.
-    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    let threads = recorder::start(shared.clone());
-    ui::run_message_loop(shared, &guard, dpi, Box::new(move || threads.stop()))
+    ui::run_message_loop(copy.shared, &copy.guard, copy.dpi, Box::new(stop))
+}
+
+/// We may run with administrator rights that a normal program of the same user asked for, and that
+/// program chose our folder and our environment. So libraries come only from System32, and the
+/// variables by which Windows finds its own files are set again.
+pub(crate) fn trust_only_windows() {
+    // SAFETY: plain call. The libraries the program names itself are covered by a link argument,
+    // see `.cargo/config.toml`.
+    let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    for (name, value) in setup::windows_variables() {
+        std::env::set_var(name, value);
+    }
+}
+
+/// How often the program starts again within `CRASH_SPAN` seconds.
+const CRASH_STARTS: usize = 3;
+const CRASH_SPAN: i64 = 600;
+/// Path and command line of the copy that follows a crash, ready before anything is broken.
+static AGAIN: OnceLock<(PathBuf, Vec<u16>)> = OnceLock::new();
+
+/// Windows' scheduled task starts a program again only if it could not be started, not after a
+/// crash. So a crashing copy starts its successor, which waits for it to be gone.
+fn start_again_after_crash() {
+    let line = format!("\"{}\" --after-crash {}", setup::EXE, std::process::id());
+    let log = Path::new(DATA_DIR).join("crash.log");
+    let _ = AGAIN.set((log, single::wide(line)));
+    // SAFETY: the filter is a function that lives as long as the program.
+    unsafe { SetUnhandledExceptionFilter(Some(on_exception)) };
+}
+
+/// Any crash that is not a panic, such as a bad pointer.
+unsafe extern "system" fn on_exception(info: *const EXCEPTION_POINTERS) -> i32 {
+    if let Some((log, _)) = AGAIN.get() {
+        // SAFETY: Windows passes valid pointers.
+        let (code, at) = unsafe {
+            let record = &*(*info).ExceptionRecord;
+            (record.ExceptionCode.0, record.ExceptionAddress as usize)
+        };
+        // Told as an offset, since the program lies elsewhere in memory after each restart.
+        let base = &raw const IMAGE as usize;
+        let mut msg = [0u8; 64];
+        let mut text = Cursor::new(&mut msg[..]);
+        let _ = write!(text, "exception {code:#x}");
+        let len = text.position() as usize;
+        let msg = std::str::from_utf8(&msg[..len]).unwrap_or("?");
+        crash_line(log, "?", msg, ("offset", at.wrapping_sub(base) as u32));
+    }
+    start_again();
+    1 // EXCEPTION_EXECUTE_HANDLER: end now, without a window from Windows
+}
+
+extern "C" {
+    /// Set by the linker: the first byte of the program in memory.
+    #[link_name = "__ImageBase"]
+    static IMAGE: u8;
+}
+
+/// Runs inside a crash, so it allocates nothing.
+fn start_again() {
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    let Some((_, line)) = AGAIN.get() else {
+        return;
+    };
+    let mut buf = [0u16; 128];
+    if ONCE.swap(true, Relaxed) || line.len() > buf.len() {
+        return;
+    }
+    buf[..line.len()].copy_from_slice(line);
+    let startup = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut made = PROCESS_INFORMATION::default();
+    // SAFETY: the command line ends with NUL and starts with a quoted full path. The handles of
+    // the new process are left to the end of this one.
+    let _ = unsafe {
+        CreateProcessW(
+            PCWSTR::null(),
+            Some(PWSTR(buf.as_mut_ptr())),
+            None,
+            None,
+            false,
+            PROCESS_CREATION_FLAGS(0),
+            None,
+            PCWSTR::null(),
+            &startup,
+            &mut made,
+        )
+    };
+}
+
+fn wait_for_end(pid: u32) {
+    // SAFETY: plain calls on a handle that is closed once. A process that is gone has none.
+    unsafe {
+        if let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            WaitForSingleObject(*Owned::new(process), 60_000);
+        }
+    }
+}
+
+/// `log` is `crash.log`. Without a line for this crash nothing counts them, so there is no start.
+fn may_start_again(log: &str, now: i64) -> bool {
+    let times = log
+        .lines()
+        .filter_map(|l| l.split(' ').next()?.parse().ok());
+    let recent = times.filter(|&t: &i64| t >= now - CRASH_SPAN).count();
+    (1..=CRASH_STARTS).contains(&recent)
+}
+
+fn unix_now() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |d| d.as_secs() as i64)
 }
 
 static CTRL: OnceLock<Sender<()>> = OnceLock::new();
@@ -170,6 +377,10 @@ fn log_crashes(dir: &Path) {
         let at = info.location().map_or(("?", 0), |l| (l.file(), l.line()));
         crash_line(&path, thread.name().unwrap_or("?"), msg.unwrap_or("?"), at);
         before(info);
+        // Otherwise a panic ends its thread, not the program.
+        if cfg!(panic = "abort") {
+            start_again();
+        }
     }));
 }
 
@@ -178,8 +389,7 @@ fn log_crashes(dir: &Path) {
 fn crash_line(path: &Path, thread: &str, msg: &str, at: (&str, u32)) {
     let mut buf = [0u8; 512];
     let mut line = Cursor::new(&mut buf[..]);
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    let now = now.map_or(0, |d| d.as_secs());
+    let now = unix_now();
     let version = env!("CARGO_PKG_VERSION");
     let _ = writeln!(
         line,
@@ -283,6 +493,24 @@ mod tests {
         assert!(info(&missing).is_err());
         assert!(!missing.exists());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn starts_again_at_most_three_times_in_ten_minutes() {
+        let log = |times: &[i64]| -> String {
+            let line = |t| format!("{t} v0.1.0 [ui] index out of bounds at src/x.rs:7\n");
+            times.iter().map(line).collect()
+        };
+        let now = 1_800_000_000;
+        assert!(!may_start_again("", now));
+        assert!(!may_start_again(&log(&[now - 601]), now));
+        assert!(may_start_again(&log(&[now - 5000, now - 601, now]), now));
+        assert!(may_start_again(&log(&[now - 590, now - 300, now]), now));
+        assert!(!may_start_again(
+            &log(&[now - 590, now - 300, now - 9, now]),
+            now
+        ));
+        assert!(!may_start_again("no time in here\n", now));
     }
 
     #[test]

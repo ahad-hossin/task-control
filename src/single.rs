@@ -11,24 +11,26 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::{addr_of, null_mut};
 use std::time::{Duration, Instant};
 
-use windows::core::{w, Owned, Result, BOOL, PCWSTR};
+use windows::core::{w, Owned, Result, BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     GetLastError, LocalFree, SetLastError, ERROR_ALREADY_EXISTS, ERROR_CANCELLED,
     ERROR_NOT_ALL_ASSIGNED, ERROR_SHARING_VIOLATION, ERROR_SUCCESS, HANDLE, HLOCAL, LUID,
 };
 use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
-    SE_FILE_OBJECT, SE_KERNEL_OBJECT, SE_OBJECT_TYPE,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SE_OBJECT_TYPE,
 };
 use windows::Win32::Security::{
     AclSizeInformation, AdjustTokenPrivileges, GetAce, GetAclInformation,
     GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
-    GetTokenInformation, IsWellKnownSid, LookupPrivilegeValueW, TokenElevation,
-    WinAuthenticatedUserSid, WinBuiltinAdministratorsSid, WinLocalSystemSid, WinMediumLabelSid,
+    GetTokenInformation, IsWellKnownSid, LookupAccountSidW, LookupPrivilegeValueW, TokenElevation,
+    TokenElevationType, TokenElevationTypeLimited, TokenUser, WinAuthenticatedUserSid,
+    WinBuiltinAdministratorsSid, WinBuiltinUsersSid, WinLocalSystemSid, WinMediumLabelSid,
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION,
     LUID_AND_ATTRIBUTES, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     SECURITY_ATTRIBUTES, SE_DACL_PROTECTED, SE_DEBUG_NAME, SE_PRIVILEGE_ENABLED, TOKEN_ACCESS_MASK,
-    TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS,
+    TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateDirectoryW, CreateFileW, FileAttributeTagInfo, GetDriveTypeW,
@@ -42,13 +44,17 @@ use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, OpenEventW, OpenProcessToken, SetEvent, EVENT_MODIFY_STATE,
     SYNCHRONIZATION_ACCESS_RIGHTS,
 };
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::{
+    ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+use crate::setup::{self, name};
 
 /// The data folder `start()` uses. Fixed, not read from the environment: an elevated copy
 /// started from a normal one gets that program's environment.
-pub const DATA_DIR: &str = r"C:\ProgramData\Task Control";
-const SHOW_EVENT: &str = r"Local\TaskControl.Show";
+pub const DATA_DIR: &str = name!(r"C:\ProgramData\Task Control", "");
+pub(crate) const SHOW_EVENT: &str = name!(r"Local\TaskControl.Show", "");
 
 /// Administrators and SYSTEM only, owned by Administrators, nothing inherited from ProgramData.
 const FOLDER_SDDL: &str = "O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)";
@@ -62,7 +68,7 @@ const EVENT_ALL: u32 = 0x1f0003;
 const EVENT_USER: u32 = 0x20002;
 /// `ACCESS_ALLOWED_ACE_TYPE` and `SYSTEM_MANDATORY_LABEL_ACE_TYPE`: the two rule types read here.
 /// Both are a header, a mask and a SID.
-const RULE_ALLOW: u8 = 0;
+pub(crate) const RULE_ALLOW: u8 = 0;
 const RULE_LABEL: u8 = 0x11;
 
 /// Held by the one running copy: the lock file and the show event.
@@ -97,10 +103,11 @@ pub fn start(data: Option<&Path>) -> Start {
     if is_elevated() {
         return start_in(data.unwrap_or(Path::new(DATA_DIR)), SHOW_EVENT);
     }
-    if signal(SHOW_EVENT) {
+    // The installed copy gets its rights from the scheduled task, without a prompt.
+    if signal(SHOW_EVENT) || (std::env::args_os().len() == 1 && setup::start_by_task()) {
         return Start::Signalled;
     }
-    relaunch();
+    let _ = relaunch();
     Start::Relaunched
 }
 
@@ -174,7 +181,7 @@ fn start_in(dir: &Path, event_name: &str) -> Start {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Why {
+pub(crate) enum Why {
     /// Not a full path on a local fixed drive.
     Path,
     /// Could not be created or opened.
@@ -202,10 +209,14 @@ enum Folder {
 /// Creates or opens the folder once, judges that handle, then takes the lock file.
 /// Nothing is repaired: a folder we did not make correctly is refused.
 fn claim(dir: &Path) -> Folder {
-    let folder = match open_folder(dir) {
-        Ok(h) => h,
+    let folder = match open_folder(dir, FOLDER_SDDL) {
+        Ok((h, _)) => h,
         Err(why) => return Folder::Refused(why),
     };
+    let rules = describe_handle(*folder, SE_FILE_OBJECT).ok_or(Why::Open);
+    if let Err(why) = rules.and_then(|d| folder_ok(&d)) {
+        return Folder::Refused(why);
+    }
     // By path, which is safe now: `folder` pins the name, and only Administrators and SYSTEM can
     // write inside. The reparse flag means a link named `lock` is opened itself, never followed.
     let lock = wide(dir.join("lock"));
@@ -249,18 +260,24 @@ fn on_fixed_drive(h: HANDLE) -> bool {
     ok && unsafe { GetDriveTypeW(PCWSTR([buf[4], buf[5], 92, 0].as_ptr())) } == 3
 }
 
-fn open_folder(dir: &Path) -> std::result::Result<Owned<HANDLE>, Why> {
+/// Opens the folder, or creates it with the rights `sddl` (true: it is new). The rights of a folder
+/// that was there are for the caller to judge, on the handle. While that is open, the folder and
+/// those above it cannot be renamed or deleted.
+pub(crate) fn open_folder(
+    dir: &Path,
+    sddl: &str,
+) -> std::result::Result<(Owned<HANDLE>, bool), Why> {
     if !local_path(dir) {
         return Err(Why::Path);
     }
     let path = wide(dir);
-    let sd = Sd::parse(FOLDER_SDDL).ok_or(Why::Open)?;
+    let sd = Sd::parse(sddl).ok_or(Why::Open)?;
     unsafe {
-        if let Err(e) = CreateDirectoryW(PCWSTR(path.as_ptr()), Some(&sd.attributes())) {
-            if e.code() != ERROR_ALREADY_EXISTS.to_hresult() {
-                return Err(Why::Open);
-            }
-        }
+        let new = match CreateDirectoryW(PCWSTR(path.as_ptr()), Some(&sd.attributes())) {
+            Ok(()) => true,
+            Err(e) if e.code() == ERROR_ALREADY_EXISTS.to_hresult() => false,
+            Err(_) => return Err(Why::Open),
+        };
         // Whether or not we just created it, judge what this handle opened, never the path again.
         // The reparse flag opens a link itself instead of following it. No delete sharing: from
         // here on nobody can rename or delete the folder, so the name keeps meaning this folder.
@@ -292,29 +309,29 @@ fn open_folder(dir: &Path) -> std::result::Result<Owned<HANDLE>, Why> {
         if !on_fixed_drive(*h) {
             return Err(Why::Path);
         }
-        folder_ok(&describe_handle(*h, SE_FILE_OBJECT).ok_or(Why::Open)?)?;
-        Ok(h)
+        Ok((h, new))
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Who {
+pub(crate) enum Who {
     Admins,
     System,
     AuthUsers,
+    Users,
     MediumLabel,
     Other,
 }
 
 /// What we need to know from a security descriptor.
 #[derive(Debug, PartialEq, Eq)]
-struct Desc {
-    owner: Who,
+pub(crate) struct Desc {
+    pub owner: Who,
     /// The access list takes nothing from the parent.
-    protected: bool,
+    pub protected: bool,
     /// (rule type, mask, who) per rule. `None` means no access list, which allows everyone.
     /// Rule types other than allow and label are reported with mask 0 and `Who::Other`.
-    rules: Option<Vec<(u8, u32, Who)>>,
+    pub rules: Option<Vec<(u8, u32, Who)>>,
 }
 
 /// Only Administrators and SYSTEM may own the folder or have any access to it, reading included:
@@ -385,7 +402,7 @@ fn show_event(name: &str) -> Option<Owned<HANDLE>> {
 /// Sets the named show event, but only if it is exactly ours. A missing, foreign or unreadable
 /// event gives false: the elevated side cannot be steered into setting some other program's event,
 /// and a squatter cannot make a normal start exit as if a copy were running.
-fn signal(name: &str) -> bool {
+pub(crate) fn signal(name: &str) -> bool {
     let name = wide(name);
     let access = EVENT_MODIFY_STATE | SYNCHRONIZATION_ACCESS_RIGHTS(READ_CONTROL.0);
     unsafe {
@@ -398,35 +415,40 @@ fn signal(name: &str) -> bool {
     }
 }
 
-/// Asks Windows to start us elevated with the same arguments. Declining the prompt is not an error.
-fn relaunch() {
+/// Asks Windows to start us elevated with the same arguments, and returns that process. `None`
+/// means there is none. Declining the prompt is not an error.
+pub(crate) fn relaunch() -> Option<Owned<HANDLE>> {
+    if cfg!(test) {
+        panic!("a test must not ask for administrator rights");
+    }
     let Ok(exe) = std::env::current_exe() else {
         eprintln!("cannot find our own path to start elevated");
-        return;
+        return None;
     };
     let exe = wide(exe);
     let args = join_args(std::env::args_os().skip(1));
     unsafe {
-        let r = ShellExecuteW(
-            None,
-            w!("runas"),
-            PCWSTR(exe.as_ptr()),
-            PCWSTR(args.as_ptr()),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        );
-        // Values of 32 and below are errors.
-        if r.0 as usize <= 32 {
-            let e = GetLastError();
-            if e != ERROR_CANCELLED {
+        let mut run = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            lpVerb: w!("runas"),
+            lpFile: PCWSTR(exe.as_ptr()),
+            lpParameters: PCWSTR(args.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        if let Err(e) = ShellExecuteExW(&mut run) {
+            if e.code() != ERROR_CANCELLED.to_hresult() {
                 eprintln!("could not start elevated: {e:?}");
             }
+            return None;
         }
+        (!run.hProcess.is_invalid()).then(|| Owned::new(run.hProcess))
     }
 }
 
 /// One command line from arguments, NUL-terminated, quoted so `CommandLineToArgvW` gives them back.
-fn join_args(args: impl IntoIterator<Item = OsString>) -> Vec<u16> {
+pub(crate) fn join_args(args: impl IntoIterator<Item = OsString>) -> Vec<u16> {
     const QUOTE: u16 = b'"' as u16;
     const SLASH: u16 = b'\\' as u16;
     let mut out = Vec::new();
@@ -462,42 +484,104 @@ fn join_args(args: impl IntoIterator<Item = OsString>) -> Vec<u16> {
     out
 }
 
-fn is_elevated() -> bool {
-    let Ok(token) = own_token(TOKEN_QUERY) else {
-        return false;
-    };
-    let mut e = TOKEN_ELEVATION::default();
-    let mut len = 0;
+pub(crate) fn is_elevated() -> bool {
+    // SAFETY: the pseudo handle of this process is always valid.
+    process_elevated(unsafe { GetCurrentProcess() })
+}
+
+/// `process` needs `PROCESS_QUERY_LIMITED_INFORMATION`. False if Windows does not say.
+pub(crate) fn process_elevated(process: HANDLE) -> bool {
+    token(process, TOKEN_QUERY)
+        .and_then(|t| token_value::<TOKEN_ELEVATION>(&t, TokenElevation))
+        .is_ok_and(|e| e.TokenIsElevated != 0)
+}
+
+/// This user is an administrator, and this process has only the normal half of the rights.
+pub(crate) fn can_elevate() -> bool {
+    own_token(TOKEN_QUERY)
+        .and_then(|t| token_value::<TOKEN_ELEVATION_TYPE>(&t, TokenElevationType))
+        .is_ok_and(|t| t == TokenElevationTypeLimited)
+}
+
+/// The SID of the user this process runs as, as text.
+pub(crate) fn user_sid() -> Result<String> {
+    let mut text = PWSTR::null();
+    // SAFETY: `text` is freed once.
     unsafe {
-        GetTokenInformation(
-            *token,
-            TokenElevation,
-            Some(&mut e as *mut _ as *mut c_void),
-            size_of::<TOKEN_ELEVATION>() as u32,
-            &mut len,
+        with_user(|sid| ConvertSidToStringSidW(sid, &mut text))?;
+        let sid = String::from_utf16_lossy(text.as_wide());
+        LocalFree(Some(HLOCAL(text.0 as _)));
+        Ok(sid)
+    }
+}
+
+/// Domain (or PC) and name of the user this process runs as.
+pub(crate) fn user_name() -> Result<(String, String)> {
+    let (mut name, mut domain) = ([0u16; 257], [0u16; 257]);
+    let (mut n, mut d) = (name.len() as u32, domain.len() as u32);
+    let (to_name, to_domain) = (PWSTR(name.as_mut_ptr()), PWSTR(domain.as_mut_ptr()));
+    let mut kind = Default::default();
+    // SAFETY: `n` and `d` are the sizes of the buffers.
+    with_user(|sid| unsafe {
+        LookupAccountSidW(
+            None,
+            sid,
+            Some(to_name),
+            &mut n,
+            Some(to_domain),
+            &mut d,
+            &mut kind,
         )
-        .is_ok()
-            && e.TokenIsElevated != 0
+    })?;
+    let text = |b: &[u16], len: u32| String::from_utf16_lossy(&b[..len as usize]);
+    Ok((text(&domain, d), text(&name, n)))
+}
+
+fn with_user(f: impl FnOnce(PSID) -> Result<()>) -> Result<()> {
+    let token = own_token(TOKEN_QUERY)?;
+    // Room for the structure and the SID it points to, which lies behind it: never moved.
+    let mut buf = [0u64; 16];
+    let (size, mut len) = (size_of_val(&buf) as u32, 0);
+    // SAFETY: the sizes are those of `buf`, which is aligned for the structure.
+    unsafe {
+        let to = Some(buf.as_mut_ptr() as *mut c_void);
+        GetTokenInformation(*token, TokenUser, to, size, &mut len)?;
+        f((*(buf.as_ptr() as *const TOKEN_USER)).User.Sid)
     }
 }
 
 fn own_token(access: TOKEN_ACCESS_MASK) -> Result<Owned<HANDLE>> {
+    token(unsafe { GetCurrentProcess() }, access)
+}
+
+fn token(process: HANDLE, access: TOKEN_ACCESS_MASK) -> Result<Owned<HANDLE>> {
     let mut h = HANDLE::default();
     unsafe {
-        OpenProcessToken(GetCurrentProcess(), access, &mut h)?;
+        OpenProcessToken(process, access, &mut h)?;
         Ok(Owned::new(h))
     }
 }
 
-fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+/// `T` must be plain numbers, as large as what Windows returns for `class` or larger.
+fn token_value<T: Copy>(token: &HANDLE, class: TOKEN_INFORMATION_CLASS) -> Result<T> {
+    let mut value = std::mem::MaybeUninit::<T>::zeroed();
+    let mut len = 0;
+    unsafe {
+        let to = Some(value.as_mut_ptr() as *mut c_void);
+        GetTokenInformation(*token, class, to, size_of::<T>() as u32, &mut len)?;
+        Ok(value.assume_init())
+    }
+}
+
+pub(crate) fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(Some(0)).collect()
 }
 
 /// A security descriptor allocated by Windows.
-struct Sd(PSECURITY_DESCRIPTOR);
+pub(crate) struct Sd(PSECURITY_DESCRIPTOR);
 
 impl Sd {
-    fn parse(sddl: &str) -> Option<Sd> {
+    pub fn parse(sddl: &str) -> Option<Sd> {
         let text = wide(sddl);
         let mut sd = PSECURITY_DESCRIPTOR::default();
         unsafe {
@@ -513,12 +597,17 @@ impl Sd {
     }
 
     /// Valid only while `self` lives.
-    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+    pub fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: self.0 .0,
             bInheritHandle: false.into(),
         }
+    }
+
+    pub fn describe(&self) -> Option<Desc> {
+        // SAFETY: Windows made the descriptor, and it lives as long as `self`.
+        unsafe { describe(self.0) }
     }
 }
 
@@ -531,15 +620,14 @@ impl Drop for Sd {
 }
 
 /// Owner and access rules of the object behind an open handle.
-fn describe_handle(h: HANDLE, kind: SE_OBJECT_TYPE) -> Option<Desc> {
+pub(crate) fn describe_handle(h: HANDLE, kind: SE_OBJECT_TYPE) -> Option<Desc> {
     let mut sd = PSECURITY_DESCRIPTOR::default();
     unsafe {
         let info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
         if GetSecurityInfo(h, kind, info, None, None, None, None, Some(&mut sd)) != ERROR_SUCCESS {
             return None;
         }
-        let sd = Sd(sd);
-        describe(sd.0)
+        Sd(sd).describe()
     }
 }
 
@@ -600,6 +688,7 @@ unsafe fn who(sid: PSID) -> Who {
         (WinBuiltinAdministratorsSid, Who::Admins),
         (WinLocalSystemSid, Who::System),
         (WinAuthenticatedUserSid, Who::AuthUsers),
+        (WinBuiltinUsersSid, Who::Users),
         (WinMediumLabelSid, Who::MediumLabel),
     ] {
         if IsWellKnownSid(sid, kind).as_bool() {
@@ -610,18 +699,16 @@ unsafe fn who(sid: PSID) -> Who {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
     use std::sync::Mutex;
 
-    use windows::core::PWSTR;
     use windows::Win32::Foundation::{E_ACCESSDENIED, WAIT_OBJECT_0, WAIT_TIMEOUT};
-    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
     use windows::Win32::Security::{
         CreateRestrictedToken, CreateWellKnownSid, GetSecurityDescriptorSacl, SetTokenInformation,
-        TokenIntegrityLevel, TokenUser, LUA_TOKEN, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT,
-        TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_USER,
+        TokenIntegrityLevel, LUA_TOKEN, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT,
+        TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL,
     };
     use windows::Win32::System::Threading::{
         CreateProcessAsUserW, GetExitCodeProcess, WaitForSingleObject, PROCESS_CREATION_FLAGS,
@@ -629,11 +716,11 @@ mod tests {
     };
     use windows::Win32::UI::Shell::CommandLineToArgvW;
 
-    const CHILD_VAR: &str = "TASKCONTROL_SINGLE_TEST_CHILD";
+    pub(crate) const CHILD_VAR: &str = "TASKCONTROL_SINGLE_TEST_CHILD";
 
     fn desc(sddl: &str) -> Desc {
         let sd = Sd::parse(sddl).unwrap_or_else(|| panic!("{sddl} does not convert"));
-        unsafe { describe(sd.0).unwrap() }
+        sd.describe().unwrap()
     }
 
     /// A path in the temp folder that does not exist yet.
@@ -646,28 +733,6 @@ mod tests {
 
     fn event_name(name: &str) -> String {
         format!(r"Local\TaskControl.Test.{}.{name}", std::process::id())
-    }
-
-    fn user_sid() -> String {
-        let token = own_token(TOKEN_QUERY).unwrap();
-        let mut buf = [0u64; 32];
-        let mut len = 0;
-        unsafe {
-            GetTokenInformation(
-                *token,
-                TokenUser,
-                Some(buf.as_mut_ptr() as _),
-                256,
-                &mut len,
-            )
-            .unwrap();
-            let mut text = PWSTR::null();
-            ConvertSidToStringSidW((*(buf.as_ptr() as *const TOKEN_USER)).User.Sid, &mut text)
-                .unwrap();
-            let s = text.to_string().unwrap();
-            LocalFree(Some(HLOCAL(text.0 as _)));
-            s
-        }
     }
 
     fn signalled(h: HANDLE, ms: u32) -> bool {
@@ -768,7 +833,7 @@ mod tests {
 
     #[test]
     fn folder_rules() {
-        let me = user_sid();
+        let me = user_sid().unwrap();
         let ok = |sddl: &str| folder_ok(&desc(sddl));
         assert_eq!(ok("O:SYD:P(A;OICI;FA;;;SY)"), Ok(()));
         // Any access for anyone else, even read-only.
@@ -910,10 +975,15 @@ mod tests {
     /// Runs the `child` test below in a copy of this test program without administrator rights
     /// (a filtered token at medium integrity, like a normal start) and returns its exit code.
     fn run_unelevated(mode: &str, event: &str) -> u32 {
+        run_child_unelevated("single::tests::child", &format!("{mode}|{event}"))
+    }
+
+    /// `test` finds `job` in the variable `CHILD_VAR`.
+    pub(crate) fn run_child_unelevated(test: &str, job: &str) -> u32 {
         static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
         let _one = ONE_AT_A_TIME.lock().unwrap();
         let exe = std::env::current_exe().unwrap().into_os_string();
-        let rest = ["--exact", "single::tests::child", "--ignored"].map(OsString::from);
+        let rest = ["--exact", test, "--ignored"].map(OsString::from);
         let mut line = join_args(std::iter::once(exe).chain(rest));
         unsafe {
             let token = own_token(
@@ -947,7 +1017,7 @@ mod tests {
                 ..Default::default()
             };
             let mut made = PROCESS_INFORMATION::default();
-            std::env::set_var(CHILD_VAR, format!("{mode}|{event}"));
+            std::env::set_var(CHILD_VAR, job);
             let result = CreateProcessAsUserW(
                 Some(*low),
                 PCWSTR::null(),

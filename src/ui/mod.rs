@@ -18,7 +18,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use windows::core::{w, Owned, Result, BOOL};
+use windows::core::{w, Owned, Result, BOOL, PCWSTR};
 use windows::Win32::Foundation::{
     HANDLE, HWND, LPARAM, LRESULT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
 };
@@ -43,7 +43,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::recorder::{lock, Notice, Query, Shared, WriterMsg};
 use crate::sample::SamplerCmd;
-use crate::single::Guard;
+use crate::setup::CLASS;
+use crate::single::{wide, Guard};
 use icons::Seg;
 
 // Tests run the real loop with a stand-in for the main window that is never shown.
@@ -146,18 +147,19 @@ fn run(shared: Arc<Shared>, show: HANDLE, dpi: Option<u32>, stop: Box<dyn FnOnce
 
 /// A top-level window that is never shown. Not a message-only window: those get no broadcasts.
 fn create_window() -> Result<HWND> {
-    // SAFETY: the names are static. Registering the class again fails and leaves the first one.
+    let class = wide(CLASS);
+    // SAFETY: `class` outlives both calls. Registering the class again fails and leaves the first one.
     unsafe {
         let module = GetModuleHandleW(None)?;
         RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: module.into(),
-            lpszClassName: w!("TaskControl.Controller"),
+            lpszClassName: PCWSTR(class.as_ptr()),
             ..Default::default()
         });
         CreateWindowExW(
             WS_EX_TOOLWINDOW,
-            w!("TaskControl.Controller"),
+            PCWSTR(class.as_ptr()),
             w!("Task Control"),
             WS_POPUP,
             0,

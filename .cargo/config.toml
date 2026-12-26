@@ -1,3 +1,5 @@
 # The C runtime goes into the program. Otherwise it needs Microsoft's Visual C++ package installed.
+# 0x800 (LOAD_LIBRARY_SEARCH_SYSTEM32): its own libraries come only from System32, never from the
+# folder it is in. It asks for administrator rights, and others may write to a download folder.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]
