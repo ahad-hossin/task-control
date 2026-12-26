@@ -75,7 +75,7 @@ fn text_at(bytes: &[u8], off: u32) -> String {
 }
 
 /// Key and name from a `STORAGE_DEVICE_DESCRIPTOR` in `bytes`.
-fn identity(bytes: &[u8], index: u32) -> (String, String) {
+pub(crate) fn identity(bytes: &[u8], index: u32) -> (String, String) {
     let field = |off: usize| {
         let at = bytes
             .get(off..off + 4)

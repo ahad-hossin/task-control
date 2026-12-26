@@ -7,32 +7,38 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, ErrorCode, OpenFlags};
-use windows::core::HSTRING;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END,
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::apps::{self, Registry};
+use crate::block;
+use crate::control;
 use crate::db::{self, AppRow, Db, OpenOutcome};
+use crate::events;
+use crate::facts::{self, Facts};
 use crate::model::{Entry, Level, Measure, ProcKey, Row, SysVals};
 use crate::sample::{self, SamplerCmd};
+use crate::sensors;
+use crate::system;
 use crate::ui::graph::Pt;
-use crate::ui::{WM_NOTICE, WM_QUERY_DONE};
+use crate::ui::{fmt, WM_NOTICE, WM_QUERY_DONE, WM_SETTINGS};
 
 /// Rows are committed this often, so a crash loses about this much.
 const COMMIT: Duration = Duration::from_secs(10);
 /// Most rows kept while they cannot be written: one hour.
 const MAX_ROWS: usize = 3600;
+/// How long a stop waits for the control thread.
+const CONTROL_WAIT: Duration = Duration::from_millis(500);
 /// `kind` of the device rows that only hold an ID free after a recovery.
 const DEV_SPARE: u8 = 255;
 
@@ -49,6 +55,8 @@ fn unix_now() -> i64 {
 // `kind` values of `DeviceInfo` and of the `device` table.
 pub const DEV_DISK: u8 = 0;
 pub const DEV_GPU: u8 = 1;
+/// A volume: the key is its GUID path, the name as in `C: Windows`. Only for the table `space`.
+pub const DEV_VOLUME: u8 = 2;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DeviceInfo {
@@ -70,6 +78,8 @@ pub struct Details {
     pub disk_response_us: Option<u64>,
     pub gpu_name: Option<String>,
     pub gpu_driver: Option<String>,
+    /// 0.1 % of the GPU's power limit. Only while its watts are not known.
+    pub gpu_power_pct: Option<u32>,
     /// Every device seen in this run that has an ID. Kept by the writer thread.
     pub devices: Vec<DeviceInfo>,
     /// Use per logical processor in 0.01%. Filled only while `Shared::want_cores` is set.
@@ -89,6 +99,8 @@ pub struct Unknown {
     pub gpu: bool,
     /// Apps with a process that may not be asked about its GPU use.
     pub gpu_apps: HashSet<u32>,
+    /// Energy of every app: the watts of the CPU are not known.
+    pub energy: bool,
 }
 
 #[derive(Default)]
@@ -120,11 +132,39 @@ pub struct Shared {
     pub writer: OnceLock<Sender<WriterMsg>>,
     /// Set once by whoever starts the sampler.
     pub sampler: OnceLock<Sender<SamplerCmd>>,
+    /// Set once by `start`. Send with `control::ask` when an answer is wanted.
+    pub control: OnceLock<Sender<control::Job>>,
     /// Goes up whenever `Details::devices` changes.
     pub dev_gen: AtomicU32,
+    /// What is in force. Written by the control thread, which then raises `rules_gen`.
+    pub rules: Mutex<control::Rules>,
+    pub rules_gen: AtomicU32,
+    /// Last use per app, by `control::Activity`, in Unix seconds. 0 is never, `i64::MAX` is now.
+    pub activity: Mutex<HashMap<u32, [i64; 4]>>,
+    /// Events that have not been read, and a number that goes up whenever an event changes. Set
+    /// by `events::store`.
+    pub unread: AtomicU32,
+    pub events_gen: AtomicU32,
+    pub cpu_temp: Mutex<sensors::pawnio::State>,
+    /// All of the table `meta` once the file is open, kept current by `WriterMsg::Setting`.
+    /// `WM_SETTINGS` is posted after each change. What the database keeps there for itself is as
+    /// it was when the file was opened: do not use it.
+    pub settings: Mutex<HashMap<String, String>>,
+    /// The user has paused recording: detectors and sensors stand still.
+    pub paused: AtomicBool,
+    /// Set at the end, and what wakes those in `wait_stop`.
+    ending: Mutex<bool>,
+    ended: Condvar,
     #[cfg(test)]
     pub hooks: Hooks,
 }
+
+/// SQL of another module, run on the writer thread outside of a transaction. `Db::conn` gives the
+/// connection. The answer reaches whoever asked for one; a job without one returns `Reply::Done`.
+///
+/// While the file cannot be used the job is dropped without running, so the other end of a
+/// channel inside it is told by the channel being closed.
+pub type DbJob = Box<dyn FnOnce(&mut Db) -> rusqlite::Result<Reply> + Send>;
 
 impl Shared {
     /// `data_dir` must be a folder this process may trust: `Guard::data_dir`, or a test's own.
@@ -140,7 +180,18 @@ impl Shared {
             want_cores: AtomicBool::new(false),
             writer: OnceLock::new(),
             sampler: OnceLock::new(),
+            control: OnceLock::new(),
             dev_gen: AtomicU32::new(0),
+            rules: Mutex::default(),
+            rules_gen: AtomicU32::new(0),
+            activity: Mutex::default(),
+            unread: AtomicU32::new(0),
+            events_gen: AtomicU32::new(0),
+            cpu_temp: Mutex::default(),
+            settings: Mutex::default(),
+            paused: AtomicBool::new(false),
+            ending: Mutex::default(),
+            ended: Condvar::new(),
             #[cfg(test)]
             hooks: Hooks::default(),
         })
@@ -159,6 +210,74 @@ impl Shared {
             // SAFETY: posting to a window that is gone fails and does nothing else.
             let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), msg, WPARAM(0), LPARAM(0)) };
         }
+    }
+
+    /// A request ID that no other request of this process has. The top 8 bits are the owner, a
+    /// number of the plan of phase 2, section 2.1.
+    pub fn new_id(owner: u8) -> u64 {
+        // Monitor and the window count their own requests from 1; these can never meet them.
+        static NEXT: AtomicU64 = AtomicU64::new(1 << 40);
+        u64::from(owner) << 56 | NEXT.fetch_add(1, Relaxed)
+    }
+
+    /// Asks the database and returns the request ID the answer will have. `None` when there is no
+    /// writer.
+    pub fn ask(&self, owner: u8, q: Query) -> Option<u64> {
+        let id = Shared::new_id(owner);
+        self.writer.get()?.send(WriterMsg::Query(q, id)).ok()?;
+        Some(id)
+    }
+
+    /// The same with SQL of the caller's own. `Reply::Failed` while the file cannot be used.
+    pub fn ask_db(&self, owner: u8, job: DbJob) -> Option<u64> {
+        let id = Shared::new_id(owner);
+        self.writer.get()?.send(WriterMsg::Db(job, id)).ok()?;
+        Some(id)
+    }
+
+    /// Runs `job` with nobody waiting for the answer. It waits while the file is being opened.
+    pub fn write_db(&self, job: DbJob) {
+        if let Some(writer) = self.writer.get() {
+            let _ = writer.send(WriterMsg::Db(job, 0));
+        }
+    }
+
+    /// Hands an answer to the window.
+    pub fn reply(&self, id: u64, reply: Reply) {
+        lock(&self.replies).push((id, reply));
+        self.post(WM_QUERY_DONE);
+    }
+
+    /// Runs `job` on a thread of its own and answers with what it returns. `id` is from `new_id`.
+    pub fn work(self: &Arc<Self>, id: u64, job: impl FnOnce() -> Reply + Send + 'static) {
+        let shared = self.clone();
+        let run = move || shared.reply(id, job());
+        let thread = std::thread::Builder::new().name("work".into()).spawn(run);
+        if thread.is_err() {
+            self.reply(id, Reply::Failed);
+        }
+    }
+
+    /// For a thread that has nothing to do for a while: returns after `at_most`, or at once with
+    /// true when the program ends.
+    pub fn wait_stop(&self, at_most: Duration) -> bool {
+        let wait = self
+            .ended
+            .wait_timeout_while(lock(&self.ending), at_most, |end| !*end);
+        *wait.unwrap_or_else(PoisonError::into_inner).0
+    }
+
+    /// Lets every `wait_stop` return true from now on.
+    fn end(&self) {
+        *lock(&self.ending) = true;
+        self.ended.notify_all();
+    }
+
+    /// The settings in `settings` are others than before.
+    fn settings_changed(&self) {
+        let unit = lock(&self.settings).get("temp_unit").cloned();
+        fmt::set_fahrenheit(unit.as_deref() == Some("f"));
+        self.post(WM_SETTINGS);
     }
 }
 
@@ -225,11 +344,20 @@ pub enum Reply {
     Moment(Option<(Row, Vec<Entry>)>),
     Bounds([Option<(i64, i64)>; 3]),
     Setting(Option<String>),
+    /// A job without an answer is through.
+    Done,
+    App(Box<control::Look>),
+    Action(control::Report),
+    Events(Vec<events::Stored>),
+    Marks(Vec<events::Mark>),
+    Power(Vec<sensors::split::PowerPt>),
+    Costs(sensors::split::Costs),
+    System(system::Answer),
     /// The query could not be answered.
     Failed,
 }
 
-// A row is 432 bytes and one is sent per second: moving it beats a heap allocation.
+// A row is 544 bytes and one is sent per second: moving it beats a heap allocation.
 #[allow(clippy::large_enum_variant)]
 pub enum WriterMsg {
     /// An app has its first process: a new app, or one that starts again. The writer stores the
@@ -238,6 +366,8 @@ pub enum WriterMsg {
         id: u32,
         path: String,
     },
+    /// Apps whose last process has ended.
+    Ended(Vec<u32>),
     /// Asks for the ID of a device. The answer appears in `Details::devices`.
     Device {
         kind: u8,
@@ -247,6 +377,8 @@ pub enum WriterMsg {
     Row(Row),
     /// Query and its request ID.
     Query(Query, u64),
+    /// SQL of another module and its request ID, 0 when nobody waits.
+    Db(DbJob, u64),
     Setting(String, String),
     Flush,
     Stop,
@@ -260,13 +392,8 @@ pub struct Done(Inner);
 
 enum Inner {
     Opened(rusqlite::Result<(Option<Db>, OpenOutcome)>),
-    Info {
-        id: u32,
-        name: String,
-        publisher: String,
-        size: u64,
-        mtime: i64,
-    },
+    /// What was read from the file of an app. `None`: it is the one that is known.
+    Facts(u32, Option<Box<Facts>>),
     FilesDone,
 }
 
@@ -284,12 +411,19 @@ pub enum Notice {
     DiskOk,
     SourceOff(&'static str),
     HotkeyTaken,
+    /// Something to tell once, as a tray notification and not as a banner.
+    Say {
+        title: String,
+        text: String,
+        warning: bool,
+    },
 }
 
 /// The stored apps, read without changing the file. `None` if they cannot be read.
 ///
 /// The sampler hands out app IDs from its first tick, before the file is open (which takes
-/// seconds after an unclean stop), so the IDs already stored have to be known by then.
+/// seconds after an unclean stop), so the IDs already stored have to be known by then. The file
+/// can be of an older version here, so this names only columns that version 1 has.
 fn stored_apps(dir: &Path) -> Option<Vec<AppRow>> {
     let path = dir.join("history.db"); // the name `db::open` uses
     if !path.exists() {
@@ -344,11 +478,14 @@ struct Writer {
     /// Apps whose file is to be looked at, and whether the helper thread is at work.
     jobs: Vec<(u32, String)>,
     files_busy: bool,
-    /// File size and modified time per app, as last read in this run.
+    /// File size and modified time per app, of the file its facts are from.
     stamps: HashMap<u32, (u64, i64)>,
+    /// When apps were last seen, as far as it is not stored yet: written with the rows, because
+    /// some apps start and end every second.
+    seen: HashMap<u32, i64>,
     /// Asked for while the file was being opened.
     devs: Vec<(u8, String, String)>,
-    settings: Vec<(String, String)>,
+    waiting: Vec<DbJob>,
 }
 
 fn answer(db: &Db, q: &Query) -> rusqlite::Result<Reply> {
@@ -371,6 +508,21 @@ fn answer(db: &Db, q: &Query) -> rusqlite::Result<Reply> {
         Query::Bounds => Reply::Bounds(db.bounds()?),
         Query::Setting(ref key) => Reply::Setting(db.get_setting(key)?),
     })
+}
+
+/// Facts come from any file on the PC: nothing in them reaches the database or the screen as it is.
+fn cleaned(mut f: Facts) -> Facts {
+    for s in [
+        &mut f.name,
+        &mut f.company,
+        &mut f.signer,
+        &mut f.country,
+        &mut f.package,
+        &mut f.version,
+    ] {
+        *s = apps::clean(s, apps::MAX_NAME);
+    }
+    f
 }
 
 /// Gives every device in a new, empty file the ID it had, so rows packed before a recovery and
@@ -405,8 +557,9 @@ impl Writer {
             jobs: Vec::new(),
             files_busy: false,
             stamps: HashMap::new(),
+            seen: HashMap::new(),
             devs: Vec::new(),
-            settings: Vec::new(),
+            waiting: Vec::new(),
             shared,
             tx,
         }
@@ -434,12 +587,14 @@ impl Writer {
     fn off(&mut self, why: Notice) {
         self.store = Store::Off;
         self.rows = Vec::new();
+        self.waiting = Vec::new();
         self.shared.recording.store(false, Relaxed);
         self.shared.notify(why);
         // Nothing is stored, so the IDs only have to be stable for this run.
         for (kind, key, name) in std::mem::take(&mut self.devs) {
             self.device(kind, key, name);
         }
+        self.read_files();
     }
 
     /// False once `Stop` has been handled.
@@ -461,11 +616,15 @@ impl Writer {
                 }
             }
             WriterMsg::NewApp { id, path } => {
+                let now = self.saw(&[id]);
                 if let Store::Ready(db) = &self.store {
-                    let _ = db.insert_app(id, &path, unix_now());
+                    let _ = db.insert_app(id, &path, now);
                 }
                 self.jobs.push((id, path));
                 self.read_files();
+            }
+            WriterMsg::Ended(apps) => {
+                self.saw(&apps);
             }
             WriterMsg::Device { kind, key, name } => self.device(kind, key, name),
             WriterMsg::Query(q, id) => {
@@ -473,15 +632,19 @@ impl Writer {
                     Store::Ready(db) => answer(db, &q).unwrap_or(Reply::Failed),
                     _ => Reply::Failed,
                 };
-                self.reply(id, reply);
+                self.shared.reply(id, reply);
             }
-            WriterMsg::Setting(key, value) => match &self.store {
-                Store::Ready(db) => {
+            WriterMsg::Db(job, id) => self.job(job, id),
+            WriterMsg::Setting(key, value) => {
+                if let Store::Ready(db) = &self.store {
                     let _ = db.set_setting(&key, &value);
                 }
-                Store::Opening => self.settings.push((key, value)),
-                Store::Off => {}
-            },
+                // It holds for this run also when it cannot be stored.
+                if !db::RESERVED.contains(&key.as_str()) {
+                    lock(&self.shared.settings).insert(key, value);
+                    self.shared.settings_changed();
+                }
+            }
             WriterMsg::Flush => self.commit(),
             WriterMsg::Stop => {
                 self.commit();
@@ -491,17 +654,18 @@ impl Writer {
                 return false;
             }
             WriterMsg::Done(Done(Inner::Opened(res))) => self.opened(res),
-            WriterMsg::Done(Done(Inner::Info {
-                id,
-                name,
-                publisher,
-                size,
-                mtime,
-            })) => {
-                self.stamps.insert(id, (size, mtime));
-                lock(&self.shared.apps).set_info(id, &name, &publisher);
-                if let Store::Ready(db) = &self.store {
-                    let _ = db.set_app_info(id, &name, &publisher, size, mtime);
+            WriterMsg::Done(Done(Inner::Facts(id, facts))) => {
+                if let Some(facts) = facts {
+                    self.stamps.insert(id, (facts.size, facts.mtime));
+                    if let Store::Ready(db) = &mut self.store {
+                        // Before the update: it compares with what is stored.
+                        events::apps::on_facts(&self.shared, db.conn(), id, &facts);
+                        let _ = db.set_facts(id, &facts);
+                    }
+                    lock(&self.shared.apps).set_facts(id, &facts);
+                }
+                if let Some(control) = self.shared.control.get() {
+                    let _ = control.send(control::Job::Known(id));
                 }
             }
             WriterMsg::Done(Done(Inner::FilesDone)) => {
@@ -512,9 +676,37 @@ impl Writer {
         true
     }
 
-    fn reply(&self, id: u64, reply: Reply) {
-        lock(&self.shared.replies).push((id, reply));
-        self.shared.post(WM_QUERY_DONE);
+    /// Notes that these apps are or were running now, and returns the time.
+    fn saw(&mut self, ids: &[u32]) -> i64 {
+        let now = unix_now();
+        let mut apps = lock(&self.shared.apps);
+        for &id in ids {
+            apps.saw(id, now);
+            self.seen.insert(id, now);
+        }
+        now
+    }
+
+    /// Runs the SQL of another module, or drops it: see `DbJob`.
+    fn job(&mut self, job: DbJob, id: u64) {
+        let reply = match &mut self.store {
+            Store::Ready(db) => {
+                let res = job(db);
+                // A transaction it left open would hold up every row from now on.
+                if !db.conn().is_autocommit() {
+                    let _ = db.conn().execute_batch("ROLLBACK");
+                }
+                if res.as_ref().is_err_and(Db::is_corruption) {
+                    self.recover();
+                }
+                res.unwrap_or(Reply::Failed)
+            }
+            Store::Opening if id == 0 => return self.waiting.push(job),
+            _ => Reply::Failed,
+        };
+        if id != 0 {
+            self.shared.reply(id, reply);
+        }
     }
 
     fn opened(&mut self, res: rusqlite::Result<(Option<Db>, OpenOutcome)>) {
@@ -539,8 +731,12 @@ impl Writer {
                 if let OpenOutcome::Recovered { kept } = outcome {
                     self.shared.notify(Notice::DbRecovered(kept));
                 }
+                for job in std::mem::take(&mut self.waiting) {
+                    self.job(job, 0);
+                }
                 // What was buffered meanwhile, and a flush that came too early.
                 self.commit();
+                self.read_files();
             }
             Ok((None, OpenOutcome::TooNew(v))) => self.off(Notice::DbTooNew(v)),
             _ => self.off(Notice::DbOff),
@@ -548,19 +744,48 @@ impl Writer {
     }
 
     /// Brings a file that has just become ready in line with this run: apps with an ID above
-    /// `from`, the devices under the IDs they have, and what was asked for while it was opening.
+    /// `from`, the devices under the IDs they have, the rules, and the settings. `from` is 0 for
+    /// a file that is new.
     fn adopt(&mut self, from: u32) -> bool {
-        let apps = lock(&self.shared.apps).all();
+        let first_seen = |a: (u32, String), apps: &Registry| {
+            let first = apps.meta(a.0).map_or(0, |m| m.first_seen);
+            (a.0, a.1, first)
+        };
+        let apps: Vec<_> = {
+            let reg = lock(&self.shared.apps);
+            let all = reg.all().into_iter();
+            all.map(|a| first_seen(a, &reg)).collect()
+        };
         let known = lock(&self.shared.live).details.devices.clone();
         let Store::Ready(db) = &self.store else {
             return false;
         };
         let now = unix_now();
-        for (id, path) in apps.iter().filter(|a| a.0 > from) {
-            let _ = db.insert_app(*id, path, now);
+        for (id, path, first) in apps.iter().filter(|a| a.0 > from) {
+            let first = if *first == 0 { now } else { *first };
+            let _ = db.insert_app(*id, path, first);
         }
-        for (key, value) in self.settings.drain(..) {
-            let _ = db.set_setting(&key, &value);
+        if from == 0 {
+            // They are in force in Windows, and must not be lost with a damaged history.
+            for rule in &lock(&self.shared.rules).list {
+                let _ = db.insert_rule(rule, now);
+            }
+        }
+        // Those set in this run are newer than the file, or were in the one it replaces.
+        let mine = lock(&self.shared.settings).clone();
+        for (key, value) in &mine {
+            if !db::RESERVED.contains(&key.as_str()) {
+                let _ = db.set_setting(key, value);
+            }
+        }
+        if let Ok(all) = db.all_settings() {
+            lock(&self.shared.settings).extend(all);
+        }
+        if let Ok(facts) = db.load_facts() {
+            // Facts that were never checked are read again even if the file is the same.
+            let checked = facts.iter().filter(|f| f.sign != facts::Sign::Unknown);
+            self.stamps = checked.filter_map(|f| Some((f.id, f.stamp?))).collect();
+            lock(&self.shared.apps).load_facts(&facts);
         }
         if same_device_ids(db, known).is_none() {
             return false;
@@ -568,6 +793,7 @@ impl Writer {
         for (kind, key, name) in std::mem::take(&mut self.devs) {
             self.device(kind, key, name);
         }
+        self.shared.settings_changed();
         true
     }
 
@@ -598,9 +824,10 @@ impl Writer {
 
     /// Starts the helper thread for the waiting files, unless it is running. It lives only as
     /// long as it has work, and nothing ever waits for it: a file on a dead network drive can
-    /// hold it for a minute, and must not hold a commit or a query.
+    /// hold it for a minute, and must not hold a commit or a query. It waits for the history file
+    /// to be open, which says what is known already.
     fn read_files(&mut self) {
-        if self.files_busy || self.jobs.is_empty() {
+        if self.files_busy || self.jobs.is_empty() || matches!(self.store, Store::Opening) {
             return;
         }
         let jobs: Vec<_> = std::mem::take(&mut self.jobs)
@@ -611,19 +838,10 @@ impl Writer {
         let work = move || {
             let _low = Background::begin();
             for (id, path, known) in jobs {
-                // An unchanged file keeps its name and publisher.
-                if known == Some(apps::file_stamp(&path).unwrap_or((0, 0))) {
-                    continue;
-                }
-                let (name, publisher, size, mtime) = apps::resolve_info(&path);
-                let info = Inner::Info {
-                    id,
-                    name,
-                    publisher,
-                    size,
-                    mtime,
-                };
-                let _ = tx.send(WriterMsg::Done(Done(info)));
+                // An unchanged file keeps its facts.
+                let same = known == Some(apps::file_stamp(&path).unwrap_or((0, 0)));
+                let facts = (!same).then(|| Box::new(cleaned(facts::read(&path))));
+                let _ = tx.send(WriterMsg::Done(Done(Inner::Facts(id, facts))));
             }
             let _ = tx.send(WriterMsg::Done(Done(Inner::FilesDone)));
         };
@@ -637,11 +855,7 @@ impl Writer {
             0 => {}
             n => return Some(n),
         }
-        let dir = HSTRING::from(self.shared.data_dir.as_ref()?.as_os_str());
-        let mut free = 0u64;
-        // SAFETY: `free` outlives the call.
-        unsafe { GetDiskFreeSpaceExW(&dir, Some(&mut free), None, None) }.ok()?;
-        Some(free)
+        db::free_bytes(self.shared.data_dir.as_ref()?)
     }
 
     fn set_disk(&mut self, ok: bool) {
@@ -677,6 +891,12 @@ impl Writer {
         if res.is_ok() {
             self.rows.clear();
             self.dropping = false;
+            if !self.seen.is_empty() {
+                res = db.set_last_seen(&self.seen);
+            }
+        }
+        if res.is_ok() {
+            self.seen.clear();
             // Soon after each whole minute, once `roll_and_prune` takes the minute that ended.
             if now / 60 != self.rolled && now % 60 >= 5 {
                 self.rolled = now / 60;
@@ -706,6 +926,9 @@ impl Writer {
                 // the buffer and in the live ring were packed with them.
                 if self.adopt(0) {
                     self.shared.notify(Notice::DbRecovered(kept));
+                    // The new file has no facts yet.
+                    self.jobs = lock(&self.shared.apps).all();
+                    self.read_files();
                 } else {
                     self.off(Notice::DbOff);
                 }
@@ -755,8 +978,8 @@ fn serve(w: &mut Writer, rx: &Receiver<WriterMsg>) {
         }
     }
     while let Ok(msg) = rx.try_recv() {
-        if let WriterMsg::Query(_, id) = msg {
-            w.reply(id, Reply::Failed);
+        if let WriterMsg::Query(_, id) | WriterMsg::Db(_, id @ 1..) = msg {
+            w.shared.reply(id, Reply::Failed);
         }
     }
     #[cfg(test)]
@@ -767,14 +990,22 @@ fn serve(w: &mut Writer, rx: &Receiver<WriterMsg>) {
 pub struct Threads {
     shared: Arc<Shared>,
     sampler: JoinHandle<()>,
+    events: events::Watcher,
+    control: JoinHandle<()>,
     writer: JoinHandle<()>,
 }
 
-/// Starts recording: the writer thread, then the sampler thread, which runs the probe thread and
-/// the network trace. `shared.writer` and `shared.sampler` are set when this returns. Call it
-/// once per `Shared`.
+/// Starts recording: the writer thread, the control thread, the event detectors, and then the
+/// sampler thread, which runs the probe thread, the sensors and the network trace.
+/// `shared.writer`, `shared.control` and `shared.sampler` are set when this returns. Call it once
+/// per `Shared`.
 pub fn start(shared: Arc<Shared>) -> Threads {
     let (_, writer) = spawn_writer(shared.clone());
+    let (tx, jobs) = channel();
+    let _ = shared.control.set(tx);
+    let control = control::spawn(shared.clone(), jobs, block::Api::default());
+    let events = events::start(&shared);
+    system::disks::watch(shared.clone());
     let (tx, cmds) = channel();
     let _ = shared.sampler.set(tx);
     let sampler = sample::spawn(sample::Ctx {
@@ -784,19 +1015,40 @@ pub fn start(shared: Arc<Shared>) -> Threads {
     Threads {
         shared,
         sampler,
+        events,
+        control,
         writer,
     }
 }
 
+/// Waits for a thread to end. False if it has not after `at_most`: it is then left behind.
+fn join_within(thread: JoinHandle<()>, at_most: Duration) -> bool {
+    let until = Instant::now() + at_most;
+    while !thread.is_finished() {
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    thread.join().is_ok()
+}
+
 impl Threads {
-    /// The stop order: the sampler, which ends the probe thread and the trace session, then the
+    /// The stop order: the flag for `wait_stop`; the sampler, which ends the probe thread, the
+    /// sensors and the trace session; the event detectors; the control thread; and last the
     /// writer, which commits what it holds and marks the file as cleanly closed. Takes well
     /// under 3 seconds even with a hanging driver or a file that is still being opened.
     pub fn stop(self) {
+        self.shared.end();
         if let Some(tx) = self.shared.sampler.get() {
             let _ = tx.send(SamplerCmd::Stop);
         }
         let _ = self.sampler.join();
+        self.events.stop();
+        if let Some(tx) = self.shared.control.get() {
+            let _ = tx.send(control::Job::Stop);
+        }
+        join_within(self.control, CONTROL_WAIT);
         if let Some(tx) = self.shared.writer.get() {
             let _ = tx.send(WriterMsg::Stop);
         }
@@ -864,9 +1116,13 @@ mod tests {
 
     /// Returns once the writer has handled everything sent before, with the answer to `Bounds`.
     fn sync(shared: &Shared, tx: &Sender<WriterMsg>) -> Reply {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 40);
-        let id = NEXT.fetch_add(1, Relaxed);
+        let id = Shared::new_id(0xEE);
         tx.send(WriterMsg::Query(Query::Bounds, id)).unwrap();
+        answer_to(shared, id)
+    }
+
+    /// Waits for the answer with this request ID.
+    fn answer_to(shared: &Shared, id: u64) -> Reply {
         let begun = Instant::now();
         loop {
             let mut replies = lock(&shared.replies);
@@ -1062,6 +1318,341 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn setting(db: &mut Db, key: &str) -> Option<String> {
+        db.get_setting(key).unwrap()
+    }
+
+    #[test]
+    fn jobs_run_in_order_and_wait_for_the_file() {
+        let dir = test_dir("jobs");
+        let shared = Shared::new(Some(dir.clone()));
+        let (tx, rx) = channel();
+        let _ = shared.writer.set(tx.clone());
+        let mut w = Writer::new(shared.clone(), tx, Some(0));
+        w.store = Store::Opening;
+        let step = |w: &mut Writer| assert!(w.handle(rx.recv().unwrap()));
+
+        // While the file is being opened: a write waits, a question does not.
+        shared.write_db(Box::new(|db| {
+            assert_eq!(setting(db, "theme").as_deref(), Some("dark"));
+            db.set_setting("order", "first")?;
+            Ok(Reply::Done)
+        }));
+        shared.write_db(Box::new(|db| {
+            assert_eq!(setting(db, "order").as_deref(), Some("first"));
+            db.set_setting("order", "second")?;
+            Ok(Reply::Done)
+        }));
+        let early = shared.ask_db(3, Box::new(|_| Ok(Reply::Done))).unwrap();
+        let theme = WriterMsg::Setting("theme".into(), "dark".into());
+        shared.writer.get().unwrap().send(theme).unwrap();
+        (0..4).for_each(|_| step(&mut w));
+        assert_eq!(answer_to(&shared, early), Reply::Failed);
+        assert_eq!(early >> 56, 3);
+        w.opened(db::open(&dir));
+
+        // A job has the whole database and may leave a transaction open or fail: rows still go in.
+        let late = shared.ask_db(
+            4,
+            Box::new(|db| {
+                let order = setting(db, "order");
+                db.conn().execute_batch("BEGIN; DELETE FROM meta")?;
+                Ok(Reply::Setting(order))
+            }),
+        );
+        let bad = shared.ask_db(
+            4,
+            Box::new(|db| {
+                db.conn()
+                    .execute_batch("BEGIN; DELETE FROM meta; nonsense")?;
+                Ok(Reply::Done)
+            }),
+        );
+        step(&mut w);
+        step(&mut w);
+        let second = Reply::Setting(Some("second".into()));
+        assert_eq!(answer_to(&shared, late.unwrap()), second);
+        assert_eq!(answer_to(&shared, bad.unwrap()), Reply::Failed);
+        w.handle(WriterMsg::Row(row(1)));
+        w.commit();
+        assert_eq!(int(&dir, "SELECT count(*) FROM s1"), 1);
+        assert_eq!(
+            int(&dir, "SELECT count(*) FROM meta WHERE key='order'"),
+            1,
+            "what a job left open was stored"
+        );
+
+        // After the stop nothing runs, and whoever waits is told.
+        assert!(!w.handle(WriterMsg::Stop));
+        let ran = Arc::new(AtomicBool::new(false));
+        let (told, waits) = channel::<()>();
+        let mine = ran.clone();
+        shared.write_db(Box::new(move |_| {
+            mine.store(true, Relaxed);
+            let _ = told.send(());
+            Ok(Reply::Done)
+        }));
+        step(&mut w);
+        assert!(waits.recv().is_err(), "the sender was not dropped");
+        assert!(!ran.load(Relaxed));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn jobs_are_dropped_when_there_is_no_file() {
+        let shared = Shared::new(None);
+        let (tx, thread) = spawn_writer(shared.clone());
+        let (told, waits) = channel::<()>();
+        shared.write_db(Box::new(move |_| {
+            let _ = told.send(());
+            Ok(Reply::Done)
+        }));
+        assert!(waits.recv_timeout(Duration::from_secs(20)).is_err());
+        let id = shared.ask_db(1, Box::new(|_| Ok(Reply::Done))).unwrap();
+        assert_eq!(answer_to(&shared, id), Reply::Failed);
+        let id = shared.ask(1, Query::Bounds).unwrap();
+        assert_eq!(answer_to(&shared, id), Reply::Failed);
+        // A setting still holds for this run.
+        tx.send(WriterMsg::Setting("theme".into(), "dark".into()))
+            .unwrap();
+        tx.send(WriterMsg::Setting("m1_done".into(), "9".into()))
+            .unwrap();
+        tx.send(WriterMsg::Stop).unwrap();
+        thread.join().unwrap();
+        let settings = lock(&shared.settings).clone();
+        assert_eq!(settings, HashMap::from([("theme".into(), "dark".into())]));
+    }
+
+    #[test]
+    fn work_answers_from_a_thread_of_its_own() {
+        let shared = Shared::new(None);
+        let id = Shared::new_id(2);
+        let here = std::thread::current().id();
+        shared.work(id, move || {
+            assert_ne!(std::thread::current().id(), here);
+            Reply::Done
+        });
+        assert_eq!(answer_to(&shared, id), Reply::Done);
+        // No control thread: no answer will come, and that is said at once.
+        assert_eq!(control::ask(&shared, 1, control::Job::Look(1)), None);
+    }
+
+    #[test]
+    fn recovery_keeps_rules_settings_and_first_seen() {
+        let dir = test_dir("rules");
+        let shared = Shared::new(Some(dir.clone()));
+        let (tx, _rx) = channel();
+        let mut w = Writer::new(shared.clone(), tx, Some(0));
+        w.store = Store::Opening;
+        let app = lock(&shared.apps).intern(r"C:\A\a.exe");
+        w.opened(db::open(&dir));
+        w.handle(WriterMsg::NewApp {
+            id: app,
+            path: r"C:\A\a.exe".into(),
+        });
+        w.handle(WriterMsg::Setting("theme".into(), "dark".into()));
+        let rule = |id, kind, value, undo, origin| control::Rule {
+            id,
+            kind,
+            path: format!(r"C:\A\{id}.exe"),
+            value,
+            undo,
+            origin,
+            holds: true,
+        };
+        lock(&shared.rules).list = vec![
+            rule(4, control::RuleKind::Priority, 3, Some(32), None),
+            rule(9, control::RuleKind::Disable, 0, None, Some(4)),
+        ];
+        w.stamps.insert(app, (1, 2));
+        let first = lock(&shared.apps).meta(app).unwrap().first_seen;
+        assert!(first > 0);
+        lock(&shared.apps).load_facts(&[db::StoredFacts {
+            id: app,
+            first_seen: 77,
+            ..Default::default()
+        }]);
+
+        w.recover();
+        assert!(w.stamps.is_empty() && w.files_busy, "facts are read again");
+        let Store::Ready(db) = &mut w.store else {
+            panic!("no database after the recovery");
+        };
+        let mut stmt = db
+            .conn()
+            .prepare("SELECT id,kind,path,value,undo,origin FROM rule ORDER BY id")
+            .unwrap();
+        type Stored = (i64, i64, String, i64, Option<i64>, Option<i64>);
+        let rules: Vec<Stored> = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            rules,
+            [
+                (4, 3, r"C:\A\4.exe".into(), 3, Some(32), None),
+                (9, 1, r"C:\A\9.exe".into(), 0, None, Some(4)),
+            ]
+        );
+        drop(stmt);
+        assert_eq!(setting(db, "theme").as_deref(), Some("dark"));
+        // Known before the damage, so it is not news after it.
+        assert_eq!(db.load_facts().unwrap()[0].first_seen, 77);
+        assert!(!w.handle(WriterMsg::Stop));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn apps_are_read_from_files_of_both_versions() {
+        for version in [1, 2] {
+            let dir = test_dir(&format!("preread-{version}"));
+            assert_eq!(stored_apps(&dir), Some(Vec::new()));
+            let (db, _) = db::open(&dir).unwrap();
+            let db = db.unwrap();
+            db.insert_app(3, r"C:\A\a.exe", 5).unwrap();
+            db.close_clean();
+            if version == 1 {
+                let conn = Connection::open(dir.join("history.db")).unwrap();
+                conn.execute_batch(
+                    "CREATE TABLE old(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                       name TEXT, publisher TEXT, file_size INTEGER, file_mtime INTEGER,
+                       first_seen INTEGER NOT NULL);
+                     INSERT INTO old SELECT id,path,name,publisher,file_size,file_mtime,first_seen FROM app;
+                     DROP TABLE app; ALTER TABLE old RENAME TO app;",
+                )
+                .unwrap();
+            }
+            let row = (3, r"C:\A\a.exe".to_string(), None, None);
+            assert_eq!(stored_apps(&dir), Some(vec![row]));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn known_facts_are_not_read_again() {
+        let dir = test_dir("facts");
+        let path = std::env::current_exe().unwrap();
+        let path = path.to_str().unwrap().to_string();
+        let (size, mtime) = apps::file_stamp(&path).unwrap();
+        // One app that was checked before, and the same file as one that never was.
+        let (db, _) = db::open(&dir).unwrap();
+        let db = db.unwrap();
+        for (id, path, sign) in [
+            (1, path.clone(), facts::Sign::Valid),
+            (2, path.replacen(r":\", r":\.\", 1), facts::Sign::Unknown),
+        ] {
+            db.insert_app(id, &path, 5).unwrap();
+            let known = Facts {
+                name: "Known".into(),
+                signer: "Signer".into(),
+                sign,
+                size,
+                mtime,
+                ..Facts::default()
+            };
+            db.set_facts(id, &known).unwrap();
+        }
+        db.close_clean();
+
+        let shared = Shared::new(Some(dir.clone()));
+        let (control, jobs) = channel();
+        let _ = shared.control.set(control);
+        let (tx, thread) = spawn_writer(shared.clone());
+        for (id, path) in lock(&shared.apps).all() {
+            tx.send(WriterMsg::NewApp { id, path }).unwrap();
+        }
+        // The control thread hears of both, once what is known is in the registry.
+        for id in [1, 2] {
+            let job = jobs.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert_eq!(job, control::Job::Known(id));
+        }
+        let meta = |id| lock(&shared.apps).meta(id).unwrap().clone();
+        assert_eq!((meta(1).name.as_str(), meta(1).by()), ("Known", "Signer"));
+        assert_eq!(meta(1).first_seen, 5);
+        assert_ne!(meta(2).name, "Known");
+        // Seen is written with the rows.
+        tx.send(WriterMsg::Ended(vec![1])).unwrap();
+        tx.send(WriterMsg::Flush).unwrap();
+        tx.send(WriterMsg::Stop).unwrap();
+        thread.join().unwrap();
+        let recent = format!(
+            "SELECT count(*) FROM app WHERE last_seen>{}",
+            unix_now() - 60
+        );
+        assert_eq!(int(&dir, &recent), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn wait_stop_ends_early_only_at_the_end() {
+        let shared = Shared::new(None);
+        assert!(!shared.wait_stop(Duration::from_millis(20)));
+        let theirs = shared.clone();
+        let waits = std::thread::spawn(move || theirs.wait_stop(Duration::from_secs(60)));
+        sleep(Duration::from_millis(50));
+        shared.end();
+        assert!(waits.join().unwrap());
+        assert!(shared.wait_stop(Duration::from_secs(60)));
+    }
+
+    /// The sampler ends first and the writer last, also when the control thread never comes back.
+    #[test]
+    fn threads_end_in_order_even_if_one_hangs() {
+        for hang in [false, true] {
+            let dir = test_dir(&format!("order-{hang}"));
+            let (shared, tx, writer) = ready(&dir);
+            let order = Arc::new(Mutex::new(Vec::new()));
+            let (cmd, cmds) = channel();
+            let _ = shared.sampler.set(cmd);
+            let (theirs, log) = (shared.clone(), order.clone());
+            let sampler = std::thread::spawn(move || {
+                assert_eq!(cmds.recv().unwrap(), SamplerCmd::Stop);
+                assert!(theirs.wait_stop(Duration::ZERO), "the flag comes first");
+                // Its last rows and jobs still reach the writer.
+                tx.send(WriterMsg::Row(row(1))).unwrap();
+                lock(&log).push("sampler");
+            });
+            let (job, jobs) = channel();
+            let _ = shared.control.set(job);
+            let log = order.clone();
+            let (release, held) = channel::<()>();
+            let control = std::thread::spawn(move || {
+                assert_eq!(jobs.recv().unwrap(), control::Job::Stop);
+                lock(&log).push("control");
+                if hang {
+                    let _ = held.recv();
+                }
+            });
+            let threads = Threads {
+                events: events::start(&shared),
+                shared,
+                sampler,
+                control,
+                writer,
+            };
+            let begun = Instant::now();
+            threads.stop();
+            let took = begun.elapsed();
+            assert!(took < Duration::from_millis(1500), "{took:?}");
+            assert_eq!(hang, took >= CONTROL_WAIT, "{took:?}");
+            assert_eq!(*lock(&order), ["sampler", "control"]);
+            assert_eq!(int(&dir, "SELECT count(*) FROM s1"), 1);
+            assert_eq!(int(&dir, "SELECT value FROM meta WHERE key='clean'"), 1);
+            drop(release);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     #[test]
     fn stop_while_a_query_is_waiting() {
         let dir = test_dir("stopquery");
@@ -1115,12 +1706,12 @@ mod tests {
         let newer = test_dir("toonew");
         drop(db::open(&newer).unwrap());
         let conn = Connection::open(newer.join("history.db")).unwrap();
-        conn.execute_batch("PRAGMA user_version=2").unwrap();
+        conn.execute_batch("PRAGMA user_version=99").unwrap();
         drop(conn);
         let before = std::fs::read(newer.join("history.db")).unwrap();
         let shared = Shared::new(Some(newer.clone()));
         let (tx, thread) = spawn_writer(shared.clone());
-        while notices(&shared, &Notice::DbTooNew(2)) == 0 {
+        while notices(&shared, &Notice::DbTooNew(99)) == 0 {
             sleep(Duration::from_millis(5));
         }
         tx.send(WriterMsg::Row(row(1))).unwrap();

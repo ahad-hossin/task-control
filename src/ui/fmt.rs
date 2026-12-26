@@ -1,5 +1,7 @@
 //! Number and time text. T11.
 
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
 use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::System::Time::{
     SystemTimeToTzSpecificLocalTimeEx, TzSpecificLocalTimeToSystemTimeEx,
@@ -49,6 +51,36 @@ pub fn bytes(v: u64) -> String {
 /// Bytes per second.
 pub fn rate(v: u64) -> String {
     format!("{}/s", bytes(v))
+}
+
+static FAHRENHEIT: AtomicBool = AtomicBool::new(false);
+
+/// The setting `temp_unit`, for every `temp` from now on.
+pub fn set_fahrenheit(on: bool) {
+    FAHRENHEIT.store(on, Relaxed);
+}
+
+/// 0.1 °C units to text, in the unit the user has chosen: `45 °C` or `113 °F`.
+pub fn temp(v: u64) -> String {
+    temp_in(v, FAHRENHEIT.load(Relaxed))
+}
+
+fn temp_in(v: u64, fahrenheit: bool) -> String {
+    let c = v as f64 / 10.0;
+    if fahrenheit {
+        format!("{:.0} \u{b0}F", c * 1.8 + 32.0)
+    } else {
+        format!("{c:.0} \u{b0}C")
+    }
+}
+
+/// 0.1 W units to text: `8.4 W`, and from 100 W on `185 W`.
+pub fn watts(v: u64) -> String {
+    if v < 1000 {
+        format!("{}.{} W", v / 10, v % 10)
+    } else {
+        format!("{} W", (v + 5) / 10)
+    }
 }
 
 const MONTHS: [&str; 12] = [
@@ -202,6 +234,17 @@ fn from_local(local: SYSTEMTIME, zone: Option<&DYNAMIC_TIME_ZONE_INFORMATION>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temperatures_and_watts() {
+        assert_eq!(temp_in(452, false), "45 \u{b0}C");
+        assert_eq!(temp_in(450, true), "113 \u{b0}F");
+        assert_eq!(temp_in(0, true), "32 \u{b0}F");
+        assert_eq!(watts(0), "0.0 W");
+        assert_eq!(watts(84), "8.4 W");
+        assert_eq!(watts(999), "99.9 W");
+        assert_eq!(watts(1854), "185 W");
+    }
     use windows::Win32::System::Time::EnumDynamicTimeZoneInformation;
 
     #[test]

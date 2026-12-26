@@ -1,17 +1,21 @@
 //! Task Control: recorder and monitor. Module list only; see the phase 1 plan for what each file owns.
-// Stubs are unused until their task lands. T21 removes this.
-#![allow(dead_code)]
 
 pub mod app;
 pub mod apps;
+pub mod block;
+pub mod control;
 pub mod db;
 pub mod etw;
+pub mod events;
+pub mod facts;
 pub mod model;
 pub mod pack;
 pub mod recorder;
 pub mod rollup;
 pub mod sample;
+pub mod sensors;
 pub mod single;
+pub mod system;
 pub mod ui;
 
 // `#[implement]` writes paths that start with `::windows_core`, a crate that is no dependency of

@@ -1597,6 +1597,9 @@ pub fn app_value(e: &Entry, measure: Measure, n: u32) -> u64 {
         Measure::Gpu => e.v[A_GPU],
         Measure::Net => rate(A_NET_RX, A_NET_TX),
         Measure::Procs => e.v[A_PROCS],
+        // An app has no temperature: what it does to that of the PC is its use of the CPU.
+        Measure::Temp => e.v[A_CPU],
+        Measure::Power => e.v[A_ENERGY] / u64::from(n.max(1)),
     }
 }
 
@@ -1604,6 +1607,7 @@ pub fn app_value(e: &Entry, measure: Measure, n: u32) -> u64 {
 pub fn app_text(measure: Measure, v: u64) -> String {
     match measure {
         Measure::Mem => fmt::bytes(v.saturating_mul(1024)),
+        Measure::Temp => value_text(Measure::Cpu, v),
         _ => value_text(measure, v),
     }
 }
@@ -1622,7 +1626,7 @@ struct Tip {
 fn tip(m: &Monitor, row: &Row, apps: &[Entry]) -> Tip {
     let (measure, n) = (m.view.measure, row.sys.n);
     let text = |v: u64| app_text(measure, v);
-    let per_sec = matches!(measure, Measure::Disk | Measure::Net);
+    let per_sec = matches!(measure, Measure::Disk | Measure::Net | Measure::Power);
     let total = value(&m.view, row).map(|v| {
         let v = if per_sec { v / f64::from(n.max(1)) } else { v };
         v.round() as u64
@@ -1703,6 +1707,7 @@ fn draw_tooltip(m: &Monitor, g: &mut Gfx, h: &Hover, x: f32, r: Rect, t: &Theme)
         .filter(|_| rows > 0)
         .map(|_| match m.view.measure {
             Measure::Disk => "Apps on all disks",
+            Measure::Temp => "Apps by CPU use",
             _ => "Apps on all GPUs",
         });
     let footer = tip.others.is_some() || (rows == TOP && row.is_none());

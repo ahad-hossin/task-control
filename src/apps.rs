@@ -27,10 +27,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, InternalGetWindowText, IsWindowVisible, GW_OWNER, HICON, ICONINFO,
 };
 
-use crate::db::AppRow;
+use crate::db::{AppRow, StoredFacts};
+use crate::facts::{Facts, Sign};
 
 /// Longest stored name or publisher, in characters.
-const MAX_NAME: usize = 128;
+pub(crate) const MAX_NAME: usize = 128;
 /// UTF-16 units read from one version string before cleaning.
 const MAX_TEXT_UNITS: usize = 1024;
 /// Larger version blocks are not read. A real one is a few KiB.
@@ -52,7 +53,29 @@ pub enum AppKind {
 pub struct AppMeta {
     pub path: String,
     pub name: String,
+    /// The company the file claims to be from. Proves nothing: show `by`.
     pub publisher: String,
+    pub sign: Sign,
+    /// Name in the certificate, only when `sign` is `Valid`.
+    pub signer: String,
+    /// Store package family name, or empty.
+    pub package: String,
+    /// Unix seconds; 0 while the history file is not open. `last_seen` is when the first process
+    /// started or the last one ended.
+    pub first_seen: i64,
+    pub last_seen: i64,
+}
+
+impl AppMeta {
+    /// Who the app is from: the signer if that is verified, "Unsigned" if there is no valid
+    /// signature, else the company the file claims.
+    pub fn by(&self) -> &str {
+        match self.sign {
+            Sign::Valid if !self.signer.is_empty() => &self.signer,
+            Sign::None | Sign::Bad => "Unsigned",
+            _ => &self.publisher,
+        }
+    }
 }
 
 /// App IDs by path, compared without case. Lives behind a mutex in `recorder::Shared`.
@@ -74,16 +97,17 @@ impl Registry {
             self.ids.entry(fold(&path)).or_insert(id);
             self.max = self.max.max(id);
             let name = name
-                .map(|n| clean(&n))
+                .map(|n| clean(&n, MAX_NAME))
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| stem_name(&path));
-            let publisher = clean(&publisher.unwrap_or_default());
+            let publisher = clean(&publisher.unwrap_or_default(), MAX_NAME);
             self.metas.insert(
                 id,
                 AppMeta {
                     path,
                     name,
                     publisher,
+                    ..AppMeta::default()
                 },
             );
         }
@@ -103,7 +127,7 @@ impl Registry {
             AppMeta {
                 path: path.to_string(),
                 name: stem_name(path),
-                publisher: String::new(),
+                ..AppMeta::default()
             },
         );
         self.new.push((id, path.to_string()));
@@ -122,13 +146,50 @@ impl Registry {
     /// Stores the name and publisher the writer thread resolved.
     pub fn set_info(&mut self, id: u32, name: &str, publisher: &str) {
         if let Some(m) = self.metas.get_mut(&id) {
-            let name = clean(name);
+            let name = clean(name, MAX_NAME);
             m.name = if name.is_empty() {
                 stem_name(&m.path)
             } else {
                 name
             };
-            m.publisher = clean(publisher);
+            m.publisher = clean(publisher, MAX_NAME);
+        }
+    }
+
+    /// Stores what the writer's helper thread has read from the file.
+    pub fn set_facts(&mut self, id: u32, facts: &Facts) {
+        self.set_info(id, &facts.name, &facts.company);
+        if let Some(m) = self.metas.get_mut(&id) {
+            m.sign = facts.sign;
+            m.signer = clean(&facts.signer, MAX_NAME);
+            m.package = clean(&facts.package, MAX_NAME);
+        }
+    }
+
+    /// Adds what the file holds about the apps, once it is open. Nothing here is newer than what
+    /// this run knows already.
+    pub fn load_facts(&mut self, rows: &[StoredFacts]) {
+        for r in rows {
+            let Some(m) = self.metas.get_mut(&r.id) else {
+                continue;
+            };
+            if m.sign == Sign::Unknown {
+                m.sign = r.sign;
+                m.signer = clean(&r.signer, MAX_NAME);
+                m.package = clean(&r.package, MAX_NAME);
+            }
+            m.first_seen = r.first_seen;
+            m.last_seen = m.last_seen.max(r.last_seen);
+        }
+    }
+
+    /// The app's first process has started or its last one has ended.
+    pub fn saw(&mut self, id: u32, now: i64) {
+        if let Some(m) = self.metas.get_mut(&id) {
+            if m.first_seen == 0 {
+                m.first_seen = now;
+            }
+            m.last_seen = now;
         }
     }
 
@@ -164,15 +225,15 @@ fn hidden(c: char) -> bool {
         | '\u{E0000}'..='\u{E007F}')
 }
 
-/// A name safe to store and show: no control or hidden characters, single spaces, at most `MAX_NAME` characters.
-fn clean(s: &str) -> String {
+/// A name safe to store and show: no control or hidden characters, single spaces, at most `max` characters.
+pub(crate) fn clean(s: &str, max: usize) -> String {
     let mut out = String::new();
     let (mut n, mut gap) = (0, false);
     for c in s.chars() {
         if c.is_whitespace() {
             gap = n > 0;
         } else if !c.is_control() && !hidden(c) {
-            if n + usize::from(gap) >= MAX_NAME {
+            if n + usize::from(gap) >= max {
                 break;
             }
             if gap {
@@ -194,7 +255,7 @@ fn stem_name(path: &str) -> String {
         Some(i) if i > 0 => &file[..i],
         _ => file,
     };
-    let name = clean(stem);
+    let name = clean(stem, MAX_NAME);
     if name.is_empty() {
         "Unnamed".to_string()
     } else {
@@ -365,7 +426,7 @@ fn version_strings(b: &[u8]) -> (String, String) {
     let get = |key| {
         table
             .and_then(|t| find(b, &t, key))
-            .map(|n| clean(&text(b, (n.val.0, n.end))))
+            .map(|n| clean(&text(b, (n.val.0, n.end)), MAX_NAME))
             .unwrap_or_default()
     };
     (get("FileDescription"), get("CompanyName"))
@@ -776,13 +837,47 @@ mod tests {
             &AppMeta {
                 path: r"C:\A\b.exe".into(),
                 name: "Bee Tool".into(),
-                publisher: "Bee Co".into()
+                publisher: "Bee Co".into(),
+                ..AppMeta::default()
             }
         );
         r.set_info(a, "\u{202E}\u{200B}", "");
         assert_eq!(r.meta(a).unwrap().name, "b");
         assert_eq!(r.all().len(), 6);
         assert_eq!(r.all()[0], (4, r"C:\Old\app.exe".into()));
+    }
+
+    #[test]
+    fn who_an_app_is_from() {
+        let mut r = Registry::default();
+        let id = r.intern(r"C:\A\a.exe");
+        let mut facts = Facts {
+            company: "Microsoft Corporation".into(),
+            ..Facts::default()
+        };
+        let mut by = |sign, signer: &str| {
+            (facts.sign, facts.signer) = (sign, signer.into());
+            r.set_facts(id, &facts);
+            r.meta(id).unwrap().by().to_string()
+        };
+        // Not checked: what the file claims. Checked: only what is proven.
+        assert_eq!(by(Sign::Unknown, ""), "Microsoft Corporation");
+        assert_eq!(by(Sign::Valid, "Good\u{202E} Co"), "Good Co");
+        assert_eq!(by(Sign::None, ""), "Unsigned");
+        assert_eq!(by(Sign::Bad, "Good Co"), "Unsigned");
+        // The file knows less than this run does, apart from when the app was first seen.
+        r.saw(id, 500);
+        let row = StoredFacts {
+            id,
+            sign: Sign::Valid,
+            signer: "Old".into(),
+            first_seen: 7,
+            last_seen: 90,
+            ..StoredFacts::default()
+        };
+        r.load_facts(&[row]);
+        let m = r.meta(id).unwrap();
+        assert_eq!((m.sign, m.first_seen, m.last_seen), (Sign::Bad, 7, 500));
     }
 
     #[test]
@@ -882,20 +977,30 @@ mod tests {
     fn names_cannot_disguise() {
         // Right-to-left override: would show as "photoexe.png".
         assert_eq!(stem_name("C:\\x\\photo\u{202E}gnp.exe"), "photognp");
-        assert_eq!(clean("a\u{0}b\u{7}c\u{1b}[31m\u{9f}"), "abc[31m");
-        assert_eq!(clean("  Good \r\n\t  Name\u{2028}Ltd  "), "Good Name Ltd");
+        assert_eq!(clean("a\u{0}b\u{7}c\u{1b}[31m\u{9f}", MAX_NAME), "abc[31m");
         assert_eq!(
-            clean("s\u{200B}v\u{200D}c\u{2066}h\u{2069}o\u{FEFF}s\u{AD}t\u{E0041}"),
+            clean("  Good \r\n\t  Name\u{2028}Ltd  ", MAX_NAME),
+            "Good Name Ltd"
+        );
+        assert_eq!(
+            clean(
+                "s\u{200B}v\u{200D}c\u{2066}h\u{2069}o\u{FEFF}s\u{AD}t\u{E0041}",
+                MAX_NAME
+            ),
             "svchost"
         );
-        assert_eq!(clean("\u{3164}\u{2800}\u{202E}"), "");
+        assert_eq!(clean("one two three", 7), "one two");
+        assert_eq!(clean("\u{3164}\u{2800}\u{202E}", MAX_NAME), "");
         assert_eq!(stem_name("C:\\x\\\u{202E}.exe"), "Unnamed");
         assert_eq!(stem_name(""), "Unnamed");
         assert_eq!(stem_name(".config"), ".config");
-        assert_eq!(clean(&"x".repeat(5000)).chars().count(), MAX_NAME);
-        assert_eq!(clean(&"\u{e9} ".repeat(5000)).chars().count(), MAX_NAME - 1);
+        assert_eq!(clean(&"x".repeat(5000), MAX_NAME).chars().count(), MAX_NAME);
         assert_eq!(
-            clean("Caf\u{e9} \u{65e5}\u{672c}"),
+            clean(&"\u{e9} ".repeat(5000), MAX_NAME).chars().count(),
+            MAX_NAME - 1
+        );
+        assert_eq!(
+            clean("Caf\u{e9} \u{65e5}\u{672c}", MAX_NAME),
             "Caf\u{e9} \u{65e5}\u{672c}"
         );
     }

@@ -287,14 +287,15 @@ mod tests {
                 _ => assert!(!SYS_COLS[i].ends_with("_pk")),
             }
         }
-        // disk_pk and net_pk are the peaks of the disk and net sums.
+        // These are the peaks of several sums together.
         for (pk, sums) in [
-            ("disk_pk", ["disk_r", "disk_w"]),
-            ("net_pk", ["net_rx", "net_tx"]),
+            ("disk_pk", &["disk_r", "disk_w"][..]),
+            ("net_pk", &["net_rx", "net_tx"]),
+            ("power_pk", &["e_cpu", "e_gpu", "e_est", "e_loss"]),
         ] {
             let col = |name| SYS_COLS.iter().position(|c| *c == name).unwrap();
             for sum in sums {
-                assert_eq!(SYS_KIND[col(sum)], Kind::Sum, "{sum}");
+                assert_eq!(SYS_KIND[col(*sum)], Kind::Sum, "{sum}");
             }
             let p = col(pk);
             assert_eq!(SYS_KIND[p], Kind::Peak);

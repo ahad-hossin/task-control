@@ -15,6 +15,8 @@ pub enum Measure {
     Gpu,
     Net,
     Procs,
+    Temp,
+    Power,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -55,7 +57,7 @@ pub struct Entry {
     pub v: [u64; NF],
 }
 
-// App fields (bit numbers; 15 and above are reserved for later phases).
+// App fields (bit numbers).
 pub const A_CPU: usize = 0;
 pub const A_MEM: usize = 1;
 pub const A_DISK_R: usize = 2;
@@ -71,6 +73,8 @@ pub const A_GPU_PK: usize = 11;
 pub const A_VRAM_PK: usize = 12;
 pub const A_DISK_PK: usize = 13;
 pub const A_NET_PK: usize = 14;
+/// 0.1 J in this step, from CPU and GPU above idle.
+pub const A_ENERGY: usize = 15;
 
 // Device fields.
 pub const D_DISK_R: usize = 0;
@@ -83,9 +87,12 @@ pub const D_VRAM: usize = 6;
 pub const D_VRAM_PK: usize = 7;
 pub const D_VRAM_TOTAL: usize = 8;
 pub const D_DISK_PK: usize = 9;
+/// 0.1 °C, of a disk or a GPU. Left out when it is not known.
+pub const D_TEMP: usize = 10;
+pub const D_TEMP_PK: usize = 11;
 
 /// Number of system columns.
-pub const NS: usize = 23;
+pub const NS: usize = 30;
 
 /// SQL column names of the system values, in `SysVals::v` order.
 pub const SYS_COLS: [&str; NS] = [
@@ -112,6 +119,13 @@ pub const SYS_COLS: [&str; NS] = [
     "procs_pk",
     "threads",
     "handles",
+    "cpu_temp",
+    "cpu_temp_pk",
+    "e_cpu",
+    "e_gpu",
+    "e_est",
+    "e_loss",
+    "power_pk",
 ];
 
 // Indexes into `SYS_COLS` and `SysVals::v`.
@@ -138,6 +152,17 @@ pub const S_PROCS: usize = 19;
 pub const S_PROCS_PK: usize = 20;
 pub const S_THREADS: usize = 21;
 pub const S_HANDLES: usize = 22;
+/// 0.1 °C.
+pub const S_CPU_TEMP: usize = 23;
+pub const S_CPU_TEMP_PK: usize = 24;
+/// Energy in 0.1 J: CPU, GPU, the estimated parts (memory, disks, motherboard and fans), and the
+/// loss of the power supply.
+pub const S_E_CPU: usize = 25;
+pub const S_E_GPU: usize = 26;
+pub const S_E_EST: usize = 27;
+pub const S_E_LOSS: usize = 28;
+/// The most the four took together in one second, 0.1 W.
+pub const S_POWER_PK: usize = 29;
 
 /// How a system column is rolled up.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -173,6 +198,13 @@ pub const SYS_KIND: [Kind; NS] = [
     Kind::Peak,                     // procs_pk
     Kind::Avg(None),                // threads
     Kind::Avg(None),                // handles
+    Kind::Avg(Some(S_CPU_TEMP_PK)), // cpu_temp
+    Kind::Peak,                     // cpu_temp_pk
+    Kind::Sum,                      // e_cpu
+    Kind::Sum,                      // e_gpu
+    Kind::Sum,                      // e_est
+    Kind::Sum,                      // e_loss
+    Kind::Peak,                     // power_pk
 ];
 
 /// System values of one row. `n` is the seconds of recording covered. `None` is unknown, never zero.
