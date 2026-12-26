@@ -480,9 +480,10 @@ struct Writer {
     files_busy: bool,
     /// File size and modified time per app, of the file its facts are from.
     stamps: HashMap<u32, (u64, i64)>,
-    /// When apps were last seen, as far as it is not stored yet: written with the rows, because
-    /// some apps start and end every second.
+    /// When apps were last seen, as far as it is not stored yet. Written once a minute and at a
+    /// stop or flush, because some apps start and end every second.
     seen: HashMap<u32, i64>,
+    seen_due: bool,
     /// Asked for while the file was being opened.
     devs: Vec<(u8, String, String)>,
     waiting: Vec<DbJob>,
@@ -558,6 +559,7 @@ impl Writer {
             files_busy: false,
             stamps: HashMap::new(),
             seen: HashMap::new(),
+            seen_due: false,
             devs: Vec::new(),
             waiting: Vec::new(),
             shared,
@@ -645,8 +647,12 @@ impl Writer {
                     self.shared.settings_changed();
                 }
             }
-            WriterMsg::Flush => self.commit(),
+            WriterMsg::Flush => {
+                self.seen_due = true;
+                self.commit();
+            }
             WriterMsg::Stop => {
+                self.seen_due = true;
                 self.commit();
                 if let Store::Ready(db) = std::mem::replace(&mut self.store, Store::Off) {
                     db.close_clean();
@@ -891,16 +897,18 @@ impl Writer {
         if res.is_ok() {
             self.rows.clear();
             self.dropping = false;
-            if !self.seen.is_empty() {
-                res = db.set_last_seen(&self.seen);
-            }
-        }
-        if res.is_ok() {
-            self.seen.clear();
             // Soon after each whole minute, once `roll_and_prune` takes the minute that ended.
             if now / 60 != self.rolled && now % 60 >= 5 {
                 self.rolled = now / 60;
                 res = db.roll_and_prune(now);
+                self.seen_due = true;
+            }
+        }
+        if res.is_ok() && self.seen_due && !self.seen.is_empty() {
+            res = db.set_last_seen(&self.seen);
+            if res.is_ok() {
+                self.seen.clear();
+                self.seen_due = false;
             }
         }
         match res {
