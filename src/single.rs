@@ -1,38 +1,1120 @@
 //! Single copy, show event, elevation, privilege. T10.
+//!
+//! We run elevated for months, and every program running as the signed-in user is treated as hostile.
+//! So: the data folder is opened once and judged through that one handle, the handle stays open so the
+//! folder cannot be swapped afterwards, and the elevated side never waits on or sets a named event
+//! unless the event carries exactly the access rules we create it with.
 
-use std::path::Path;
+use std::ffi::{c_void, OsStr, OsString};
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf, Prefix};
+use std::ptr::{addr_of, null_mut};
+use std::time::{Duration, Instant};
 
-use windows::core::Result;
-use windows::Win32::Foundation::HANDLE;
+use windows::core::{w, Owned, Result, BOOL, PCWSTR};
+use windows::Win32::Foundation::{
+    GetLastError, LocalFree, SetLastError, ERROR_ALREADY_EXISTS, ERROR_CANCELLED,
+    ERROR_NOT_ALL_ASSIGNED, ERROR_SHARING_VIOLATION, ERROR_SUCCESS, HANDLE, HLOCAL, LUID,
+};
+use windows::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+    SE_FILE_OBJECT, SE_KERNEL_OBJECT, SE_OBJECT_TYPE,
+};
+use windows::Win32::Security::{
+    AclSizeInformation, AdjustTokenPrivileges, GetAce, GetAclInformation,
+    GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
+    GetTokenInformation, IsWellKnownSid, LookupPrivilegeValueW, TokenElevation,
+    WinAuthenticatedUserSid, WinBuiltinAdministratorsSid, WinLocalSystemSid, WinMediumLabelSid,
+    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION,
+    LUID_AND_ATTRIBUTES, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_ATTRIBUTES, SE_DACL_PROTECTED, SE_DEBUG_NAME, SE_PRIVILEGE_ENABLED, TOKEN_ACCESS_MASK,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY,
+};
+use windows::Win32::Storage::FileSystem::{
+    CreateDirectoryW, CreateFileW, FileAttributeTagInfo, GetDriveTypeW,
+    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, VOLUME_NAME_DOS,
+};
+use windows::Win32::System::Threading::{
+    CreateEventW, GetCurrentProcess, OpenEventW, OpenProcessToken, SetEvent, EVENT_MODIFY_STATE,
+    SYNCHRONIZATION_ACCESS_RIGHTS,
+};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+/// The data folder `start()` uses. Fixed, not read from the environment: an elevated copy
+/// started from a normal one gets that program's environment.
+pub const DATA_DIR: &str = r"C:\ProgramData\Task Control";
+const SHOW_EVENT: &str = r"Local\TaskControl.Show";
+
+/// Administrators and SYSTEM only, owned by Administrators, nothing inherited from ProgramData.
+const FOLDER_SDDL: &str = "O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)";
+/// Full access (0x1f0003, written out so the stored rule equals this text) for Administrators and
+/// SYSTEM; signed-in users get 0x20002, `EVENT_MODIFY_STATE` and `READ_CONTROL`, and nothing else.
+/// They can set the event, and read its owner and rules so a normal start can tell our event from a
+/// squatter's. They cannot wait on it or change it. The label lets a medium-integrity copy write.
+const EVENT_SDDL: &str =
+    "O:BAD:P(A;;0x1f0003;;;BA)(A;;0x1f0003;;;SY)(A;;0x20002;;;AU)S:(ML;;NW;;;ME)";
+const EVENT_ALL: u32 = 0x1f0003;
+const EVENT_USER: u32 = 0x20002;
+/// `ACCESS_ALLOWED_ACE_TYPE` and `SYSTEM_MANDATORY_LABEL_ACE_TYPE`: the two rule types read here.
+/// Both are a header, a mask and a SID.
+const RULE_ALLOW: u8 = 0;
+const RULE_LABEL: u8 = 0x11;
 
 /// Held by the one running copy: the lock file and the show event.
-pub struct Guard {}
+pub struct Guard {
+    dir: Option<PathBuf>,
+    event: Owned<HANDLE>,
+    /// The folder handle (opened without delete sharing, so the folder cannot be renamed, deleted
+    /// or replaced while we run) and the lock file (opened with no sharing at all).
+    _folder: Option<(Owned<HANDLE>, Owned<HANDLE>)>,
+}
 
 pub enum Start {
     /// This is the running copy.
     Run(Guard),
     /// Another copy was running and has been asked to show its window.
     Signalled,
-    /// Started an elevated copy of ourselves.
+    /// Asked Windows for an elevated copy of ourselves. Also returned when the user declines the
+    /// admin prompt: either way this copy is done and exits normally.
     Relaunched,
 }
 
-pub fn start() -> Start {
-    todo!()
+/// `data` is the folder from `--data`; `None` means `DATA_DIR`. Either one goes through the same
+/// check, so an elevated run only ever writes to a folder that Administrators and SYSTEM alone
+/// control. It must be a full path on a local drive (`X:\...`); anything else is a refused folder.
+///
+/// A given folder may sit under a parent that normal users can write to. That is safe while we run:
+/// our open handle stops the folder and every folder above it from being renamed or swapped. Before
+/// we start, whoever controls the parent chooses what the name points at, but it still has to pass
+/// the check, so the most they can do is point us at some other existing admin-only folder, where
+/// we would create `lock` and the database files.
+pub fn start(data: Option<&Path>) -> Start {
+    if is_elevated() {
+        return start_in(data.unwrap_or(Path::new(DATA_DIR)), SHOW_EVENT);
+    }
+    if signal(SHOW_EVENT) {
+        return Start::Signalled;
+    }
+    relaunch();
+    Start::Relaunched
 }
 
 impl Guard {
     /// The checked data folder, or `None` if it was refused (see `Notice::FolderRefused`).
     pub fn data_dir(&self) -> Option<&Path> {
-        todo!()
+        self.dir.as_deref()
     }
 
     /// Auto-reset event that another copy sets to ask for the window.
     pub fn show_event(&self) -> HANDLE {
-        todo!()
+        *self.event
     }
 }
 
 pub fn enable_debug_privilege() -> Result<()> {
-    todo!()
+    unsafe {
+        let token = own_token(TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY)?;
+        let mut luid = LUID::default();
+        LookupPrivilegeValueW(PCWSTR::null(), SE_DEBUG_NAME, &mut luid)?;
+        let state = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            Privileges: [LUID_AND_ATTRIBUTES {
+                Luid: luid,
+                Attributes: SE_PRIVILEGE_ENABLED,
+            }],
+        };
+        AdjustTokenPrivileges(*token, false, Some(&state), 0, None, None)?;
+        // Success with this error means the token does not hold the privilege.
+        let e = GetLastError();
+        if e == ERROR_NOT_ALL_ASSIGNED {
+            return Err(e.into());
+        }
+        Ok(())
+    }
+}
+
+/// The elevated start, with the folder and event name as parameters so tests stay out of ProgramData.
+fn start_in(dir: &Path, event_name: &str) -> Start {
+    let give_up = Instant::now() + Duration::from_secs(2);
+    let folder = loop {
+        match claim(dir) {
+            Folder::Held(folder, lock) => break Some((folder, lock)),
+            Folder::Refused(why) => {
+                eprintln!(
+                    "data folder {} refused ({why:?}): running without recording",
+                    dir.display()
+                );
+                break None;
+            }
+            // Usually a running copy, which we signal. With no event of ours to signal it may be
+            // antivirus or a backup tool holding the lock file for a moment, so try again for a
+            // while. A copy that never gets an event of ours (name taken) still ends up here.
+            Folder::Busy => {
+                if signal(event_name) || Instant::now() >= give_up {
+                    return Start::Signalled;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    };
+    // Without the lock (folder refused), the event alone decides whether a copy is running.
+    let Some(event) = show_event(event_name) else {
+        return Start::Signalled;
+    };
+    Start::Run(Guard {
+        dir: folder.is_some().then(|| dir.to_path_buf()),
+        event,
+        _folder: folder,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    /// Not a full path on a local fixed drive.
+    Path,
+    /// Could not be created or opened.
+    Open,
+    /// A junction, symlink or other reparse point.
+    Link,
+    NotFolder,
+    /// Not owned by Administrators or SYSTEM.
+    Owner,
+    /// A rule for anyone but Administrators and SYSTEM, a rule that is not a plain allow, or no list.
+    Rule,
+    /// Rules can still flow in from the parent folder.
+    Inherits,
+    /// The lock file could not be opened, for a reason other than a running copy.
+    Lock,
+}
+
+enum Folder {
+    Held(Owned<HANDLE>, Owned<HANDLE>),
+    /// The lock file is held: a real copy is running.
+    Busy,
+    Refused(Why),
+}
+
+/// Creates or opens the folder once, judges that handle, then takes the lock file.
+/// Nothing is repaired: a folder we did not make correctly is refused.
+fn claim(dir: &Path) -> Folder {
+    let folder = match open_folder(dir) {
+        Ok(h) => h,
+        Err(why) => return Folder::Refused(why),
+    };
+    // By path, which is safe now: `folder` pins the name, and only Administrators and SYSTEM can
+    // write inside. The reparse flag means a link named `lock` is opened itself, never followed.
+    let lock = wide(dir.join("lock"));
+    let opened = unsafe {
+        CreateFileW(
+            PCWSTR(lock.as_ptr()),
+            (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0,
+            FILE_SHARE_NONE,
+            None,
+            OPEN_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+    };
+    match opened {
+        Ok(h) => Folder::Held(folder, unsafe { Owned::new(h) }),
+        Err(e) if e.code() == ERROR_SHARING_VIOLATION.to_hresult() => Folder::Busy,
+        Err(_) => Folder::Refused(Why::Lock),
+    }
+}
+
+/// `X:\...` only: no UNC, device or relative path, no `..`, no stream name.
+fn local_path(dir: &Path) -> bool {
+    let mut parts = dir.components();
+    matches!(parts.next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+        && parts.next() == Some(Component::RootDir)
+        && parts.all(|c| matches!(c, Component::Normal(n) if !n.to_string_lossy().contains(':')))
+}
+
+/// Where the open handle really is must be `\\?\X:\...` on a fixed drive. This follows any links
+/// in the folders above, and a drive letter can itself be pointed at a network share, whose server
+/// could report any owner and rules it likes.
+fn on_fixed_drive(h: HANDLE) -> bool {
+    let mut buf = [0u16; 1024];
+    let len = unsafe { GetFinalPathNameByHandleW(h, &mut buf, VOLUME_NAME_DOS) } as usize;
+    let ok = (7..buf.len()).contains(&len)
+        && buf[..4] == [92, 92, 63, 92]
+        && buf[5] == b':' as u16
+        && buf[6] == 92;
+    // DRIVE_FIXED
+    ok && unsafe { GetDriveTypeW(PCWSTR([buf[4], buf[5], 92, 0].as_ptr())) } == 3
+}
+
+fn open_folder(dir: &Path) -> std::result::Result<Owned<HANDLE>, Why> {
+    if !local_path(dir) {
+        return Err(Why::Path);
+    }
+    let path = wide(dir);
+    let sd = Sd::parse(FOLDER_SDDL).ok_or(Why::Open)?;
+    unsafe {
+        if let Err(e) = CreateDirectoryW(PCWSTR(path.as_ptr()), Some(&sd.attributes())) {
+            if e.code() != ERROR_ALREADY_EXISTS.to_hresult() {
+                return Err(Why::Open);
+            }
+        }
+        // Whether or not we just created it, judge what this handle opened, never the path again.
+        // The reparse flag opens a link itself instead of following it. No delete sharing: from
+        // here on nobody can rename or delete the folder, so the name keeps meaning this folder.
+        let h = CreateFileW(
+            PCWSTR(path.as_ptr()),
+            (READ_CONTROL | FILE_READ_ATTRIBUTES).0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+        .map_err(|_| Why::Open)?;
+        let h = Owned::new(h);
+        let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
+        GetFileInformationByHandleEx(
+            *h,
+            FileAttributeTagInfo,
+            &mut tag as *mut _ as *mut c_void,
+            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+        .map_err(|_| Why::Open)?;
+        if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err(Why::Link);
+        }
+        if tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
+            return Err(Why::NotFolder);
+        }
+        if !on_fixed_drive(*h) {
+            return Err(Why::Path);
+        }
+        folder_ok(&describe_handle(*h, SE_FILE_OBJECT).ok_or(Why::Open)?)?;
+        Ok(h)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Who {
+    Admins,
+    System,
+    AuthUsers,
+    MediumLabel,
+    Other,
+}
+
+/// What we need to know from a security descriptor.
+#[derive(Debug, PartialEq, Eq)]
+struct Desc {
+    owner: Who,
+    /// The access list takes nothing from the parent.
+    protected: bool,
+    /// (rule type, mask, who) per rule. `None` means no access list, which allows everyone.
+    /// Rule types other than allow and label are reported with mask 0 and `Who::Other`.
+    rules: Option<Vec<(u8, u32, Who)>>,
+}
+
+/// Only Administrators and SYSTEM may own the folder or have any access to it, reading included:
+/// the history says what was used and when.
+fn folder_ok(d: &Desc) -> std::result::Result<(), Why> {
+    let trusted = |who| matches!(who, Who::Admins | Who::System);
+    if !trusted(d.owner) {
+        return Err(Why::Owner);
+    }
+    let rules = d.rules.as_ref().ok_or(Why::Rule)?;
+    if !rules
+        .iter()
+        .all(|&(kind, _, who)| kind == RULE_ALLOW && trusted(who))
+    {
+        return Err(Why::Rule);
+    }
+    if !d.protected {
+        return Err(Why::Inherits);
+    }
+    Ok(())
+}
+
+/// True only for an event with exactly the owner and rules of `EVENT_SDDL`, which a
+/// normal-privilege program cannot produce. Anything else under our name is somebody else's object
+/// (or a link to one): the elevated side must neither wait on it nor set it, and a normal start must
+/// not take it for a running copy.
+fn event_is_ours(d: &Desc) -> bool {
+    d.owner == Who::Admins
+        && d.rules.as_deref()
+            == Some(&[
+                (RULE_ALLOW, EVENT_ALL, Who::Admins),
+                (RULE_ALLOW, EVENT_ALL, Who::System),
+                (RULE_ALLOW, EVENT_USER, Who::AuthUsers),
+            ])
+}
+
+/// The event to wait on, or `None` if an elevated copy already owns the name and has been signalled.
+fn show_event(name: &str) -> Option<Owned<HANDLE>> {
+    let name = wide(name);
+    unsafe {
+        let named = Sd::parse(EVENT_SDDL).and_then(|sd| {
+            // The folder calls above leave this same error code behind.
+            SetLastError(ERROR_SUCCESS);
+            let h = CreateEventW(Some(&sd.attributes()), false, false, PCWSTR(name.as_ptr()));
+            let existed = GetLastError() == ERROR_ALREADY_EXISTS;
+            h.ok().map(|h| (Owned::new(h), existed))
+        });
+        match named {
+            Some((h, false)) => return Some(h),
+            Some((h, true))
+                if describe_handle(*h, SE_KERNEL_OBJECT).is_some_and(|d| event_is_ours(&d)) =>
+            {
+                let _ = SetEvent(*h);
+                return None;
+            }
+            _ => {}
+        }
+        // Another program holds the name. Its object could be signalled forever or point anywhere,
+        // so wait on a private event instead. The tray icon and hotkey still open the window.
+        eprintln!(
+            "show event name is taken by another program: a second start cannot show the window"
+        );
+        let h = CreateEventW(None, false, false, PCWSTR::null()).expect("create private event");
+        Some(Owned::new(h))
+    }
+}
+
+/// Sets the named show event, but only if it is exactly ours. A missing, foreign or unreadable
+/// event gives false: the elevated side cannot be steered into setting some other program's event,
+/// and a squatter cannot make a normal start exit as if a copy were running.
+fn signal(name: &str) -> bool {
+    let name = wide(name);
+    let access = EVENT_MODIFY_STATE | SYNCHRONIZATION_ACCESS_RIGHTS(READ_CONTROL.0);
+    unsafe {
+        let Ok(h) = OpenEventW(access, false, PCWSTR(name.as_ptr())) else {
+            return false;
+        };
+        let h = Owned::new(h);
+        describe_handle(*h, SE_KERNEL_OBJECT).is_some_and(|d| event_is_ours(&d))
+            && SetEvent(*h).is_ok()
+    }
+}
+
+/// Asks Windows to start us elevated with the same arguments. Declining the prompt is not an error.
+fn relaunch() {
+    let Ok(exe) = std::env::current_exe() else {
+        eprintln!("cannot find our own path to start elevated");
+        return;
+    };
+    let exe = wide(exe);
+    let args = join_args(std::env::args_os().skip(1));
+    unsafe {
+        let r = ShellExecuteW(
+            None,
+            w!("runas"),
+            PCWSTR(exe.as_ptr()),
+            PCWSTR(args.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+        // Values of 32 and below are errors.
+        if r.0 as usize <= 32 {
+            let e = GetLastError();
+            if e != ERROR_CANCELLED {
+                eprintln!("could not start elevated: {e:?}");
+            }
+        }
+    }
+}
+
+/// One command line from arguments, NUL-terminated, quoted so `CommandLineToArgvW` gives them back.
+fn join_args(args: impl IntoIterator<Item = OsString>) -> Vec<u16> {
+    const QUOTE: u16 = b'"' as u16;
+    const SLASH: u16 = b'\\' as u16;
+    let mut out = Vec::new();
+    for arg in args {
+        if !out.is_empty() {
+            out.push(b' ' as u16);
+        }
+        let arg: Vec<u16> = arg.encode_wide().collect();
+        let plain = !arg.is_empty() && !arg.iter().any(|&c| c == QUOTE || c <= b' ' as u16);
+        if plain {
+            out.extend(arg);
+            continue;
+        }
+        out.push(QUOTE);
+        let mut slashes = 0;
+        for c in arg {
+            if c == SLASH {
+                slashes += 1;
+            } else {
+                if c == QUOTE {
+                    // Backslashes before a quote are doubled, plus one to escape the quote.
+                    out.extend(std::iter::repeat_n(SLASH, slashes + 1));
+                }
+                slashes = 0;
+            }
+            out.push(c);
+        }
+        // Trailing backslashes are doubled so they do not escape the closing quote.
+        out.extend(std::iter::repeat_n(SLASH, slashes));
+        out.push(QUOTE);
+    }
+    out.push(0);
+    out
+}
+
+fn is_elevated() -> bool {
+    let Ok(token) = own_token(TOKEN_QUERY) else {
+        return false;
+    };
+    let mut e = TOKEN_ELEVATION::default();
+    let mut len = 0;
+    unsafe {
+        GetTokenInformation(
+            *token,
+            TokenElevation,
+            Some(&mut e as *mut _ as *mut c_void),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+        .is_ok()
+            && e.TokenIsElevated != 0
+    }
+}
+
+fn own_token(access: TOKEN_ACCESS_MASK) -> Result<Owned<HANDLE>> {
+    let mut h = HANDLE::default();
+    unsafe {
+        OpenProcessToken(GetCurrentProcess(), access, &mut h)?;
+        Ok(Owned::new(h))
+    }
+}
+
+fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+    s.as_ref().encode_wide().chain(Some(0)).collect()
+}
+
+/// A security descriptor allocated by Windows.
+struct Sd(PSECURITY_DESCRIPTOR);
+
+impl Sd {
+    fn parse(sddl: &str) -> Option<Sd> {
+        let text = wide(sddl);
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(text.as_ptr()),
+                SDDL_REVISION_1,
+                &mut sd,
+                None,
+            )
+            .ok()?;
+        }
+        Some(Sd(sd))
+    }
+
+    /// Valid only while `self` lives.
+    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.0 .0,
+            bInheritHandle: false.into(),
+        }
+    }
+}
+
+impl Drop for Sd {
+    fn drop(&mut self) {
+        unsafe {
+            LocalFree(Some(HLOCAL(self.0 .0)));
+        }
+    }
+}
+
+/// Owner and access rules of the object behind an open handle.
+fn describe_handle(h: HANDLE, kind: SE_OBJECT_TYPE) -> Option<Desc> {
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    unsafe {
+        let info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+        if GetSecurityInfo(h, kind, info, None, None, None, None, Some(&mut sd)) != ERROR_SUCCESS {
+            return None;
+        }
+        let sd = Sd(sd);
+        describe(sd.0)
+    }
+}
+
+/// `sd` must be a valid security descriptor.
+unsafe fn describe(sd: PSECURITY_DESCRIPTOR) -> Option<Desc> {
+    let mut owner = PSID::default();
+    let mut defaulted = BOOL::default();
+    GetSecurityDescriptorOwner(sd, &mut owner, &mut defaulted).ok()?;
+    let (mut control, mut revision) = (0u16, 0u32);
+    GetSecurityDescriptorControl(sd, &mut control, &mut revision).ok()?;
+    let mut present = BOOL::default();
+    let mut acl: *mut ACL = null_mut();
+    GetSecurityDescriptorDacl(sd, &mut present, &mut acl, &mut defaulted).ok()?;
+    let rules = if present.as_bool() && !acl.is_null() {
+        Some(acl_rules(acl)?)
+    } else {
+        None
+    };
+    Some(Desc {
+        owner: who(owner),
+        protected: control & SE_DACL_PROTECTED.0 != 0,
+        rules,
+    })
+}
+
+/// `acl` must be a valid access list.
+unsafe fn acl_rules(acl: *const ACL) -> Option<Vec<(u8, u32, Who)>> {
+    let mut size = ACL_SIZE_INFORMATION::default();
+    GetAclInformation(
+        acl,
+        &mut size as *mut _ as *mut c_void,
+        size_of::<ACL_SIZE_INFORMATION>() as u32,
+        AclSizeInformation,
+    )
+    .ok()?;
+    let mut rules = Vec::new();
+    for i in 0..size.AceCount {
+        let mut ace: *mut c_void = null_mut();
+        GetAce(acl, i, &mut ace).ok()?;
+        let kind = (*(ace as *const ACE_HEADER)).AceType;
+        rules.push(if kind == RULE_ALLOW || kind == RULE_LABEL {
+            let ace = ace as *const ACCESS_ALLOWED_ACE;
+            let sid = PSID(addr_of!((*ace).SidStart) as *mut c_void);
+            (kind, (*ace).Mask, who(sid))
+        } else {
+            (kind, 0, Who::Other)
+        });
+    }
+    Some(rules)
+}
+
+/// `sid` must be null or a valid SID.
+unsafe fn who(sid: PSID) -> Who {
+    if sid.0.is_null() {
+        return Who::Other;
+    }
+    for (kind, who) in [
+        (WinBuiltinAdministratorsSid, Who::Admins),
+        (WinLocalSystemSid, Who::System),
+        (WinAuthenticatedUserSid, Who::AuthUsers),
+        (WinMediumLabelSid, Who::MediumLabel),
+    ] {
+        if IsWellKnownSid(sid, kind).as_bool() {
+            return who;
+        }
+    }
+    Who::Other
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::Mutex;
+
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{E_ACCESSDENIED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::{
+        CreateRestrictedToken, CreateWellKnownSid, GetSecurityDescriptorSacl, SetTokenInformation,
+        TokenIntegrityLevel, TokenUser, LUA_TOKEN, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT,
+        TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_USER,
+    };
+    use windows::Win32::System::Threading::{
+        CreateProcessAsUserW, GetExitCodeProcess, WaitForSingleObject, PROCESS_CREATION_FLAGS,
+        PROCESS_INFORMATION, STARTUPINFOW, SYNCHRONIZATION_SYNCHRONIZE,
+    };
+    use windows::Win32::UI::Shell::CommandLineToArgvW;
+
+    const CHILD_VAR: &str = "TASKCONTROL_SINGLE_TEST_CHILD";
+
+    fn desc(sddl: &str) -> Desc {
+        let sd = Sd::parse(sddl).unwrap_or_else(|| panic!("{sddl} does not convert"));
+        unsafe { describe(sd.0).unwrap() }
+    }
+
+    /// A path in the temp folder that does not exist yet.
+    fn temp(name: &str) -> PathBuf {
+        let p =
+            std::env::temp_dir().join(format!("taskcontrol-single-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        p
+    }
+
+    fn event_name(name: &str) -> String {
+        format!(r"Local\TaskControl.Test.{}.{name}", std::process::id())
+    }
+
+    fn user_sid() -> String {
+        let token = own_token(TOKEN_QUERY).unwrap();
+        let mut buf = [0u64; 32];
+        let mut len = 0;
+        unsafe {
+            GetTokenInformation(
+                *token,
+                TokenUser,
+                Some(buf.as_mut_ptr() as _),
+                256,
+                &mut len,
+            )
+            .unwrap();
+            let mut text = PWSTR::null();
+            ConvertSidToStringSidW((*(buf.as_ptr() as *const TOKEN_USER)).User.Sid, &mut text)
+                .unwrap();
+            let s = text.to_string().unwrap();
+            LocalFree(Some(HLOCAL(text.0 as _)));
+            s
+        }
+    }
+
+    fn signalled(h: HANDLE, ms: u32) -> bool {
+        match unsafe { WaitForSingleObject(h, ms) } {
+            WAIT_OBJECT_0 => true,
+            WAIT_TIMEOUT => false,
+            other => panic!("wait failed: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn descriptors_convert_with_expected_rights() {
+        let all = 0x1f01ff; // FILE_ALL_ACCESS
+        let folder = desc(FOLDER_SDDL);
+        assert_eq!(
+            folder,
+            Desc {
+                owner: Who::Admins,
+                protected: true,
+                rules: Some(vec![
+                    (RULE_ALLOW, all, Who::Admins),
+                    (RULE_ALLOW, all, Who::System)
+                ]),
+            }
+        );
+        assert_eq!(folder_ok(&folder), Ok(()));
+
+        let event = desc(EVENT_SDDL);
+        assert!(event.protected);
+        assert!(event_is_ours(&event));
+        // Signed-in users can set the event and do nothing else.
+        assert_eq!(
+            event.rules.unwrap()[2],
+            (
+                RULE_ALLOW,
+                EVENT_MODIFY_STATE.0 | READ_CONTROL.0,
+                Who::AuthUsers
+            )
+        );
+
+        // Medium label, no write up (mask 1).
+        let sd = Sd::parse(EVENT_SDDL).unwrap();
+        let (mut present, mut defaulted) = (BOOL::default(), BOOL::default());
+        let mut sacl: *mut ACL = null_mut();
+        unsafe {
+            GetSecurityDescriptorSacl(sd.0, &mut present, &mut sacl, &mut defaulted).unwrap();
+            assert!(present.as_bool());
+            assert_eq!(
+                acl_rules(sacl).unwrap(),
+                [(RULE_LABEL, 1, Who::MediumLabel)]
+            );
+        }
+    }
+
+    #[test]
+    fn event_with_other_owner_or_rights_is_not_ours() {
+        // Users may also wait (SYNCHRONIZE).
+        assert!(!event_is_ours(&desc(
+            "O:BAD:P(A;;0x1f0003;;;BA)(A;;0x1f0003;;;SY)(A;;0x100002;;;AU)"
+        )));
+        assert!(!event_is_ours(&desc(
+            "O:BUD:P(A;;0x1f0003;;;BA)(A;;0x1f0003;;;SY)(A;;0x20002;;;AU)"
+        )));
+        assert!(!event_is_ours(&desc(
+            "O:BAD:P(A;;0x1f0003;;;BA)(A;;0x1f0003;;;SY)(A;;0x20002;;;WD)"
+        )));
+        assert!(!event_is_ours(&desc(
+            "O:BAD:P(A;;0x1f0003;;;BA)(A;;0x1f0003;;;SY)"
+        )));
+        assert!(!event_is_ours(&desc("O:BA")));
+    }
+
+    #[test]
+    fn only_full_local_paths() {
+        assert!(local_path(Path::new(DATA_DIR)));
+        assert!(local_path(Path::new(r"d:\data")));
+        for bad in [
+            r"\\server\share\data",
+            r"\\?\C:\data",
+            r"\\.\C:\data",
+            r"\\?\UNC\server\share",
+            r"C:data",
+            r"data",
+            r".\data",
+            r"\data",
+            r"C:\a\..\data",
+            r"C:\data:stream",
+            r"C:",
+            "",
+        ] {
+            assert!(!local_path(Path::new(bad)), "{bad}");
+            assert!(
+                matches!(claim(Path::new(bad)), Folder::Refused(Why::Path)),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn folder_rules() {
+        let me = user_sid();
+        let ok = |sddl: &str| folder_ok(&desc(sddl));
+        assert_eq!(ok("O:SYD:P(A;OICI;FA;;;SY)"), Ok(()));
+        // Any access for anyone else, even read-only.
+        for other in ["BU", "AU", "WD", "CO", "IU"] {
+            let read = format!("O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FR;;;{other})");
+            assert_eq!(ok(&read), Err(Why::Rule), "{read}");
+            let write = format!("O:BAD:P(A;OICI;FA;;;BA)(A;OICIIO;FA;;;{other})");
+            assert_eq!(ok(&write), Err(Why::Rule), "{write}");
+        }
+        // No access list allows everyone; a deny rule is not something we wrote.
+        assert_eq!(ok("O:BA"), Err(Why::Rule));
+        assert_eq!(ok("O:BAD:P(D;;FA;;;WD)(A;OICI;FA;;;BA)"), Err(Why::Rule));
+        assert_eq!(ok("O:BUD:P(A;OICI;FA;;;BA)"), Err(Why::Owner));
+        // Inherited rules: for Users as ProgramData gives them, and for trusted groups only.
+        assert_eq!(
+            ok("O:BAD:AI(A;OICIID;FA;;;BA)(A;OICIID;0x1301bf;;;BU)"),
+            Err(Why::Rule)
+        );
+        assert_eq!(
+            ok("O:BAD:AI(A;OICIID;FA;;;BA)(A;OICIID;FA;;;SY)"),
+            Err(Why::Inherits)
+        );
+        assert_eq!(ok("O:BAD:(A;OICI;FA;;;BA)"), Err(Why::Inherits));
+        // The current user, unless the tests run as SYSTEM itself.
+        if me != "S-1-5-18" {
+            assert_eq!(
+                ok(&format!("O:BAD:P(A;OICI;FA;;;BA)(A;;FA;;;{me})")),
+                Err(Why::Rule)
+            );
+            assert_eq!(ok(&format!("O:{me}D:P(A;OICI;FA;;;BA)")), Err(Why::Owner));
+        }
+    }
+
+    #[test]
+    fn ordinary_folder_is_refused() {
+        // Unelevated it is owned by the user; elevated it still inherits the temp folder's rules.
+        let dir = temp("plain");
+        fs::create_dir(&dir).unwrap();
+        assert!(matches!(
+            claim(&dir),
+            Folder::Refused(Why::Owner | Why::Rule | Why::Inherits)
+        ));
+        assert!(!dir.join("lock").exists());
+        fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn junction_and_file_are_refused() {
+        let (target, link, file) = (temp("target"), temp("link"), temp("file"));
+        fs::create_dir(&target).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&link, &target])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        assert!(matches!(claim(&link), Folder::Refused(Why::Link)));
+        assert!(!target.join("lock").exists());
+        fs::remove_dir(&link).unwrap();
+        fs::remove_dir(&target).unwrap();
+
+        fs::write(&file, b"").unwrap();
+        assert!(matches!(claim(&file), Folder::Refused(Why::NotFolder)));
+        fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn new_folder_needs_elevation() {
+        let dir = temp("new");
+        match claim(&dir) {
+            // Elevated (CI): created, restricted, and held.
+            Folder::Held(folder, _lock) => {
+                assert!(is_elevated());
+                assert_eq!(
+                    describe_handle(*folder, SE_FILE_OBJECT),
+                    Some(desc(FOLDER_SDDL))
+                );
+                assert!(matches!(claim(&dir), Folder::Busy));
+                assert!(fs::rename(&dir, temp("moved")).is_err());
+            }
+            // Unelevated: we cannot make Administrators the owner, and nothing is left behind.
+            Folder::Refused(Why::Open) => assert!(!is_elevated() && !dir.exists()),
+            _ => panic!("unexpected result"),
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn taken_event_name_is_not_used() {
+        let (dir, name) = (temp("taken"), event_name("taken"));
+        let wname = wide(&name);
+        // Manual reset and signalled: waiting on it would spin forever.
+        let theirs =
+            unsafe { Owned::new(CreateEventW(None, true, true, PCWSTR(wname.as_ptr())).unwrap()) };
+        assert!(!signal(&name));
+        let Start::Run(guard) = start_in(&dir, &name) else {
+            panic!("expected Run");
+        };
+        assert_ne!(guard.show_event(), *theirs);
+        assert!(!signalled(guard.show_event(), 50));
+        assert_eq!(guard.data_dir().is_some(), is_elevated());
+        drop(guard);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn arguments_survive_quoting() {
+        let args = [
+            "--data",
+            r"C:\Program Files\Task Control\",
+            "",
+            "plain",
+            "two words",
+            r#"say "hi""#,
+            r"trail\",
+            r"trail space\\",
+            r#"\\"quoted"\\"#,
+            r#"a\"b"#,
+            "tab\there",
+            "ünï cödé",
+            r"\\server\share",
+        ];
+        let line = join_args(std::iter::once("x").chain(args).map(OsString::from));
+        assert_eq!(line.last(), Some(&0));
+        let mut n = 0;
+        let back: Vec<String> = unsafe {
+            let argv = CommandLineToArgvW(PCWSTR(line.as_ptr()), &mut n);
+            assert!(!argv.is_null());
+            let v = (1..n as usize)
+                .map(|i| (*argv.add(i)).to_string().unwrap())
+                .collect();
+            LocalFree(Some(HLOCAL(argv as _)));
+            v
+        };
+        assert_eq!(back, args);
+        assert_eq!(join_args(Vec::new()), [0]);
+    }
+
+    /// Runs the `child` test below in a copy of this test program without administrator rights
+    /// (a filtered token at medium integrity, like a normal start) and returns its exit code.
+    fn run_unelevated(mode: &str, event: &str) -> u32 {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _one = ONE_AT_A_TIME.lock().unwrap();
+        let exe = std::env::current_exe().unwrap().into_os_string();
+        let rest = ["--exact", "single::tests::child", "--ignored"].map(OsString::from);
+        let mut line = join_args(std::iter::once(exe).chain(rest));
+        unsafe {
+            let token = own_token(
+                TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT,
+            )
+            .unwrap();
+            let mut low = HANDLE::default();
+            CreateRestrictedToken(*token, LUA_TOKEN, None, None, None, &mut low).unwrap();
+            let low = Owned::new(low);
+            let mut sid = [0u32; 17];
+            let mut sid_len = size_of_val(&sid) as u32;
+            let medium = PSID(sid.as_mut_ptr() as _);
+            CreateWellKnownSid(WinMediumLabelSid, None, Some(medium), &mut sid_len).unwrap();
+            let label = TOKEN_MANDATORY_LABEL {
+                Label: SID_AND_ATTRIBUTES {
+                    Sid: medium,
+                    Attributes: 0x20,
+                }, // SE_GROUP_INTEGRITY
+            };
+            let label_len = size_of::<TOKEN_MANDATORY_LABEL>() as u32 + sid_len;
+            SetTokenInformation(
+                *low,
+                TokenIntegrityLevel,
+                &label as *const _ as _,
+                label_len,
+            )
+            .unwrap();
+
+            let startup = STARTUPINFOW {
+                cb: size_of::<STARTUPINFOW>() as u32,
+                ..Default::default()
+            };
+            let mut made = PROCESS_INFORMATION::default();
+            std::env::set_var(CHILD_VAR, format!("{mode}|{event}"));
+            let result = CreateProcessAsUserW(
+                Some(*low),
+                PCWSTR::null(),
+                Some(PWSTR(line.as_mut_ptr())),
+                None,
+                None,
+                false,
+                PROCESS_CREATION_FLAGS(0),
+                None,
+                PCWSTR::null(),
+                &startup,
+                &mut made,
+            );
+            std::env::remove_var(CHILD_VAR);
+            result.unwrap();
+            let (process, _thread) = (Owned::new(made.hProcess), Owned::new(made.hThread));
+            assert!(signalled(*process, 30_000), "child did not finish");
+            let mut code = 1;
+            GetExitCodeProcess(*process, &mut code).unwrap();
+            code
+        }
+    }
+
+    /// Not a test of its own: the body of the unelevated child process. Does nothing when run directly.
+    #[test]
+    #[ignore = "helper run by the admin tests in a child process"]
+    fn child() {
+        let Ok(job) = std::env::var(CHILD_VAR) else {
+            return;
+        };
+        let (mode, name) = job.split_once('|').unwrap();
+        match mode {
+            "ping" => {}
+            "signal" => assert!(signal(name)),
+            "foreign" => assert!(!signal(name)),
+            "wait" => {
+                let wname = wide(name);
+                let opened = unsafe {
+                    OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(wname.as_ptr()))
+                };
+                assert_eq!(opened.unwrap_err().code(), E_ACCESSDENIED);
+            }
+            other => panic!("unknown mode {other}"),
+        }
+    }
+
+    #[test]
+    #[ignore = "needs admin"]
+    fn admin_run_then_signalled() {
+        let (dir, name) = (temp("run"), event_name("run"));
+        let Start::Run(guard) = start_in(&dir, &name) else {
+            panic!("expected Run");
+        };
+        assert_eq!(guard.data_dir(), Some(dir.as_path()));
+        assert!(dir.join("lock").exists());
+        assert!(!signalled(guard.show_event(), 0));
+        // A start without admin rights signals us.
+        assert_eq!(run_unelevated("signal", &name), 0);
+        assert!(signalled(guard.show_event(), 1000));
+        // Auto reset: the wait above cleared it. A second elevated start finds the lock held.
+        assert!(!signalled(guard.show_event(), 0));
+        assert!(matches!(start_in(&dir, &name), Start::Signalled));
+        assert!(signalled(guard.show_event(), 1000));
+        drop(guard);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs admin"]
+    fn admin_refuses_inherited_folder_and_junction() {
+        let (plain, target, link) = (temp("inherited"), temp("jtarget"), temp("jlink"));
+        fs::create_dir(&plain).unwrap();
+        fs::create_dir(&target).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&link, &target])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        for (dir, name) in [(&plain, "inherited"), (&link, "junction")] {
+            let Start::Run(guard) = start_in(dir, &event_name(name)) else {
+                panic!("expected Run for {name}");
+            };
+            assert_eq!(guard.data_dir(), None, "{name}");
+        }
+        assert!(!plain.join("lock").exists() && !target.join("lock").exists());
+        fs::remove_dir(&link).unwrap();
+        fs::remove_dir(&target).unwrap();
+        fs::remove_dir(&plain).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs admin"]
+    fn admin_refused_folder_still_runs_one_copy() {
+        let (dir, name) = (temp("refused"), event_name("refused"));
+        fs::create_dir(&dir).unwrap();
+        let Start::Run(guard) = start_in(&dir, &name) else {
+            panic!("expected Run");
+        };
+        assert_eq!(guard.data_dir(), None);
+        // No lock file: the event decides, and it is ours, so the second copy signals and leaves.
+        assert!(matches!(start_in(&dir, &name), Start::Signalled));
+        assert!(signalled(guard.show_event(), 1000));
+        drop(guard);
+        fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs admin"]
+    fn admin_child_cannot_wait_on_event() {
+        let (dir, name) = (temp("wait"), event_name("wait"));
+        let Start::Run(guard) = start_in(&dir, &name) else {
+            panic!("expected Run");
+        };
+        assert_eq!(run_unelevated("wait", &name), 0);
+        drop(guard);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs admin"]
+    fn admin_parent_cannot_be_swapped() {
+        // The parent is an ordinary folder that normal users can write to.
+        let (parent, moved, name) = (temp("parent"), temp("parent-moved"), event_name("parent"));
+        let dir = parent.join("data");
+        fs::create_dir(&parent).unwrap();
+        let Start::Run(guard) = start_in(&dir, &name) else {
+            panic!("expected Run");
+        };
+        assert_eq!(guard.data_dir(), Some(dir.as_path()));
+        assert!(fs::rename(&parent, &moved).is_err(), "parent renamed");
+        assert!(
+            fs::rename(&dir, parent.join("data2")).is_err(),
+            "folder renamed"
+        );
+        assert!(fs::remove_dir_all(&parent).is_err(), "parent deleted");
+        assert!(dir.join("lock").exists() && !moved.exists());
+        drop(guard);
+        fs::rename(&parent, &moved).unwrap();
+        fs::remove_dir_all(&moved).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs admin"]
+    fn admin_busy_lock_and_foreign_event() {
+        let (dir, name) = (temp("busy"), event_name("busy"));
+        let Start::Run(guard) = start_in(&dir, &name) else {
+            panic!("expected Run");
+        };
+        // A squatter's event: a normal start must not take it for a running copy.
+        let other = event_name("busy-foreign");
+        let wother = wide(&other);
+        let _theirs =
+            unsafe { Owned::new(CreateEventW(None, true, true, PCWSTR(wother.as_ptr())).unwrap()) };
+        assert_eq!(run_unelevated("foreign", &other), 0);
+        // Lock held and no event of ours under that name: retried for about 2 s, then Signalled.
+        let began = Instant::now();
+        assert!(matches!(start_in(&dir, &other), Start::Signalled));
+        assert!(began.elapsed() >= Duration::from_millis(1900));
+        assert!(!signalled(guard.show_event(), 0));
+        drop(guard);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs admin"]
+    fn admin_debug_privilege() {
+        enable_debug_privilege().unwrap();
+    }
 }
