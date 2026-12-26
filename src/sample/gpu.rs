@@ -722,6 +722,12 @@ mod tests {
     /// Runs on any machine, also one without a GPU, where the list stays empty.
     #[test]
     fn refresh_and_reads_leak_no_handles() {
+        crate::recorder::in_child("sample::gpu::tests::child_leaks_no_handles");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by refresh_and_reads_leak_no_handles"]
+    fn child_leaks_no_handles() {
         let mut gpus = Gpus::default();
         gpus.refresh();
         gpus.read_total();
@@ -735,8 +741,7 @@ mod tests {
             gpus.perf();
             gpus.read_process(unsafe { GetCurrentProcess() }, &mut state);
         }
-        // Other tests start and end threads in this process meanwhile, so allow some noise;
-        // a leak in 1200 rounds would show as hundreds.
+        // Windows starts and ends threads of its own, so allow some noise.
         let now = handle_count();
         assert!(now < handles + 100, "handles went from {handles} to {now}");
         // Adapter handles are not counted above. A leaked one keeps its slot, so 1000 leaking rounds
