@@ -1304,7 +1304,11 @@ mod tests {
         for _ in 0..2 {
             let row = next_row();
             // On a PC with every processor busy a tick may be late, but not by a new baseline.
-            assert!((last.t + 1..=last.t + 3).contains(&row.t), "{}", row.t - last.t);
+            assert!(
+                (last.t + 1..=last.t + 3).contains(&row.t),
+                "{}",
+                row.t - last.t
+            );
             assert!(row.sys.v[S_CPU].is_some());
             assert_eq!(row.sys.v[S_DISK_R], None);
             assert_eq!(row.sys.v[S_GPU], None);
