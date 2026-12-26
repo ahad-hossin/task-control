@@ -2541,7 +2541,8 @@ mod tests {
                 let apart = ar.x + ar.w <= b.rect.x + 0.01
                     || b.rect.x + b.rect.w <= ar.x + 0.01
                     || ar.y + ar.h <= b.rect.y + 0.01
-                    || b.rect.y + b.rect.h <= ar.y + 0.01;
+                    || b.rect.y + b.rect.h <= ar.y + 0.01
+                    || b.id < LIST_IDS.start && b.id != SEARCH_ID; // the pinned moment is on the graph
                 assert!(apart, "{what} over {b:?}");
             }
         }
