@@ -58,9 +58,10 @@ pub const WM_TICK: u32 = WM_APP + 1;
 ///
 /// The controller shows each entry once as a tray notification and leaves in the list what still
 /// holds: `DiskOk` goes away together with the `DiskLow` it ends, `Say` is over once it is shown,
-/// and an entry that is there already is not kept twice. So the banners of the Monitor screen are the entries of
-/// `Shared::notices`, read at every draw. Only the controller may remove entries, because it
-/// counts how many it has shown; a banner the user closes has to be remembered by the screen.
+/// and an entry that is there already is not kept twice. So the banners of the Monitor screen are
+/// the entries of `Shared::notices`, read at every draw. Only the controller may remove entries,
+/// because it counts how many it has shown; a banner the user closes has to be remembered by the
+/// screen.
 pub const WM_NOTICE: u32 = WM_APP + 2;
 /// Posted by the writer when `Shared::replies` has a new entry. Passed on to the main window.
 pub const WM_QUERY_DONE: u32 = WM_APP + 3;
