@@ -1799,7 +1799,7 @@ fn high_contrast() -> bool {
 
 /// Puts the user's high contrast colors in place of ours: one background and one text color
 /// everywhere, and the selection colors for the accent and the focus mark.
-fn contrast_theme(t: &mut Theme, sys: impl Fn(SYS_COLOR_INDEX) -> Color) {
+pub(super) fn contrast_theme(t: &mut Theme, sys: impl Fn(SYS_COLOR_INDEX) -> Color) {
     let (back, text) = (sys(COLOR_WINDOW), sys(COLOR_WINDOWTEXT));
     let (mark, on_mark) = (sys(COLOR_HIGHLIGHT), sys(COLOR_HIGHLIGHTTEXT));
     for c in [
