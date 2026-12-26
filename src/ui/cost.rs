@@ -57,6 +57,11 @@ fn days_before(day: i64, n: usize) -> i64 {
     fmt::day_start(noon).unwrap_or(noon)
 }
 
+/// Start of the range that ends at `now`.
+fn first_day(now: i64) -> i64 {
+    days_before(fmt::day_start(now).unwrap_or(now), DAYS - 1)
+}
+
 /// 0.1 J in words.
 pub fn kwh(dj: u64) -> String {
     let v = split::price(dj, 1.0);
@@ -119,25 +124,22 @@ fn about(text: String) -> String {
     }
 }
 
-/// Energy of the four periods. `None`: nothing was recorded.
-#[derive(Clone, Copy, PartialEq, Debug)]
-struct Sums([Option<u64>; 4]);
-
 const PERIODS: [&str; 4] = ["Today", "Yesterday", "This month", "Last 31 days"];
 
-/// `days` as in `Costs`; the others are the starts of those days.
-fn sums(days: &[(i64, u64)], today: i64, yesterday: i64, month: i64) -> Sums {
+/// Energy of the four periods; `None`: nothing was recorded. `days` as in `Costs`; the others are
+/// the starts of those days.
+fn sums(days: &[(i64, u64)], today: i64, yesterday: i64, month: i64) -> [Option<u64>; 4] {
     let since = |from: i64, to: i64| {
         let mut known = days.iter().filter(|d| (from..to).contains(&d.0)).peekable();
         known.peek()?;
         Some(known.map(|d| d.1).sum())
     };
-    Sums([
+    [
         since(today, i64::MAX),
         since(yesterday, today),
         since(month, i64::MAX),
         since(i64::MIN, i64::MAX),
-    ])
+    ]
 }
 
 /// What the answer says, ready to be drawn.
@@ -177,7 +179,7 @@ fn known(shared: &Shared, costs: &Costs, from: i64, now: i64) -> Known {
     let more = &costs.apps[costs.apps.len().min(TOP)..];
     let hours = (i64::from(costs.secs) / 3600, (now - from) / 3600);
     Known {
-        sums: sums(&costs.days, today, days_before(today, 1), month).0,
+        sums: sums(&costs.days, today, days_before(today, 1), month),
         days: days.collect(),
         apps: apps.collect(),
         others: (more.len(), sum(more)),
@@ -229,7 +231,7 @@ impl Cost {
 
     fn ask(&mut self) {
         let now = unix_now();
-        let from = days_before(fmt::day_start(now).unwrap_or(now), DAYS - 1);
+        let from = first_day(now);
         let id = self.shared.ask_db(Panel::Cost.owner(), job(from, now));
         self.asked = id.map(|id| (id, from, now));
         self.wait = AGAIN;
@@ -244,11 +246,6 @@ impl Cost {
         if !matches!(self.got, Got::Known(_)) {
             self.got = Got::Failed;
         }
-    }
-
-    /// Watts of a graphics card that nobody tells: they are missing in every sum.
-    fn without_gpu(&self) -> bool {
-        without_gpu(&self.shared)
     }
 }
 
@@ -352,7 +349,7 @@ impl Screen for Cost {
                 let text = format!("Recorded {have} of {all} hours. The rest is not counted.");
                 y += note(g, ui, NOTE + 1, (r.x, y), r.w, &text, t);
             }
-            if self.without_gpu() {
+            if without_gpu(&self.shared) {
                 let text = "Without the graphics card: its watts are not known.";
                 y += note(g, ui, NOTE + 2, (r.x, y), r.w, text, t);
             }
@@ -563,4 +560,199 @@ fn apps(
         row(g, ui, OTHERS, None, &name, k.others.1);
     }
     all.y + all.h
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+
+    use super::*;
+    use crate::recorder::WriterMsg;
+    use crate::ui::gfx::testutil::out_dir;
+    use crate::ui::monitor::tests::contrast;
+    use crate::ui::theme::{resolve, Accent, Mode};
+
+    const KWH: u64 = 36_000_000;
+
+    #[test]
+    fn prices_with_point_and_comma() {
+        assert_eq!(parse_price("0.30"), Some(0.3));
+        assert_eq!(parse_price(" 0,30 "), Some(0.3));
+        for text in ["", "abc", "-1", "NaN", "inf", "1.000,50"] {
+            assert_eq!(parse_price(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn small_and_large_amounts() {
+        let p = Price {
+            per_kwh: 0.3,
+            sign: "$".into(),
+        };
+        assert_eq!(p.of(0), "$0.00");
+        assert_eq!(p.of(KWH / 100), "< $0.01");
+        assert_eq!(about(p.of(KWH / 100)), "< $0.01");
+        assert_eq!(about(p.of(2 * KWH)), "~$0.60");
+        let francs = Price {
+            sign: "CHF".into(),
+            ..p
+        };
+        assert_eq!(francs.of(10 * KWH), "CHF 3.00");
+        for (dj, text) in [
+            (0, "0 kWh"),
+            (KWH / 200, "< 0.01 kWh"),
+            (KWH * 19 / 10, "1.90 kWh"),
+            (KWH * 9_999 / 1000, "10.0 kWh"),
+            (KWH * 250, "250 kWh"),
+        ] {
+            assert_eq!(kwh(dj), text);
+        }
+    }
+
+    #[test]
+    fn a_period_without_a_record_is_unknown() {
+        let days = [(100, 5), (300, 7), (400, 11)];
+        let all = [Some(11), Some(7), Some(18), Some(23)];
+        assert_eq!(sums(&days, 400, 300, 300), all);
+        assert_eq!(sums(&days, 500, 400, 500), [None, Some(11), None, Some(23)]);
+        assert_eq!(sums(&[], 500, 400, 100), [None; 4]);
+    }
+
+    /// 26 apps, a day without a record, and a rest.
+    fn costs(now: i64) -> Costs {
+        let today = fmt::day_start(now).unwrap();
+        let days = (0..DAYS).rev().filter(|n| *n != 9);
+        let days: Vec<_> = days
+            .map(|n| {
+                let some = (n as u64 * 7 % 11) * KWH / 5;
+                (days_before(today, n), KWH + some)
+            })
+            .collect();
+        let total = days.iter().map(|d| d.1).sum();
+        Costs {
+            days,
+            apps: (1..=26)
+                .map(|i| (i, total / 6 / u64::from(i * i)))
+                .collect(),
+            total,
+            secs: 700 * 3600,
+        }
+    }
+
+    fn with_apps() -> Arc<Shared> {
+        let shared = Shared::new(None);
+        let mut names = lock(&shared.apps);
+        for id in 1..=26 {
+            names.intern(&format!("C:\\Apps\\app{id}.exe"));
+            names.set_info(id, &format!("App number {id}"), "Some Company");
+        }
+        drop(names);
+        shared
+    }
+
+    #[test]
+    fn rows_add_up_to_the_total() {
+        let now = unix_now();
+        let from = first_day(now);
+        let c = costs(now);
+        let k = known(&with_apps(), &c, from, now);
+        let listed: u64 = k.apps.iter().map(|a| a.3).sum();
+        assert_eq!(listed + k.others.1 + k.rest, c.total);
+        assert_eq!((k.apps.len(), k.others.0), (TOP, 6));
+        assert_eq!((k.days.len(), k.days[0].0), (DAYS, from));
+        let sum: u64 = k.days.iter().filter_map(|d| d.1).sum();
+        assert_eq!(sum, c.total);
+        assert_eq!(k.days[DAYS - 10].1, None, "not zero");
+        assert_eq!(k.sums[3], Some(c.total));
+        assert!(k.hours.is_some_and(|h| h.0 == 700 && h.1 > 700));
+        let all = Costs {
+            secs: (now - from) as u32,
+            ..c
+        };
+        assert_eq!(known(&with_apps(), &all, from, now).hours, None);
+    }
+
+    #[test]
+    fn asks_and_asks_again() {
+        let shared = Shared::new(None);
+        let mut c = Cost::new(&shared);
+        assert!(matches!(c.got, Got::Failed), "there is no writer");
+        let (tx, rx) = channel();
+        shared.writer.set(tx).ok().unwrap();
+        let asked = || match rx.try_recv() {
+            Ok(WriterMsg::Db(_, id)) => Some(id),
+            _ => None,
+        };
+        for _ in 0..RETRY {
+            c.on_event(&Event::Tick);
+        }
+        let id = asked().unwrap();
+        assert!(!c.on_reply(id + 1, Reply::Failed), "of a panel before");
+        assert!(c.on_reply(id, Reply::Costs(Costs::default())));
+        assert!(matches!(c.got, Got::Empty));
+        for _ in 0..AGAIN - 1 {
+            c.on_event(&Event::Tick);
+        }
+        assert_eq!(asked(), None);
+        c.on_event(&Event::Tick);
+        c.on_reply(asked().unwrap(), Reply::Costs(costs(unix_now())));
+        assert!(matches!(c.got, Got::Known(_)));
+        c.failed();
+        assert!(matches!(c.got, Got::Known(_)), "what is known stays");
+        c.on_event(&Event::Action(SET_PRICE));
+        assert_eq!(c.commands(), [Cmd::Open(Panel::Settings)]);
+    }
+
+    #[test]
+    #[ignore = "writes pictures to the temp folder"]
+    fn cost_visual() {
+        let light = resolve(Mode::Light, Accent::Teal);
+        let dark = resolve(Mode::Dark, Accent::Teal);
+        let now = unix_now();
+        let shot = |name: &str, price: &str, got: Option<Costs>, zoom: u32, t: &Theme| {
+            let shared = with_apps();
+            if !price.is_empty() {
+                let mut settings = lock(&shared.settings);
+                settings.insert("price_kwh".into(), price.into());
+            }
+            let mut c = Cost::new(&shared);
+            c.settings = true;
+            if let Some(got) = got {
+                c.asked = Some((1, first_day(now), now));
+                c.on_reply(1, Reply::Costs(got));
+            }
+            let s = zoom as f32 / 100.0;
+            let (w, h) = (500.0, 1400.0);
+            let mut g = Gfx::offscreen((w * s) as u32, (h * s) as u32, 96.0 * s).expect("gfx");
+            let mut ui = Ui::default();
+            ui.hot = Some(DAY_BAR + 20);
+            for _ in 0..2 {
+                g.begin(t.panel);
+                ui.begin();
+                c.draw(&mut g, &mut ui, rect(16.0, 0.0, 468.0, 800.0), t);
+                assert!(!g.end(), "lost target");
+            }
+            assert!(c.height() < h, "{}", c.height());
+            for (i, a) in ui.widgets.iter().enumerate() {
+                assert!(!a.name.is_empty());
+                assert!(a.rect.y + a.rect.h <= c.height(), "{a:?}");
+                assert!(ui.widgets[i + 1..].iter().all(|b| b.id != a.id), "{a:?}");
+            }
+            let path = out_dir().join(format!("cost-{name}.bmp"));
+            g.save_bmp(&path);
+            println!("{}", path.display());
+        };
+        let all = || Some(costs(now));
+        for (t, name) in [
+            (&light, "light"),
+            (&dark, "dark"),
+            (&contrast(), "contrast"),
+        ] {
+            shot(&format!("{name}-100"), "0,30", all(), 100, t);
+            shot(&format!("{name}-150"), "0,30", all(), 150, t);
+            shot(&format!("{name}-no-price"), "", all(), 100, t);
+        }
+        shot("empty", "", Some(Costs::default()), 100, &light);
+        shot("failed", "", None, 100, &light);
+    }
 }

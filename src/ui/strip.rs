@@ -9,7 +9,7 @@ use crate::recorder::{lock, Query, Reply, DEV_GPU};
 use crate::ui::fmt;
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::graph::{self, plot_rect, Pt};
-use crate::ui::kit::{faded, font, mix, rect};
+use crate::ui::kit::{font, mix, rect};
 use crate::ui::monitor::{self, Monitor, Part, View, STRIP_IDS};
 use crate::ui::theme::{Color, Theme};
 use crate::ui::timebar::{point_at, Range};
@@ -244,10 +244,12 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     let Some(of) = m.strip.of.filter(|_| m.strip.shown) else {
         return;
     };
+    // A little below the middle: the label of the graph is close above.
+    let mid = r.y + r.h - 4.0;
     for (a, b, heat) in stretches(m, critical(m, of)) {
         let (h, color) = look(heat, t);
-        let bar = rect(a, r.y + (r.h - h) / 2.0, b - a, h);
-        g.rrect(bar, 0.0, Some(faded(color, 0.6)), None);
+        let bar = rect(a, mid - h / 2.0, b - a, h);
+        g.rrect(bar, 0.0, Some(mix(t.bg_bottom, color, 0.65)), None);
     }
     let value = match m.view.range {
         Range::Live(_) => m.strip.last,
@@ -256,7 +258,7 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     let value = value.map(fmt::temp);
     let plot = plot_rect(m.layout.graph);
     let x = plot.x + plot.w + 8.0;
-    let at = rect(x, r.y + r.h / 2.0 - 8.0, r.x + r.w - x, 16.0);
+    let at = rect(x, mid - 8.0, r.x + r.w - x, 16.0);
     let text = value.as_deref().unwrap_or("\u{2013}");
     g.text(text, at, font(12, 400), t.text_secondary, Align::Left);
     let said = value.as_deref().unwrap_or("unknown");
@@ -363,21 +365,23 @@ mod tests {
         assert_eq!(line(&m, T0 + 3), None, "but are not of this range");
         let (_, id) = next();
         m.on_reply(id, Reply::Bounds([Some((T0 - 90_000, T0)); 3]));
-        let (_, id) = next();
-        m.on_reply(id, Reply::Graph(Vec::new()));
-        let (q, id) = next();
-        let Query::Graph {
-            measure,
-            device,
-            level,
-            to,
-            ..
-        } = q
-        else {
-            panic!("{q:?}");
+        let id = loop {
+            let (q, id) = next();
+            match q {
+                Query::Graph {
+                    measure: Measure::Temp,
+                    device,
+                    level,
+                    to,
+                    ..
+                } => {
+                    assert_eq!((device, level, to), (None, Level::S1, T0 + 10));
+                    break id;
+                }
+                Query::Graph { .. } => m.on_reply(id, Reply::Graph(Vec::new())),
+                _ => continue,
+            };
         };
-        assert_eq!((measure, device), (Measure::Temp, None));
-        assert_eq!((level, to), (Level::S1, T0 + 10));
         let old = Pt {
             t: T0 - 5000,
             avg: 800.0,
