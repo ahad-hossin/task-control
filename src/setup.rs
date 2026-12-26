@@ -188,6 +188,22 @@ pub(crate) fn start_by_task() -> bool {
     task::run().is_ok() && show_window(10)
 }
 
+/// Marks the copy that `start_apart` starts.
+pub(crate) const APART: &str = "--apart";
+
+/// For the installed copy as the task starts it: starts another one with the same rights and is
+/// done. Whoever may run the task may also stop it, which ends the process that the task started,
+/// and any normal program of the user could do that. False: this copy has to do.
+pub(crate) fn start_apart() -> bool {
+    installed()
+        && single::is_elevated()
+        && Command::new(EXE)
+            .arg(APART)
+            .current_dir(DIR)
+            .spawn()
+            .is_ok()
+}
+
 /// The variables by which Windows and `cmd` find their own files.
 pub(crate) fn windows_variables() -> Vec<(&'static str, String)> {
     let Some(system) = system_dir() else {

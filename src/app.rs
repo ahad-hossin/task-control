@@ -94,6 +94,7 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
                 quiet = true;
                 true
             }
+            Some(setup::APART) => true,
             Some("--after-crash") => {
                 crashed = args.next().and_then(|v| v.to_str()?.parse().ok());
                 crashed.is_some()
@@ -147,6 +148,10 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
         return dbinfo(&data.unwrap_or_else(fallback));
     }
 
+    if std::env::args_os().len() == 1 && setup::start_apart() {
+        return 0;
+    }
+
     // `single::start` alone decides which folder is written to.
     let own_folder = data.is_some();
     let guard = match single::start(data.as_deref()) {
@@ -195,8 +200,8 @@ fn record(copy: Copy) -> i32 {
 /// program chose our folder and our environment. So libraries come only from System32, and the
 /// variables by which Windows finds its own files are set again.
 pub(crate) fn trust_only_windows() {
-    // SAFETY: plain call. The libraries the program names itself are covered by a link argument,
-    // see `.cargo/config.toml`.
+    // SAFETY: plain call. The libraries the program names itself are covered by link arguments, see
+    // `.cargo/config.toml`.
     let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
     for (name, value) in setup::windows_variables() {
         std::env::set_var(name, value);
