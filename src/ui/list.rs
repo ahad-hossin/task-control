@@ -773,6 +773,11 @@ impl State {
         Some((track, y, h))
     }
 
+    /// The mouse is dragging the scroll bar.
+    pub fn dragged(&self) -> bool {
+        self.drag.is_some()
+    }
+
     fn drag_to(&mut self, y: f32, grip: f32, list: Rect) {
         if let Some((track, _, h)) = self.bar(list) {
             let part = (y - grip - track.y) / (track.h - h).max(1.0);
@@ -2519,6 +2524,7 @@ mod tests {
             ui.begin();
             g.push_clip(r);
             m.draw(&mut g, &mut ui, r, t);
+            m.draw_over(&mut g, &mut ui, r, t);
             g.pop_clip();
             if let Some(menu) = ui.menu.take() {
                 menu.draw(&mut g, &mut ui, size, t);

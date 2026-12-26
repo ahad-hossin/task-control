@@ -28,6 +28,9 @@ use std::sync::atomic::Ordering::Relaxed;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_A, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    MsgWaitForMultipleObjectsEx, MWMO_NONE, QS_POSTMESSAGE,
+};
 
 use crate::db::pick_level;
 use crate::model::*;
@@ -312,6 +315,16 @@ impl State {
     /// True while the points for the graph are on their way.
     pub fn waiting(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// The mouse is dragging the frame of the slider.
+    pub fn sliding(&self) -> bool {
+        matches!(self.drag, Some(Drag::Frame { .. }))
+    }
+
+    /// The question `id` was for a moment under the pointer, which only the tooltip shows.
+    pub fn asked_moment(&self, id: u64) -> bool {
+        self.moment_asked.is_some_and(|q| q.0 == id)
     }
 }
 
@@ -976,8 +989,21 @@ fn mouse_move(m: &mut Monitor, x: f32, y: f32) -> bool {
     if next.is_some() || changed {
         m.timebar.hover = next;
     }
+    let asked = m.timebar.moment_asked;
     look(m);
-    changed
+    let new = asked != m.timebar.moment_asked;
+    changed | (new && wait_a_little(m))
+}
+
+/// Gives the question just asked a moment to be answered, which mostly takes less than 1 ms. Then
+/// one frame is enough for the line and the apps, which would fade in between. True when the
+/// screen must be redrawn.
+fn wait_a_little(m: &mut Monitor) -> bool {
+    const MOST_MS: u32 = 3;
+    // The answer comes with a message, which stays where it is.
+    // SAFETY: plain call. It handles no messages.
+    unsafe { MsgWaitForMultipleObjectsEx(None, MOST_MS, QS_POSTMESSAGE, MWMO_NONE) };
+    m.take_replies()
 }
 
 /// `part` after one of its edges, or all of it, has moved by `by` seconds.
@@ -1536,7 +1562,44 @@ fn draw_form(m: &Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     });
 }
 
-/// What lies over the rest of the screen `r`, such as the tooltip. Drawn last.
+/// The nearest 1024th of a DIP. Computing with that is exact at all usual scales, so what is drawn
+/// there looks the same from whichever corner `Gfx` counts: see `Gfx::begin_over`.
+fn exact(v: f32) -> f32 {
+    (v * 1024.0).round() / 1024.0
+}
+
+/// Where `draw_over` draws what follows the mouse now. The upper and lower edge stay the same as
+/// long as the rest of the screen does. `None` when nothing follows it.
+pub fn over(m: &Monitor, r: Rect) -> Option<Rect> {
+    let st = &m.timebar;
+    let plot = plot_rect(m.layout.graph);
+    let (left, right) = (plot.x, plot.x + plot.w);
+    let hover = st.hover.as_ref().filter(|h| h.x.is_some());
+    let line = hover.map(|h| m.x_at(h.t).clamp(left, right));
+    let (a, b) = match st.drag {
+        Some(Drag::Select { t, x0, x }) => {
+            let ends = [x0, m.x_at(t), x].map(|x| x.clamp(left, right));
+            let [a, b, c] = ends;
+            (a.min(b).min(c), a.max(b).max(c))
+        }
+        _ => (line?, line?),
+    };
+    let tip = tooltip_place(m, line.unwrap_or(left), TIP_MAX, r);
+    let (mut from, mut to) = (a - 2.0, b + 2.0);
+    if line.is_some() {
+        // With its shadow.
+        (from, to) = (from.min(tip.x - 10.0), to.max(tip.x + tip.w + 10.0));
+    }
+    let top = (plot.y - 2.0).min(tip.y - 7.0);
+    let bottom = (plot.y + plot.h + 8.0).max(tip.y + tip.h + 13.0);
+    // Inside the screen, which is what it is cut to.
+    let (from, to) = (from.max(r.x), to.min(r.x + r.w));
+    let (top, bottom) = (top.max(r.y), bottom.min(r.y + r.h));
+    Some(rect(from, top, to - from, bottom - top))
+}
+
+/// What lies over the rest of the screen `r`, such as the tooltip. Drawn last. What follows the
+/// mouse has to be inside `over`.
 pub fn draw_over(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     m.timebar.mark = Rect::default();
     if !graph_seen(m) {
@@ -1552,7 +1615,7 @@ pub fn draw_over(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
             } else {
                 x0
             };
-            let (a, b) = (start.clamp(left, right), x.clamp(left, right));
+            let [a, b] = [start, x].map(|x| exact(x.clamp(left, right)));
             let area = rect(a.min(b), plot.y, (a - b).abs(), plot.h);
             g.rrect(area, 0.0, Some(faded(t.accent, 0.22)), None);
             for x in [a, b] {
@@ -1561,9 +1624,10 @@ pub fn draw_over(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
         }
     }
     let seen = |x: f32| (left..=right).contains(&x);
-    let place = |t: i64| Some(m.x_at(t)).filter(|x| seen(*x));
+    let place = |t: i64| Some(m.x_at(t)).filter(|x| seen(*x)).map(exact);
     let hover = m.timebar.hover.as_ref();
     let hover = hover.and_then(|h| Some((h, place(h.t)?)));
+    let tip_x = hover.map(|h| h.1);
     if let Some((_, x)) = hover.filter(|h| h.0.x.is_some()) {
         g.line((x, plot.y), (x, bottom + 6.0), t.text_secondary, 1.0, false);
     }
@@ -1581,9 +1645,8 @@ pub fn draw_over(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
         });
         m.timebar.mark = mark;
     }
-    let hover = m.timebar.hover.as_ref();
-    if let Some(h) = hover.filter(|h| seen(m.x_at(h.t))) {
-        draw_tooltip(m, g, h, m.x_at(h.t), r, t);
+    if let Some((h, x)) = m.timebar.hover.as_ref().zip(tip_x) {
+        draw_tooltip(m, g, h, x, r, t);
     }
 }
 
@@ -1664,13 +1727,21 @@ fn tooltip_rect(x: f32, w: f32, h: f32, top: f32, r: Rect) -> Rect {
     /// On the right it would be under the pointer.
     const POINTER: f32 = 16.0;
     let (left, right) = (x - 5.0 - r.x - GAP, r.x + r.w - GAP - x - POINTER);
-    let y = top.min(r.y + r.h - GAP - h).max(r.y + GAP);
+    let y = exact(top.min(r.y + r.h - GAP - h).max(r.y + GAP));
     if left >= w || left >= right {
         let w = w.min(left);
         rect(x - 5.0 - w, y, w, h)
     } else {
         rect(x + POINTER, y, w.min(right), h)
     }
+}
+
+/// The most that `draw_tooltip` needs: two lines, 5 apps, the note and the footer.
+const TIP_MAX: f32 = 48.0 + 24.0 * TOP as f32 + 20.0 + 40.0;
+
+fn tooltip_place(m: &Monitor, x: f32, h: f32, r: Rect) -> Rect {
+    let area = m.layout.graph;
+    tooltip_rect(x, 320.0, h, area.y + 0.6 * area.h, r)
 }
 
 fn draw_tooltip(m: &Monitor, g: &mut Gfx, h: &Hover, x: f32, r: Rect, t: &Theme) {
@@ -1712,8 +1783,7 @@ fn draw_tooltip(m: &Monitor, g: &mut Gfx, h: &Hover, x: f32, r: Rect, t: &Theme)
     if rows > 0 && !footer {
         height += 8.0;
     }
-    let area = m.layout.graph;
-    let at = tooltip_rect(x, 320.0, height, area.y + 0.6 * area.h, r);
+    let at = tooltip_place(m, x, height, r);
     if high_contrast_theme(t) {
         g.rrect(at, 8.0, Some(t.tooltip), Some((t.on_tooltip, 1.0)));
     } else {
@@ -1724,9 +1794,8 @@ fn draw_tooltip(m: &Monitor, g: &mut Gfx, h: &Hover, x: f32, r: Rect, t: &Theme)
 
     let wide = at.w - 2.0 * PAD;
     let pair = |g: &mut Gfx, y: f32, a: &str, b: &str, font: Font, ink: (Color, Color)| {
-        let w = g.text_width(b, font).ceil() + 1.0;
-        let right = rect(at.x + PAD + wide - w, y, w, ROW);
-        g.text(b, right, font, ink.1, Align::Right);
+        let w = g.text_right(b, rect(at.x + PAD, y, wide, ROW), font, ink.1);
+        let w = w.ceil() + 1.0;
         let left = rect(at.x + PAD, y, (wide - w - 10.0).max(0.0), ROW);
         g.text(a, left, font, ink.0, Align::Left);
     };
@@ -1768,11 +1837,12 @@ mod tests {
     use std::collections::HashMap;
     use std::rc::Rc;
     use std::sync::mpsc::{channel, Receiver};
-    use std::sync::Arc;
+    use std::sync::{Arc, OnceLock};
 
-    use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
-    use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, GetThreadTimes};
+    use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId};
+    use windows::Win32::System::WindowsProgramming::QueryThreadCycleTime;
     use windows::Win32::UI::WindowsAndMessaging::*;
 
     use super::*;
@@ -2896,6 +2966,7 @@ mod tests {
             ui.begin();
             g.push_clip(r);
             m.draw(&mut g, &mut ui, r, t);
+            m.draw_over(&mut g, &mut ui, r, t);
             g.pop_clip();
             if let Some(menu) = ui.menu.take() {
                 menu.draw(&mut g, &mut ui, size, t);
@@ -3032,14 +3103,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// CPU time of this thread so far.
+    /// CPU time of this thread so far, from its cycles: `GetThreadTimes` counts whole clock ticks,
+    /// which work that takes less than one hits or misses by chance.
     fn cpu() -> Duration {
-        let mut t = [FILETIME::default(); 4];
-        let [a, b, kernel, user] = &mut t;
-        // SAFETY: the pointers are to locals.
-        unsafe { GetThreadTimes(GetCurrentThread(), a, b, kernel, user) }.unwrap();
-        let ticks = |f: FILETIME| u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime);
-        Duration::from_nanos((ticks(t[2]) + ticks(t[3])) * 100)
+        static PER_SEC: OnceLock<f64> = OnceLock::new();
+        let cycles = || {
+            let mut n = 0;
+            // SAFETY: the pointer is to a local.
+            unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut n) }.unwrap();
+            n
+        };
+        let per_sec = PER_SEC.get_or_init(|| {
+            // The fastest of some short runs is one that nothing interrupted.
+            let run = |_| {
+                let (from, start) = (cycles(), Instant::now());
+                while start.elapsed() < Duration::from_millis(5) {}
+                (cycles() - from) as f64 / start.elapsed().as_secs_f64()
+            };
+            (0..20).map(run).fold(0.0, f64::max)
+        });
+        Duration::from_secs_f64(cycles() as f64 / per_sec)
     }
 
     /// Handles messages for `ms` milliseconds, waiting in between.
@@ -3062,6 +3145,12 @@ mod tests {
     impl window::Screen for Seen {
         fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
             self.0.borrow_mut().draw(g, ui, r, t);
+        }
+        fn draw_over(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
+            self.0.borrow_mut().draw_over(g, ui, r, t);
+        }
+        fn over(&self, r: Rect) -> Option<Rect> {
+            self.0.borrow().over(r)
         }
         fn on_event(&mut self, ev: &Event) -> bool {
             self.0.borrow_mut().on_event(ev)
@@ -3142,6 +3231,12 @@ mod tests {
             println!(
                 "hover, {what}: {moves} moves, {:.0} ms of CPU per second",
                 used * 1000.0
+            );
+            let now = memory();
+            println!(
+                "  {:.1} MB private bytes, {:.1} MB private working set",
+                mb(now.private),
+                mb(now.private_ws)
             );
             // How long until the apps are there once the pointer rests.
             let start = Instant::now();
