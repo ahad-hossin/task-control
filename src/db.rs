@@ -566,7 +566,7 @@ fn cols() -> String {
 }
 
 /// What a graph reads from: the index over the system columns and `dev` where the level has one.
-fn graph_source(level: Level) -> String {
+pub(crate) fn graph_source(level: Level) -> String {
     match level {
         Level::S1 => "s1".to_owned(),
         _ => format!("{0} INDEXED BY {0}_sys", level.table()),
@@ -1212,6 +1212,8 @@ mod tests {
         A_PROCS, A_VRAM, S_CPU, S_CPU_PK, S_CPU_TEMP, S_DISK_R, S_DISK_W, S_E_CPU, S_E_GPU,
         S_E_LOSS, S_MEM, S_POWER_PK,
     };
+    use crate::sensors::split::{costs, Part, Power, Set};
+    use crate::sensors::Out;
 
     /// A folder under the system temp folder, removed when dropped.
     struct Temp(PathBuf);
@@ -3093,6 +3095,130 @@ mod tests {
                  {hour:.1} MB written per hour of recording",
                 settled(&db)
             );
+        }
+    }
+
+    /// `row` with 6 disks, and with or without what phase 4 adds: temperatures, and energy given out
+    /// by the code that does it for real rows.
+    fn bench_power_row(g: &mut Lcg, power: &mut Power, row: Row, with: bool) -> Row {
+        use crate::model::{D_DISK_ACT, D_DISK_ACT_PK, D_VRAM, D_VRAM_PK, D_VRAM_TOTAL};
+        let n = u64::from(row.sys.n);
+        let mut dev = Vec::new();
+        for id in 1..=7 {
+            let mut f = if id < 7 {
+                let (r, w, act) = (g.next(2_000_000) * n, g.next(1_000_000) * n, g.next(3000));
+                vec![(D_DISK_R, r), (D_DISK_W, w), (D_DISK_ACT, act)]
+            } else {
+                let vram = 2_000_000 + g.next(500_000);
+                vec![
+                    (D_GPU, g.next(4000)),
+                    (D_VRAM, vram),
+                    (D_VRAM_TOTAL, 12_000_000),
+                ]
+            };
+            if n > 1 {
+                let (a, b) = (f[0].1, f[2].1);
+                f.extend(match id {
+                    7 => [(D_GPU_PK, a + 3000), (D_VRAM_PK, f[1].1 + 90_000)],
+                    _ => [(D_DISK_PK, a / n * 6), (D_DISK_ACT_PK, b + 4000)],
+                });
+            }
+            if with {
+                let temp = 350 + 10 * g.next(4);
+                f.push((D_TEMP, temp));
+                if n > 1 {
+                    f.push((D_TEMP_PK, temp + 10));
+                }
+            }
+            dev.push(entry(id, &f));
+        }
+        let (full, mut apps) = pack::decode(&row.apps).unwrap();
+        let mut sys = row.sys;
+        sys.v[S_CPU_TEMP..].fill(None);
+        if with {
+            let out = Out {
+                cpu_temp: Some(600 + g.next(200) as u32),
+                e_cpu: Some(800 + g.next(700)),
+                e_gpu: Some(300 + g.next(900)),
+                idle: (700, 250),
+                set: Set {
+                    ram: 2,
+                    disks: (1..=6).map(|id| (id, Part::Nvme)).collect(),
+                    board_w: 25,
+                    efficiency: 90,
+                    ..Set::default()
+                },
+                ..Out::default()
+            };
+            // A row of a minute is as one of its seconds, times 60.
+            power.apply(Some(&out), &mut sys, &dev, &mut apps);
+            for e in &mut apps {
+                e.v[A_ENERGY] *= n;
+                e.mask |= u32::from(e.v[A_ENERGY] > 0) << A_ENERGY;
+            }
+            for i in S_E_CPU..=S_E_LOSS {
+                sys.v[i] = sys.v[i].map(|v| v * n);
+            }
+            if n > 1 {
+                sys.v[S_CPU_TEMP + 1] = sys.v[S_CPU_TEMP].map(|v| v + 80);
+                sys.v[S_POWER_PK] = Some(2000 + g.next(2000));
+            }
+        }
+        Row {
+            sys,
+            dev: pack::encode(&dev, true),
+            apps: pack::encode(&apps, full),
+            ..row
+        }
+    }
+
+    /// Run with: `cargo test --release --lib bench_power -- --ignored --nocapture --test-threads=1`
+    ///
+    /// What temperatures and energy cost in the file, and how long a month of cost takes.
+    #[test]
+    #[ignore = "size and speed measurement; run in a release build"]
+    fn bench_power() {
+        for (level, secs) in [
+            (Level::S1, 3 * DAY),
+            (Level::M1, 30 * DAY),
+            (Level::M5, 365 * DAY),
+        ] {
+            for with in [false, true] {
+                let tmp = Temp::new(&format!("power-{level:?}-{with}"));
+                let mut db = tmp.open().0;
+                let empty = settled(&db);
+                db.conn.execute_batch("PRAGMA synchronous=OFF").unwrap();
+                let (mut g, mut power) = (Lcg(0x2545_F491_4F6C_DD1D), Power::default());
+                let step = level.secs();
+                let all: Vec<i64> = (0..secs / step).map(|i| T0 - secs + i * step).collect();
+                for part in all.chunks(4000) {
+                    let rows: Vec<Row> = part
+                        .iter()
+                        .map(|&t| {
+                            let row = match level {
+                                Level::S1 => bench_second(&mut g, t),
+                                _ => bench_coarse(&mut g, t, step as u32, true),
+                            };
+                            bench_power_row(&mut g, &mut power, row, with)
+                        })
+                        .collect();
+                    db.write_rows(level, &rows).unwrap();
+                }
+                println!("{level:?} phase 4 {with}: {:.1} MB", settled(&db) - empty);
+                if with && level == Level::M5 {
+                    let mut ms = Vec::new();
+                    for _ in 0..5 {
+                        let t = Instant::now();
+                        let c = costs(&db.conn, T0 - 31 * DAY, T0).unwrap();
+                        ms.push(t.elapsed().as_secs_f64() * 1e3);
+                        assert_eq!(i64::from(c.secs), 31 * DAY);
+                    }
+                    println!(
+                        "cost of 31 days: {ms:.0?} ms, the first one with a cold SQLite cache"
+                    );
+                    assert!(ms[4] < 150.0);
+                }
+            }
         }
     }
 

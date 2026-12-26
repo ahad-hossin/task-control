@@ -152,7 +152,7 @@ impl Drop for ProcHandle {
 
 /// Puts the current thread ahead of ordinary programs. When they use up every processor, a tick
 /// would otherwise come seconds late, and that is the time a user wants to look at afterwards.
-fn go_first() {
+pub(crate) fn go_first() {
     // SAFETY: plain call on the current thread. Failing leaves the priority as it is.
     let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
 }
