@@ -44,7 +44,7 @@ use crate::ui::theme::{Color, Theme};
 use crate::ui::widgets::{
     high_contrast_theme, inside, popup, Event, Menu, MenuItem, Role, TextBox, Ui, Widget,
 };
-use crate::ui::{fmt, graph::plot_rect};
+use crate::ui::{fmt, graph::plot_rect, strip};
 
 /// Visible time range. Times are Unix seconds UTC.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -608,7 +608,7 @@ fn tick(m: &mut Monitor) -> bool {
 // --- The moment under the pointer ---
 
 /// The point that the graph shows at time `t`, by the same rule for gaps as `graph::draw`.
-fn point_at(pts: &[Pt], step: i64, t: i64) -> Option<&Pt> {
+pub fn point_at(pts: &[Pt], step: i64, t: i64) -> Option<&Pt> {
     let next = pts.partition_point(|p| p.t <= t);
     let p = pts[..next].iter().rfind(|p| p.n > 0)?;
     let end = p.t.saturating_add(i64::from(p.n).max(step));
@@ -1227,11 +1227,14 @@ fn range_text(m: &Monitor) -> String {
 fn pinned_text(m: &Monitor) -> Option<String> {
     let t = m.view.pinned?;
     let time = when(m, t, m.timebar.level == Level::S1);
-    let value = point_text(m, t);
-    Some(match value {
-        Some(value) => format!("{time}, {value}"),
-        None => time,
-    })
+    let mut text = time;
+    if let Some(value) = point_text(m, t) {
+        text = format!("{text}, {value}");
+    }
+    for (name, value) in lines(m, t) {
+        text = format!("{text}, {name} {value}");
+    }
+    Some(text)
 }
 
 /// What a screen reader says for the graph after its name.
@@ -1240,6 +1243,16 @@ pub fn spoken(m: &Monitor) -> String {
         Some(pinned) => format!("{}, pinned at {pinned}", range_text(m)),
         None => range_text(m),
     }
+}
+
+/// What the tooltip says under the time, besides the apps: names and values at the time `t`.
+fn lines(m: &Monitor, t: i64) -> Vec<(&'static str, String)> {
+    strip::line(m, t).into_iter().collect()
+}
+
+/// The most of them that there can be for this view.
+fn lines_max(m: &Monitor) -> usize {
+    usize::from(strip::shown(m))
 }
 
 fn moment_id(t: i64) -> u32 {
@@ -1561,7 +1574,8 @@ pub fn over(m: &Monitor, r: Rect) -> Option<Rect> {
         }
         _ => (line?, line?),
     };
-    let tip = tooltip_place(m, line.unwrap_or(left), TIP_MAX, r);
+    let tip_h = TIP_MAX + lines_max(m) as f32 * LINE;
+    let tip = tooltip_place(m, line.unwrap_or(left), tip_h, r);
     let (mut from, mut to) = (a - 2.0, b + 2.0);
     if line.is_some() {
         // With its shadow.
@@ -1717,7 +1731,9 @@ fn tooltip_rect(x: f32, w: f32, h: f32, top: f32, r: Rect) -> Rect {
     }
 }
 
-/// The most that `draw_tooltip` needs: two lines, 5 apps, the note and the footer.
+/// Height of one of `lines` in the tooltip.
+const LINE: f32 = 20.0;
+/// The most that `draw_tooltip` needs without `lines`: two lines, 5 apps, the note and the footer.
 const TIP_MAX: f32 = 48.0 + 24.0 * TOP as f32 + 20.0 + 40.0;
 
 fn tooltip_place(m: &Monitor, x: f32, h: f32, r: Rect) -> Rect {
@@ -1759,7 +1775,8 @@ fn draw_tooltip(m: &Monitor, g: &mut Gfx, h: &Hover, x: f32, r: Rect, t: &Theme)
             _ => "Apps on all GPUs",
         });
     let footer = tip.others.is_some() || (rows == TOP && row.is_none());
-    let mut height = 48.0 + rows as f32 * ROW;
+    let lines = if h.gap { Vec::new() } else { lines(m, h.t) };
+    let mut height = 48.0 + rows as f32 * ROW + lines.len() as f32 * LINE;
     height += if note.is_some() { 20.0 } else { 0.0 };
     height += if footer { 40.0 } else { 0.0 };
     if rows > 0 && !footer {
@@ -1793,7 +1810,12 @@ fn draw_tooltip(m: &Monitor, g: &mut Gfx, h: &Hover, x: f32, r: Rect, t: &Theme)
     let solid = t.on_tooltip;
     let soft = faded(solid, 0.75);
     pair(g, at.y + 12.0, &time, &total, SMALL, (soft, solid));
-    let mut y = at.y + 40.0;
+    let mut y = at.y + 36.0;
+    for (name, value) in &lines {
+        pair(g, y - 2.0, name, value, SMALL, (soft, solid));
+        y += LINE;
+    }
+    y += 4.0;
     if let Some(note) = note {
         pair(g, y - 4.0, note, "", SMALL, (soft, soft));
         y += 20.0;

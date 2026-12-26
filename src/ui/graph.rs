@@ -19,8 +19,8 @@ const MINI_H: f32 = 48.0;
 /// Fixed-range measures keep the accent up to 60% and blend into red from there to 100%.
 const BLEND_FROM: f64 = 6000.0;
 const BLEND_TO: f64 = 10000.0;
-const RED_LIGHT: Color = Color(0xFFD9_3A3F);
-const RED_DARK: Color = Color(0xFFFF_6B6B);
+pub const RED_LIGHT: Color = Color(0xFFD9_3A3F);
+pub const RED_DARK: Color = Color(0xFFFF_6B6B);
 /// A longer list is merged before drawing, so a paint stays short whatever the caller sends.
 const MAX_POINTS: usize = 4096;
 const CORNER: f32 = 3.0;

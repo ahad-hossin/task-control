@@ -156,6 +156,7 @@ pub struct Monitor {
     pub view: View,
     pub timebar: timebar::State,
     pub list: list::State,
+    pub strip: strip::State,
     /// Rectangles of this frame, in the window's DIPs.
     pub layout: Layout,
     /// The widget with the keyboard focus.
@@ -181,7 +182,7 @@ pub struct Monitor {
     /// Devices in use, and how many rows in a row each has been missing from.
     present: Vec<(u32, u8)>,
     /// Those with a temperature in the newest row.
-    warm: Vec<u32>,
+    pub warm: Vec<u32>,
     device_menu: bool,
     cores_on: bool,
     cores: VecDeque<(i64, Vec<u16>)>,
@@ -212,6 +213,7 @@ impl Monitor {
             },
             timebar: Default::default(),
             list: Default::default(),
+            strip: Default::default(),
             layout: layout(853.0, 843.0, 0),
             focus: None,
             sys: SysVals::default(),
@@ -237,6 +239,8 @@ impl Monitor {
             commands: Vec::new(),
         };
         m.reload();
+        let view = m.view;
+        strip::view_changed(&mut m, &view);
         m
     }
 
@@ -339,6 +343,9 @@ impl Monitor {
         let have = pts.last().map_or(i64::MIN, end_of);
         self.pts = pts;
         self.step = step.max(1);
+        let levels = [Level::S1, Level::M1, Level::M5];
+        let level = levels.into_iter().find(|l| l.secs() >= step);
+        strip::points_changed(self, level.unwrap_or(Level::M5));
         let view = self.view;
         let shared = self.shared.clone();
         for row in lock(&shared.live).ring.iter().filter(|r| r.t >= have) {
@@ -362,6 +369,19 @@ impl Monitor {
         let on = !self.per_core() && (0.0..=1.0).contains(&part);
         let t = from as f64 + part * (to as f64 - from as f64);
         on.then(|| (t as i64).clamp(from, to - 1))
+    }
+
+    /// The visible range for a question about rows of `level`, and how many points fit on the
+    /// graph.
+    pub fn db_range(&self, level: Level) -> (i64, i64, u32) {
+        let (from, to) = self.visible();
+        let width = graph::plot_rect(self.layout.graph).w;
+        // The step that `from` lies in began before it.
+        (
+            from - from.rem_euclid(level.secs()),
+            to,
+            width.max(1.0) as u32,
+        )
     }
 
     /// Asks the database. `None` when there is no writer.
@@ -464,31 +484,38 @@ impl Monitor {
         new
     }
 
-    /// Adds a row to the points. It ends where the row does: what was later is no longer true
-    /// when the clock has moved back.
+    /// Adds a row to the points.
     fn add(&mut self, row: &Row, value: Option<f64>) {
-        let t = row.t;
+        let mut pts = take(&mut self.pts);
+        self.add_to(&mut pts, self.step, row.t, value);
+        self.pts = pts;
+    }
+
+    /// Adds the value of the second `t` to `pts`, which have `step` seconds per database row, if
+    /// it is in the range. They end where the second does: what was later is no longer true when
+    /// the clock has moved back.
+    pub fn add_to(&self, pts: &mut Vec<Pt>, step: i64, t: i64, value: Option<f64>) {
         if let Range::Fixed(from, to) = self.view.range {
             if !(from..to).contains(&t) {
                 return;
             }
         }
-        while self.pts.last().is_some_and(|p| p.n == 0 || p.t >= t) {
-            self.pts.pop();
+        while pts.last().is_some_and(|p| p.n == 0 || p.t >= t) {
+            pts.pop();
         }
         let Some(v) = value else { return };
         // Not more points than the graph is wide.
         let (from, to) = self.visible();
         let wide = graph::plot_rect(self.layout.graph).w as i64;
         let bucket = to.saturating_sub(from) / wide.max(1);
-        match self.pts.last_mut() {
-            Some(p) if t - p.t < bucket && t <= end_of(p).saturating_add(self.step) => {
+        match pts.last_mut() {
+            Some(p) if t - p.t < bucket && t <= end_of(p).saturating_add(step) => {
                 let n = f64::from(p.n);
                 p.avg = (p.avg * n + v) / (n + 1.0);
                 p.peak = p.peak.max(v);
                 p.n += 1;
             }
-            _ => self.pts.push(Pt {
+            _ => pts.push(Pt {
                 t,
                 avg: v,
                 peak: v,
@@ -1646,7 +1673,7 @@ fn ticks(from: i64, to: i64, w: f32, ahead: i64) -> Vec<(i64, String)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
     use std::sync::atomic::AtomicBool;
@@ -1667,7 +1694,7 @@ mod tests {
     use crate::ui::theme::{resolve, Accent, Color, Mode};
     use crate::ui::window;
 
-    const T0: i64 = 1_800_000_000;
+    pub(crate) const T0: i64 = 1_800_000_000;
     const GB: u64 = 1024 * 1024; // in KiB
 
     fn device(id: u32, kind: u8, name: &str) -> DeviceInfo {
@@ -1679,7 +1706,7 @@ mod tests {
         }
     }
 
-    fn entry(id: u32, fields: &[(usize, u64)]) -> Entry {
+    pub(crate) fn entry(id: u32, fields: &[(usize, u64)]) -> Entry {
         let mut e = Entry {
             id,
             ..Entry::default()
@@ -1692,7 +1719,7 @@ mod tests {
     }
 
     /// A row with every value known, and two disks (1 and 2) and two GPUs (3 and 4).
-    fn row(t: i64, cpu: u64) -> Row {
+    pub(crate) fn row(t: i64, cpu: u64) -> Row {
         let mut sys = SysVals {
             n: 1,
             ..SysVals::default()
@@ -1745,7 +1772,7 @@ mod tests {
         }
     }
 
-    fn push(shared: &Shared, row: Row) {
+    pub(crate) fn push(shared: &Shared, row: Row) {
         let ring = &mut lock(&shared.live).ring;
         ring.push_back(row);
         if ring.len() > 330 {
@@ -1754,7 +1781,7 @@ mod tests {
     }
 
     /// The state behind a screen, with devices and these rows. Nothing has been seen yet.
-    fn shared(rows: impl IntoIterator<Item = Row>) -> Arc<Shared> {
+    pub(crate) fn shared(rows: impl IntoIterator<Item = Row>) -> Arc<Shared> {
         SEEN.set([false; 8]);
         let shared = Shared::new(None);
         lock(&shared.live).details = Details {
@@ -1780,12 +1807,12 @@ mod tests {
         shared
     }
 
-    fn tick(m: &mut Monitor, row: Row) {
+    pub(crate) fn tick(m: &mut Monitor, row: Row) {
         push(&m.shared, row);
         assert!(m.on_event(&Event::Tick));
     }
 
-    fn open(m: &mut Monitor, measure: Measure) {
+    pub(crate) fn open(m: &mut Monitor, measure: Measure) {
         m.on_event(&Event::Action(TAB + measure as u32));
         assert_eq!(m.view.measure, measure);
     }
@@ -2358,7 +2385,7 @@ mod tests {
     // --- Tests with pictures or real windows. Run them by hand. ---
 
     /// Five minutes of made-up use, ending at about the size of the numbers of a busy PC.
-    fn busy_rows(n: i64) -> Vec<Row> {
+    pub(crate) fn busy_rows(n: i64) -> Vec<Row> {
         let mut seed = 5u64;
         let mut noise = move || {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(12_345);
@@ -2394,7 +2421,7 @@ mod tests {
             .collect()
     }
 
-    fn contrast() -> Theme {
+    pub(crate) fn contrast() -> Theme {
         let mut t = resolve(Mode::Dark, Accent::Teal);
         for c in [
             &mut t.bg_top,
@@ -2418,8 +2445,8 @@ mod tests {
         t
     }
 
-    const DEFAULT: (f32, f32) = (853.0, 959.0);
-    const SMALLEST: (f32, f32) = (640.0, 600.0);
+    pub(crate) const DEFAULT: (f32, f32) = (853.0, 959.0);
+    pub(crate) const SMALLEST: (f32, f32) = (640.0, 600.0);
     const LARGE: (f32, f32) = (1920.0, 1040.0);
 
     /// Refuses to let a window of this thread become the active one.
@@ -2637,7 +2664,7 @@ mod tests {
 
     /// Draws the screen as the window does, without title and navigation bar, and checks that
     /// no two widgets overlap.
-    fn picture(name: &str, m: &mut Monitor, size: (f32, f32), zoom: u32, t: &Theme) {
+    pub(crate) fn picture(name: &str, m: &mut Monitor, size: (f32, f32), zoom: u32, t: &Theme) {
         let s = zoom as f32 / 100.0;
         let px = |v: f32| (v * s) as u32;
         let mut g = Gfx::offscreen(px(size.0), px(size.1), 96.0 * s).expect("gfx");
