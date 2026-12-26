@@ -35,9 +35,6 @@ use crate::ui::widgets::{
 };
 use crate::ui::{make_icon, uia, WM_QUERY_DONE, WM_TICK};
 
-/// Whether `WM_GETOBJECT` and `WM_NCDESTROY` go to `uia`. T19 sets this to true.
-const SCREEN_READER: bool = false;
-
 /// Runs (`lparam` 0) or focuses (`lparam` 1) the widget whose ID is `wparam`. For `uia`.
 pub const WM_WIDGET: u32 = WM_APP + 16;
 
@@ -1419,7 +1416,7 @@ fn restore_place(hwnd: HWND, dpi_override: Option<u32>) {
 }
 
 /// `activate` is false in tests, which must not take the focus from the user.
-fn open_with(
+pub(super) fn open_with(
     shared: Arc<Shared>,
     screen: Box<dyn Screen>,
     dpi_override: Option<u32>,
@@ -1532,6 +1529,11 @@ pub fn with_ui<R>(hwnd: HWND, f: impl FnOnce(&Ui) -> R) -> Option<R> {
     let state = state(hwnd)?;
     let win = state.try_borrow().ok()?;
     Some(f(&win.ui))
+}
+
+/// Pixels per DIP of the main window. `None` as for `with_ui`.
+pub fn scale_of(hwnd: HWND) -> Option<f32> {
+    Some(state(hwnd)?.try_borrow().ok()?.scale())
 }
 
 /// Removes the standard title bar and keeps the invisible borders that Windows resizes by.
@@ -1664,12 +1666,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 win.paint();
                 again = win.dirty;
             }
+            uia::frame_drawn(hwnd);
             if again {
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
             return LRESULT(0);
         }
-        WM_GETOBJECT if SCREEN_READER => {
+        WM_GETOBJECT => {
             let answer = match state.try_borrow() {
                 Ok(win) => uia::handle_getobject(hwnd, wp, lp, &win.ui),
                 Err(_) => None,
@@ -1717,14 +1720,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         WM_NCDESTROY => {
-            if SCREEN_READER {
-                uia::disconnect(hwnd);
-            }
             let _ = KillTimer(Some(hwnd), RETRY_TIMER);
             // Frees everything here, or, if the window was destroyed from inside a handler, as
             // soon as that handler returns.
             drop(OPEN.with(|open| open.take()));
             drop(state);
+            uia::disconnect(hwnd);
             return default();
         }
         _ => {}
@@ -2418,7 +2419,7 @@ mod tests {
             SetWindowPos(hwnd, None, 0, 0, w + 90, h + 90, flags).unwrap();
             assert!(!with_ui(hwnd, |ui| ui.menu.is_some()).unwrap());
             assert_eq!(send(hwnd, WM_SYSCOMMAND, SC_KEYMENU as usize, 0), 0);
-            assert_eq!(send(hwnd, WM_GETOBJECT, 0, -25), 0, "no UI Automation yet");
+            assert_ne!(send(hwnd, WM_GETOBJECT, 0, -25), 0, "UI Automation");
             for msg in [
                 WM_DISPLAYCHANGE,
                 WM_SETTINGCHANGE,
