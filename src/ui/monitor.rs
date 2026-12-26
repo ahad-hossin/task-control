@@ -965,7 +965,9 @@ impl Monitor {
             .iter()
             .map(|i| format!("{} {}", i.label, i.value).trim().to_string())
             .collect();
-        ui.add(Widget::new(DETAILS, Role::Text, line, all.join(", ")));
+        if !all.is_empty() {
+            ui.add(Widget::new(DETAILS, Role::Text, line, all.join(", ")));
+        }
     }
 
     /// The button at the left of the details line, if the tab has one. Returns where the rest
@@ -2286,6 +2288,8 @@ mod tests {
                 let write = 40_000_000.0 * noise() * noise();
                 (v[S_DISK_R], v[S_DISK_W]) = (Some(1 << 20), Some(write as u64));
                 v[S_PROCS] = Some(300 + (12.0 * noise()) as u64);
+                v[S_CPU_TEMP] = Some(420 + cpu as u64 / 25);
+                v[S_E_CPU] = Some(300 + cpu as u64 / 8);
                 r
             })
             .collect()
@@ -2505,7 +2509,7 @@ mod tests {
         .unwrap();
 
         println!("CPU tab: {:?} of UI thread CPU in 30 s", live_for(30));
-        for (m, name) in TABS {
+        for (m, name) in TABS.into_iter().filter(|t| shown(t.0)) {
             press(hwnd, TAB + m as u32);
             live_for(2);
             shot(name);
@@ -2618,6 +2622,8 @@ mod tests {
             (S_PROCS, 12_345),
             (S_THREADS, 123_456),
             (S_HANDLES, 12_345_678),
+            (S_CPU_TEMP, 1150),
+            (S_E_CPU, 12_000),
         ] {
             long.sys.v[i] = Some(v);
         }
