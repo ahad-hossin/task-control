@@ -626,7 +626,7 @@ fn hover_at(m: &Monitor, x: f32) -> Option<Hover> {
 
 /// The row of time `t` with its complete app list, as `Db::moment` gives it. `None` when the ring
 /// does not have it, or, if `complete`, no full list before it: then only active apps are known.
-fn from_ring(m: &Monitor, t: i64, complete: bool) -> Option<(Row, Vec<Entry>)> {
+pub fn from_ring(m: &Monitor, t: i64, complete: bool) -> Option<(Row, Vec<Entry>)> {
     let mut live = lock(&m.shared.live);
     let at = live.ring.iter().rposition(|r| r.t == t)?;
     let rows = &live.ring.make_contiguous()[at.saturating_sub(60)..=at];
@@ -1588,7 +1588,7 @@ pub fn draw_over(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
 }
 
 /// Value of an app for the graph of `measure`, from a row of `n` seconds. 0 also when unknown.
-fn app_value(e: &Entry, measure: Measure, n: u32) -> u64 {
+pub fn app_value(e: &Entry, measure: Measure, n: u32) -> u64 {
     let rate = |a: usize, b: usize| e.v[a].saturating_add(e.v[b]) / u64::from(n.max(1));
     match measure {
         Measure::Cpu => e.v[A_CPU],
@@ -1597,6 +1597,14 @@ fn app_value(e: &Entry, measure: Measure, n: u32) -> u64 {
         Measure::Gpu => e.v[A_GPU],
         Measure::Net => rate(A_NET_RX, A_NET_TX),
         Measure::Procs => e.v[A_PROCS],
+    }
+}
+
+/// Text for an `app_value`. Memory is a size here, not a share as on the graph.
+pub fn app_text(measure: Measure, v: u64) -> String {
+    match measure {
+        Measure::Mem => fmt::bytes(v.saturating_mul(1024)),
+        _ => value_text(measure, v),
     }
 }
 
@@ -1613,10 +1621,7 @@ struct Tip {
 
 fn tip(m: &Monitor, row: &Row, apps: &[Entry]) -> Tip {
     let (measure, n) = (m.view.measure, row.sys.n);
-    let text = |v: u64| match measure {
-        Measure::Mem => fmt::bytes(v.saturating_mul(1024)),
-        _ => value_text(measure, v),
-    };
+    let text = |v: u64| app_text(measure, v);
     let per_sec = matches!(measure, Measure::Disk | Measure::Net);
     let total = value(&m.view, row).map(|v| {
         let v = if per_sec { v / f64::from(n.max(1)) } else { v };
@@ -1855,9 +1860,11 @@ mod tests {
         (Monitor::new(shared), rx)
     }
 
+    /// The questions since the last call, without those for the graphs of the app list.
     fn asked(rx: &Receiver<WriterMsg>) -> Vec<(Query, u64)> {
         rx.try_iter()
             .filter_map(|msg| match msg {
+                WriterMsg::Query(Query::Rows { .. }, _) => None,
                 WriterMsg::Query(q, id) => Some((q, id)),
                 _ => None,
             })
@@ -3184,6 +3191,21 @@ mod tests {
             press(name);
             arrive(hwnd);
             hover(name);
+            // The app list follows a pinned moment.
+            let p = plot(&m.borrow());
+            let (x, y) = (p.x + p.w * 0.3, p.y + 40.0);
+            send(Event::MouseDown { x, y });
+            send(Event::MouseUp { x, y });
+            live_for(500);
+            assert!(m.borrow().view.pinned.is_some());
+            window::with_ui(hwnd, |ui| {
+                let rows = ui.widgets.iter().filter(|w| w.role == Role::ListItem);
+                let rows: Vec<_> = rows.map(|w| (&w.name, &w.value)).collect();
+                assert!(!rows.is_empty());
+                println!("  {rows:?}");
+            });
+            hover(&format!("{name}, pinned"));
+            set_pin(&mut m.borrow_mut(), None);
         }
         println!("30 days at rest: {:.1} ms of CPU per second", idle(5));
         // Zoom in by mouse, pin, move the pin, and back to live.

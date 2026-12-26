@@ -24,7 +24,8 @@
 //! time bar, then by the list. `Focus`, `KeyUp` and the mouse events go to the time bar and then
 //! to the list, always to both. `Key` and `Char` go first to the part that has the focused
 //! widget, the time bar if neither has, and to the other one only when that returns false.
-//! `Action` goes only to the owner of its number. `QueryDone` goes to neither: see `on_reply`.
+//! `Action` goes only to the owner of its number. `QueryDone` goes only to the list, whose threads
+//! use it to say that they have a result; answers to queries come to `on_reply`.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -559,7 +560,8 @@ impl Monitor {
                 }
                 new | self.both(ev)
             }
-            Event::QueryDone => self.take_replies(),
+            // Not `||`: the list also learns this way that one of its threads has a result.
+            Event::QueryDone => self.take_replies() | list::on_event(self, ev),
             Event::Action(a) if TIMEBAR_IDS.contains(&a) => timebar::on_event(self, ev),
             Event::Action(a) if LIST_IDS.contains(&a) => list::on_event(self, ev),
             Event::Action(a) => self.act(a),
