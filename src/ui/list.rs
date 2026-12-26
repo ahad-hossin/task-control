@@ -1176,6 +1176,11 @@ const PAD: f32 = 8.0;
 /// The rows, in `r`. The search and sort line above them is `Monitor::layout.search`.
 pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     m.list.drawn = true;
+    if m.list.look.is_none() {
+        // The first frame does not wait for a tick.
+        m.list.old = true;
+        m.list.look_for_windows(&m.shared);
+    }
     update(m);
     let search = m.layout.search;
     let (view, waiting) = (m.view, m.list.moment.is_some());
@@ -1259,24 +1264,23 @@ impl State {
             pill
         });
 
-        let all = rect(r.x, r.y, (end - r.x).clamp(0.0, 400.0), r.h);
-        let focused = ui.focus == Some(SEARCH_ID);
-        if focused || ui.hot == Some(SEARCH_ID) {
-            g.rrect(all, r.h / 2.0, Some(t.search), edge(t));
-        }
-        let icon = rect(r.x + PAD, r.y + r.h / 2.0 - 8.0, 16.0, 16.0);
-        g.icon("magnifier", icon, t.text_secondary);
-        let mut field = all;
+        let mut field = rect(r.x, r.y, (end - r.x).clamp(0.0, 400.0), r.h);
         let clear = (!self.search.text.is_empty()).then(|| {
-            let at = rect(all.x + all.w - 26.0, r.y + r.h / 2.0 - 11.0, 22.0, 22.0);
+            field.w -= 28.0;
+            let at = rect(field.x + field.w + 5.0, r.y + 3.0, 22.0, 22.0);
             if ui.hot == Some(CLEAR) {
                 g.rrect(at, 11.0, Some(t.nav_pill), edge(t));
             }
             let icon = rect(at.x + 4.0, at.y + 4.0, 14.0, 14.0);
             g.icon("close", icon, t.text);
-            field.w = at.x - 2.0 - field.x;
             at
         });
+        let focused = ui.focus == Some(SEARCH_ID);
+        if focused || ui.hot == Some(SEARCH_ID) {
+            g.rrect(field, r.h / 2.0, Some(t.search), edge(t));
+        }
+        let icon = rect(r.x + PAD, r.y + r.h / 2.0 - 8.0, 16.0, 16.0);
+        g.icon("magnifier", icon, t.text_secondary);
         let line = rect(r.x + 32.0, r.y, (field.w - 40.0).max(0.0), r.h);
         self.search.draw(g, line, "Search", focused, t);
 
@@ -1344,6 +1348,11 @@ impl State {
         };
         let px = (ICON * g.scale()).round() as u32;
         let mut wanted = Vec::new();
+        // Pale, so that the names and values stand out.
+        let mut pale = t.clone();
+        if !high_contrast_theme(t) {
+            pale.accent = mix(t.bg_bottom, t.accent, 0.6);
+        }
         g.push_clip(r);
         for at in visible_rows(self.scroll, r.h, self.lines.len()) {
             // On whole pixels, or icons and thin lines get soft.
@@ -1382,7 +1391,7 @@ impl State {
                     } else {
                         self.minis.points(row.app)
                     };
-                    draw_row(g, all, &columns, row, measure, icon, &points, t);
+                    draw_row(g, all, &columns, row, measure, icon, (&points, &pale), t);
                     ui.add(Widget {
                         value: spoken(row, measure),
                         selected: self.selected == Some(row.app),
@@ -1446,7 +1455,7 @@ fn draw_row(
     row: &RowVm,
     measure: Measure,
     icon: Option<&Icon>,
-    points: &[Pt],
+    (points, pale): (&[Pt], &Theme),
     t: &Theme,
 ) {
     let snap = |v: f32| (v * g.scale()).round() / g.scale();
@@ -1492,7 +1501,7 @@ fn draw_row(
             Measure::Mem => Measure::Procs,
             other => other,
         };
-        graph::draw(g, area, points, &Scale { top, mid: None }, kind, 1, t);
+        graph::draw(g, area, points, &Scale { top, mid: None }, kind, 1, pale);
     }
 
     // Name, triangle, processes, publisher.
@@ -1546,6 +1555,8 @@ mod tests {
 
     use super::*;
     use crate::recorder::WriterMsg;
+    use crate::ui::gfx::testutil::*;
+    use crate::ui::theme::{resolve, Accent, Mode};
 
     const T0: i64 = 1_800_000_000; // a full minute
     const LIST: Rect = Rect {
@@ -2317,5 +2328,348 @@ mod tests {
         }));
     }
 
-    //VISUAL
+    // --- Pictures ---
+
+    const DEFAULT: (f32, f32) = (853.0, 959.0);
+    const SMALLEST: (f32, f32) = (640.0, 600.0);
+    const LARGE: (f32, f32) = (1920.0, 1040.0);
+
+    /// Name, publisher, a file whose icon is used, has a window.
+    const APPS: [(&str, &str, &str, bool); 16] = [
+        ("Harbor Browser", "Harbor Labs LLC", "", true),
+        ("Notepad", "Microsoft Corporation", "notepad.exe", true),
+        ("Windows Explorer", "Microsoft Windows", "explorer.exe", true),
+        ("Field Notes", "", "", true),
+        ("Registry Editor", "Microsoft Corporation", "regedit.exe", true),
+        ("Quick Assist and Remote Support Session Host for Enterprise Desktops With a Very Long Name",
+            "The Company That Has a Long Name Too, Incorporated in the State of Somewhere, Ltd.", "", true),
+        ("\u{97F3}\u{697D}\u{30D7}\u{30EC}\u{30FC}\u{30E4}\u{30FC}", "\u{682A}\u{5F0F}\u{4F1A}\u{793E}", "", true),
+        ("Sync Agent", "Cloud Nine GmbH", "hh.exe", false),
+        ("Updater", "Harbor Labs LLC", "", false),
+        ("Audio Console", "Soundworks", "winhlp32.exe", false),
+        ("Backup Service", "Northwind Traders", "", false),
+        ("System", "", "", false),
+        ("Memory Compression", "", "", false),
+        ("Service Host", "Microsoft Corporation", "", false),
+        ("Desktop Window Manager", "Microsoft Corporation", "", false),
+        ("Search Indexer", "Microsoft Corporation", "", false),
+    ];
+
+    /// A busy PC with `n` apps, 300 seconds of history and icons that are loaded already.
+    fn busy(n: u32) -> Monitor {
+        let shared = Shared::new(None);
+        let app = |id: u32| APPS[(id as usize - 1) % APPS.len()];
+        {
+            let mut reg = lock(&shared.apps);
+            for id in 1..=n {
+                let (name, publisher, exe, _) = app(id);
+                let path = match (name, exe) {
+                    ("System" | "Memory Compression", _) if id <= 16 => name.to_string(),
+                    (_, "") if (id - 1) % 16 >= 11 => format!(r"C:\Windows\System32\svc{id}.exe"),
+                    (_, exe) => format!(r"C:\Apps\{id}\{exe}"),
+                };
+                assert_eq!(reg.intern(&path), id);
+                let name = if id <= 16 {
+                    name.into()
+                } else {
+                    format!("{name} {id}")
+                };
+                reg.set_info(id, &name, publisher);
+            }
+        }
+        let mut seed = 5u64;
+        let mut noise = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(12_345);
+            (seed >> 40) as f64 / (1u64 << 24) as f64
+        };
+        for i in 0..300 {
+            let apps: Vec<Entry> = (1..=n)
+                .map(|id| {
+                    let size = 1.0 / f64::from((id * 7) % 16 + 1);
+                    let on = noise() < 0.3 + size && i > 40;
+                    let burst = if (150..200).contains(&i) && id % 5 == 1 {
+                        9.0
+                    } else {
+                        1.0
+                    };
+                    let use_of = |top: f64| if on { (top * size * burst) as u64 } else { 0 };
+                    entry(
+                        id,
+                        &[
+                            (A_CPU, use_of(700.0 * noise())),
+                            (A_MEM, (900_000.0 * size + 20_000.0 * noise()) as u64),
+                            (A_DISK_R, use_of(9_000_000.0 * noise() * noise())),
+                            (A_DISK_W, use_of(500_000.0 * noise())),
+                            (A_GPU, use_of(400.0 * noise() * noise())),
+                            (A_NET_RX, use_of(90_000.0 * noise() * noise())),
+                            (A_NET_TX, use_of(9_000.0 * noise())),
+                            (A_PROCS, u64::from(id * 7 % 16)),
+                        ],
+                    )
+                })
+                .map(|mut e| {
+                    e.v[A_PROCS] = e.v[A_PROCS].max(1);
+                    e
+                })
+                .collect();
+            second(&shared, T0 + i, true, &apps);
+        }
+        let mut m = Monitor::new(shared);
+        for scale in [100, 150] {
+            for id in 1..=n {
+                let (name, _, exe, window) = app(id);
+                if window {
+                    m.list.windowed.insert(id);
+                }
+                let px = 16 * scale / 100;
+                let real = apps::icon_bgra(&format!(r"C:\Windows\{exe}"), px);
+                let color = [id * 90 % 199, id * 50 % 191, id * 140 % 211, 255].map(|c| c as u8);
+                let made = || color.repeat((px * px) as usize);
+                let bgra = real.or((name.len() % 3 != 0).then(made));
+                let icon = Icon { px, bgra, used: 0 };
+                // Those for 150% are taken by the pictures at that scale.
+                SCALED.with(|s| s.borrow_mut().insert((id, scale), icon));
+            }
+        }
+        m
+    }
+
+    thread_local! {
+        static SCALED: std::cell::RefCell<HashMap<(u32, u32), Icon>> = Default::default();
+    }
+
+    fn contrast() -> Theme {
+        let (black, white) = (Color(0xFF00_0000), Color(0xFFFF_FFFF));
+        let mut t = resolve(Mode::Dark, Accent::Teal);
+        for c in [
+            &mut t.bg_top,
+            &mut t.bg_bottom,
+            &mut t.nav,
+            &mut t.nav_pill,
+            &mut t.tab_idle,
+            &mut t.period_button,
+            &mut t.panel,
+            &mut t.card,
+            &mut t.tile,
+            &mut t.search,
+            &mut t.value_pill,
+            &mut t.on_accent,
+        ] {
+            *c = black;
+        }
+        (t.text, t.text_secondary, t.focus) = (white, white, white);
+        t.accent = Color(0xFF1A_EBFF);
+        t
+    }
+
+    /// Draws the screen as the window does, without title and navigation bar, and checks that
+    /// everything is inside and no two widgets overlap. Returns the widgets.
+    fn picture(name: &str, m: &mut Monitor, size: (f32, f32), zoom: u32, t: &Theme) -> Ui {
+        let s = zoom as f32 / 100.0;
+        let (w, h) = size;
+        let mut g = Gfx::offscreen((w * s) as u32, (h * s) as u32, 96.0 * s).expect("gfx");
+        let mut ui = Ui::default();
+        SCALED.with(|all| {
+            for (k, i) in all.borrow().iter().filter(|(k, _)| k.1 == zoom) {
+                let (px, bgra, used) = (i.px, i.bgra.clone(), 0);
+                m.list.icons.insert(k.0, Icon { px, bgra, used });
+            }
+        });
+        let r = rect(0.0, 44.0, w, h - 116.0);
+        for frame in 0..2 {
+            ui.focus = if frame == 0 { m.focus } else { ui.focus };
+            ui.keyboard = m.focus.is_some();
+            g.begin(t.bg_bottom);
+            let all = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
+            g.gradient_fill(&all, t.bg_top, t.bg_bottom);
+            g.rrect(rect(0.0, h - 72.0, w, 72.0), 0.0, Some(t.nav), None);
+            ui.begin();
+            g.push_clip(r);
+            m.draw(&mut g, &mut ui, r, t);
+            g.pop_clip();
+            if let Some(menu) = ui.menu.take() {
+                menu.draw(&mut g, &mut ui, size, t);
+                ui.menu = Some(menu);
+            } else if let Some(f) = ui.focused().map(|f| f.rect) {
+                let ring = rect(f.x - 2.0, f.y - 2.0, f.w + 4.0, f.h + 4.0);
+                g.rrect(ring, 8.0, None, Some((t.focus, 2.0)));
+            }
+            assert!(!g.end(), "{name}: lost target");
+        }
+        for (i, a) in ui.widgets.iter().enumerate().filter(|_| ui.menu.is_none()) {
+            let (ar, what) = (a.rect, format!("{name}: {a:?}"));
+            assert!(
+                ar.x >= 0.0 && ar.x + ar.w <= w && !a.name.is_empty(),
+                "{what}"
+            );
+            assert!(ar.y >= r.y && ar.y + ar.h <= r.y + r.h + 0.01, "{what}");
+            for b in &ui.widgets[i + 1..] {
+                assert_ne!(a.id, b.id, "{what}");
+                let apart = ar.x + ar.w <= b.rect.x + 0.01
+                    || b.rect.x + b.rect.w <= ar.x + 0.01
+                    || ar.y + ar.h <= b.rect.y + 0.01
+                    || b.rect.y + b.rect.h <= ar.y + 0.01;
+                assert!(apart, "{what} over {b:?}");
+            }
+        }
+        let path = out_dir().join(format!("list-{name}.bmp"));
+        g.save_bmp(&path);
+        println!("{}", path.display());
+        ui
+    }
+
+    #[test]
+    #[ignore = "writes pictures to the temp folder"]
+    fn list_visual() {
+        let light = resolve(Mode::Light, Accent::Teal);
+        let dark = resolve(Mode::Dark, Accent::Teal);
+        let sort = |m: &mut Monitor, i: u32| assert!(m.on_event(&Event::Action(SORT_BY + i)));
+        for (i, name) in ["value", "publisher", "type"].iter().enumerate() {
+            for (theme, t) in [("light", &light), ("dark", &dark)] {
+                let mut m = busy(130);
+                sort(&mut m, i as u32);
+                picture(&format!("{theme}-{name}"), &mut m, DEFAULT, 100, t);
+                picture(&format!("{theme}-{name}-150"), &mut m, DEFAULT, 150, t);
+                picture(&format!("{theme}-{name}-small"), &mut m, SMALLEST, 100, t);
+                picture(&format!("{theme}-{name}-max"), &mut m, LARGE, 100, t);
+            }
+        }
+        let mut m = busy(130);
+        m.on_event(&Event::Action(SORT));
+        picture("light-menu", &mut m, DEFAULT, 100, &light);
+        m.on_event(&Event::Action(SORT));
+        picture("dark-menu-small", &mut m, SMALLEST, 100, &dark);
+        for (measure, name) in [
+            (Measure::Mem, "memory"),
+            (Measure::Disk, "disk"),
+            (Measure::Gpu, "gpu"),
+            (Measure::Net, "net"),
+            (Measure::Procs, "processes"),
+        ] {
+            show(&mut m, |v| v.measure = measure);
+            assert_eq!(m.view.measure, measure);
+            picture(&format!("light-{name}"), &mut m, DEFAULT, 100, &light);
+            picture(
+                &format!("light-{name}-small"),
+                &mut m,
+                SMALLEST,
+                100,
+                &light,
+            );
+        }
+        // Unknown values, of all apps and of some.
+        lock(&m.shared.live).unknown.net = true;
+        lock(&m.shared.live).unknown.gpu_apps = (1..20).collect();
+        m.on_event(&Event::Tick);
+        show(&mut m, |v| v.measure = Measure::Net);
+        picture("light-unknown-net", &mut m, DEFAULT, 100, &light);
+        show(&mut m, |v| v.measure = Measure::Gpu);
+        m.list.scroll = 9999.0;
+        picture("light-unknown-gpu-end", &mut m, DEFAULT, 100, &light);
+
+        let mut m = busy(130);
+        sort(&mut m, 2);
+        typed(&mut m, "micro");
+        picture("light-search", &mut m, DEFAULT, 100, &light);
+        key(&mut m, VK_CONTROL);
+        picture("dark-search-paused-small", &mut m, SMALLEST, 100, &dark);
+        m.on_event(&Event::KeyUp { vk: VK_CONTROL.0 });
+        m.list.clear_search();
+        typed(&mut m, "long");
+        show(&mut m, |v| v.measure = Measure::Net);
+        picture("light-long", &mut m, DEFAULT, 100, &light);
+        picture("light-long-small", &mut m, SMALLEST, 100, &light);
+        picture("dark-long-max", &mut m, LARGE, 100, &dark);
+        typed(&mut m, " nothing like it");
+        picture("light-search-empty", &mut m, DEFAULT, 100, &light);
+        picture("contrast-search-empty", &mut m, DEFAULT, 100, &contrast());
+
+        // Keys through the whole list: the row with the focus is always there, and whole.
+        let mut m = busy(130);
+        sort(&mut m, 2);
+        m.on_event(&Event::Focus(None));
+        picture("light-first", &mut m, DEFAULT, 100, &light);
+        let mut g = Gfx::offscreen(853, 959, 96.0).unwrap();
+        let mut ui = Ui::default();
+        let keys = std::iter::repeat_n(VK_DOWN, 130).chain([VK_PRIOR, VK_HOME, VK_END, VK_UP]);
+        for vk in keys {
+            let ev = Event::Key {
+                vk: vk.0,
+                ctrl: false,
+                shift: false,
+            };
+            assert!(m.on_event(&ev));
+            g.begin(light.bg_top);
+            ui.begin();
+            m.draw(&mut g, &mut ui, rect(0.0, 44.0, 853.0, 843.0), &light);
+            assert!(!g.end());
+            m.on_event(&Event::Focus(ui.focus));
+            let row = ui.focused().expect("a row that is drawn");
+            assert_eq!((row.role, row.rect.h), (Role::ListItem, ROW_H), "{vk:?}");
+            assert!(row.selected);
+        }
+        picture("light-focus-end", &mut m, DEFAULT, 100, &light);
+        picture("dark-focus-end-150", &mut m, DEFAULT, 150, &dark);
+        picture("contrast-focus", &mut m, DEFAULT, 100, &contrast());
+        m.list.scroll = 0.0;
+        picture("contrast-top", &mut m, SMALLEST, 100, &contrast());
+
+        picture(
+            "light-waiting",
+            &mut Monitor::new(shared(0)),
+            DEFAULT,
+            100,
+            &light,
+        );
+        // A pinned moment with apps that have ended since.
+        let mut m = busy(16);
+        lock(&m.shared.live).now.truncate(5);
+        m.on_event(&Event::Tick);
+        show(&mut m, |v| v.pinned = Some(T0 + 170));
+        picture("light-pinned", &mut m, DEFAULT, 100, &light);
+        show(&mut m, |v| v.pinned = Some(T0 - 170));
+        picture("light-pinned-nothing", &mut m, DEFAULT, 100, &light);
+    }
+
+    /// Time of a tick and of a frame. Run it in a release build.
+    #[test]
+    #[ignore = "measures"]
+    fn list_speed() {
+        let light = resolve(Mode::Light, Accent::Teal);
+        for (n, size) in [(130, DEFAULT), (300, DEFAULT), (300, LARGE)] {
+            let mut m = busy(n);
+            let mut g = Gfx::offscreen(size.0 as u32, size.1 as u32, 96.0).unwrap();
+            let mut ui = Ui::default();
+            let r = rect(0.0, 44.0, size.0, size.1 - 116.0);
+            let now = lock(&m.shared.live).now.clone();
+            let (mut ticks, mut frames, mut keys, mut whole) = (vec![], vec![], vec![], vec![]);
+            let us = |from: Instant| from.elapsed().as_secs_f64() * 1e6;
+            for i in 0..200 {
+                second(&m.shared, T0 + 300 + i, i % 60 == 0, &now);
+                g.begin(light.bg_top);
+                ui.begin();
+                m.on_event(&Event::Tick);
+                let start = Instant::now();
+                update(&mut m);
+                ticks.push(us(start));
+                let start = Instant::now();
+                m.draw(&mut g, &mut ui, r, &light);
+                whole.push(us(start));
+                let list = m.layout.list;
+                let start = Instant::now();
+                draw(&mut m, &mut g, &mut ui, list, &light);
+                frames.push(us(start));
+                g.end();
+                m.focus = Some(SEARCH_ID);
+                let start = Instant::now();
+                m.on_event(&Event::Char('a'));
+                keys.push(us(start));
+                m.list.clear_search();
+            }
+            println!(
+                "{n} apps at {size:?}: tick {:.0} \u{B5}s, list {:.0} \u{B5}s of {:.0} \u{B5}s per frame, key {:.0} \u{B5}s",
+                median(ticks), median(frames), median(whole), median(keys)
+            );
+        }
+    }
 }
