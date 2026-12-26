@@ -2,6 +2,8 @@
 //!
 //! Stub: nothing is installed, so nothing has to be removed.
 
+use super::pawnio::State;
+
 /// Only after the user has said yes. The error says why in words; nothing is left behind then.
 pub fn install() -> Result<(), String> {
     Err("The driver is not available yet".into())
@@ -19,4 +21,12 @@ pub enum Removal {
 
 pub fn remove() -> Result<Removal, String> {
     Ok(Removal::NotOurs)
+}
+
+/// For the time that `Pawn::open` works: which driver it is, and whether it goes when we go.
+pub fn ready() -> State {
+    State::Ready {
+        version: String::new(),
+        ours: false,
+    }
 }
