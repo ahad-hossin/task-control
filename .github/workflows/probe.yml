@@ -1,0 +1,27 @@
+name: Probe
+on:
+  push:
+    branches: ["probe/**"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo test --lib block::tests::admin_ -- --ignored --test-threads=1 --nocapture
+        continue-on-error: true
+      - run: cargo test --lib control::tests::admin_real -- --ignored --test-threads=1 --nocapture
+        continue-on-error: true
+      - run: cargo test --lib admin_command_line -- --ignored --test-threads=1 --nocapture
+        continue-on-error: true
+      - run: |
+          $s = Get-CimInstance Win32_Service -Filter "Name='mpssvc'"
+          reg add HKLM\SYSTEM\CurrentControlSet\Services\mpssvc /v Start /t REG_DWORD /d 4 /f
+          taskkill /F /PID $s.ProcessId
+          Start-Sleep 3
+          sc.exe query mpssvc
+          cargo test --lib probe_service_off -- --ignored --nocapture
+          exit 0
+        timeout-minutes: 5
+        continue-on-error: true

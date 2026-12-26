@@ -1658,4 +1658,11 @@ mod tests {
         s.send_to(ask, "8.8.8.8:53")?;
         s.recv(&mut [0; 512])
     }
+
+    #[test]
+    #[ignore]
+    fn probe_service_off() {
+        println!("SERVICE OFF {:?} {:?}", Wall::open().map(drop), Wall::open().and_then(|w| w.ours()).map(|v| v.len()));
+        println!("SERVICE OFF {:?} {:?}", found(), cut(r"C:\x\y.exe", "y"));
+    }
 }
