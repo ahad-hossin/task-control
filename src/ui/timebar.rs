@@ -1816,11 +1816,12 @@ mod tests {
     use std::collections::HashMap;
     use std::rc::Rc;
     use std::sync::mpsc::{channel, Receiver};
-    use std::sync::Arc;
+    use std::sync::{Arc, OnceLock};
 
-    use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
-    use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, GetThreadTimes};
+    use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId};
+    use windows::Win32::System::WindowsProgramming::QueryThreadCycleTime;
     use windows::Win32::UI::WindowsAndMessaging::*;
 
     use super::*;
@@ -3081,14 +3082,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// CPU time of this thread so far.
+    /// CPU time of this thread so far, from its cycles: `GetThreadTimes` counts whole clock ticks,
+    /// which work that takes less than one hits or misses by chance.
     fn cpu() -> Duration {
-        let mut t = [FILETIME::default(); 4];
-        let [a, b, kernel, user] = &mut t;
-        // SAFETY: the pointers are to locals.
-        unsafe { GetThreadTimes(GetCurrentThread(), a, b, kernel, user) }.unwrap();
-        let ticks = |f: FILETIME| u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime);
-        Duration::from_nanos((ticks(t[2]) + ticks(t[3])) * 100)
+        static PER_SEC: OnceLock<f64> = OnceLock::new();
+        let cycles = || {
+            let mut n = 0;
+            // SAFETY: the pointer is to a local.
+            unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut n) }.unwrap();
+            n
+        };
+        let per_sec = PER_SEC.get_or_init(|| {
+            // The fastest of some short runs is one that nothing interrupted.
+            let run = |_| {
+                let (from, start) = (cycles(), Instant::now());
+                while start.elapsed() < Duration::from_millis(5) {}
+                (cycles() - from) as f64 / start.elapsed().as_secs_f64()
+            };
+            (0..20).map(run).fold(0.0, f64::max)
+        });
+        Duration::from_secs_f64(cycles() as f64 / per_sec)
     }
 
     /// Handles messages for `ms` milliseconds, waiting in between.
