@@ -2,6 +2,7 @@
 //! copy is this test program: under the name of the real one it plays its part, see `play`.
 
 use std::cell::RefCell;
+use std::io::Read;
 use std::rc::Rc;
 
 use windows::core::w;
@@ -225,7 +226,7 @@ fn command_line_refuses_what_it_cannot_do() {
 
 /// P4.
 #[test]
-fn a_moved_program_is_not_installed() {
+fn a_swapped_program_file_is_not_taken_for_ours() {
     let (dir, exe) = temp_copy("moved", "a.exe");
     let out = child_in(&exe, "moved").output().unwrap();
     println!("{}", String::from_utf8_lossy(&out.stdout));
@@ -604,12 +605,18 @@ fn child() {
         }
         "moved" => {
             let a = std::env::current_exe().unwrap();
-            own_file().unwrap();
+            let ours = fs::read(&a).unwrap();
+            let read = || {
+                let mut bytes = Vec::new();
+                own_file().unwrap().read_to_end(&mut bytes).unwrap();
+                bytes
+            };
+            assert!(read() == ours);
             let b = a.with_file_name("b.exe");
             fs::rename(&a, &b).unwrap();
-            assert!(own_file().is_err(), "no file under our name");
-            fs::copy(&b, &a).unwrap();
-            assert!(own_file().is_err(), "another file under our name");
+            assert!(read() == ours, "after a rename");
+            fs::write(&a, "another program").unwrap();
+            assert!(read() == ours, "with another file in its place");
             fs::remove_file(&a).unwrap();
             fs::rename(&b, &a).unwrap();
             let own = own_file().unwrap();

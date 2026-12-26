@@ -12,7 +12,6 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -26,8 +25,8 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Security::Authorization::SE_FILE_OBJECT;
 use windows::Win32::Storage::FileSystem::{
-    GetFinalPathNameByHandleW, MoveFileExW, FILE_SHARE_NONE, FILE_SHARE_READ,
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, VOLUME_NAME_NT,
+    MoveFileExW, FILE_SHARE_NONE, FILE_SHARE_READ, MOVEFILE_REPLACE_EXISTING,
+    MOVEFILE_WRITE_THROUGH,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
@@ -439,31 +438,36 @@ fn open_dir() -> Done<(Owned<HANDLE>, bool)> {
     Ok((folder, new))
 }
 
-/// The file this process runs from, which nobody can change while it is open. By its name alone it
-/// could be another one: a running file can be renamed, and a new one put in its place.
+/// The file this process runs from, which nobody can change while it is open. The path it was
+/// started by may lead to another one: a running file can be renamed, and a new one put in its
+/// place. So Windows is asked for its present name, and again once the file is held.
 /// A trick with a hard link still gets past this, but gains nothing: who can do that can also change
 /// the file before the user allows it to start.
 fn own_file() -> Done<File> {
-    let path = std::env::current_exe().map_err(|e| e.to_string())?;
+    let name = running_file()?;
     let file = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ.0)
-        .open(path)
+        .open(format!(r"\\?\GLOBALROOT{name}"))
         .map_err(|e| format!("The program file could not be read. {e}"))?;
-    let (mut opened, mut running) = ([0u16; 1024], [0u16; 1024]);
-    // SAFETY: the handle is open, and our own module stays loaded.
-    let (a, b) = unsafe {
-        let base = GetModuleHandleW(None).map_err(plain)?;
-        let file = HANDLE(file.as_raw_handle());
-        (
-            GetFinalPathNameByHandleW(file, &mut opened, VOLUME_NAME_NT) as usize,
-            GetMappedFileNameW(GetCurrentProcess(), base.0 as *const c_void, &mut running) as usize,
-        )
-    };
-    if a == 0 || a >= opened.len() || opened[..a] != running[..b] {
-        return Err("The program file was moved or replaced. Start it again.".into());
+    if running_file()? != name {
+        return Err("The program file was moved. Start it again.".into());
     }
     Ok(file)
+}
+
+/// Such as `\Device\HarddiskVolume3\Users\me\taskcontrol.exe`.
+fn running_file() -> Done<String> {
+    let mut buf = [0u16; 1024];
+    // SAFETY: our own module stays loaded.
+    let len = unsafe {
+        let base = GetModuleHandleW(None).map_err(plain)?;
+        GetMappedFileNameW(GetCurrentProcess(), base.0 as *const c_void, &mut buf) as usize
+    };
+    if len == 0 || len >= buf.len() {
+        return Err("Windows did not say where the program file is.".into());
+    }
+    String::from_utf16(&buf[..len]).map_err(|e| e.to_string())
 }
 
 /// Only the bytes. `CopyFile` would also copy the "from the internet" mark. Returns the size.
