@@ -1562,6 +1562,12 @@ fn draw_form(m: &Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     });
 }
 
+/// The nearest 64th of a DIP. Computing with that is exact at all usual scales, so what is drawn
+/// there looks the same from whichever corner `Gfx` counts: see `Gfx::begin_over`.
+fn exact(v: f32) -> f32 {
+    (v * 64.0).round() / 64.0
+}
+
 /// Where `draw_over` draws what follows the mouse now. The upper and lower edge stay the same as
 /// long as the rest of the screen does. `None` when nothing follows it.
 pub fn over(m: &Monitor, r: Rect) -> Option<Rect> {
@@ -1609,7 +1615,7 @@ pub fn draw_over(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
             } else {
                 x0
             };
-            let (a, b) = (start.clamp(left, right), x.clamp(left, right));
+            let [a, b] = [start, x].map(|x| exact(x.clamp(left, right)));
             let area = rect(a.min(b), plot.y, (a - b).abs(), plot.h);
             g.rrect(area, 0.0, Some(faded(t.accent, 0.22)), None);
             for x in [a, b] {
@@ -1618,9 +1624,10 @@ pub fn draw_over(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
         }
     }
     let seen = |x: f32| (left..=right).contains(&x);
-    let place = |t: i64| Some(m.x_at(t)).filter(|x| seen(*x));
+    let place = |t: i64| Some(m.x_at(t)).filter(|x| seen(*x)).map(exact);
     let hover = m.timebar.hover.as_ref();
     let hover = hover.and_then(|h| Some((h, place(h.t)?)));
+    let tip_x = hover.map(|h| h.1);
     if let Some((_, x)) = hover.filter(|h| h.0.x.is_some()) {
         g.line((x, plot.y), (x, bottom + 6.0), t.text_secondary, 1.0, false);
     }
@@ -1638,9 +1645,8 @@ pub fn draw_over(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
         });
         m.timebar.mark = mark;
     }
-    let hover = m.timebar.hover.as_ref();
-    if let Some(h) = hover.filter(|h| seen(m.x_at(h.t))) {
-        draw_tooltip(m, g, h, m.x_at(h.t), r, t);
+    if let Some((h, x)) = m.timebar.hover.as_ref().zip(tip_x) {
+        draw_tooltip(m, g, h, x, r, t);
     }
 }
 
@@ -1721,7 +1727,7 @@ fn tooltip_rect(x: f32, w: f32, h: f32, top: f32, r: Rect) -> Rect {
     /// On the right it would be under the pointer.
     const POINTER: f32 = 16.0;
     let (left, right) = (x - 5.0 - r.x - GAP, r.x + r.w - GAP - x - POINTER);
-    let y = top.min(r.y + r.h - GAP - h).max(r.y + GAP);
+    let y = exact(top.min(r.y + r.h - GAP - h).max(r.y + GAP));
     if left >= w || left >= right {
         let w = w.min(left);
         rect(x - 5.0 - w, y, w, h)
@@ -1788,9 +1794,8 @@ fn draw_tooltip(m: &Monitor, g: &mut Gfx, h: &Hover, x: f32, r: Rect, t: &Theme)
 
     let wide = at.w - 2.0 * PAD;
     let pair = |g: &mut Gfx, y: f32, a: &str, b: &str, font: Font, ink: (Color, Color)| {
-        let w = g.text_width(b, font).ceil() + 1.0;
-        let right = rect(at.x + PAD + wide - w, y, w, ROW);
-        g.text(b, right, font, ink.1, Align::Right);
+        let w = g.text_right(b, rect(at.x + PAD, y, wide, ROW), font, ink.1);
+        let w = w.ceil() + 1.0;
         let left = rect(at.x + PAD, y, (wide - w - 10.0).max(0.0), ROW);
         g.text(a, left, font, ink.0, Align::Left);
     };
@@ -3226,6 +3231,12 @@ mod tests {
             println!(
                 "hover, {what}: {moves} moves, {:.0} ms of CPU per second",
                 used * 1000.0
+            );
+            let now = memory();
+            println!(
+                "  {:.1} MB private bytes, {:.1} MB private working set",
+                mb(now.private),
+                mb(now.private_ws)
             );
             // How long until the apps are there once the pointer rests.
             let start = Instant::now();

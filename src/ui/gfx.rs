@@ -365,7 +365,9 @@ impl Gfx {
             if let Some(hwnd) = self.hwnd {
                 self.hdc = Some(GetDC(Some(hwnd))).filter(|hdc| !hdc.is_invalid());
             }
-            let bound = self.hdc.is_some_and(|hdc| self.rt.BindDC(hdc, &part).is_ok());
+            let bound = self
+                .hdc
+                .is_some_and(|hdc| self.rt.BindDC(hdc, &part).is_ok());
             if !bound {
                 self.release_dc();
                 self.lost = true;
@@ -395,19 +397,35 @@ impl Gfx {
         }
     }
 
+    /// The next place at or before `px` that is a whole number of DIPs as well. From a corner there
+    /// everything falls on the same part of a pixel as in a frame of the whole window, and so
+    /// looks the same.
+    fn corner(&self, px: i32) -> i32 {
+        let step = (1..=960).find(|px| (px * 96) as f32 % self.dpi == 0.0);
+        px - px % step.unwrap_or(1)
+    }
+
     /// Keeps the picture drawn so far in the rows of `over`, where the top layer goes next, so
     /// that `begin_over` can take that layer off again. `None` forgets it. Not inside a clip.
-    pub fn keep(&mut self, over: Option<Rect>) {
+    ///
+    /// Only rows that lie wholly in `screen` are kept: in others, more is still to be drawn.
+    pub fn keep(&mut self, over: Option<Rect>, screen: Rect) {
         let last = self.kept.take();
         let Some(over) = over.filter(|_| self.drawing).map(|r| self.pixels(r)) else {
             return;
         };
         let rows = RECT {
             left: 0,
+            top: self.corner(over.top),
             right: self.bounds().right,
-            ..over
+            bottom: over.bottom,
         };
-        if over.left >= over.right || rows.top >= rows.bottom {
+        let (from, to) = (
+            screen.y * self.scale(),
+            (screen.y + screen.h) * self.scale(),
+        );
+        let inside = rows.top as f32 > from - 0.01 && (rows.bottom as f32) < to + 0.01;
+        if over.left >= over.right || rows.top >= rows.bottom || !inside {
             return;
         }
         let same = |k: &Kept| k.rows.bottom - k.rows.top == rows.bottom - rows.top;
@@ -435,7 +453,10 @@ impl Gfx {
                 right: rows.right as u32,
                 bottom: rows.bottom as u32,
             };
-            made.and_then(|p| p.CopyFromRenderTarget(None, &self.rt, Some(&from)).map(|_| p))
+            made.and_then(|p| {
+                p.CopyFromRenderTarget(None, &self.rt, Some(&from))
+                    .map(|_| p)
+            })
         };
         self.kept = picture.ok().map(|picture| Kept {
             picture,
@@ -460,8 +481,8 @@ impl Gfx {
         let old = std::mem::replace(&mut kept.over, over);
         let picture = kept.picture.clone();
         let part = RECT {
-            left: old.left.min(over.left),
-            top: old.top.min(over.top),
+            left: self.corner(old.left.min(over.left)),
+            top: self.corner(old.top.min(over.top)),
             right: old.right.max(over.right),
             bottom: old.bottom.max(over.bottom),
         };
@@ -566,6 +587,38 @@ impl Gfx {
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 DWRITE_MEASURING_MODE_NATURAL,
             );
+        }
+    }
+
+    /// `text` at the right of `r`. Returns the width of `s` as `text_width` does, which costs as
+    /// much as to draw it, and nearly nothing here.
+    pub fn text_right(&mut self, s: &str, r: Rect, font: Font, color: Color) -> f32 {
+        if !self.drawing || s.is_empty() || !r.drawable() {
+            return 0.0;
+        }
+        let Some(format) = self.format(font) else {
+            return 0.0;
+        };
+        let text = utf16(s);
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        // SAFETY: `text`, `metrics` and the color outlive the calls.
+        let drawn = unsafe {
+            let _ = format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+            self.brush.SetColor(&color_f(color));
+            self.dwrite
+                .CreateTextLayout(&text, &format, r.w, r.h)
+                .and_then(|layout| {
+                    let options = D2D1_DRAW_TEXT_OPTIONS_CLIP;
+                    self.rt
+                        .DrawTextLayout(v2!(r.x, r.y), &layout, &self.brush, options);
+                    layout.GetMetrics(&mut metrics)
+                })
+        };
+        let width = metrics.widthIncludingTrailingWhitespace;
+        if drawn.is_ok() && width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
         }
     }
 
@@ -1565,6 +1618,30 @@ mod tests {
         unsafe {
             (u.vtable().AddRef)(u.as_raw());
             (u.vtable().Release)(u.as_raw())
+        }
+    }
+
+    #[test]
+    fn only_whole_rows_of_the_screen_are_kept() {
+        for (dpi, bottom, kept) in [
+            (96.0, 40.0, true),
+            (106.0, 40.0, false),
+            (106.0, 48.0, true),
+        ] {
+            let mut g = Gfx::offscreen(64, 64, dpi).expect("gfx");
+            let over = rect(8.0, 20.0, 16.0, 20.0);
+            let mut frame = |over: Option<Rect>| {
+                g.begin(Color(0xFFFF_FFFF));
+                g.keep(over, rect(0.0, 0.0, 64.0, bottom));
+                assert!(!g.end());
+                // At another place in the same rows.
+                let started = g.begin_over(rect(30.0, 20.0, 9.0, 20.0));
+                assert!(!g.end());
+                started
+            };
+            assert_eq!(frame(Some(over)), kept, "{dpi} {bottom}");
+            assert!(!frame(None));
+            assert!(!frame(Some(rect(8.0, 25.0, 16.0, 9.0))), "other rows");
         }
     }
 

@@ -225,7 +225,7 @@ pub struct Window {
     /// The screen wants a frame after a mouse move. `Screen::over` says how much of one.
     moved: bool,
     /// Which widgets came from `Screen::draw_over`.
-    over_ids: Range<usize>,
+    on_top: Range<usize>,
     /// Focus as last told to the screen.
     told: Option<u32>,
     /// Widget the mouse button went down on.
@@ -284,7 +284,7 @@ impl Window {
             active: false,
             dirty: false,
             moved: false,
-            over_ids: 0..0,
+            on_top: 0..0,
             told: None,
             press: None,
             drag: false,
@@ -689,12 +689,11 @@ impl Window {
     }
 
     fn paint(&mut self) {
-        let all = std::mem::take(&mut self.dirty);
-        self.moved = false;
         let mut client = RECT::default();
         // SAFETY: `client` outlives the call.
         let _ = unsafe { GetClientRect(self.hwnd, &mut client) };
         if client.right <= 0 || client.bottom <= 0 {
+            (self.dirty, self.moved) = (false, false);
             return;
         }
         let scale = self.scale();
@@ -714,9 +713,7 @@ impl Window {
         };
         let size = (client.right as f32 / scale, client.bottom as f32 / scale);
         let zoomed = self.zoomed();
-        if all || !self.frame_over(&mut gfx, size) {
-            self.frame(&mut gfx, size, zoomed);
-        }
+        self.draw(&mut gfx, size, zoomed);
         if gfx.end() {
             // Built again on the next paint. A target that is lost at once waits for new input.
             self.lost += 1;
@@ -726,6 +723,17 @@ impl Window {
             self.gfx = Some(gfx);
         }
         self.tell_focus();
+    }
+
+    /// Draws as much as needed. True when that was only the top layer of the screen.
+    fn draw(&mut self, g: &mut Gfx, size: (f32, f32), zoomed: bool) -> bool {
+        let all = std::mem::take(&mut self.dirty);
+        self.moved = false;
+        let over = !all && self.frame_over(g, size);
+        if !over {
+            self.frame(g, size, zoomed);
+        }
+        over
     }
 
     /// Draws everything and rebuilds the widget list. `size` is in DIPs.
@@ -742,13 +750,12 @@ impl Window {
         g.push_clip(r);
         self.screen.draw(g, &mut self.ui, r, &t);
         g.pop_clip();
-        let over = self.screen.over(r).filter(|_| !self.popup_open());
-        g.keep(over);
+        g.keep(self.top_layer(r), r);
         let first = self.ui.widgets.len();
         g.push_clip(r);
         self.screen.draw_over(g, &mut self.ui, r, &t);
         g.pop_clip();
-        self.over_ids = first..self.ui.widgets.len();
+        self.on_top = first..self.ui.widgets.len();
         self.draw_nav(g, size, &t);
         self.draw_title(g, w, zoomed, &t);
         if self.popup_open() {
@@ -771,21 +778,26 @@ impl Window {
     /// let it go, which it does for a new size or scale.
     fn frame_over(&mut self, g: &mut Gfx, size: (f32, f32)) -> bool {
         let r = content(size);
-        let over = self.screen.over(r).filter(|_| !self.popup_open());
+        let over = self.top_layer(r);
         if !over.is_some_and(|over| g.begin_over(over)) {
             return false;
         }
         let t = self.theme.clone();
         // The widgets change places with the drawing: the others stay as they are.
-        let after = self.ui.widgets.split_off(self.over_ids.end);
-        self.ui.widgets.truncate(self.over_ids.start);
+        let after = self.ui.widgets.split_off(self.on_top.end);
+        self.ui.widgets.truncate(self.on_top.start);
         g.push_clip(r);
         self.screen.draw_over(g, &mut self.ui, r, &t);
         g.pop_clip();
-        self.over_ids.end = self.ui.widgets.len();
+        self.on_top.end = self.ui.widgets.len();
         self.ui.widgets.extend(after);
         self.draw_focus(g, size, &t);
         true
+    }
+
+    /// `Screen::over` for the screen in `r`, unless a menu or card lies over it.
+    fn top_layer(&self, r: Rect) -> Option<Rect> {
+        self.screen.over(r).filter(|_| !self.popup_open())
     }
 
     fn draw_focus(&self, g: &mut Gfx, size: (f32, f32), t: &Theme) {
@@ -1816,7 +1828,10 @@ mod tests {
     };
 
     use super::*;
+    use crate::model::*;
+    use crate::pack;
     use crate::ui::gfx::testutil::{gui_objects, mb, median, memory, out_dir, pump};
+    use crate::ui::graph::{plot_rect, Pt};
     use crate::ui::widgets::TextBox;
 
     const TAB: u32 = 10;
@@ -2230,6 +2245,314 @@ mod tests {
         win.take_replies();
         assert!(win.theme.dark);
         assert_eq!(lock(&win.shared.replies).len(), 2);
+        reset();
+    }
+
+    /// The Monitor screen in a window's state without a window, and two pictures of it: one drawn
+    /// as in use, the other always from scratch.
+    struct Twins {
+        win: Window,
+        rx: Receiver<WriterMsg>,
+        size: (f32, f32),
+        used: Gfx,
+        full: Gfx,
+        t: i64,
+        /// Steps, and those for which the top layer was enough.
+        count: (u32, u32),
+    }
+
+    impl Twins {
+        fn new(scale: f32) -> Twins {
+            const NOW: i64 = 1_800_000_000;
+            reset();
+            let shared = Shared::new(None);
+            shared.recording.store(true, Relaxed);
+            let (tx, rx) = channel();
+            shared.writer.set(tx).ok().unwrap();
+            let names = (1..=9).map(|i| (i, String::new(), Some(format!("Application {i}")), None));
+            lock(&shared.apps).load(names.collect());
+            let rows = (NOW - 330..NOW).map(|t| Twins::row(t).0);
+            lock(&shared.live).ring.extend(rows);
+            let screen = Box::new(Monitor::new(shared.clone()));
+            let mut win = Window::new(shared, screen, Some((96.0 * scale) as u32));
+            win.active = true;
+            let gfx = || {
+                let px = |v: f32| (v * scale) as u32;
+                Gfx::offscreen(px(DEFAULT.0), px(DEFAULT.1), 96.0 * scale).expect("gfx")
+            };
+            let mut twins = Twins {
+                win,
+                rx,
+                size: DEFAULT,
+                used: gfx(),
+                full: gfx(),
+                t: NOW,
+                count: (0, 0),
+            };
+            twins.check("the first frame", false);
+            // A thread looks for windows of apps. What it finds comes once.
+            let start = Instant::now();
+            while !twins.win.screen.on_event(&Event::QueryDone) {
+                assert!(start.elapsed() < Duration::from_secs(20));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            twins.check("windows found", false);
+            twins
+        }
+
+        /// 9 apps in use, with a full list of them.
+        fn row(t: i64) -> (Row, Vec<Entry>) {
+            let used = |id: u32| (t as u64 / 7 * u64::from(id)) % 1000;
+            let apps: Vec<Entry> = (1..=9)
+                .map(|id| {
+                    let mut e = Entry {
+                        id,
+                        mask: 1 << A_CPU,
+                        ..Entry::default()
+                    };
+                    e.v[A_CPU] = used(id);
+                    e
+                })
+                .collect();
+            let mut sys = SysVals {
+                n: 1,
+                ..SysVals::default()
+            };
+            sys.v[S_CPU] = Some((1..=9).map(used).sum());
+            let row = Row {
+                t,
+                sys,
+                dev: Vec::new(),
+                apps: pack::encode(&apps, true),
+            };
+            (row, apps)
+        }
+
+        /// Draws both and compares them. `over`: the top layer must have been enough, or not.
+        fn check(&mut self, what: &str, over: bool) {
+            let state = (
+                self.win.dirty,
+                self.win.ui.hot,
+                self.win.screen.over(content(self.size)),
+            );
+            assert_eq!(
+                self.win.draw(&mut self.used, self.size, false),
+                over,
+                "{what}: {state:?}"
+            );
+            assert!(!self.used.end());
+            if self.win.popup_open() {
+                return; // the frame that opens a menu is not yet as the next one
+            }
+            let widgets = self.win.ui.widgets.clone();
+            self.win.frame(&mut self.full, self.size, false);
+            assert!(!self.full.end());
+            assert!(widgets == self.win.ui.widgets, "{what}: other widgets");
+            let (a, b) = (self.used.drawn(), self.full.drawn());
+            if a != b {
+                let bad = a.iter().zip(b).filter(|(a, b)| a != b);
+                let most = bad.clone().map(|(a, b)| a.abs_diff(*b)).max();
+                let first = a.iter().zip(b).position(|(a, b)| a != b).unwrap() / 4;
+                let wide = (DEFAULT.0 * self.used.scale()) as usize;
+                let at = (first % wide, first / wide);
+                panic!(
+                    "{what}: {} bytes differ by up to {most:?}, first at {at:?}",
+                    bad.count()
+                );
+            }
+            self.count.0 += 1;
+            self.count.1 += u32::from(over);
+        }
+
+        fn event(&mut self, ev: Event) {
+            self.win.dirty |= self.win.screen.on_event(&ev);
+        }
+
+        /// Moves the mouse to a part of the width of the graph.
+        fn over(&mut self, part: f32) {
+            let graph = self.win.ui.widgets.iter().find(|w| w.id == 0x100);
+            let graph = graph.expect("the graph").rect;
+            let plot = plot_rect(graph);
+            self.win.drag = true; // without a window, nothing else says that it is on the screen
+            self.win.mouse_move(plot.x + plot.w * part, plot.y + 20.0);
+            self.win.drag = false;
+        }
+
+        /// Answers all questions as the writer does. False when there was none.
+        fn answer(&mut self) -> bool {
+            let mut any = false;
+            while let Ok(msg) = self.rx.try_recv() {
+                let WriterMsg::Query(query, id) = msg else {
+                    continue;
+                };
+                any = true;
+                let reply = match query {
+                    Query::Bounds => Reply::Bounds([Some((self.t - 86_400 * 400, self.t - 1)); 3]),
+                    Query::Graph { from, to, .. } => {
+                        let step = (to - from) / 200;
+                        let pt = |i: i64| {
+                            let (t, n) = (from + i * step, step as u32);
+                            let v = (i * i % 97 * 90) as f64;
+                            let peak = v * 1.1;
+                            Pt { t, avg: v, peak, n }
+                        };
+                        // With a gap.
+                        Reply::Graph((0..200).filter(|i| !(40..60).contains(i)).map(pt).collect())
+                    }
+                    Query::Moment { t, .. } => Reply::Moment(Some(Twins::row(t))),
+                    _ => Reply::Rows(Vec::new()),
+                };
+                lock(&self.win.shared.replies).push((id, reply));
+                self.win.moved |= self.win.screen.on_event(&Event::QueryDone);
+            }
+            any
+        }
+
+        fn press(&mut self, name: &str) {
+            let id = self.win.ui.active().iter().find(|w| w.name == name);
+            let id = id.unwrap_or_else(|| panic!("no {name}")).id;
+            self.win.activate(id);
+            while self.answer() {}
+            self.check(name, false);
+        }
+    }
+
+    #[test]
+    fn a_frame_of_the_top_layer_is_the_whole_picture() {
+        let all = [
+            "5 minutes",
+            "3 hours",
+            "1 day",
+            "3 days",
+            "30 days",
+            "1 year",
+            "All time",
+        ];
+        for (scale, ranges) in [(1.0, &all[..]), (1.25, &all[..2]), (1.5, &all[3..4])] {
+            let mut w = Twins::new(scale);
+            for range in ranges {
+                w.press("Time period");
+                w.press(range);
+                for pinned in [false, true] {
+                    let what = format!("{range} at {scale}, pinned: {pinned}");
+                    if pinned {
+                        let at = w.win.pointer.unwrap();
+                        w.event(Event::MouseDown { x: at.0, y: at.1 });
+                        w.event(Event::MouseUp { x: at.0, y: at.1 });
+                        while w.answer() {}
+                        w.check(&what, false);
+                    }
+                    // The first move finds no picture kept; the edges; both sides of the pointer;
+                    // a gap; and places that fall between pixels.
+                    w.win.mouse_leave();
+                    w.win.dirty = true;
+                    w.check(&what, false);
+                    w.over(0.5);
+                    w.check(&what, false);
+                    let parts = [0.0, 0.003, 0.997, 0.9999, 0.3, 0.31, 0.25, 0.6, 0.1];
+                    let between = (0..12).map(|i| (i as f32 * 0.6180339).fract());
+                    for part in parts.into_iter().chain(between) {
+                        let (hot, hover) = (w.win.ui.hot, w.win.screen.over(content(w.size)));
+                        w.over(part);
+                        // Onto or off the mark of the pinned moment all is drawn.
+                        let same = hot == w.win.ui.hot && hover.is_some();
+                        w.check(&format!("{what}, over {part}"), same);
+                        if w.answer() {
+                            // An icon of the list may have come with it.
+                            let over = w.win.screen.over(content(w.size)).is_some();
+                            w.check(&format!("{what}, answer for {part}"), over);
+                        }
+                    }
+                }
+                w.press("Return to live");
+            }
+            let (all, over) = w.count;
+            println!("{scale}: {all} frames, {over} of them of the top layer");
+            assert!(over > all / 2);
+        }
+        reset();
+    }
+
+    #[test]
+    fn what_changes_more_draws_everything() {
+        let mut w = Twins::new(1.0);
+        let move_twice = |w: &mut Twins, what: &str| {
+            w.over(0.4);
+            w.check(what, false);
+            w.over(0.7);
+            w.check(what, true);
+        };
+        w.over(0.2);
+        move_twice(&mut w, "coming in");
+        // A tick, and one that changes nothing.
+        w.t += 1;
+        lock(&w.win.shared.live)
+            .ring
+            .push_back(Twins::row(w.t - 1).0);
+        w.win.handle(WM_TICK, WPARAM(0), LPARAM(0));
+        move_twice(&mut w, "tick");
+        w.win.handle(WM_TICK, WPARAM(0), LPARAM(0));
+        move_twice(&mut w, "tick without a row");
+        w.win.run(THEME + 1);
+        move_twice(&mut w, "theme");
+        w.win.run(ACCENT + 1);
+        move_twice(&mut w, "accent");
+        for size in [(700.0, 959.0), (700.0, 640.0), DEFAULT] {
+            w.size = size;
+            for g in [&mut w.used, &mut w.full] {
+                g.resize(size.0 as u32, size.1 as u32);
+            }
+            move_twice(&mut w, "size");
+        }
+        w.win.handle(WM_KILLFOCUS, WPARAM(0), LPARAM(0));
+        move_twice(&mut w, "keyboard gone");
+        // The focus mark lies over the graph and stays there.
+        w.win.active = true;
+        w.win.handle(WM_WIDGET, WPARAM(0x100), LPARAM(1));
+        move_twice(&mut w, "focus mark");
+        w.win.key(VK_LEFT.0, false, false, false);
+        move_twice(&mut w, "pinned by key");
+        w.win.ui.keyboard = false;
+        // A menu over it.
+        w.win.activate(COG);
+        w.check("menu", false);
+        w.over(0.5);
+        w.check("under a menu", false);
+        w.win.dismiss();
+        w.check("menu closed", false);
+        move_twice(&mut w, "after the menu");
+        // Selecting a part to zoom to is on top as well.
+        let at = w.win.pointer.unwrap();
+        w.event(Event::MouseDown { x: at.0, y: at.1 });
+        w.check("button down", false);
+        for part in [0.7, 0.5, 0.2, 0.9] {
+            w.over(part);
+            w.check("select", true);
+        }
+        w.event(Event::MouseUp {
+            x: at.0 + 90.0,
+            y: at.1,
+        });
+        w.check("zoomed", false);
+        // Dragging the slider is not.
+        let slider = w.win.ui.widgets.iter().find(|w| w.name == "Range slider");
+        let r = slider.unwrap().rect;
+        let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        w.event(Event::MouseDown { x, y });
+        w.check("slider", false);
+        w.win.moved |= w.win.screen.on_event(&Event::MouseMove { x: x + 9.0, y });
+        w.check("slider moves", false);
+        w.event(Event::MouseUp { x: x + 9.0, y });
+        // Away from it nothing is kept.
+        w.over(0.5);
+        w.check("back", false);
+        w.over(0.6);
+        w.check("back", true);
+        w.win.mouse_leave();
+        w.win.over = true;
+        w.win.leave_screen();
+        w.check("left", false);
+        assert_eq!(w.win.screen.over(content(w.size)), None);
         reset();
     }
 
