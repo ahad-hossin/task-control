@@ -20,6 +20,10 @@
 //! **Drawing** goes banners, tabs, graph, details line, `timebar::draw`, `list::draw`,
 //! `timebar::draw_over`. This is also the order the Tab key follows.
 //!
+//! `draw_over` is a step of its own, `Monitor::draw_over`: while the mouse moves over the graph
+//! only that step is repeated. For this, `on_event` sets `stale` for everything that may change
+//! more than what `draw_over` draws.
+//!
 //! **Events.** `Tick` is handled by `Monitor` first, so both parts see the new row, then by the
 //! time bar, then by the list. `Focus`, `KeyUp` and the mouse events go to the time bar and then
 //! to the list, always to both. `Key` and `Char` go first to the part that has the focused
@@ -166,6 +170,8 @@ pub struct Monitor {
     device_menu: bool,
     cores_on: bool,
     cores: VecDeque<(i64, Vec<u16>)>,
+    /// More than what `draw_over` draws may have changed since `draw`.
+    stale: bool,
     /// A frame was drawn since the last tick; none is while the window is minimized.
     drawn: bool,
     /// An arrow key was just pressed on a tab: the tab it moves to is opened.
@@ -204,6 +210,7 @@ impl Monitor {
             device_menu: false,
             cores_on: false,
             cores: VecDeque::new(),
+            stale: true,
             drawn: true,
             arrow: false,
             closed: Vec::new(),
@@ -231,6 +238,7 @@ impl Monitor {
             return false;
         }
         self.view = view;
+        self.stale = true;
         if (view.range, view.pinned) != (old.range, old.pinned) {
             self.cores_on = false; // that view has no history
         }
@@ -542,6 +550,11 @@ impl Monitor {
 
     /// True when the screen must be redrawn.
     pub fn on_event(&mut self, ev: &Event) -> bool {
+        self.stale |= match ev {
+            Event::MouseMove { .. } => self.timebar.sliding() || self.list.dragged(),
+            Event::QueryDone => false, // see there
+            _ => true,
+        };
         match *ev {
             Event::Tick => {
                 if !take(&mut self.drawn) {
@@ -561,7 +574,11 @@ impl Monitor {
                 new | self.both(ev)
             }
             // Not `||`: the list also learns this way that one of its threads has a result.
-            Event::QueryDone => self.take_replies() | list::on_event(self, ev),
+            Event::QueryDone => {
+                let found = list::on_event(self, ev);
+                self.stale |= found;
+                self.take_replies() | found
+            }
             Event::Action(a) if TIMEBAR_IDS.contains(&a) => timebar::on_event(self, ev),
             Event::Action(a) if LIST_IDS.contains(&a) => list::on_event(self, ev),
             Event::Action(a) => self.act(a),
@@ -649,6 +666,7 @@ impl Monitor {
         for (id, reply) in mine {
             // Otherwise it was asked by a window that has been closed.
             if let Some(at) = self.asked.iter().position(|a| a.0 == id) {
+                self.stale |= !self.timebar.asked_moment(id);
                 redraw |= match self.asked.swap_remove(at).1 {
                     Part::Timebar => timebar::on_reply(self, id, reply),
                     Part::List => list::on_reply(self, id, reply),
@@ -678,9 +696,10 @@ impl Monitor {
 
     // --- Drawing ---
 
-    /// Draws the screen into `r` and adds its widgets to `ui`.
+    /// Draws the screen into `r` and adds its widgets to `ui`. `draw_over` comes next.
     pub fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         self.drawn = true;
+        self.stale = false;
         self.want_cores(true);
         let banners = self.banners();
         self.layout = layout(r.w, r.h, banners.len()).at(r.x, r.y);
@@ -695,7 +714,16 @@ impl Monitor {
         self.draw_details(g, ui, t);
         timebar::draw(self, g, ui, l.time_controls, t);
         list::draw(self, g, ui, l.list, t);
+    }
+
+    /// Draws what lies on top.
+    pub fn draw_over(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         timebar::draw_over(self, g, ui, r, t);
+    }
+
+    /// As `Screen::over`.
+    pub fn over(&self, r: Rect) -> Option<Rect> {
+        timebar::over(self, r).filter(|_| !self.stale)
     }
 
     fn draw_tabs(&mut self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
@@ -2474,6 +2502,7 @@ mod tests {
             ui.begin();
             g.push_clip(r);
             m.draw(&mut g, &mut ui, r, t);
+            m.draw_over(&mut g, &mut ui, r, t);
             g.pop_clip();
             if let Some(menu) = ui.menu.take() {
                 menu.draw(&mut g, &mut ui, size, t);

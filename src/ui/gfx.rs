@@ -107,14 +107,28 @@ struct IconGeo {
     fill: bool,
 }
 
+/// Full-width rows of a frame as they were before the top layer was drawn: see `Gfx::keep`.
+struct Kept {
+    picture: ID2D1Bitmap,
+    /// The rows, in pixels.
+    rows: RECT,
+    /// Where the top layer is on screen, in pixels.
+    over: RECT,
+}
+
 /// Owns every graphics object. Dropping it frees them all.
 ///
 /// Draws through a DC render target bound to the window's DC for each frame. A window
 /// render target is not used because Direct2D keeps about twice the window's pixels
 /// allocated after one is released (7 MB at the default size, measured).
 ///
+/// Each frame starts by copying the bound pixels from the window and ends by copying them back,
+/// 2 ms for a window of the default size, measured. So a frame that changes little binds little:
+/// see `begin_over`.
+///
 /// Fields are released in the order written: target resources, the target, fonts, factories.
 pub struct Gfx {
+    kept: Option<Kept>,
     /// Keyed by index in `ICONS` and the bits of the size in DIPs.
     icons: HashMap<(usize, u32), Vec<IconGeo>>,
     /// Bitmap and its side in pixels.
@@ -136,8 +150,10 @@ pub struct Gfx {
     /// Target size in pixels.
     size: (u32, u32),
     dpi: f32,
-    /// The window's DC, held from `begin` to `end`.
+    /// The window's DC, held from `begin` to `end`. That of a test stays.
     hdc: Option<HDC>,
+    /// Top left corner of what is bound, in DIPs of the window.
+    origin: (f32, f32),
     drawing: bool,
     /// Set when a frame could not start; reported by the next `end`.
     lost: bool,
@@ -270,6 +286,7 @@ impl Gfx {
                 }
             };
             Ok(Gfx {
+                kept: None,
                 icons: HashMap::new(),
                 bitmaps: HashMap::new(),
                 gradients: HashMap::new(),
@@ -286,6 +303,7 @@ impl Gfx {
                 size,
                 dpi,
                 hdc: None,
+                origin: (0.0, 0.0),
                 drawing: false,
                 lost: false,
                 clips: 0,
@@ -298,7 +316,11 @@ impl Gfx {
 
     /// Takes effect at the next `begin`.
     pub fn resize(&mut self, width_px: u32, height_px: u32) {
-        self.size = (width_px.max(1), height_px.max(1));
+        let size = (width_px.max(1), height_px.max(1));
+        if size != self.size {
+            self.kept = None;
+        }
+        self.size = size;
     }
 
     /// Also clears the caches that depend on scale.
@@ -307,6 +329,7 @@ impl Gfx {
         // SAFETY: plain COM call.
         unsafe { self.rt.SetDpi(dpi, dpi) };
         self.dpi = dpi;
+        self.kept = None;
         self.icons.clear();
         self.bitmaps.clear();
     }
@@ -317,35 +340,156 @@ impl Gfx {
     }
 
     pub fn begin(&mut self, background: Color) {
-        // SAFETY: plain GDI and COM calls; the rectangle, matrix and color outlive them.
+        if !self.drawing && !self.bind(self.bounds()) {
+            return;
+        }
+        // SAFETY: plain COM call; the color outlives it.
+        unsafe { self.rt.Clear(Some(&color_f(background))) };
+    }
+
+    /// The whole target in pixels.
+    fn bounds(&self) -> RECT {
+        RECT {
+            left: 0,
+            top: 0,
+            right: self.size.0.min(i32::MAX as u32) as i32,
+            bottom: self.size.1.min(i32::MAX as u32) as i32,
+        }
+    }
+
+    /// Starts to draw in `part` of the window. False when that failed, which `end` reports.
+    fn bind(&mut self, part: RECT) -> bool {
+        // SAFETY: plain GDI and COM calls; the rectangle and matrix outlive them.
         // The DC taken here is released in `end` or on drop.
         unsafe {
-            if !self.drawing {
-                if let Some(hwnd) = self.hwnd {
-                    let hdc = GetDC(Some(hwnd));
-                    if hdc.is_invalid() {
-                        self.lost = true;
-                        return;
-                    }
-                    self.hdc = Some(hdc);
-                    let bounds = RECT {
-                        left: 0,
-                        top: 0,
-                        right: self.size.0.min(i32::MAX as u32) as i32,
-                        bottom: self.size.1.min(i32::MAX as u32) as i32,
-                    };
-                    if self.rt.BindDC(hdc, &bounds).is_err() {
-                        self.release_dc();
-                        self.lost = true;
-                        return;
-                    }
-                }
-                self.rt.BeginDraw();
-                self.drawing = true;
+            if let Some(hwnd) = self.hwnd {
+                self.hdc = Some(GetDC(Some(hwnd))).filter(|hdc| !hdc.is_invalid());
             }
-            self.set_origin(0.0, 0.0);
-            self.rt.Clear(Some(&color_f(background)));
+            let bound = self.hdc.is_some_and(|hdc| self.rt.BindDC(hdc, &part).is_ok());
+            if !bound {
+                self.release_dc();
+                self.lost = true;
+                return false;
+            }
+            self.rt.BeginDraw();
         }
+        self.drawing = true;
+        let scale = self.scale();
+        self.origin = (part.left as f32 / scale, part.top as f32 / scale);
+        // SAFETY: as above.
+        unsafe { self.set_origin(0.0, 0.0) };
+        true
+    }
+
+    /// The pixels that `r` touches.
+    fn pixels(&self, r: Rect) -> RECT {
+        let all = self.bounds();
+        // A little less, so that an edge meant to lie between two pixels does.
+        let low = |v: f32, most: i32| ((v * self.scale() + 0.01).floor() as i32).clamp(0, most);
+        let high = |v: f32, most: i32| ((v * self.scale() - 0.01).ceil() as i32).clamp(0, most);
+        RECT {
+            left: low(r.x, all.right),
+            top: low(r.y, all.bottom),
+            right: high(r.x + r.w, all.right),
+            bottom: high(r.y + r.h, all.bottom),
+        }
+    }
+
+    /// Keeps the picture drawn so far in the rows of `over`, where the top layer goes next, so
+    /// that `begin_over` can take that layer off again. `None` forgets it. Not inside a clip.
+    pub fn keep(&mut self, over: Option<Rect>) {
+        let last = self.kept.take();
+        let Some(over) = over.filter(|_| self.drawing).map(|r| self.pixels(r)) else {
+            return;
+        };
+        let rows = RECT {
+            left: 0,
+            right: self.bounds().right,
+            ..over
+        };
+        if over.left >= over.right || rows.top >= rows.bottom {
+            return;
+        }
+        let same = |k: &Kept| k.rows.bottom - k.rows.top == rows.bottom - rows.top;
+        // SAFETY: plain COM calls with pointers to locals that outlive them.
+        let picture = unsafe {
+            let made = match last.filter(same) {
+                Some(last) => Ok(last.picture),
+                None => self.rt.CreateBitmap(
+                    D2D_SIZE_U {
+                        width: rows.right as u32,
+                        height: (rows.bottom - rows.top) as u32,
+                    },
+                    None,
+                    0,
+                    &D2D1_BITMAP_PROPERTIES {
+                        pixelFormat: self.rt.GetPixelFormat(),
+                        dpiX: 96.0,
+                        dpiY: 96.0,
+                    },
+                ),
+            };
+            let from = D2D_RECT_U {
+                left: 0,
+                top: rows.top as u32,
+                right: rows.right as u32,
+                bottom: rows.bottom as u32,
+            };
+            made.and_then(|p| p.CopyFromRenderTarget(None, &self.rt, Some(&from)).map(|_| p))
+        };
+        self.kept = picture.ok().map(|picture| Kept {
+            picture,
+            rows,
+            over,
+        });
+    }
+
+    /// Starts a frame that only draws the top layer again, now inside `over`: takes away the old
+    /// one, and leaves the rest of the window as it is. Drawing outside of both has no effect.
+    ///
+    /// False, with nothing started, when the picture under it was not kept.
+    pub fn begin_over(&mut self, over: Rect) -> bool {
+        let over = self.pixels(over);
+        let Some(kept) = self.kept.as_mut().filter(|_| !self.drawing) else {
+            return false;
+        };
+        let rows = kept.rows;
+        if over.left >= over.right || over.top < rows.top || over.bottom > rows.bottom {
+            return false;
+        }
+        let old = std::mem::replace(&mut kept.over, over);
+        let picture = kept.picture.clone();
+        let part = RECT {
+            left: old.left.min(over.left),
+            top: old.top.min(over.top),
+            right: old.right.max(over.right),
+            bottom: old.bottom.max(over.bottom),
+        };
+        if !self.bind(part) {
+            return true; // `end` reports it
+        }
+        let rect = |r: RECT, dx: i32, dy: i32| D2D_RECT_F {
+            left: (r.left - dx) as f32,
+            top: (r.top - dy) as f32,
+            right: (r.right - dx) as f32,
+            bottom: (r.bottom - dy) as f32,
+        };
+        // SAFETY: plain COM calls; the rectangles and the matrix outlive them.
+        unsafe {
+            // In whole pixels.
+            self.rt.SetDpi(96.0, 96.0);
+            self.set_origin(self.origin.0, self.origin.1);
+            self.rt.DrawBitmap(
+                &picture,
+                Some(&rect(part, part.left, part.top)),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                Some(&rect(part, 0, rows.top)),
+            );
+            self.rt.SetDpi(self.dpi, self.dpi);
+            self.set_origin(0.0, 0.0);
+        }
+        true
     }
 
     /// True when the render target was lost: the caller drops and rebuilds `Gfx`.
@@ -364,8 +508,9 @@ impl Gfx {
     }
 
     fn release_dc(&mut self) {
-        if let (Some(hwnd), Some(hdc)) = (self.hwnd, self.hdc.take()) {
-            // SAFETY: `hdc` came from `GetDC` on this window in `begin`.
+        let Some(hwnd) = self.hwnd else { return };
+        if let Some(hdc) = self.hdc.take() {
+            // SAFETY: `hdc` came from `GetDC` on this window in `bind`.
             unsafe { ReleaseDC(Some(hwnd), hdc) };
         }
     }
@@ -713,7 +858,8 @@ impl Gfx {
         Some(brush)
     }
 
-    /// Moves the origin of everything drawn next. (0, 0) is the normal state.
+    /// Moves the origin of everything drawn next, in DIPs of the window. (0, 0) is the normal
+    /// state.
     ///
     /// # Safety
     /// Plain COM call; unsafe only so it can sit inside the callers' draw blocks.
@@ -722,8 +868,8 @@ impl Gfx {
         let mut holder = D2D1_BRUSH_PROPERTIES::default();
         holder.transform.m11 = 1.0;
         holder.transform.m22 = 1.0;
-        holder.transform.m31 = x;
-        holder.transform.m32 = y;
+        holder.transform.m31 = x - self.origin.0;
+        holder.transform.m32 = y - self.origin.1;
         self.rt.SetTransform(&holder.transform);
     }
 
@@ -1033,17 +1179,19 @@ pub(crate) mod testutil {
                     h,
                 };
                 let mut gfx = Gfx::build(None, (w, h), dpi)?;
-                gfx.rt.BindDC(
-                    hdc,
-                    &RECT {
-                        left: 0,
-                        top: 0,
-                        right: w as i32,
-                        bottom: h as i32,
-                    },
-                )?;
+                gfx.hdc = Some(hdc);
                 gfx.dc = Some(dc);
                 Ok(gfx)
+            }
+        }
+
+        /// What was drawn, 4 bytes a pixel. Call after `end`.
+        pub(crate) fn drawn(&self) -> &[u8] {
+            let dc = self.dc.as_ref().expect("an off-screen Gfx");
+            // SAFETY: the bitmap holds `w * h` 4-byte pixels and lives as long as `dc`.
+            unsafe {
+                let _ = GdiFlush();
+                std::slice::from_raw_parts(dc.bits, (dc.w * dc.h * 4) as usize)
             }
         }
 
@@ -1051,11 +1199,7 @@ pub(crate) mod testutil {
         pub(crate) fn save_bmp(&self, path: &Path) {
             let dc = self.dc.as_ref().expect("an off-screen Gfx");
             let (w, h) = (dc.w as usize, dc.h as usize);
-            // SAFETY: the bitmap holds `w * h` 4-byte pixels and lives as long as `dc`.
-            let px = unsafe {
-                let _ = GdiFlush();
-                std::slice::from_raw_parts(dc.bits, w * h * 4)
-            };
+            let px = self.drawn();
             let row = (w * 3).div_ceil(4) * 4;
             let mut out = Vec::with_capacity(54 + row * h);
             out.extend_from_slice(b"BM");

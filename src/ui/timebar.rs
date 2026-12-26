@@ -313,6 +313,16 @@ impl State {
     pub fn waiting(&self) -> bool {
         self.pending.is_some()
     }
+
+    /// The mouse is dragging the frame of the slider.
+    pub fn sliding(&self) -> bool {
+        matches!(self.drag, Some(Drag::Frame { .. }))
+    }
+
+    /// The question `id` was for a moment under the pointer, which only the tooltip shows.
+    pub fn asked_moment(&self, id: u64) -> bool {
+        self.moment_asked.is_some_and(|q| q.0 == id)
+    }
 }
 
 // --- Asking for points ---
@@ -1536,7 +1546,38 @@ fn draw_form(m: &Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     });
 }
 
-/// What lies over the rest of the screen `r`, such as the tooltip. Drawn last.
+/// Where `draw_over` draws what follows the mouse now. The upper and lower edge stay the same as
+/// long as the rest of the screen does. `None` when nothing follows it.
+pub fn over(m: &Monitor, r: Rect) -> Option<Rect> {
+    let st = &m.timebar;
+    let plot = plot_rect(m.layout.graph);
+    let (left, right) = (plot.x, plot.x + plot.w);
+    let hover = st.hover.as_ref().filter(|h| h.x.is_some());
+    let line = hover.map(|h| m.x_at(h.t).clamp(left, right));
+    let (a, b) = match st.drag {
+        Some(Drag::Select { t, x0, x }) => {
+            let ends = [x0, m.x_at(t), x].map(|x| x.clamp(left, right));
+            let [a, b, c] = ends;
+            (a.min(b).min(c), a.max(b).max(c))
+        }
+        _ => (line?, line?),
+    };
+    let tip = tooltip_place(m, line.unwrap_or(left), TIP_MAX, r);
+    let (mut from, mut to) = (a - 2.0, b + 2.0);
+    if line.is_some() {
+        // With its shadow.
+        (from, to) = (from.min(tip.x - 10.0), to.max(tip.x + tip.w + 10.0));
+    }
+    let top = (plot.y - 2.0).min(tip.y - 7.0);
+    let bottom = (plot.y + plot.h + 8.0).max(tip.y + tip.h + 13.0);
+    // Inside the screen, which is what it is cut to.
+    let (from, to) = (from.max(r.x), to.min(r.x + r.w));
+    let (top, bottom) = (top.max(r.y), bottom.min(r.y + r.h));
+    Some(rect(from, top, to - from, bottom - top))
+}
+
+/// What lies over the rest of the screen `r`, such as the tooltip. Drawn last. What follows the
+/// mouse has to be inside `over`.
 pub fn draw_over(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     m.timebar.mark = Rect::default();
     if !graph_seen(m) {
@@ -1673,6 +1714,14 @@ fn tooltip_rect(x: f32, w: f32, h: f32, top: f32, r: Rect) -> Rect {
     }
 }
 
+/// The most that `draw_tooltip` needs: two lines, 5 apps, the note and the footer.
+const TIP_MAX: f32 = 48.0 + 24.0 * TOP as f32 + 20.0 + 40.0;
+
+fn tooltip_place(m: &Monitor, x: f32, h: f32, r: Rect) -> Rect {
+    let area = m.layout.graph;
+    tooltip_rect(x, 320.0, h, area.y + 0.6 * area.h, r)
+}
+
 fn draw_tooltip(m: &Monitor, g: &mut Gfx, h: &Hover, x: f32, r: Rect, t: &Theme) {
     const PAD: f32 = 16.0;
     const ROW: f32 = 24.0;
@@ -1712,8 +1761,7 @@ fn draw_tooltip(m: &Monitor, g: &mut Gfx, h: &Hover, x: f32, r: Rect, t: &Theme)
     if rows > 0 && !footer {
         height += 8.0;
     }
-    let area = m.layout.graph;
-    let at = tooltip_rect(x, 320.0, height, area.y + 0.6 * area.h, r);
+    let at = tooltip_place(m, x, height, r);
     if high_contrast_theme(t) {
         g.rrect(at, 8.0, Some(t.tooltip), Some((t.on_tooltip, 1.0)));
     } else {
@@ -2896,6 +2944,7 @@ mod tests {
             ui.begin();
             g.push_clip(r);
             m.draw(&mut g, &mut ui, r, t);
+            m.draw_over(&mut g, &mut ui, r, t);
             g.pop_clip();
             if let Some(menu) = ui.menu.take() {
                 menu.draw(&mut g, &mut ui, size, t);
@@ -3062,6 +3111,12 @@ mod tests {
     impl window::Screen for Seen {
         fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
             self.0.borrow_mut().draw(g, ui, r, t);
+        }
+        fn draw_over(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
+            self.0.borrow_mut().draw_over(g, ui, r, t);
+        }
+        fn over(&self, r: Rect) -> Option<Rect> {
+            self.0.borrow().over(r)
         }
         fn on_event(&mut self, ev: &Event) -> bool {
             self.0.borrow_mut().on_event(ev)

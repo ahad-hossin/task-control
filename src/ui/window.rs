@@ -5,6 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
@@ -45,6 +46,15 @@ pub const WM_WIDGET: u32 = WM_APP + 16;
 pub trait Screen {
     /// Draws into `r`, in the window's DIPs, and adds the widgets to `ui`.
     fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, theme: &Theme);
+    /// Draws what lies on top of that, such as a tooltip. Called after `draw`, and also without
+    /// it while the picture of the last `draw` is still right: see `over`.
+    fn draw_over(&mut self, _g: &mut Gfx, _ui: &mut Ui, _r: Rect, _theme: &Theme) {}
+    /// Where `draw_over` draws something that may have moved or changed since it last did.
+    /// `None` when that is unknown, or when `draw` would not draw exactly the same again: then
+    /// everything is drawn. The window sees to all that it knows itself, such as `Ui` and theme.
+    fn over(&self, _r: Rect) -> Option<Rect> {
+        None
+    }
     /// True when the screen must be redrawn. For a `Key`, also that the window shall not use it
     /// to move the focus.
     fn on_event(&mut self, ev: &Event) -> bool;
@@ -53,6 +63,14 @@ pub trait Screen {
 impl Screen for Monitor {
     fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, theme: &Theme) {
         Monitor::draw(self, g, ui, r, theme);
+    }
+
+    fn draw_over(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, theme: &Theme) {
+        Monitor::draw_over(self, g, ui, r, theme);
+    }
+
+    fn over(&self, r: Rect) -> Option<Rect> {
+        Monitor::over(self, r)
     }
 
     fn on_event(&mut self, ev: &Event) -> bool {
@@ -202,8 +220,12 @@ pub struct Window {
     about: bool,
     /// Has the keyboard.
     active: bool,
-    /// The frame on screen is out of date.
+    /// The frame on screen is out of date, and all of it has to be drawn.
     dirty: bool,
+    /// The screen wants a frame after a mouse move. `Screen::over` says how much of one.
+    moved: bool,
+    /// Which widgets came from `Screen::draw_over`.
+    over_ids: Range<usize>,
     /// Focus as last told to the screen.
     told: Option<u32>,
     /// Widget the mouse button went down on.
@@ -261,6 +283,8 @@ impl Window {
             about: false,
             active: false,
             dirty: false,
+            moved: false,
+            over_ids: 0..0,
             told: None,
             press: None,
             drag: false,
@@ -542,7 +566,7 @@ impl Window {
         }
         if self.drag || self.in_screen(x, y) {
             self.over = true;
-            self.dirty |= self.screen.on_event(&Event::MouseMove { x, y });
+            self.moved |= self.screen.on_event(&Event::MouseMove { x, y });
         } else {
             self.leave_screen();
         }
@@ -665,7 +689,8 @@ impl Window {
     }
 
     fn paint(&mut self) {
-        self.dirty = false;
+        let all = std::mem::take(&mut self.dirty);
+        self.moved = false;
         let mut client = RECT::default();
         // SAFETY: `client` outlives the call.
         let _ = unsafe { GetClientRect(self.hwnd, &mut client) };
@@ -689,7 +714,9 @@ impl Window {
         };
         let size = (client.right as f32 / scale, client.bottom as f32 / scale);
         let zoomed = self.zoomed();
-        self.frame(&mut gfx, size, zoomed);
+        if all || !self.frame_over(&mut gfx, size) {
+            self.frame(&mut gfx, size, zoomed);
+        }
         if gfx.end() {
             // Built again on the next paint. A target that is lost at once waits for new input.
             self.lost += 1;
@@ -715,6 +742,13 @@ impl Window {
         g.push_clip(r);
         self.screen.draw(g, &mut self.ui, r, &t);
         g.pop_clip();
+        let over = self.screen.over(r).filter(|_| !self.popup_open());
+        g.keep(over);
+        let first = self.ui.widgets.len();
+        g.push_clip(r);
+        self.screen.draw_over(g, &mut self.ui, r, &t);
+        g.pop_clip();
+        self.over_ids = first..self.ui.widgets.len();
         self.draw_nav(g, size, &t);
         self.draw_title(g, w, zoomed, &t);
         if self.popup_open() {
@@ -726,9 +760,38 @@ impl Window {
         } else if self.about {
             self.draw_about(g, size, &t);
         }
+        self.draw_focus(g, size, &t);
+    }
+
+    /// Draws only what the screen has on top, over the picture kept by the last `frame`. False,
+    /// with nothing drawn, when that is not enough.
+    ///
+    /// The picture is kept only while the screen has something there that moves. It is not used
+    /// when `dirty` is set, a menu or card is open, the screen does not say `over`, or `Gfx` has
+    /// let it go, which it does for a new size or scale.
+    fn frame_over(&mut self, g: &mut Gfx, size: (f32, f32)) -> bool {
+        let r = content(size);
+        let over = self.screen.over(r).filter(|_| !self.popup_open());
+        if !over.is_some_and(|over| g.begin_over(over)) {
+            return false;
+        }
+        let t = self.theme.clone();
+        // The widgets change places with the drawing: the others stay as they are.
+        let after = self.ui.widgets.split_off(self.over_ids.end);
+        self.ui.widgets.truncate(self.over_ids.start);
+        g.push_clip(r);
+        self.screen.draw_over(g, &mut self.ui, r, &t);
+        g.pop_clip();
+        self.over_ids.end = self.ui.widgets.len();
+        self.ui.widgets.extend(after);
+        self.draw_focus(g, size, &t);
+        true
+    }
+
+    fn draw_focus(&self, g: &mut Gfx, size: (f32, f32), t: &Theme) {
         if self.ui.keyboard && self.active {
             if let Some(w) = self.ui.focused() {
-                focus_ring(g, w, size, &t);
+                focus_ring(g, w, size, t);
             }
         }
     }
@@ -1560,7 +1623,10 @@ unsafe fn calc_size(hwnd: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
 /// Colors what a growing window uncovers, until the next frame is drawn over it.
 unsafe fn erase(hwnd: HWND, hdc: HDC) {
     let Some(state) = state(hwnd) else { return };
-    let Ok(win) = state.try_borrow() else { return };
+    let Ok(mut win) = state.try_borrow_mut() else {
+        return;
+    };
+    win.dirty = true;
     let mut all = RECT::default();
     let _ = GetClientRect(hwnd, &mut all);
     let brush = CreateSolidBrush(win.theme.bg_bottom.to_ref());
@@ -1654,7 +1720,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let mut again = true;
             if let Ok(mut win) = state.try_borrow_mut() {
                 win.paint();
-                again = win.dirty;
+                again = win.dirty || win.moved;
             }
             uia::frame_drawn(hwnd);
             if again {
@@ -1680,7 +1746,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 && win.placed.is_some()
                 && win.placed == place_of(hwnd);
             let used = win.screen.on_event(&Event::QueryDone);
-            let redraw = std::mem::take(&mut win.dirty) || used;
+            let redraw = win.dirty || used;
             let dpi_override = win.dpi_override;
             drop(win);
             if fresh {
@@ -1723,7 +1789,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     let (handled, redraw) = match state.try_borrow_mut() {
         Ok(mut win) => {
             let handled = win.handle(msg, wp, lp);
-            (handled, std::mem::take(&mut win.dirty))
+            // Until the frame is drawn: it depends on `dirty` how much of it is.
+            (handled, win.dirty || std::mem::take(&mut win.moved))
         }
         Err(_) => return default(),
     };
