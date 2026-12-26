@@ -454,6 +454,9 @@ impl Writer {
                     self.shared.notify(Notice::RowsDropped);
                 }
                 if self.last_commit.elapsed() >= COMMIT {
+                    // Gives way to whatever the user is doing. A flush or a stop does not: Windows
+                    // allows little time before it sleeps or ends the session.
+                    let _low = Background::begin();
                     self.commit();
                 }
             }
@@ -669,8 +672,6 @@ impl Writer {
         if !self.disk_ok {
             return;
         }
-        // Writing gives way to whatever the user is doing. Queries run at normal priority.
-        let low = Background::begin();
         let now = unix_now();
         let mut res = db.write_rows(Level::S1, &self.rows);
         if res.is_ok() {
@@ -682,7 +683,6 @@ impl Writer {
                 res = db.roll_and_prune(now);
             }
         }
-        drop(low);
         match res {
             Ok(()) => {}
             Err(e) if Db::is_corruption(&e) => self.recover(),
@@ -1173,7 +1173,11 @@ mod tests {
         let dir = test_dir("stop");
         let shared = Shared::new(Some(dir.clone()));
         let threads = start(shared.clone());
-        sleep(Duration::from_millis(2600));
+        let begun = Instant::now();
+        while lock(&shared.live).ring.is_empty() {
+            assert!(begun.elapsed() < Duration::from_secs(20), "no row");
+            sleep(Duration::from_millis(50));
+        }
         // Even with a driver that does not come back.
         shared.hooks.probe_hang.store(true, Relaxed);
         sleep(Duration::from_millis(1200));
