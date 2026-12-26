@@ -1,13 +1,101 @@
-//! Monitor screen layout, tabs, details line, view state. T16.
+//! Monitor screen: layout, tabs, live graph, details line, banners, view state. T16.
+//!
+//! The time bar (`timebar.rs`) and the app list (`list.rs`) are parts of this screen with a file
+//! of their own. What they share is here:
+//!
+//! - **State.** `Monitor::timebar` and `Monitor::list` hold what each part keeps between frames.
+//! - **View.** `Monitor::view` says what is shown. Change it with `set_view` only: that loads the
+//!   points again and then calls `timebar::view_changed` and `list::view_changed`.
+//! - **Points.** `points` are the ones on the graph, kept up to date from the live ring at each
+//!   tick. The ring holds 5 minutes; for more, the time bar asks the database and hands the
+//!   answer to `set_points`. New rows are then added to that.
+//! - **Time and place.** `visible` is the range asked for. `x_at` and `time_at` go between a time
+//!   and a place on the graph; `time_at` gives nothing while the per-core view hides the graph.
+//! - **Queries.** `ask` sends one and returns its request ID. The answer comes to `on_reply` of
+//!   the part that asked, also when it is no longer wanted: compare the ID with the last one.
+//! - **IDs.** Widgets and actions are numbered from `MONITOR_IDS`, `TIMEBAR_IDS` and `LIST_IDS`.
+//!   `SEARCH_ID` belongs to the list, whose rows are numbered by app: see `LIST_ROWS`. A screen
+//!   reader says the name of a widget and then its value, so a value goes into only one of them.
+//!
+//! **Drawing** goes banners, tabs, graph, details line, `timebar::draw`, `list::draw`,
+//! `timebar::draw_over`. This is also the order the Tab key follows.
+//!
+//! **Events.** `Tick` is handled by `Monitor` first, so both parts see the new row, then by the
+//! time bar, then by the list. `Focus`, `KeyUp` and the mouse events go to the time bar and then
+//! to the list, always to both. `Key` and `Char` go first to the part that has the focused
+//! widget, the time bar if neither has, and to the other one only when that returns false.
+//! `Action` goes only to the owner of its number. `QueryDone` goes to neither: see `on_reply`.
 
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::mem::take;
+use std::ops::Range as Ids;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::model::{Measure, SysVals};
-use crate::recorder::Shared;
-use crate::ui::gfx::{Gfx, Rect};
-use crate::ui::theme::Theme;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    VIRTUAL_KEY, VK_END, VK_HOME, VK_LEFT, VK_RIGHT,
+};
+
+use crate::model::*;
+use crate::pack;
+use crate::recorder::{lock, Details, Notice, Query, Reply, Shared, WriterMsg, DEV_DISK, DEV_GPU};
+use crate::ui::gfx::{Align, Font, Gfx, Rect};
+use crate::ui::graph::{self, Pt, Scale};
+use crate::ui::theme::{Color, Theme};
 use crate::ui::timebar::Range;
-use crate::ui::widgets::{Event, Ui};
+use crate::ui::widgets::{
+    high_contrast_theme, Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID, WINDOW_IDS,
+};
+use crate::ui::{fmt, list, timebar};
+
+/// Widget IDs and action numbers of this file, of `timebar.rs` and of `list.rs`.
+pub const MONITOR_IDS: Ids<u32> = 0x100..0x1_0000;
+pub const TIMEBAR_IDS: Ids<u32> = 0x1_0000..0x2_0000;
+pub const LIST_IDS: Ids<u32> = 0x2_0000..WINDOW_IDS;
+/// The part of `LIST_IDS` for rows: the row of an app has this plus the app's ID, wherever it
+/// is in the list, so that a screen reader stays with the app when the order changes.
+pub const LIST_ROWS: Ids<u32> = 0x10_0000..WINDOW_IDS;
+
+/// The graph. Its widget is there unless the per-core view is open.
+pub const GRAPH: u32 = 0x100;
+const CORES: u32 = 0x101;
+const DEVICE: u32 = 0x102;
+const DETAILS: u32 = 0x103;
+const BAR: u32 = 0x104;
+const TAB: u32 = 0x110;
+const BANNER: u32 = 0x120;
+const BANNER_CLOSE: u32 = 0x130;
+/// Actions of the device menu: all devices, or this plus the device ID.
+const DEVICE_ALL: u32 = 0x1000;
+/// One logical processor each in the per-core view.
+const CORE: u32 = 0x8000;
+
+/// What the ring can show without the database.
+pub const LIVE: Range = Range::Live(300);
+
+/// In tab order.
+const TABS: [(Measure, &str); 6] = [
+    (Measure::Cpu, "CPU"),
+    (Measure::Mem, "Memory"),
+    (Measure::Disk, "Disk"),
+    (Measure::Gpu, "GPU"),
+    (Measure::Net, "Net"),
+    (Measure::Procs, "Processes"),
+];
+
+/// Seconds shown per processor.
+const CORE_SECS: i64 = 60;
+/// A device missing from this many rows in a row is gone. One missed read is not enough.
+const GONE: u8 = 5;
+
+thread_local! {
+    /// The measures that have had a value in this run, by `Measure as usize`. Kept past the
+    /// window, so a source that fails for a while does not lose its tab when it is reopened.
+    static SEEN: Cell<[bool; 6]> = const { Cell::new([false; 6]) };
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct View {
@@ -22,42 +110,2468 @@ pub struct View {
 /// Screen rectangles in DIPs.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Layout {
+    /// All banners together; as many as fit.
     pub banner: Rect,
     pub tabs: Rect,
+    /// What the tabs leave free at their right. Set by `draw`; may be empty.
+    pub tabs_free: Rect,
+    /// `graph::plot_rect` gives the part with the plot.
     pub graph: Rect,
     pub time_labels: Rect,
+    /// Per-core or device button, used/total bar and details line.
+    pub details: Rect,
     pub time_controls: Rect,
     pub search: Rect,
     pub list: Rect,
 }
 
+/// The files that `Monitor` passes answers on to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Part {
+    Timebar,
+    List,
+}
+
 pub struct Monitor {
     pub shared: Arc<Shared>,
+    /// Read it freely; change it with `set_view`.
     pub view: View,
+    pub timebar: timebar::State,
+    pub list: list::State,
+    /// Rectangles of this frame, in the window's DIPs.
+    pub layout: Layout,
+    /// The widget with the keyboard focus.
+    pub focus: Option<u32>,
+    /// System values of the newest row.
+    pub sys: SysVals,
+    /// As in `Live::details`, except `cores`, which stays empty.
+    pub details: Details,
+    /// Where the newest row ends, or the time of opening before there is one.
+    now: i64,
+    /// Points in the visible range, in time order, between a marker at each end of it.
+    pts: Vec<Pt>,
+    /// Seconds per database row of `pts`.
+    step: i64,
+    /// `t` of the newest row taken from the ring.
+    seen: Option<i64>,
+    dev_gen: Option<u32>,
+    /// The selected device in the newest row.
+    dev: Option<Entry>,
+    /// Devices in use, and how many rows in a row each has been missing from.
+    present: Vec<(u32, u8)>,
+    device_menu: bool,
+    cores_on: bool,
+    cores: VecDeque<(i64, Vec<u16>)>,
+    /// A frame was drawn since the last tick; none is while the window is minimized.
+    drawn: bool,
+    /// An arrow key was just pressed on a tab: the tab it moves to is opened.
+    arrow: bool,
+    closed: Vec<Notice>,
+    /// Ticks in a row without network use per app.
+    net_off: u8,
+    asked: Vec<(u64, Part)>,
 }
 
 impl Monitor {
-    pub fn new(_shared: Arc<Shared>) -> Monitor {
-        todo!()
+    pub fn new(shared: Arc<Shared>) -> Monitor {
+        let clock = SystemTime::now().duration_since(UNIX_EPOCH);
+        let mut m = Monitor {
+            shared,
+            view: View {
+                measure: Measure::Cpu,
+                range: LIVE,
+                pinned: None,
+                device: None,
+            },
+            timebar: Default::default(),
+            list: Default::default(),
+            layout: layout(853.0, 843.0, 0),
+            focus: None,
+            sys: SysVals::default(),
+            details: Details::default(),
+            now: clock.map_or(0, |d| d.as_secs() as i64),
+            pts: Vec::new(),
+            step: 1,
+            seen: None,
+            dev_gen: None,
+            dev: None,
+            present: Vec::new(),
+            device_menu: false,
+            cores_on: false,
+            cores: VecDeque::new(),
+            drawn: true,
+            arrow: false,
+            closed: Vec::new(),
+            net_off: GONE,
+            asked: Vec::new(),
+        };
+        m.reload();
+        m
     }
 
-    /// Draws the screen into `r` and adds its widgets to `ui`.
-    pub fn draw(&mut self, _g: &mut Gfx, _ui: &mut Ui, _r: Rect, _theme: &Theme) {
-        todo!()
+    // --- For the time bar and the list ---
+
+    /// Shows something else. False when that is what is shown already. Another measure starts
+    /// with all devices, and what is gone gives way: a tab to CPU, a device to all of them.
+    pub fn set_view(&mut self, mut view: View) -> bool {
+        let old = self.view;
+        if !shown(view.measure) {
+            view.measure = Measure::Cpu;
+        }
+        let there = |id: &u32| self.present.iter().any(|p| p.0 == *id);
+        view.device = view
+            .device
+            .filter(|id| view.measure == old.measure && there(id));
+        if view == old {
+            return false;
+        }
+        self.view = view;
+        if (view.range, view.pinned) != (old.range, old.pinned) {
+            self.cores_on = false; // that view has no history
+        }
+        self.want_cores(true);
+        if (view.measure, view.range, view.device) != (old.measure, old.range, old.device) {
+            self.reload();
+        }
+        timebar::view_changed(self, &old);
+        list::view_changed(self, &old);
+        true
     }
+
+    /// The visible time range asked for: from, and to, which is not part of it.
+    pub fn visible(&self) -> (i64, i64) {
+        match self.view.range {
+            Range::Live(secs) => (self.now.saturating_sub(secs.max(1)), self.now),
+            Range::Fixed(from, to) => (from, to.max(from.saturating_add(1))),
+        }
+    }
+
+    /// The points on the graph, in its unit: 0.01% also for memory. One with `n` 0 only marks an
+    /// end of the range.
+    pub fn points(&self) -> &[Pt] {
+        &self.pts
+    }
+
+    /// Shows points that came from the database for the current view, as `Db::graph` gives them,
+    /// in place of what the live ring has. `step` is `Level::secs`.
+    ///
+    /// Rows the database does not have yet are added from the ring, now and at each tick.
+    pub fn set_points(&mut self, mut pts: Vec<Pt>, step: i64) {
+        if self.view.measure == Measure::Mem {
+            // shortcut: the share is of the memory there is now; store the total per point if
+            // history from before a memory upgrade has to be right.
+            match self.sys.v[S_MEM_TOTAL].filter(|total| *total > 0) {
+                Some(total) => {
+                    for p in &mut pts {
+                        p.avg = p.avg * 10_000.0 / total as f64;
+                        p.peak = p.peak * 10_000.0 / total as f64;
+                    }
+                }
+                None => pts.clear(),
+            }
+        }
+        let have = pts.last().map_or(i64::MIN, end_of);
+        self.pts = pts;
+        self.step = step.max(1);
+        let view = self.view;
+        let shared = self.shared.clone();
+        for row in lock(&shared.live).ring.iter().filter(|r| r.t >= have) {
+            self.add(row, value(&view, row));
+        }
+        self.fit();
+    }
+
+    /// Where time `t` is on the graph, in the window's DIPs. Outside the plot for other times.
+    pub fn x_at(&self, t: i64) -> f32 {
+        let (from, to) = self.span();
+        let plot = graph::plot_rect(self.layout.graph);
+        plot.x + ((t as f64 - from as f64) / (to as f64 - from as f64)) as f32 * plot.w
+    }
+
+    /// The time at `x` on the graph. `None` beside the plot and while there is no graph.
+    pub fn time_at(&self, x: f32) -> Option<i64> {
+        let (from, to) = self.span();
+        let plot = graph::plot_rect(self.layout.graph);
+        let part = f64::from((x - plot.x) / plot.w);
+        let on = !self.per_core() && (0.0..=1.0).contains(&part);
+        let t = from as f64 + part * (to as f64 - from as f64);
+        on.then(|| (t as i64).clamp(from, to - 1))
+    }
+
+    /// Asks the database. `None` when there is no writer.
+    pub fn ask(&mut self, part: Part, query: Query) -> Option<u64> {
+        // Not per window: an answer to the window before must not look like one to this.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Relaxed);
+        let writer = self.shared.writer.get()?;
+        writer.send(WriterMsg::Query(query, id)).ok()?;
+        self.asked.push((id, part));
+        Some(id)
+    }
+
+    // --- Values ---
+
+    /// First and last time of the plot, as the graph works them out from the points.
+    fn span(&self) -> (i64, i64) {
+        graph::time_range(&self.pts, self.step).unwrap_or(self.visible())
+    }
+
+    /// Reads the whole ring again, after the view has changed.
+    fn reload(&mut self) {
+        self.pts.clear();
+        self.step = 1;
+        self.seen = None;
+        self.dev = None;
+        self.take_rows();
+        self.fit();
+    }
+
+    /// Takes the rows that are new in the ring, and the values that are not stored. True when
+    /// there is something new.
+    fn take_rows(&mut self) -> bool {
+        let shared = self.shared.clone();
+        // Read before the list it belongs to, so that a change in between is seen next time.
+        let gen = shared.dev_gen.load(Relaxed);
+        let live = lock(&shared.live);
+        let ring = &live.ring;
+        // From the end: after a step back of the clock a time can be there twice.
+        let known = self
+            .seen
+            .and_then(|t| ring.iter().rposition(|r| r.t == t))
+            .map_or(0, |i| i + 1);
+        let mut seen = SEEN.get();
+        for (i, row) in ring.iter().enumerate().skip(known) {
+            for (m, _) in TABS {
+                seen[m as usize] |= total(m, &row.sys).is_some();
+            }
+            self.add(row, value(&self.view, row));
+            if i + usize::from(GONE) >= ring.len() {
+                let devs = pack::decode(&row.dev).map_or(Vec::new(), |d| d.1);
+                self.note_devices(&devs);
+                let mine = |e: &&Entry| Some(e.id) == self.view.device;
+                self.dev = devs.iter().find(mine).copied();
+            }
+        }
+        SEEN.set(seen);
+        let new = known < ring.len();
+        if let Some(row) = ring.back().filter(|_| new) {
+            self.sys.clone_from(&row.sys);
+            self.seen = Some(row.t);
+            self.now = row.t + 1;
+        }
+        let (from, to) = (&live.details, &mut self.details);
+        to.uptime_s = from.uptime_s;
+        to.cpu_mhz = from.cpu_mhz;
+        to.mem_reserved_kb = from.mem_reserved_kb;
+        to.mem_cached_kb = from.mem_cached_kb;
+        to.disk_response_us = from.disk_response_us;
+        for (to, from) in [
+            (&mut to.gpu_name, &from.gpu_name),
+            (&mut to.gpu_driver, &from.gpu_driver),
+        ] {
+            if to != from {
+                to.clone_from(from);
+            }
+        }
+        if self.dev_gen != Some(gen) {
+            self.dev_gen = Some(gen);
+            to.devices.clone_from(&from.devices);
+        }
+        self.net_off = if live.unknown.net {
+            self.net_off.saturating_add(1)
+        } else {
+            0
+        };
+        if self.per_core() && !from.cores.is_empty() {
+            let at = self.now;
+            if self.cores.back().is_none_or(|c| c.0 != at) {
+                self.cores.retain(|c| c.0 < at && c.0 > at - CORE_SECS);
+                self.cores.push_back((at, from.cores.clone()));
+            }
+        }
+        new
+    }
+
+    /// Adds a row to the points. It ends where the row does: what was later is no longer true
+    /// when the clock has moved back.
+    fn add(&mut self, row: &Row, value: Option<f64>) {
+        let t = row.t;
+        if let Range::Fixed(from, to) = self.view.range {
+            if !(from..to).contains(&t) {
+                return;
+            }
+        }
+        while self.pts.last().is_some_and(|p| p.n == 0 || p.t >= t) {
+            self.pts.pop();
+        }
+        let Some(v) = value else { return };
+        // Not more points than the graph is wide.
+        let (from, to) = self.visible();
+        let wide = graph::plot_rect(self.layout.graph).w as i64;
+        let bucket = to.saturating_sub(from) / wide.max(1);
+        match self.pts.last_mut() {
+            Some(p) if t - p.t < bucket && t <= end_of(p).saturating_add(self.step) => {
+                let n = f64::from(p.n);
+                p.avg = (p.avg * n + v) / (n + 1.0);
+                p.peak = p.peak.max(v);
+                p.n += 1;
+            }
+            _ => self.pts.push(Pt {
+                t,
+                avg: v,
+                peak: v,
+                n: 1,
+            }),
+        }
+    }
+
+    /// Cuts the points to the visible range and marks both ends of it.
+    fn fit(&mut self) {
+        let (from, to) = self.visible();
+        self.pts.retain(|p| p.n > 0 && p.t < to && end_of(p) > from);
+        if let Some(p) = self.pts.first_mut().filter(|p| p.t < from) {
+            p.n = (end_of(p) - from).max(1) as u32;
+            p.t = from;
+        }
+        let mark = |t| Pt { t, ..Pt::default() };
+        self.pts.insert(0, mark(from));
+        self.pts.push(mark(to));
+    }
+
+    fn note_devices(&mut self, devs: &[Entry]) {
+        if devs.is_empty() {
+            return; // the read failed, which says nothing about any of them
+        }
+        for p in &mut self.present {
+            p.1 += 1;
+        }
+        for e in devs {
+            match self.present.iter_mut().find(|p| p.0 == e.id) {
+                Some(p) => p.1 = 0,
+                None => self.present.push((e.id, 0)),
+            }
+        }
+        self.present.retain(|p| p.1 < GONE);
+    }
+
+    /// IDs and names of the devices of the current tab.
+    fn devices(&self) -> Vec<(u32, &str)> {
+        let kind = match self.view.measure {
+            Measure::Disk => DEV_DISK,
+            Measure::Gpu => DEV_GPU,
+            _ => return Vec::new(),
+        };
+        let devs = self.details.devices.iter().filter(|d| d.kind == kind);
+        devs.filter(|d| self.present.iter().any(|p| p.0 == d.id))
+            .map(|d| (d.id, d.name.as_str()))
+            .collect()
+    }
+
+    /// Value of the newest row for what the graph shows.
+    fn current(&self) -> Option<u64> {
+        match self.view.device {
+            Some(_) => self.dev.map(|e| of_device(self.view.measure, &e)),
+            None => total(self.view.measure, &self.sys),
+        }
+    }
+
+    /// Used and total KiB for the bar of the Memory and GPU tabs.
+    fn used_total(&self) -> Option<(Option<u64>, Option<u64>)> {
+        let v = &self.sys.v;
+        match (self.view.measure, self.view.device) {
+            (Measure::Mem, _) => Some((v[S_MEM], v[S_MEM_TOTAL])),
+            (Measure::Gpu, None) => Some((v[S_VRAM], v[S_VRAM_TOTAL])),
+            (Measure::Gpu, Some(_)) => Some((
+                self.dev.map(|e| e.v[D_VRAM]),
+                self.dev.map(|e| e.v[D_VRAM_TOTAL]),
+            )),
+            _ => None,
+        }
+    }
+
+    fn per_core(&self) -> bool {
+        self.cores_on && self.view.measure == Measure::Cpu
+    }
+
+    fn want_cores(&mut self, visible: bool) {
+        let want = visible && self.per_core();
+        self.shared.want_cores.store(want, Relaxed);
+        if !self.per_core() {
+            self.cores.clear();
+        }
+    }
+
+    // --- Events ---
 
     /// True when the screen must be redrawn.
-    pub fn on_event(&mut self, _ev: &Event) -> bool {
-        todo!()
+    pub fn on_event(&mut self, ev: &Event) -> bool {
+        match *ev {
+            Event::Tick => {
+                if !take(&mut self.drawn) {
+                    self.want_cores(false); // the next frame turns it on again
+                }
+                let before = self.now;
+                let new = self.take_rows();
+                let (from, to) = self.visible();
+                if self.now < before && to.saturating_sub(from) <= 300 {
+                    self.reload(); // what had slid out of the range may be in it again
+                } else if new {
+                    self.fit();
+                }
+                if new {
+                    self.set_view(self.view); // the device or the tab may be gone
+                }
+                new | self.both(ev)
+            }
+            Event::QueryDone => self.take_replies(),
+            Event::Action(a) if TIMEBAR_IDS.contains(&a) => timebar::on_event(self, ev),
+            Event::Action(a) if LIST_IDS.contains(&a) => list::on_event(self, ev),
+            Event::Action(a) => self.act(a),
+            Event::Focus(id) => {
+                self.focus = id;
+                let tab = id.filter(|_| take(&mut self.arrow)).and_then(tab_of);
+                let opened = tab.is_some_and(|m| self.open_tab(m));
+                opened | self.both(ev)
+            }
+            Event::Key { .. } | Event::Char(_) => {
+                let list_has = |id| id == SEARCH_ID || LIST_IDS.contains(&id);
+                let mut parts: [fn(&mut Monitor, &Event) -> bool; 2] =
+                    [timebar::on_event, list::on_event];
+                if self.focus.is_some_and(list_has) {
+                    parts.reverse();
+                }
+                let used = parts.into_iter().any(|on_event| on_event(self, ev));
+                if let Event::Key { vk, ctrl, shift } = *ev {
+                    let along = [VK_LEFT, VK_RIGHT, VK_HOME, VK_END].contains(&VIRTUAL_KEY(vk));
+                    self.arrow =
+                        !used && !ctrl && !shift && along && self.focus.and_then(tab_of).is_some();
+                }
+                used
+            }
+            _ => self.both(ev),
+        }
+    }
+
+    fn both(&mut self, ev: &Event) -> bool {
+        timebar::on_event(self, ev) | list::on_event(self, ev)
+    }
+
+    fn act(&mut self, action: u32) -> bool {
+        let view = self.view;
+        match action {
+            CORES => {
+                let on = !self.cores_on;
+                if on {
+                    // It is live only, so a look at the past ends here.
+                    let (range, pinned) = (LIVE, None);
+                    self.set_view(View {
+                        range,
+                        pinned,
+                        ..view
+                    });
+                }
+                self.cores_on = on;
+                self.want_cores(true);
+            }
+            DEVICE => self.device_menu = true,
+            DEVICE_ALL..CORE => {
+                let id = action - DEVICE_ALL;
+                let device = (id != 0).then_some(id);
+                return self.set_view(View { device, ..view });
+            }
+            BANNER_CLOSE..DEVICE_ALL => {
+                let list = lock(&self.shared.notices);
+                let these = list.iter().filter(|n| kind(n) == action - BANNER_CLOSE);
+                self.closed.extend(these.cloned());
+            }
+            _ => return tab_of(action).is_some_and(|m| self.open_tab(m)),
+        }
+        true
+    }
+
+    fn open_tab(&mut self, measure: Measure) -> bool {
+        self.set_view(View {
+            measure,
+            ..self.view
+        })
+    }
+
+    /// Passes the answers that have arrived on to whoever asked.
+    fn take_replies(&mut self) -> bool {
+        let mut mine = Vec::new();
+        // The window and the controller use the upper half of the numbers.
+        lock(&self.shared.replies).retain_mut(|(id, reply)| {
+            let own = *id >> 63 == 0;
+            if own {
+                mine.push((*id, std::mem::replace(reply, Reply::Failed)));
+            }
+            !own
+        });
+        let mut redraw = false;
+        for (id, reply) in mine {
+            // Otherwise it was asked by a window that has been closed.
+            if let Some(at) = self.asked.iter().position(|a| a.0 == id) {
+                redraw |= match self.asked.swap_remove(at).1 {
+                    Part::Timebar => timebar::on_reply(self, id, reply),
+                    Part::List => list::on_reply(self, id, reply),
+                };
+            }
+        }
+        redraw
+    }
+
+    /// Kind and text of the notices that still hold and were not closed.
+    fn banners(&mut self) -> Vec<(u32, String)> {
+        let list = lock(&self.shared.notices);
+        // One that comes back after it had ended is news again.
+        self.closed.retain(|c| list.contains(c));
+        let mut out: Vec<(u32, String)> = Vec::new();
+        for n in list.iter().filter(|n| !self.closed.contains(n)) {
+            // This one stays in the list when the source works again.
+            let over = *n == Notice::SourceOff("net") && self.net_off < GONE;
+            let kind = kind(n);
+            if !over && out.iter().all(|b| b.0 != kind) {
+                out.extend(banner_text(n).map(|text| (kind, text)));
+            }
+        }
+        out
+    }
+
+    // --- Drawing ---
+
+    /// Draws the screen into `r` and adds its widgets to `ui`.
+    pub fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
+        self.drawn = true;
+        self.want_cores(true);
+        let banners = self.banners();
+        self.layout = layout(r.w, r.h, banners.len()).at(r.x, r.y);
+        let l = self.layout;
+        draw_banners(g, ui, l.banner, &banners, t);
+        self.draw_tabs(g, ui, t);
+        if self.per_core() {
+            self.draw_cores(g, ui, t);
+        } else {
+            self.draw_graph(g, ui, t);
+        }
+        self.draw_details(g, ui, t);
+        timebar::draw(self, g, ui, l.time_controls, t);
+        list::draw(self, g, ui, l.list, t);
+        timebar::draw_over(self, g, ui, r, t);
+    }
+
+    fn draw_tabs(&mut self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
+        let r = self.layout.tabs;
+        let mut tabs: Vec<Tab> = Vec::new();
+        for compact in [false, true] {
+            let all = TABS.iter().filter(|(m, _)| shown(*m));
+            tabs = all
+                .map(|&(measure, name)| Tab::new(g, measure, name, &self.sys, compact))
+                .collect();
+            if row_width(&tabs) <= r.w {
+                break;
+            }
+        }
+        // Every value is cut by its share if it still does not fit.
+        let over = (row_width(&tabs) - r.w).max(0.0);
+        let values: f32 = tabs.iter().map(|tab| tab.value_w).sum();
+        for tab in &mut tabs {
+            tab.value_w -= tab.value_w * (over / values).min(1.0);
+        }
+        let mut x = r.x;
+        for tab in &tabs {
+            let id = TAB + tab.measure as u32;
+            let on = tab.measure == self.view.measure;
+            let pill = rect(x, r.y, tab.width(), r.h);
+            let (fill, ink, soft) = if on {
+                (t.accent, t.on_accent, t.on_accent)
+            } else if ui.hot == Some(id) {
+                (t.nav_pill, t.text, t.text)
+            } else {
+                (t.tab_idle, t.text, t.text_secondary)
+            };
+            g.rrect(pill, r.h / 2.0, Some(fill), edge(t).filter(|_| !on));
+            let name = rect(x + tab.pad, r.y, tab.name_w, r.h);
+            g.text(tab.name, name, tab.font, ink, Align::Left);
+            let value = rect(name.x + name.w + VALUE_GAP, r.y, tab.value_w, r.h);
+            g.text(&tab.value, value, font(12, 500), soft, Align::Right);
+            ui.add(Widget {
+                action: id,
+                selected: on,
+                value: tab_value(tab.measure, &self.sys).unwrap_or("unknown".into()),
+                ..Widget::new(id, Role::Tab, pill, tab.name)
+            });
+            x += pill.w + tab.gap;
+        }
+        self.layout.tabs_free = rect(x, r.y, (r.x + r.w - x).max(0.0), r.h);
+    }
+
+    fn draw_graph(&self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
+        let (r, measure) = (self.layout.graph, self.view.measure);
+        let scale = graph::scale(&self.pts, measure);
+        graph::draw(g, r, &self.pts, &scale, measure, self.step, t);
+        let plot = graph::plot_rect(r);
+        let (from, to) = self.span();
+        // A dot where the line is now.
+        let last = self.pts.iter().rev().find(|p| p.n > 0);
+        if let (Some(p), Range::Live(_)) = (last.filter(|p| end_of(p) >= to), self.view.range) {
+            let y = plot.y + plot.h - scale.y(p.avg) * plot.h;
+            let dot = rect(plot.x + plot.w - 2.5, y - 2.5, 5.0, 5.0);
+            g.rrect(dot, 2.5, Some(t.accent), None);
+        }
+        ui.add(Widget::new(GRAPH, Role::Image, r, self.graph_name()));
+
+        let labels = self.layout.time_labels;
+        let per_sec = plot.w / to.saturating_sub(from).max(1) as f32;
+        let right = plot.x + plot.w;
+        // Some way past the right edge, so that a new label fades in as the old one fades out.
+        let ahead = (40.0 / per_sec) as i64;
+        for (at, text) in ticks(from, to, plot.w, ahead) {
+            let x = self.x_at(at);
+            let half = g.text_width(&text, SMALL).ceil() / 2.0 + 1.0;
+            let seen = ((x - plot.x + 8.0) / 40.0).min((right + 40.0 - x) / 40.0);
+            if seen <= 0.0 || x - half < 2.0 {
+                continue;
+            }
+            let color = faded(t.text_secondary, seen);
+            let at = rect(x - half, labels.y, 2.0 * half, labels.h);
+            g.text(&text, at, SMALL, color, Align::Center);
+        }
+    }
+
+    /// What a screen reader says for the graph.
+    fn graph_name(&self) -> String {
+        let measure = self.view.measure;
+        let what = match measure {
+            Measure::Cpu => "CPU use",
+            Measure::Mem => "Memory use",
+            Measure::Disk => "Disk use",
+            Measure::Gpu => "GPU use",
+            Measure::Net => "Network use",
+            Measure::Procs => "Processes",
+        };
+        let value = self.current().map(|v| value_text(measure, v));
+        let value = value.unwrap_or("unknown".into());
+        match self.device_name() {
+            Some(name) => format!("{what} of {name}: {value}"),
+            None => format!("{what}: {value}"),
+        }
+    }
+
+    fn device_name(&self) -> Option<&str> {
+        let id = self.view.device?;
+        let d = self.details.devices.iter().find(|d| d.id == id)?;
+        Some(&d.name)
+    }
+
+    /// One small graph per logical processor, or only its number where there is no room for one.
+    fn draw_cores(&self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
+        let (r, labels) = (self.layout.graph, self.layout.time_labels);
+        let Some((_, latest)) = self.cores.back() else {
+            let text = "Waiting for values from Windows";
+            g.text(text, r, font(13, 400), t.text_secondary, Align::Center);
+            ui.add(Widget::new(CORE, Role::Text, r, text));
+            return;
+        };
+        let (cols, gap, (w, h)) = grid(latest.len(), r.w, r.h);
+        let graphs = w >= 64.0 && h >= 36.0;
+        let note = if graphs {
+            format!("Use of each logical processor, last {CORE_SECS} seconds")
+        } else {
+            "Use of each logical processor in percent, from processor 0".into()
+        };
+        g.text(&note, labels, SMALL, t.text_secondary, Align::Center);
+        let full = Scale {
+            top: 10_000.0,
+            mid: None,
+        };
+        let mark = |t| Pt { t, ..Pt::default() };
+        let mut pts: Vec<Pt> = Vec::with_capacity(self.cores.len() + 2);
+        for (i, &v) in latest.iter().enumerate() {
+            let x = r.x + (i % cols) as f32 * (w + gap);
+            let y = r.y + (i / cols) as f32 * (h + gap);
+            let cell = rect(x, y, w, h);
+            let whole = (u32::from(v) + 50) / 100;
+            g.rrect(cell, 6.0, Some(t.card), edge(t));
+            if graphs {
+                let head = rect(x + 6.0, y + 2.0, w - 12.0, 16.0);
+                g.text(&i.to_string(), head, SMALL, t.text_secondary, Align::Left);
+                let text = format!("{whole}%");
+                g.text(&text, head, font(12, 500), t.text, Align::Right);
+                pts.clear();
+                pts.push(mark(self.now - CORE_SECS));
+                pts.extend(self.cores.iter().filter_map(|(at, c)| {
+                    let v = f64::from(*c.get(i)?);
+                    Some(Pt {
+                        t: at - 1,
+                        avg: v,
+                        peak: v,
+                        n: 1,
+                    })
+                }));
+                pts.push(mark(self.now));
+                // Without a scale of its own unless there is plenty of room: see `graph::draw`.
+                let tall = if w < 160.0 || h >= 110.0 {
+                    h - 21.0
+                } else {
+                    (h - 21.0).min(47.0)
+                };
+                let at = rect(x + 4.0, y + h - 3.0 - tall, w - 8.0, tall);
+                graph::draw(g, at, &pts, &full, Measure::Cpu, 1, t);
+            } else {
+                let part = f32::from(v) / 10_000.0;
+                let level = rect(x, y + h * (1.0 - part), w, h * part);
+                g.push_clip(level);
+                g.rrect(cell, 6.0, Some(faded(t.accent, 0.35)), None);
+                g.pop_clip();
+                let color = t.text;
+                g.text(
+                    &whole.to_string(),
+                    cell,
+                    font(12, 500),
+                    color,
+                    Align::Center,
+                );
+            }
+            let name = format!("Processor {i}");
+            ui.add(Widget {
+                value: format!("{whole}%"),
+                ..Widget::new(CORE + i as u32, Role::Image, cell, name)
+            });
+        }
+    }
+
+    fn draw_details(&mut self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
+        let r = self.layout.details;
+        let left = self.draw_button(g, ui, r, t);
+        let r = rect(left, r.y, r.x + r.w - left, r.h);
+        let mut line = r;
+        if let Some((used, total)) = self.used_total() {
+            let row = rect(r.x, r.y, r.w, 20.0);
+            line = rect(r.x, r.y + 20.0, r.w, 20.0);
+            let size = |kb: Option<u64>| {
+                let kb = kb.map(|kb| kb.saturating_mul(1024));
+                kb.map_or("\u{2013}".into(), fmt::bytes)
+            };
+            let (used_text, of_text) = (size(used), format!(" / {}", size(total)));
+            let of_w = g.text_width(&of_text, SMALL).ceil() + 1.0;
+            let used_w = g.text_width(&used_text, font(12, 700)).ceil() + 1.0;
+            let end = r.x + r.w;
+            let at = rect(end - of_w, row.y, of_w, row.h);
+            g.text(&of_text, at, SMALL, t.text_secondary, Align::Left);
+            let at = rect(end - of_w - used_w, row.y, used_w, row.h);
+            g.text(&used_text, at, font(12, 700), t.text, Align::Right);
+            // Room for `888 GB / 888 GB`, so the bar keeps its length.
+            let texts = (of_w + used_w).max(100.0);
+            let track = rect(r.x, row.y + 8.0, (r.w - texts - 12.0).max(0.0), 4.0);
+            g.rrect(track, 2.0, Some(t.tile), edge(t));
+            if let (Some(used), Some(total @ 1..)) = (used, total) {
+                let w = track.w * (used as f64 / total as f64).min(1.0) as f32;
+                g.rrect(Rect { w, ..track }, 2.0, Some(t.accent), None);
+            }
+            let what = if self.view.measure == Measure::Mem {
+                "Memory"
+            } else {
+                "Graphics memory"
+            };
+            let name = format!("{what} in use: {} of {}", size(used), size(total));
+            ui.add(Widget::new(BAR, Role::Text, row, name));
+        }
+
+        let items = self.items();
+        let mut x = line.x;
+        for item in &items {
+            let label = if item.label.is_empty() {
+                0.0
+            } else {
+                g.text_width(item.label, SMALL).ceil() + 6.0
+            };
+            let room = g.text_width(item.room, VALUE);
+            let value = g.text_width(&item.value, VALUE).max(room).ceil() + 1.0;
+            let free = line.x + line.w - x;
+            if free < (label + value).min(label + 40.0) {
+                g.text(
+                    "\u{2026}",
+                    rect(x, line.y, 12.0, line.h),
+                    VALUE,
+                    t.text,
+                    Align::Left,
+                );
+                break;
+            }
+            let at = rect(x, line.y, label, line.h);
+            g.text(item.label, at, SMALL, t.text_secondary, Align::Left);
+            let at = rect(x + label, line.y, value.min(free - label), line.h);
+            g.text(&item.value, at, VALUE, t.text, Align::Left);
+            x += label + value + 16.0;
+        }
+        let all: Vec<String> = items
+            .iter()
+            .map(|i| format!("{} {}", i.label, i.value).trim().to_string())
+            .collect();
+        ui.add(Widget::new(DETAILS, Role::Text, line, all.join(", ")));
+    }
+
+    /// The button at the left of the details line, if the tab has one. Returns where the rest
+    /// of the line starts.
+    fn draw_button(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
+        let devices = self.devices();
+        let (id, text, name, opens) = if self.view.measure == Measure::Cpu {
+            let (text, name) = if self.cores_on {
+                ("Whole CPU", "Show the whole CPU")
+            } else {
+                ("Per core", "Show each logical processor")
+            };
+            (CORES, text.to_string(), name.to_string(), false)
+        } else if devices.len() > 1 || self.view.device.is_some() {
+            let all = if self.view.measure == Measure::Disk {
+                "All disks"
+            } else {
+                "All GPUs"
+            };
+            let text = self.device_name().unwrap_or(all).to_string();
+            let name = format!("Device: {text}");
+            (DEVICE, text, name, true)
+        } else {
+            return r.x;
+        };
+        let arrow = if opens { 18.0 } else { 0.0 };
+        let text_w = g.text_width(&text, font(13, 500)).ceil() + 1.0;
+        let w = (text_w + arrow + 24.0).min((r.w * 0.3).max(120.0));
+        let pill = rect(r.x, r.y + (r.h - 28.0) / 2.0, w, 28.0);
+        let fill = if ui.hot == Some(id) {
+            t.nav_pill
+        } else {
+            t.period_button
+        };
+        g.rrect(pill, 14.0, Some(fill), edge(t));
+        let at = rect(pill.x + 12.0, pill.y, w - 24.0 - arrow, pill.h);
+        g.text(&text, at, font(13, 500), t.text, Align::Left);
+        if opens {
+            let at = rect(pill.x + w - 26.0, pill.y + 7.0, 14.0, 14.0);
+            g.icon("alt_arrow_down", at, t.text);
+        }
+        let menu = take(&mut self.device_menu).then(|| {
+            let devices = self.devices();
+            let one = |&(id, name): &(u32, &str)| {
+                MenuItem::new(name, DEVICE_ALL + id).checked(self.view.device == Some(id))
+            };
+            let all = MenuItem::new("All", DEVICE_ALL).checked(self.view.device.is_none());
+            Menu {
+                owner: DEVICE,
+                anchor: pill,
+                items: std::iter::once(all)
+                    .chain(devices.iter().map(one))
+                    .collect(),
+            }
+        });
+        ui.add(Widget {
+            action: id,
+            expanded: opens.then_some(false),
+            ..Widget::new(id, Role::Button, pill, name)
+        });
+        if let Some(menu) = menu.filter(|_| opens) {
+            ui.open_menu(menu);
+        }
+        pill.x + pill.w + 16.0
+    }
+
+    /// The details line. What Windows never tells is left out; what is missing now is a dash.
+    fn items(&self) -> Vec<Item> {
+        let (v, d) = (&self.sys.v, &self.details);
+        let size = |kb: u64| fmt::bytes(kb.saturating_mul(1024));
+        let mut out = Vec::new();
+        let mut put = |label, value: Option<String>, room| {
+            let value = value.unwrap_or("\u{2013}".into());
+            out.push(Item { label, value, room });
+        };
+        let count = |i: usize| v[i].map(|n| n.to_string());
+        // Of the selected device, or of all.
+        let of = |field: usize, all: usize| match self.view.device {
+            Some(_) => self.dev.map(|e| e.v[field]),
+            None => v[all],
+        };
+        match self.view.measure {
+            Measure::Cpu => {
+                put("Processes", count(S_PROCS), "888");
+                put("Threads", count(S_THREADS), "8888");
+                put("Handles", count(S_HANDLES), "88888");
+                if let Some(s) = d.uptime_s {
+                    put("Up time", Some(span_text(s)), "");
+                }
+                if let Some(mhz) = d.cpu_mhz {
+                    put("Speed", Some(format!("{:.2} GHz", mhz as f64 / 1000.0)), "");
+                }
+            }
+            Measure::Mem => {
+                put("In use", v[S_MEM].map(size), "8.8 GB");
+                put("Committed", v[S_COMMIT_KB].map(size), "8.8 GB");
+                if let Some(kb) = d.mem_cached_kb {
+                    put("Cached", Some(size(kb)), "8.8 GB");
+                }
+                if let Some(kb) = d.mem_reserved_kb {
+                    put("Hardware reserved", Some(size(kb)), "");
+                }
+            }
+            Measure::Disk => {
+                put("Read", of(D_DISK_R, S_DISK_R).map(fmt::rate), RATE);
+                put("Write", of(D_DISK_W, S_DISK_W).map(fmt::rate), RATE);
+                put("Active", of(D_DISK_ACT, S_DISK_ACT).map(fmt::pct), PCT);
+                // Known only for the slowest disk.
+                if self.view.device.is_none() {
+                    let ms = |us: u64| format!("{:.1} ms", us as f64 / 1000.0);
+                    put("Response", d.disk_response_us.map(ms), "88.8 ms");
+                }
+            }
+            Measure::Gpu => {
+                // The driver is known only for the first adapter.
+                let many = self.devices().len() > 1;
+                let name = self
+                    .device_name()
+                    .or(d.gpu_name.as_deref().filter(|_| !many));
+                if let Some(name) = name {
+                    put("", Some(name.to_string()), "");
+                    if let Some(driver) = d
+                        .gpu_driver
+                        .clone()
+                        .filter(|_| Some(name) == d.gpu_name.as_deref())
+                    {
+                        put("Driver", Some(driver), "");
+                    }
+                } else {
+                    put(
+                        "Busiest of",
+                        many.then(|| format!("{} GPUs", self.devices().len())),
+                        "",
+                    );
+                }
+            }
+            Measure::Net => {
+                put("Received", v[S_NET_RX].map(fmt::rate), RATE);
+                put("Sent", v[S_NET_TX].map(fmt::rate), RATE);
+            }
+            Measure::Procs => {
+                put("Threads", count(S_THREADS), "8888");
+                put("Handles", count(S_HANDLES), "88888");
+            }
+        }
+        out
     }
 }
 
-/// `w` and `h` are the content area in DIPs.
-pub fn layout(_w: f32, _h: f32) -> Layout {
-    todo!()
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        self.shared.want_cores.store(false, Relaxed);
+    }
 }
 
-/// Text on a tab. `None` when the source is off, which hides the tab.
-pub fn tab_value(_measure: Measure, _sys: &SysVals) -> Option<String> {
-    todo!()
+/// One entry of the details line.
+struct Item {
+    label: &'static str,
+    value: String,
+    /// A long value of this kind: its width is kept free, so what follows stays in place.
+    room: &'static str,
+}
+
+/// A tab of one frame.
+struct Tab {
+    measure: Measure,
+    name: &'static str,
+    value: String,
+    font: Font,
+    name_w: f32,
+    value_w: f32,
+    pad: f32,
+    gap: f32,
+}
+
+/// Between the name and the value of a tab.
+const VALUE_GAP: f32 = 5.0;
+const RATE: &str = "888 MB/s";
+const PCT: &str = "88.8%";
+const SMALL: Font = font(12, 400);
+const VALUE: Font = font(12, 500);
+
+impl Tab {
+    /// `compact` is for windows too narrow for the normal size.
+    fn new(g: &mut Gfx, measure: Measure, name: &'static str, sys: &SysVals, compact: bool) -> Tab {
+        let percent = matches!(measure, Measure::Cpu | Measure::Mem | Measure::Gpu);
+        let value = match total(measure, sys) {
+            Some(v) if percent && compact => format!("{}%", (v + 50) / 100),
+            Some(v) => value_text(measure, v),
+            None => "\u{2013}".into(),
+        };
+        // Room for a long value, so that the other tabs stay in place while it changes.
+        let room = match measure {
+            _ if percent && compact => "88%",
+            _ if percent => PCT,
+            Measure::Procs => "888",
+            _ => RATE,
+        };
+        let name_font = font(if compact { 13 } else { 14 }, 700);
+        let room = g.text_width(room, VALUE);
+        Tab {
+            measure,
+            name,
+            font: name_font,
+            name_w: g.text_width(name, name_font).ceil() + 1.0,
+            value_w: g.text_width(&value, VALUE).max(room).ceil() + 1.0,
+            value,
+            pad: if compact { 8.0 } else { 12.0 },
+            gap: if compact { 4.0 } else { 8.0 },
+        }
+    }
+
+    fn width(&self) -> f32 {
+        self.name_w + VALUE_GAP + self.value_w + 2.0 * self.pad
+    }
+}
+
+fn row_width(tabs: &[Tab]) -> f32 {
+    let gaps: f32 = tabs.iter().skip(1).map(|t| t.gap).sum();
+    tabs.iter().map(Tab::width).sum::<f32>() + gaps
+}
+
+const fn font(size: u8, weight: u16) -> Font {
+    Font { size, weight }
+}
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect { x, y, w, h }
+}
+
+fn faded(c: Color, part: f32) -> Color {
+    let alpha = (part.clamp(0.0, 1.0) * 255.0) as u32;
+    Color(c.0 & 0x00FF_FFFF | alpha << 24)
+}
+
+/// Outline that stands in for a fill in high contrast mode.
+fn edge(t: &Theme) -> Option<(Color, f32)> {
+    high_contrast_theme(t).then_some((t.text, 1.0))
+}
+
+/// Where the seconds that `p` stands for end.
+fn end_of(p: &Pt) -> i64 {
+    p.t.saturating_add(i64::from(p.n))
+}
+
+fn tab_of(id: u32) -> Option<Measure> {
+    let tabs = TABS.iter().map(|t| t.0);
+    tabs.into_iter().find(|m| TAB + *m as u32 == id)
+}
+
+/// CPU is always there: it is what the others give way to.
+fn shown(measure: Measure) -> bool {
+    measure == Measure::Cpu || SEEN.get()[measure as usize]
+}
+
+/// Value of the whole PC in the unit of the graph. `None` is unknown.
+fn total(measure: Measure, sys: &SysVals) -> Option<u64> {
+    let v = |i: usize| sys.v[i];
+    match measure {
+        Measure::Cpu => v(S_CPU),
+        Measure::Mem => {
+            let total = v(S_MEM_TOTAL).filter(|t| *t > 0)?;
+            Some(v(S_MEM)?.saturating_mul(10_000) / total)
+        }
+        Measure::Disk => Some(v(S_DISK_R)?.saturating_add(v(S_DISK_W)?)),
+        Measure::Gpu => v(S_GPU),
+        Measure::Net => Some(v(S_NET_RX)?.saturating_add(v(S_NET_TX)?)),
+        Measure::Procs => v(S_PROCS),
+    }
+}
+
+/// The same for one device of the packed `dev` list.
+fn of_device(measure: Measure, e: &Entry) -> u64 {
+    match measure {
+        Measure::Disk => e.v[D_DISK_R].saturating_add(e.v[D_DISK_W]),
+        _ => e.v[D_GPU],
+    }
+}
+
+/// What `row` adds to the graph of `view`.
+fn value(view: &View, row: &Row) -> Option<f64> {
+    let v = match view.device {
+        None => total(view.measure, &row.sys)?,
+        Some(id) => {
+            let (_, devs) = pack::decode(&row.dev).ok()?;
+            of_device(view.measure, devs.iter().find(|e| e.id == id)?)
+        }
+    };
+    Some(v as f64)
+}
+
+fn value_text(measure: Measure, v: u64) -> String {
+    match measure {
+        Measure::Cpu | Measure::Mem | Measure::Gpu => fmt::pct(v),
+        Measure::Disk | Measure::Net => fmt::rate(v),
+        Measure::Procs => v.to_string(),
+    }
+}
+
+/// Text on a tab. `None` when the value is unknown; a tab that never had one is hidden.
+pub fn tab_value(measure: Measure, sys: &SysVals) -> Option<String> {
+    total(measure, sys).map(|v| value_text(measure, v))
+}
+
+/// Up time: the two largest units.
+fn span_text(secs: u64) -> String {
+    let (d, h, m) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60);
+    match (d, h) {
+        (0, 0) => format!("{m} min"),
+        (0, _) => format!("{h} h {m} min"),
+        _ => format!("{d} d {h} h"),
+    }
+}
+
+// --- Banners ---
+
+const BANNER_H: f32 = 32.0;
+const BANNER_STEP: f32 = 38.0;
+
+/// Stable number of a kind of notice, below 16.
+fn kind(n: &Notice) -> u32 {
+    match n {
+        Notice::DbRecovered(_) => 0,
+        Notice::DbTooNew(_) => 1,
+        Notice::FolderRefused(_) => 2,
+        Notice::DbOff => 3,
+        Notice::RowsDropped => 4,
+        Notice::DiskLow => 5,
+        Notice::DiskOk => 6,
+        Notice::SourceOff("net") => 7,
+        Notice::SourceOff(_) => 8,
+        Notice::HotkeyTaken => 9,
+    }
+}
+
+/// One line for a notice that stands. `None` for one that only ends another.
+fn banner_text(n: &Notice) -> Option<String> {
+    let text = match n {
+        Notice::DbRecovered(kept) => {
+            let name = kept.file_name().unwrap_or_default().to_string_lossy();
+            return Some(format!(
+                "A new history was started. The damaged file is kept as {name}"
+            ));
+        }
+        Notice::FolderRefused(dir) => {
+            return Some(format!(
+                "History is off: this folder is not safe to use: {}",
+                dir.display()
+            ));
+        }
+        Notice::DbTooNew(_) => "History is off: it was made by a newer version of Task Control",
+        Notice::DbOff => "History is off: its file could not be opened",
+        Notice::RowsDropped => "Some history is lost: its file could not be written",
+        Notice::DiskLow => "History is paused: the disk is almost full",
+        Notice::DiskOk => return None,
+        Notice::SourceOff("net") => "Network use per app is missing: Windows does not give it now",
+        Notice::SourceOff(_) => "Some values are missing: Windows does not give them now",
+        Notice::HotkeyTaken => "Win+Ctrl+A does not work: another program uses it",
+    };
+    Some(text.into())
+}
+
+fn draw_banners(g: &mut Gfx, ui: &mut Ui, r: Rect, all: &[(u32, String)], t: &Theme) {
+    let fit = (r.h / BANNER_STEP).round() as usize;
+    for (i, (kind, text)) in all.iter().take(fit).enumerate() {
+        let row = rect(r.x, r.y + i as f32 * BANNER_STEP, r.w, BANNER_H);
+        g.rrect(row, 8.0, Some(t.unread_row), edge(t));
+        let icon = rect(row.x + 10.0, row.y + 8.0, 16.0, 16.0);
+        g.icon("info_circle", icon, t.text);
+        let id = BANNER_CLOSE + kind;
+        let close = rect(row.x + row.w - 30.0, row.y + 4.0, 24.0, 24.0);
+        if ui.hot == Some(id) {
+            g.rrect(close, 12.0, Some(t.nav_pill), edge(t));
+        }
+        let icon = rect(close.x + 5.0, close.y + 5.0, 14.0, 14.0);
+        g.icon("close", icon, t.text);
+        let mut end = close.x - 8.0;
+        let more = all.len() - fit.min(all.len());
+        if more > 0 && i + 1 == fit {
+            let more = format!("{more} more");
+            let w = g.text_width(&more, SMALL).ceil() + 1.0;
+            end -= w;
+            let at = rect(end, row.y, w, row.h);
+            g.text(&more, at, SMALL, t.text_secondary, Align::Left);
+            end -= 8.0;
+        }
+        let at = rect(row.x + 34.0, row.y, end - row.x - 34.0, row.h);
+        g.text(text, at, font(13, 400), t.text, Align::Left);
+        ui.add(Widget::new(BANNER + kind, Role::Text, at, text.clone()));
+        ui.add(Widget {
+            action: id,
+            ..Widget::new(id, Role::Button, close, format!("Close: {text}"))
+        });
+    }
+}
+
+// --- Layout ---
+
+/// Space at the left and right of everything.
+const MARGIN: f32 = 16.0;
+
+impl Layout {
+    fn at(mut self, x: f32, y: f32) -> Layout {
+        for r in [
+            &mut self.banner,
+            &mut self.tabs,
+            &mut self.tabs_free,
+            &mut self.graph,
+            &mut self.time_labels,
+            &mut self.details,
+            &mut self.time_controls,
+            &mut self.search,
+            &mut self.list,
+        ] {
+            r.x += x;
+            r.y += y;
+        }
+        self
+    }
+}
+
+/// `w` and `h` are the content area in DIPs. `banners` is how many there are to show.
+///
+/// The heights are those of `docs/ui-notes.md`. A higher window gives most of the rest to the
+/// graph; in a lower one the graph shrinks before the list gets shorter than three rows.
+pub fn layout(w: f32, h: f32, banners: usize) -> Layout {
+    /// Everything but banners, graph and list.
+    const REST: f32 = 215.0;
+    const GRAPH_MIN: f32 = 100.0;
+    let room = ((h - REST - GRAPH_MIN - 2.0 * list::ROW_H) / BANNER_STEP).max(1.0);
+    let banner = banners.min(room as usize).min(4) as f32 * BANNER_STEP;
+    let graph = if h > 843.0 {
+        (272.0 + 0.8 * (h - 843.0)).min(420.0)
+    } else {
+        (h - banner - REST - 130.0).clamp(GRAPH_MIN, 272.0)
+    };
+    let wide = (w - 2.0 * MARGIN).max(0.0);
+    let row = |y: f32, h: f32| rect(MARGIN, y, wide, h);
+    let below = banner + 61.0 + graph;
+    let list = below + REST - 61.0;
+    Layout {
+        banner: row(10.0, banner),
+        tabs: row(banner + 18.0, 28.0),
+        tabs_free: Rect::default(),
+        graph: row(banner + 61.0, graph),
+        time_labels: row(below, 20.0),
+        details: row(below + 23.0, 40.0),
+        time_controls: row(below + 70.0, 33.0),
+        search: row(below + 122.0, 28.0),
+        list: row(list, (h - list).max(0.0)),
+    }
+}
+
+/// Columns, gap and size of the cells for `n` processors in `w` by `h`: as large as they can be
+/// at a good shape, with few places left empty.
+fn grid(n: usize, w: f32, h: f32) -> (usize, f32, (f32, f32)) {
+    let n = n.max(1);
+    let (gap, shape) = if n > 32 { (2.0, 1.7) } else { (4.0, 2.2) };
+    let cell = |cols: usize| {
+        let rows = n.div_ceil(cols);
+        ((w + gap) / cols as f32 - gap, (h + gap) / rows as f32 - gap)
+    };
+    let score = |cols: usize| {
+        let (cw, ch) = cell(cols);
+        (cw / shape).min(ch) * n as f32 / (cols * n.div_ceil(cols)) as f32
+    };
+    let cols = (1..=n).max_by(|a, b| score(*a).total_cmp(&score(*b)));
+    let cols = cols.unwrap_or(1);
+    (cols, gap, cell(cols))
+}
+
+// --- Time labels ---
+
+/// Room for one label in DIPs.
+const LABEL_W: f32 = 92.0;
+const DAY: i64 = 86_400;
+
+/// Times and texts under a plot `w` wide that shows `from` to `to`, on round local times, going
+/// on for `ahead` seconds after `to`.
+fn ticks(from: i64, to: i64, w: f32, ahead: i64) -> Vec<(i64, String)> {
+    const STEPS: [i64; 27] = [
+        1,
+        2,
+        5,
+        10,
+        15,
+        30,
+        60,
+        120,
+        300,
+        600,
+        900,
+        1800,
+        3600,
+        7200,
+        10_800,
+        21_600,
+        43_200,
+        DAY,
+        2 * DAY,
+        5 * DAY,
+        10 * DAY,
+        30 * DAY,
+        60 * DAY,
+        120 * DAY,
+        240 * DAY,
+        365 * DAY,
+        730 * DAY,
+    ];
+    // Up to the year 10680; Windows' calendar goes further, and the database does not.
+    let (from, to) = (from.clamp(0, 1 << 38), to.clamp(0, 1 << 38));
+    let span = to.saturating_sub(from).max(1);
+    let most = (w / LABEL_W).max(1.0) as i64;
+    let end = to + ahead.clamp(0, span);
+    let fits = |step: &i64| step * most >= span;
+    let step = STEPS.into_iter().find(fits).unwrap_or(span / most + 1);
+    // Minutes without seconds, days without a time.
+    let shown = if step >= DAY {
+        span.max(31 * DAY)
+    } else if step >= 60 {
+        span.max(601)
+    } else {
+        span.min(600)
+    };
+    let mut out = Vec::new();
+    let mut put = |t: i64| {
+        if (from..end).contains(&t) {
+            out.push((t, fmt::axis_time(t, shown)));
+        }
+    };
+    let clock = |day: &str, hour: i64| fmt::parse_local(&format!("{day} {hour:02}:00"));
+    let date = |t: i64| fmt::axis_time(t, i64::MAX);
+    if step < 3600 {
+        // Whole steps of local time: some zones are not whole hours from UTC.
+        let base = clock(&date(from), 0).unwrap_or(0);
+        let mut t = from - (from - base).rem_euclid(step);
+        while t < end {
+            put(t);
+            t += step;
+        }
+        return out;
+    }
+    // By the calendar, because a day with a clock change is not 24 hours long.
+    let days = (step / DAY).max(1);
+    let mut day = from.div_euclid(DAY) - 1;
+    day -= day.rem_euclid(days);
+    while day.saturating_mul(DAY) <= end.saturating_add(DAY) {
+        // At 10:00 UTC no zone with clock changes is close to midnight, so no day is missed.
+        let name = date(day * DAY + 36_000);
+        for hour in (0..24).step_by((step.min(DAY) / 3600) as usize) {
+            // The hour that is skipped when clocks go forward has no label.
+            if let Some(t) = clock(&name, hour) {
+                put(t);
+            }
+        }
+        day += days;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::windows::process::CommandExt;
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, GetThreadTimes};
+    use windows::Win32::UI::HiDpi::{
+        SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    use super::*;
+    use crate::recorder::DeviceInfo;
+    use crate::ui::gfx::testutil::*;
+    use crate::ui::theme::{resolve, Accent, Mode};
+    use crate::ui::window;
+
+    const T0: i64 = 1_800_000_000;
+    const GB: u64 = 1024 * 1024; // in KiB
+
+    fn device(id: u32, kind: u8, name: &str) -> DeviceInfo {
+        DeviceInfo {
+            id,
+            kind,
+            key: name.into(),
+            name: name.into(),
+        }
+    }
+
+    fn entry(id: u32, fields: &[(usize, u64)]) -> Entry {
+        let mut e = Entry {
+            id,
+            ..Entry::default()
+        };
+        for &(i, v) in fields {
+            e.v[i] = v;
+            e.mask |= 1 << i;
+        }
+        e
+    }
+
+    /// A row with every value known, and two disks (1 and 2) and two GPUs (3 and 4).
+    fn row(t: i64, cpu: u64) -> Row {
+        let mut sys = SysVals {
+            n: 1,
+            ..SysVals::default()
+        };
+        for (i, v) in [
+            (S_CPU, cpu),
+            (S_MEM, 16 * GB),
+            (S_MEM_TOTAL, 32 * GB),
+            (S_COMMIT_KB, 21 * GB),
+            (S_DISK_R, 3000),
+            (S_DISK_W, 1000),
+            (S_DISK_ACT, 1200),
+            (S_GPU, 2500),
+            (S_VRAM, 6 * GB),
+            (S_VRAM_TOTAL, 24 * GB),
+            (S_NET_RX, 30_000),
+            (S_NET_TX, 7_000),
+            (S_PROCS, 312),
+            (S_THREADS, 5214),
+            (S_HANDLES, 162_331),
+        ] {
+            sys.v[i] = Some(v);
+        }
+        let devs = [
+            entry(1, &[(D_DISK_R, 2000), (D_DISK_W, 1000), (D_DISK_ACT, 1200)]),
+            entry(2, &[(D_DISK_R, 1000)]),
+            entry(
+                3,
+                &[(D_GPU, 2500), (D_VRAM, 5 * GB), (D_VRAM_TOTAL, 23 * GB)],
+            ),
+            entry(4, &[(D_GPU, 100), (D_VRAM, GB), (D_VRAM_TOTAL, GB)]),
+        ];
+        Row {
+            t,
+            sys,
+            dev: pack::encode(&devs, true),
+            apps: Vec::new(),
+        }
+    }
+
+    fn unknown(t: i64) -> Row {
+        Row {
+            t,
+            sys: SysVals {
+                n: 1,
+                ..SysVals::default()
+            },
+            dev: pack::encode(&[], true),
+            apps: Vec::new(),
+        }
+    }
+
+    fn push(shared: &Shared, row: Row) {
+        let ring = &mut lock(&shared.live).ring;
+        ring.push_back(row);
+        if ring.len() > 330 {
+            ring.pop_front();
+        }
+    }
+
+    /// The state behind a screen, with devices and these rows. Nothing has been seen yet.
+    fn shared(rows: impl IntoIterator<Item = Row>) -> Arc<Shared> {
+        SEEN.set([false; 6]);
+        let shared = Shared::new(None);
+        lock(&shared.live).details = Details {
+            uptime_s: Some(3 * 86_400 + 4 * 3600 + 5),
+            cpu_mhz: Some(4200),
+            mem_reserved_kb: Some(300 * 1024),
+            mem_cached_kb: Some(9 * GB),
+            disk_response_us: Some(420),
+            gpu_name: Some("NVIDIA GeForce RTX 4090".into()),
+            gpu_driver: Some("32.0.15.6094".into()),
+            devices: vec![
+                device(1, DEV_DISK, "Samsung SSD 990 PRO 2TB"),
+                device(2, DEV_DISK, "WDC WD80EFAX"),
+                device(3, DEV_GPU, "NVIDIA GeForce RTX 4090"),
+                device(4, DEV_GPU, "AMD Radeon(TM) Graphics"),
+            ],
+            cores: Vec::new(),
+        };
+        for r in rows {
+            push(&shared, r);
+        }
+        shared
+    }
+
+    fn tick(m: &mut Monitor, row: Row) {
+        push(&m.shared, row);
+        assert!(m.on_event(&Event::Tick));
+    }
+
+    fn open(m: &mut Monitor, measure: Measure) {
+        m.on_event(&Event::Action(TAB + measure as u32));
+        assert_eq!(m.view.measure, measure);
+    }
+
+    /// Times of the points that are data.
+    fn times(m: &Monitor) -> Vec<i64> {
+        let data = m.points().iter().filter(|p| p.n > 0);
+        data.map(|p| p.t).collect()
+    }
+
+    fn key(vk: VIRTUAL_KEY) -> Event {
+        Event::Key {
+            vk: vk.0,
+            ctrl: false,
+            shift: false,
+        }
+    }
+
+    #[test]
+    fn layout_at_the_default_and_maximized_size() {
+        // The content area of a window of 853 by 959 starts 44 below its top.
+        let l = layout(853.0, 843.0, 0).at(0.0, 44.0);
+        assert_eq!((l.tabs.y, l.tabs.y + l.tabs.h), (62.0, 90.0));
+        assert_eq!((l.graph.y, l.graph.y + l.graph.h), (105.0, 377.0));
+        assert_eq!((l.time_controls.y, l.time_controls.h), (447.0, 33.0));
+        assert_eq!(l.search.y + l.search.h / 2.0, 513.0);
+        assert_eq!(l.list.y + l.list.h, 887.0);
+        let l = layout(1920.0, 924.0, 0);
+        assert_eq!(l.graph.w, 1920.0 - 2.0 * MARGIN);
+        assert_eq!(list::ROW_H, 40.0);
+        assert!(l.graph.h > 272.0);
+    }
+
+    #[test]
+    fn layout_keeps_everything_inside_and_in_order() {
+        for (w, h) in [
+            (640.0, 484.0),
+            (640.0, 600.0),
+            (853.0, 843.0),
+            (3840.0, 2044.0),
+        ] {
+            for banners in 0..12 {
+                let l = layout(w, h, banners);
+                let rows = [
+                    l.banner,
+                    l.tabs,
+                    l.graph,
+                    l.time_labels,
+                    l.details,
+                    l.time_controls,
+                    l.search,
+                    l.list,
+                ];
+                for two in rows.windows(2) {
+                    assert!(two[0].y + two[0].h <= two[1].y, "{w} {h} {banners} {two:?}");
+                }
+                assert!(l.graph.h >= 100.0, "{w} {h} {banners}");
+                assert!(l.list.h >= 2.0 * list::ROW_H, "{w} {h} {banners}");
+                assert!(l.banner.h >= BANNER_STEP * banners.min(2) as f32);
+            }
+        }
+        // Sizes that should not come up do not break it either.
+        for (w, h) in [(0.0, 0.0), (10.0, 10.0)] {
+            let l = layout(w, h, 3);
+            assert!(l.list.h >= 0.0 && l.graph.w >= 0.0);
+        }
+    }
+
+    #[test]
+    fn tab_values() {
+        let sys = row(0, 1234).sys;
+        let texts = TABS.map(|(m, _)| tab_value(m, &sys).unwrap());
+        assert_eq!(
+            texts,
+            ["12.3%", "50.0%", "3.9 KB/s", "25.0%", "36 KB/s", "312"]
+        );
+        for (m, _) in TABS {
+            assert_eq!(tab_value(m, &SysVals::default()), None);
+        }
+        // Zero is a value; half of a sum is not.
+        let mut sys = SysVals::default();
+        sys.v[S_CPU] = Some(0);
+        sys.v[S_NET_RX] = Some(5);
+        assert_eq!(tab_value(Measure::Cpu, &sys).as_deref(), Some("0%"));
+        assert_eq!(tab_value(Measure::Net, &sys), None);
+    }
+
+    #[test]
+    fn a_tab_stays_once_its_source_has_worked() {
+        let shared = shared([unknown(T0)]);
+        let mut m = Monitor::new(shared.clone());
+        let tabs = || TABS.map(|(m, _)| shown(m));
+        assert_eq!(tabs(), [true, false, false, false, false, false]);
+        assert!(!m.set_view(View {
+            measure: Measure::Gpu,
+            ..m.view
+        }));
+        assert_eq!(m.view.measure, Measure::Cpu, "nothing to show there");
+        tick(&mut m, row(T0 + 1, 100));
+        assert_eq!(tabs(), [true; 6]);
+        open(&mut m, Measure::Gpu);
+        for i in 2..400 {
+            tick(&mut m, unknown(T0 + i));
+        }
+        assert_eq!(tabs(), [true; 6]);
+        assert_eq!(m.view.measure, Measure::Gpu);
+        assert_eq!(m.graph_name(), "GPU use: unknown");
+        // Also after the window was closed and opened again.
+        drop(m);
+        let mut m = Monitor::new(shared.clone());
+        open(&mut m, Measure::Gpu);
+        // A tab that is gone gives way to CPU at the next row.
+        SEEN.set([false; 6]);
+        tick(&mut m, unknown(T0 + 400));
+        assert_eq!(m.view.measure, Measure::Cpu);
+    }
+
+    #[test]
+    fn points_follow_the_ring() {
+        let mut m = Monitor::new(shared([]));
+        assert!(times(&m).is_empty());
+        assert_eq!(m.points().len(), 2, "both ends are marked");
+        for i in 0..400 {
+            tick(&mut m, row(T0 + i, i as u64));
+        }
+        assert_eq!(m.visible(), (T0 + 100, T0 + 400));
+        assert_eq!(times(&m), (T0 + 100..T0 + 400).collect::<Vec<_>>());
+        assert!(!m.on_event(&Event::Tick), "no new row, nothing to draw");
+        // The clock moves on by an hour: only what is new is in the range.
+        tick(&mut m, row(T0 + 4000, 1));
+        assert_eq!(times(&m), [T0 + 4000]);
+        // And back into the time before: what was later is dropped, what was earlier stays.
+        let mut m = Monitor::new(shared((0..100).map(|i| row(T0 + i, 1))));
+        tick(&mut m, row(T0 + 50, 7));
+        assert_eq!(times(&m), (T0..=T0 + 50).collect::<Vec<_>>());
+        assert_eq!(m.points()[51].avg, 7.0);
+        assert_eq!(m.visible().1, T0 + 51);
+        // The same time comes a second time. It is new, though the ring has it already.
+        for i in 51..100 {
+            tick(&mut m, row(T0 + i, 7));
+        }
+        assert_eq!(times(&m).len(), 100);
+        assert_eq!(m.points()[100].avg, 7.0);
+        // Far back.
+        tick(&mut m, row(T0 - 9000, 1));
+        assert_eq!(times(&m), [T0 - 9000]);
+    }
+
+    #[test]
+    fn unknown_values_are_gaps() {
+        let mut m = Monitor::new(shared([]));
+        for i in 0..20 {
+            let known = !(5..10).contains(&i) && i < 18;
+            let next = if known { row } else { |t, _| unknown(t) };
+            tick(&mut m, next(T0 + i, 0));
+        }
+        let expect: Vec<i64> = (0..5).chain(10..18).map(|i| T0 + i).collect();
+        assert_eq!(times(&m), expect);
+        // It ends before the edge, which is marked.
+        assert_eq!(m.points().last().map(|p| (p.t, p.n)), Some((T0 + 20, 0)));
+        assert_eq!(m.x_at(T0 + 20), {
+            let plot = graph::plot_rect(m.layout.graph);
+            plot.x + plot.w
+        });
+    }
+
+    #[test]
+    fn kept_points_equal_a_fresh_read() {
+        let mut m = Monitor::new(shared([]));
+        let (mut t, mut seed) = (T0, 7u64);
+        for _ in 0..3000 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(99);
+            let r = seed >> 40;
+            t += match r % 97 {
+                0 => 500,
+                1 => -(r as i64 % 400),
+                2..5 => 7,
+                _ => 1,
+            };
+            let next = if r.is_multiple_of(11) {
+                unknown(t)
+            } else {
+                row(t, r % 10_000)
+            };
+            tick(&mut m, next);
+            if r.is_multiple_of(13) {
+                let kept = m.points().to_vec();
+                m.reload();
+                // The ring has forgotten what a step back left older than it.
+                let oldest = lock(&m.shared.live).ring.iter().map(|r| r.t).min();
+                let from = kept.iter().position(|p| Some(p.t) >= oldest && p.n > 0);
+                let kept = &kept[from.unwrap_or(1)..];
+                assert_eq!(&m.points()[1..], kept);
+            }
+        }
+    }
+
+    #[test]
+    fn device_filter() {
+        let mut m = Monitor::new(shared((0..10).map(|i| row(T0 + i, 1))));
+        assert!(m.devices().is_empty(), "none on the CPU tab");
+        open(&mut m, Measure::Disk);
+        assert_eq!(m.points()[1].avg, 4000.0);
+        let names = |m: &Monitor| m.devices().iter().map(|d| d.0).collect::<Vec<_>>();
+        assert_eq!(names(&m), [1, 2]);
+        m.on_event(&Event::Action(DEVICE_ALL + 2));
+        assert_eq!(m.view.device, Some(2));
+        assert_eq!(times(&m).len(), 10);
+        assert_eq!(m.points()[1].avg, 1000.0);
+        assert_eq!(m.graph_name(), "Disk use of WDC WD80EFAX: 1000 B/s");
+        // Another tab has other devices.
+        open(&mut m, Measure::Gpu);
+        assert_eq!((m.view.device, names(&m)), (None, vec![3, 4]));
+        assert_eq!(m.used_total(), Some((Some(6 * GB), Some(24 * GB))));
+        m.on_event(&Event::Action(DEVICE_ALL + 4));
+        assert_eq!(m.used_total(), Some((Some(GB), Some(GB))));
+        assert_eq!(m.current(), Some(100));
+
+        // Reads that fail, or miss the device a few times, change nothing.
+        let without = |t| {
+            let mut r = row(t, 1);
+            r.dev = pack::encode(&[entry(3, &[(D_GPU, 1)])], true);
+            r
+        };
+        for i in 10..30 {
+            tick(&mut m, unknown(T0 + i));
+        }
+        for i in 30..34 {
+            tick(&mut m, without(T0 + i));
+        }
+        assert_eq!(m.view.device, Some(4));
+        assert_eq!(times(&m).len(), 10);
+        assert_eq!(m.current(), None);
+        // Then it is gone, and the graph is that of all devices again.
+        tick(&mut m, without(T0 + 34));
+        assert_eq!((m.view.device, names(&m)), (None, vec![3]));
+        assert_eq!(times(&m).len(), 15);
+        m.on_event(&Event::Action(DEVICE_ALL + 4));
+        assert_eq!(
+            m.view.device, None,
+            "chosen from a menu that was still open"
+        );
+    }
+
+    #[test]
+    fn points_from_the_database() {
+        let mut m = Monitor::new(shared((0..100).map(|i| row(T0 + i, 100))));
+        let pt = |t, v: f64, n| Pt {
+            t,
+            avg: v,
+            peak: v,
+            n,
+        };
+        m.set_view(View {
+            range: Range::Live(10_800),
+            ..m.view
+        });
+        assert_eq!(times(&m).len(), 8, "the ring alone, in buckets of 14 s");
+        // The database has all but the last 10 seconds.
+        let from = m.visible().0;
+        m.set_points(vec![pt(from - 30, 5.0, 60), pt(T0, 300.0, 90)], 60);
+        let data: Vec<Pt> = m.points().iter().filter(|p| p.n > 0).copied().collect();
+        assert_eq!(data[0], pt(from, 5.0, 30), "cut at the edge");
+        assert_eq!(data[1], pt(T0, 300.0, 90));
+        assert_eq!(data[2], pt(T0 + 90, 100.0, 10));
+        // New rows go on from there.
+        for i in 100..200 {
+            tick(&mut m, row(T0 + i, 100));
+        }
+        let n: u32 = m.points().iter().filter(|p| p.t >= T0).map(|p| p.n).sum();
+        assert_eq!(n, 200);
+        assert!(m.points().len() < 15);
+
+        // A fixed range takes no rows from outside, and stands still.
+        let fixed = Range::Fixed(T0 + 50, T0 + 60);
+        m.set_view(View {
+            range: fixed,
+            ..m.view
+        });
+        assert_eq!(times(&m), (T0 + 50..T0 + 60).collect::<Vec<_>>());
+        tick(&mut m, row(T0 + 200, 1));
+        assert_eq!(times(&m).len(), 10);
+        assert_eq!(m.visible(), (T0 + 50, T0 + 60));
+        let plot = graph::plot_rect(m.layout.graph);
+        assert_eq!(m.time_at(plot.x + plot.w * 0.55), Some(T0 + 55));
+        assert_eq!(m.time_at(plot.x + plot.w), Some(T0 + 59));
+        assert_eq!(m.time_at(plot.x - 1.0), None);
+        assert_eq!(m.x_at(T0 + 55), plot.x + plot.w * 0.5);
+
+        // Memory comes in KiB and is shown as a share.
+        open(&mut m, Measure::Mem);
+        m.set_points(vec![pt(T0 + 50, (8 * GB) as f64, 10)], 1);
+        assert_eq!(m.points()[1].avg, 2500.0);
+        // Nothing there at all.
+        m.set_view(View {
+            range: Range::Fixed(5, 5),
+            ..m.view
+        });
+        m.set_points(Vec::new(), 300);
+        assert_eq!(m.points().len(), 2);
+        assert_eq!(m.time_at(plot.x + 5.0), Some(5));
+    }
+
+    #[test]
+    fn answers_go_to_whoever_asked() {
+        let mut m = Monitor::new(shared([]));
+        assert_eq!(m.ask(Part::List, Query::Bounds), None, "no writer");
+        let (tx, rx) = channel();
+        m.shared.writer.set(tx).ok().unwrap();
+        let a = m.ask(Part::Timebar, Query::Bounds).unwrap();
+        let b = m.ask(Part::List, Query::Bounds).unwrap();
+        assert!(a > 0 && b > a && b >> 63 == 0);
+        assert_eq!(rx.try_iter().count(), 2);
+        let window = 1 << 63 | 5;
+        for id in [window, b, b + 1000, u64::MAX] {
+            lock(&m.shared.replies).push((id, Reply::Failed));
+        }
+        assert!(!m.on_event(&Event::QueryDone));
+        assert_eq!(m.asked, [(a, Part::Timebar)]);
+        let left: Vec<u64> = lock(&m.shared.replies).iter().map(|r| r.0).collect();
+        assert_eq!(left, [window, u64::MAX], "not ours");
+    }
+
+    #[test]
+    fn arrow_keys_open_tabs() {
+        let mut m = Monitor::new(shared([row(T0, 1)]));
+        let (cpu, mem) = (TAB + Measure::Cpu as u32, TAB + Measure::Mem as u32);
+        // A focus that comes with the mouse or a screen reader opens nothing by itself.
+        m.on_event(&Event::Focus(Some(mem)));
+        m.on_event(&Event::Focus(Some(cpu)));
+        assert_eq!(m.view.measure, Measure::Cpu);
+        assert!(!m.on_event(&key(VK_RIGHT)), "the window moves the focus");
+        assert!(m.on_event(&Event::Focus(Some(mem))));
+        assert_eq!(m.view.measure, Measure::Mem);
+        m.on_event(&Event::Focus(Some(cpu)));
+        assert_eq!(m.view.measure, Measure::Mem);
+        for id in 0..0x200 {
+            m.on_event(&Event::Action(id));
+        }
+        m.on_event(&Event::Action(TIMEBAR_IDS.start));
+        m.on_event(&Event::Action(LIST_IDS.start));
+    }
+
+    #[test]
+    fn per_core_view_asks_only_while_it_is_seen() {
+        let shared = shared([row(T0, 1)]);
+        let want = || shared.want_cores.load(Relaxed);
+        let mut m = Monitor::new(shared.clone());
+        assert!(!want());
+        assert!(m.time_at(100.0).is_some());
+        m.on_event(&Event::Action(CORES));
+        assert!(want() && m.per_core());
+        assert_eq!(m.time_at(100.0), None, "there is no graph to point at");
+        for i in 1..100 {
+            lock(&shared.live).details.cores = vec![100, i];
+            m.drawn = true;
+            tick(&mut m, row(T0 + i64::from(i), 1));
+        }
+        assert_eq!(m.cores.len(), CORE_SECS as usize);
+        assert_eq!(m.cores.back(), Some(&(T0 + 100, vec![100, 99])));
+        // Minimized: ticks, but no frames.
+        tick(&mut m, row(T0 + 100, 1));
+        assert!(!want());
+        m.want_cores(true); // as `draw` does
+        assert!(want());
+        open(&mut m, Measure::Mem);
+        assert!(!want() && m.cores.is_empty());
+        open(&mut m, Measure::Cpu);
+        assert!(want(), "still chosen");
+        m.set_view(View {
+            range: Range::Live(10_800),
+            ..m.view
+        });
+        assert!(!want(), "it has no history");
+        m.on_event(&Event::Action(CORES));
+        assert!(want());
+        assert_eq!(m.view.range, LIVE);
+        drop(m);
+        assert!(!want());
+    }
+
+    #[test]
+    fn cells_for_cores_are_large_enough() {
+        for (w, h) in [
+            (608.0, 100.0),
+            (608.0, 139.0),
+            (821.0, 272.0),
+            (1888.0, 337.0),
+        ] {
+            for n in [1, 2, 4, 6, 8, 12, 16, 20, 24, 32, 64, 128] {
+                let (cols, gap, (cw, ch)) = grid(n, w, h);
+                let rows = n.div_ceil(cols) as f32;
+                assert!(cols as f32 * (cw + gap) <= w + gap + 0.1);
+                assert!(rows * (ch + gap) <= h + gap + 0.1);
+                // Three digits of 12 px text.
+                assert!(cw >= 23.0 && ch >= 14.0, "{n} in {w}x{h}: {cw}x{ch}");
+            }
+        }
+        assert_eq!(grid(16, 821.0, 272.0).0, 4);
+        assert_eq!(grid(0, 100.0, 100.0).0, 1);
+    }
+
+    fn every_notice() -> Vec<Notice> {
+        vec![
+            Notice::DbRecovered(PathBuf::from(r"C:\x\history.damaged-1766700000.db")),
+            Notice::DbTooNew(9),
+            Notice::FolderRefused(PathBuf::from(r"C:\ProgramData\Task Control")),
+            Notice::DbOff,
+            Notice::RowsDropped,
+            Notice::DiskLow,
+            Notice::DiskOk,
+            Notice::SourceOff("net"),
+            Notice::SourceOff("gpu"),
+            Notice::HotkeyTaken,
+        ]
+    }
+
+    #[test]
+    fn every_notice_has_a_banner() {
+        let mut kinds = Vec::new();
+        for n in every_notice() {
+            kinds.push(kind(&n));
+            let text = banner_text(&n);
+            if n == Notice::DiskOk {
+                assert_eq!(text, None);
+                continue;
+            }
+            let text = text.unwrap();
+            assert!((30..=95).contains(&text.len()), "{text}");
+        }
+        kinds.dedup();
+        assert_eq!(kinds.len(), 10);
+        assert!(kinds.iter().all(|k| *k < BANNER_CLOSE - BANNER));
+        let kept = banner_text(&every_notice()[0]).unwrap();
+        assert!(kept.ends_with("history.damaged-1766700000.db"));
+    }
+
+    #[test]
+    fn a_closed_banner_stays_closed_until_it_is_news() {
+        let shared = shared([row(T0, 1)]);
+        lock(&shared.live).unknown.net = true;
+        lock(&shared.notices).extend([Notice::DiskLow, Notice::SourceOff("net")]);
+        let mut m = Monitor::new(shared.clone());
+        let kinds = |m: &mut Monitor| m.banners().iter().map(|b| b.0).collect::<Vec<_>>();
+        assert_eq!(kinds(&mut m), [5, 7]);
+        assert!(m.on_event(&Event::Action(BANNER_CLOSE + 5)));
+        assert_eq!(kinds(&mut m), [7]);
+        m.on_event(&Event::Tick);
+        assert_eq!(kinds(&mut m), [7]);
+        // The trace works again; the notice is still in the list.
+        lock(&shared.live).unknown.net = false;
+        tick(&mut m, row(T0 + 1, 1));
+        assert!(kinds(&mut m).is_empty());
+        // The disk had room in between.
+        lock(&shared.notices).clear();
+        assert!(kinds(&mut m).is_empty());
+        lock(&shared.notices).push(Notice::DiskLow);
+        assert_eq!(kinds(&mut m), [5]);
+        // Another window starts with all of them.
+        assert_eq!(kinds(&mut Monitor::new(shared.clone())), [5]);
+    }
+
+    #[test]
+    fn time_labels_for_any_range() {
+        let year = 365 * DAY;
+        for span in [
+            1,
+            7,
+            60,
+            299,
+            300,
+            600,
+            10_800,
+            DAY,
+            3 * DAY,
+            14 * DAY,
+            30 * DAY,
+            year,
+            9 * year,
+            60 * year,
+        ] {
+            for w in [540.0, 753.0, 1820.0] {
+                for from in [T0, T0 + 12_345, 1_774_746_000, 0] {
+                    let out = ticks(from, from + span, w, 0);
+                    let what = format!("{span} s in {w} from {from}: {out:?}");
+                    assert!(out.is_sorted_by(|a, b| a.0 < b.0), "{what}");
+                    let inside = |t: &(i64, String)| (from..from + span).contains(&t.0);
+                    assert!(out.iter().all(inside), "{what}");
+                    assert!(out.iter().all(|t| !t.1.is_empty()), "{what}");
+                    let least = if span < 4 || span > 9 * year { 0 } else { 1 };
+                    let most = (w / LABEL_W) as usize + 1;
+                    assert!((least..=most).contains(&out.len()), "{what}");
+                    // Far enough apart, but for the hour or the days a calendar takes away.
+                    for two in out.windows(2) {
+                        let px = (two[1].0 - two[0].0) as f32 / span as f32 * w;
+                        assert!(px > 0.8 * LABEL_W, "{what}");
+                    }
+                }
+            }
+        }
+        // 5 minutes: whole minutes without seconds, half minutes with them.
+        let out = ticks(T0 + 7, T0 + 307, 753.0, 0);
+        assert_eq!(out[0].0, T0 + 60);
+        assert_eq!((out.len(), out[0].1.len()), (5, 5));
+        let out = ticks(T0 + 7, T0 + 307, 1820.0, 0);
+        assert_eq!((out[0].0, out[0].1.len()), (T0 + 30, 8));
+        // The same places while the range moves on.
+        let more = ticks(T0 + 8, T0 + 308, 753.0, 0);
+        assert_eq!(more[0].0, T0 + 60);
+        // Days start at local midnight.
+        for (t, text) in ticks(T0, T0 + 5 * DAY, 753.0, 0) {
+            assert_eq!(fmt::axis_time(t, DAY), "00:00", "{text}");
+        }
+        for (from, to) in [(i64::MIN, i64::MAX), (i64::MAX, i64::MIN), (0, 0), (-5, 5)] {
+            assert!(ticks(from, to, 753.0, 9).len() < 40);
+        }
+        ticks(T0, T0 + 300, 0.0, i64::MAX);
+    }
+
+    #[test]
+    fn up_time() {
+        assert_eq!(span_text(59), "0 min");
+        assert_eq!(span_text(3 * 3600 + 125), "3 h 2 min");
+        assert_eq!(span_text(11 * 86_400 + 3 * 3600), "11 d 3 h");
+    }
+
+    // --- Tests with pictures or real windows. Run them by hand. ---
+
+    /// Five minutes of made-up use, ending at about the size of the numbers of a busy PC.
+    fn busy_rows(n: i64) -> Vec<Row> {
+        let mut seed = 5u64;
+        let mut noise = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(12_345);
+            (seed >> 40) as f64 / (1u64 << 24) as f64
+        };
+        (0..n)
+            .map(|i| {
+                let busy = (120..220).contains(&i);
+                let cpu = if busy && noise() < 0.7 {
+                    8800.0 + 1200.0 * noise()
+                } else if busy {
+                    5000.0
+                } else {
+                    400.0 + 900.0 * noise()
+                };
+                let mut r = row(T0 + i, cpu as u64);
+                let mem = if busy { 20.0 } else { 14.0 + noise() };
+                let v = &mut r.sys.v;
+                v[S_MEM] = Some((mem * GB as f64) as u64);
+                v[S_GPU] = Some((2800.0 * noise() * noise()) as u64);
+                v[S_NET_RX] = Some(if i == 200 {
+                    19 << 20
+                } else {
+                    (60_000.0 * noise()) as u64
+                });
+                let write = 40_000_000.0 * noise() * noise();
+                (v[S_DISK_R], v[S_DISK_W]) = (Some(1 << 20), Some(write as u64));
+                v[S_PROCS] = Some(300 + (12.0 * noise()) as u64);
+                r
+            })
+            .collect()
+    }
+
+    fn contrast() -> Theme {
+        let mut t = resolve(Mode::Dark, Accent::Teal);
+        for c in [
+            &mut t.bg_top,
+            &mut t.bg_bottom,
+            &mut t.nav,
+            &mut t.nav_pill,
+            &mut t.tab_idle,
+            &mut t.period_button,
+            &mut t.panel,
+            &mut t.card,
+            &mut t.tile,
+            &mut t.unread_row,
+            &mut t.on_accent,
+        ] {
+            *c = Color(0xFF00_0000);
+        }
+        for c in [&mut t.text, &mut t.text_secondary, &mut t.focus] {
+            *c = Color(0xFFFF_FFFF);
+        }
+        t.accent = Color(0xFF1A_EBFF);
+        t
+    }
+
+    const DEFAULT: (f32, f32) = (853.0, 959.0);
+    const SMALLEST: (f32, f32) = (640.0, 600.0);
+    const LARGE: (f32, f32) = (1920.0, 1040.0);
+
+    /// Refuses to let a window of this thread become the active one.
+    unsafe extern "system" fn stay_behind(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if code == HCBT_ACTIVATE as i32 {
+            return LRESULT(1);
+        }
+        // SAFETY: passes on what the system gave.
+        unsafe { CallNextHookEx(None, code, w, l) }
+    }
+
+    /// Copies what the window shows into a BMP file. True when it is not all of one color.
+    fn screenshot(hwnd: HWND, path: &std::path::Path) -> bool {
+        // SAFETY: plain GDI calls with pointers to locals; every handle is freed.
+        let (px, w, h) = unsafe {
+            let mut r = RECT::default();
+            GetClientRect(hwnd, &mut r).unwrap();
+            let from = GetDC(Some(hwnd));
+            let to = CreateCompatibleDC(Some(from));
+            let map = CreateCompatibleBitmap(from, r.right, r.bottom);
+            let old = SelectObject(to, map.into());
+            BitBlt(to, 0, 0, r.right, r.bottom, Some(from), 0, 0, SRCCOPY).unwrap();
+            SelectObject(to, old);
+            let mut info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: r.right,
+                    biHeight: r.bottom,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut px = vec![0u8; (r.right * r.bottom * 4) as usize];
+            let out = Some(px.as_mut_ptr().cast());
+            GetDIBits(to, map, 0, r.bottom as u32, out, &mut info, DIB_RGB_COLORS);
+            let _ = DeleteObject(map.into());
+            let _ = DeleteDC(to);
+            ReleaseDC(Some(hwnd), from);
+            (px, r.right, r.bottom)
+        };
+        let mut bmp = b"BM".to_vec();
+        bmp.extend((54 + px.len() as u32).to_le_bytes());
+        bmp.extend(
+            [0, 54, 40, w as u32, h as u32]
+                .iter()
+                .flat_map(|v| u32::to_le_bytes(*v)),
+        );
+        bmp.extend([1, 0, 32, 0]);
+        bmp.resize(54, 0);
+        bmp.extend(&px);
+        std::fs::write(path, bmp).unwrap();
+        px.chunks(4).any(|p| p[..3] != px[..3])
+    }
+
+    /// Handles messages for `secs` seconds. Returns the CPU time this thread took for it.
+    fn live_for(secs: u64) -> Duration {
+        let used = || {
+            let mut t = [FILETIME::default(); 4];
+            let [a, b, kernel, user] = &mut t;
+            // SAFETY: the pointers are to locals.
+            unsafe { GetThreadTimes(GetCurrentThread(), a, b, kernel, user) }.unwrap();
+            let ticks =
+                |f: FILETIME| u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime);
+            Duration::from_nanos((ticks(t[2]) + ticks(t[3])) * 100)
+        };
+        let (start, before) = (Instant::now(), used());
+        while start.elapsed() < Duration::from_secs(secs) {
+            // SAFETY: plain call.
+            unsafe { MsgWaitForMultipleObjectsEx(None, 200, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+            pump();
+        }
+        used() - before
+    }
+
+    /// The recorder threads with a real window: what it shows, beside what Windows reports, and
+    /// what it costs. Run it in a release build.
+    #[test]
+    #[ignore = "opens a window for four minutes and measures"]
+    fn monitor_live() {
+        const ASK: &str = "$c = Get-Counter '\\Processor Information(_Total)\\% Processor Time',\
+            '\\Processor Information(_Total)\\% Processor Utility' -SampleInterval 1 -MaxSamples 10; \
+            0..1 | % { $i = $_; ($c | % { $_.CounterSamples[$i].CookedValue } | \
+            measure -Average).Average }; $o = Get-CimInstance Win32_OperatingSystem; \
+            $o.TotalVisibleMemorySize - $o.FreePhysicalMemory; $o.TotalVisibleMemorySize; \
+            (Get-CimInstance Win32_Process).Count";
+        // SAFETY: plain calls for this thread; the hook ends with it.
+        unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            SetWindowsHookExW(WH_CBT, Some(stay_behind), None, GetCurrentThreadId()).unwrap();
+        }
+        let dir = std::env::temp_dir().join(format!("taskcontrol-live-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = Shared::new(Some(dir.clone()));
+        let threads = crate::recorder::start(shared.clone());
+        let report = |what: &str| {
+            let (m, objects) = (memory(), gui_objects());
+            println!(
+                "{what}: {:.1} MB private bytes, {:.1} MB private working set, GDI and USER {objects:?}",
+                mb(m.private),
+                mb(m.private_ws)
+            );
+        };
+        live_for(15);
+        report("recorder alone");
+        let open = || {
+            let hwnd = window::Window::open(shared.clone(), None).expect("window");
+            // As the controller passes them on.
+            shared.ui_hwnd.store(hwnd.0 as isize, Relaxed);
+            hwnd
+        };
+        let close = |hwnd| {
+            shared.ui_hwnd.store(0, Relaxed);
+            window::Window::close(hwnd);
+            live_for(5);
+            assert!(!shared.want_cores.load(Relaxed));
+        };
+        let press = |hwnd: HWND, id: u32| {
+            let (w, l) = (WPARAM(id as usize), LPARAM(0));
+            // SAFETY: plain call to a window of this thread.
+            unsafe { SendMessageW(hwnd, window::WM_WIDGET, Some(w), Some(l)) };
+        };
+        // Memory first: pictures would add to it.
+        for round in 1..=4 {
+            let hwnd = open();
+            live_for(5);
+            report(&format!("{round}: window open 5 s, CPU tab"));
+            for id in (TAB..TAB + 6).chain([TAB]) {
+                press(hwnd, id);
+                live_for(2);
+            }
+            report(&format!("{round}: after every tab"));
+            press(hwnd, CORES);
+            live_for(8);
+            report(&format!("{round}: per-core view"));
+            press(hwnd, CORES);
+            live_for(8);
+            report(&format!("{round}: back on the CPU graph"));
+            close(hwnd);
+            report(&format!("{round}: 5 s after closing"));
+        }
+        let hwnd = open();
+        live_for(40);
+        let shot = |name: &str| {
+            let path = out_dir().join(format!("monitor-real-{name}.bmp"));
+            println!("{}: {}", path.display(), screenshot(hwnd, &path));
+        };
+        shot("CPU");
+
+        // One busy thread, while Windows is asked for 10 seconds.
+        let stop = Arc::new(AtomicBool::new(false));
+        let (busy, asked) = (stop.clone(), Instant::now());
+        let burn = std::thread::spawn(move || while !busy.load(Relaxed) {});
+        let ask = std::thread::spawn(|| {
+            std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", ASK])
+                .creation_flags(0x0800_0000) // no console window
+                .output()
+                .unwrap()
+        });
+        while !ask.is_finished() {
+            live_for(1);
+        }
+        let took = asked.elapsed().as_secs() as usize;
+        stop.store(true, Relaxed);
+        burn.join().unwrap();
+        let out = ask.join().unwrap();
+        let windows: Vec<f64> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.trim().replace(',', ".").parse().ok())
+            .collect();
+        println!("Windows: CPU time %, utility %, KiB in use, KiB total, processes: {windows:?}");
+        let cpu: Vec<u64> = {
+            let live = lock(&shared.live);
+            let rows = live.ring.iter().rev().take(took);
+            rows.filter_map(|r| r.sys.v[S_CPU]).collect()
+        };
+        let mean = cpu.iter().sum::<u64>() as f64 / cpu.len() as f64 / 100.0;
+        println!("ours: CPU {mean:.2}% on average over the same {took} s");
+        window::with_ui(hwnd, |ui| {
+            for w in &ui.widgets {
+                println!("  {:?} {:?} {:?}", w.role, w.name, w.value);
+            }
+        })
+        .unwrap();
+
+        println!("CPU tab: {:?} of UI thread CPU in 30 s", live_for(30));
+        for (m, name) in TABS {
+            press(hwnd, TAB + m as u32);
+            live_for(2);
+            shot(name);
+        }
+        press(hwnd, TAB);
+        press(hwnd, CORES);
+        live_for(5);
+        assert!(shared.want_cores.load(Relaxed));
+        println!("per-core view: {:?} of UI thread CPU in 20 s", live_for(20));
+        shot("cores");
+        // The same data off-screen, in case nothing can be copied from the window.
+        let mut m = Monitor::new(shared.clone());
+        picture(
+            "real-data",
+            &mut m,
+            DEFAULT,
+            100,
+            &resolve(Mode::Light, Accent::Teal),
+        );
+        drop(m);
+        close(hwnd);
+        println!("notices: {:?}", lock(&shared.notices));
+        threads.stop();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Draws the screen as the window does, without title and navigation bar, and checks that
+    /// no two widgets overlap.
+    fn picture(name: &str, m: &mut Monitor, size: (f32, f32), zoom: u32, t: &Theme) {
+        let s = zoom as f32 / 100.0;
+        let px = |v: f32| (v * s) as u32;
+        let mut g = Gfx::offscreen(px(size.0), px(size.1), 96.0 * s).expect("gfx");
+        let mut ui = Ui::default();
+        let r = rect(0.0, 44.0, size.0, size.1 - 116.0);
+        for _ in 0..2 {
+            let (w, h) = size;
+            g.begin(t.bg_bottom);
+            let all = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
+            g.gradient_fill(&all, t.bg_top, t.bg_bottom);
+            g.rrect(rect(0.0, h - 72.0, w, 72.0), 0.0, Some(t.nav), None);
+            ui.begin();
+            g.push_clip(r);
+            m.draw(&mut g, &mut ui, r, t);
+            g.pop_clip();
+            if let Some(menu) = ui.menu.take() {
+                menu.draw(&mut g, &mut ui, size, t);
+                ui.menu = Some(menu);
+            }
+            assert!(!g.end(), "{name}: lost target");
+        }
+        if ui.menu.is_none() {
+            for (i, a) in ui.widgets.iter().enumerate() {
+                let (ar, what) = (a.rect, format!("{name}: {a:?}"));
+                assert!(ar.x >= 0.0 && ar.x + ar.w <= size.0, "{what}");
+                assert!(ar.y >= r.y && ar.y + ar.h <= r.y + r.h, "{what}");
+                assert!(!a.name.is_empty(), "{what}");
+                for b in &ui.widgets[i + 1..] {
+                    assert_ne!(a.id, b.id, "{what}");
+                    let apart = ar.x + ar.w <= b.rect.x + 0.01
+                        || b.rect.x + b.rect.w <= ar.x + 0.01
+                        || ar.y + ar.h <= b.rect.y + 0.01
+                        || b.rect.y + b.rect.h <= ar.y + 0.01;
+                    assert!(apart, "{what} over {b:?}");
+                }
+            }
+        }
+        let path = out_dir().join(format!("monitor-{name}.bmp"));
+        g.save_bmp(&path);
+        println!("{}", path.display());
+    }
+
+    #[test]
+    #[ignore = "writes pictures to the temp folder"]
+    fn monitor_visual() {
+        let light = resolve(Mode::Light, Accent::Teal);
+        let dark = resolve(Mode::Dark, Accent::Teal);
+        let busy = || Monitor::new(shared(busy_rows(300)));
+        for (measure, name) in TABS {
+            let mut m = busy();
+            open(&mut m, measure);
+            picture(&format!("light-{name}"), &mut m, DEFAULT, 100, &light);
+            picture(&format!("light-{name}-150"), &mut m, DEFAULT, 150, &light);
+            picture(&format!("light-{name}-max"), &mut m, LARGE, 100, &light);
+            if matches!(measure, Measure::Cpu | Measure::Mem) {
+                picture(&format!("dark-{name}"), &mut m, DEFAULT, 100, &dark);
+                picture(&format!("dark-{name}-150"), &mut m, DEFAULT, 150, &dark);
+            }
+            if matches!(measure, Measure::Disk | Measure::Gpu) {
+                m.on_event(&Event::Action(DEVICE));
+                picture(&format!("light-{name}-menu"), &mut m, DEFAULT, 100, &light);
+                let id = if measure == Measure::Disk { 1 } else { 3 };
+                m.on_event(&Event::Action(DEVICE_ALL + id));
+                picture(&format!("light-{name}-one"), &mut m, SMALLEST, 100, &light);
+            }
+        }
+
+        // The longest values, in the smallest window.
+        let mut long = row(T0, 10_000);
+        for (i, v) in [
+            (S_MEM, 32 * GB),
+            (S_COMMIT_KB, 1000 * GB),
+            (S_DISK_R, 1022 << 20),
+            (S_DISK_W, 1 << 20),
+            (S_DISK_ACT, 9990),
+            (S_GPU, 9990),
+            (S_VRAM, 1023 * GB),
+            (S_VRAM_TOTAL, 1023 * GB),
+            (S_NET_RX, 1022 << 20),
+            (S_NET_TX, 1 << 20),
+            (S_PROCS, 12_345),
+            (S_THREADS, 123_456),
+            (S_HANDLES, 12_345_678),
+        ] {
+            long.sys.v[i] = Some(v);
+        }
+        for (measure, name) in TABS {
+            let mut m = Monitor::new(shared([long.clone()]));
+            lock(&m.shared.live).details.uptime_s = Some(400 * 86_400);
+            m.on_event(&Event::Tick);
+            open(&mut m, measure);
+            picture(&format!("small-{name}-long"), &mut m, SMALLEST, 100, &light);
+        }
+
+        picture("empty", &mut Monitor::new(shared([])), DEFAULT, 100, &light);
+        let mut m = Monitor::new(shared([row(T0, 4200)]));
+        picture("one-point", &mut m, DEFAULT, 100, &light);
+        let gap = busy_rows(300)
+            .into_iter()
+            .map(|r| {
+                if (100..180).contains(&(r.t - T0)) {
+                    unknown(r.t)
+                } else {
+                    r
+                }
+            })
+            .collect::<Vec<_>>();
+        picture("gap", &mut Monitor::new(shared(gap)), DEFAULT, 100, &light);
+        for (n, size) in [(2, SMALLEST), (2, DEFAULT), (10, SMALLEST), (10, DEFAULT)] {
+            let mut m = busy();
+            lock(&m.shared.notices).extend(every_notice().into_iter().take(n));
+            let name = format!("banners-{n}-{}", size.0);
+            picture(&name, &mut m, size, 100, &light);
+            picture(&format!("{name}-dark"), &mut m, size, 100, &dark);
+        }
+        for n in [4usize, 16, 32, 64, 128] {
+            let mut m = busy();
+            m.on_event(&Event::Action(CORES));
+            picture(&format!("cores-{n}-first"), &mut m, SMALLEST, 100, &light);
+            for i in 0..80usize {
+                let use_of = |c: usize| (c * 997 + i * (c % 7) * 131) % 10_001;
+                lock(&m.shared.live).details.cores = (0..n).map(|c| use_of(c) as u16).collect();
+                tick(&mut m, row(T0 + 300 + i as i64, 3000));
+            }
+            picture(&format!("cores-{n}"), &mut m, DEFAULT, 100, &light);
+            picture(&format!("cores-{n}-dark"), &mut m, DEFAULT, 150, &dark);
+            picture(&format!("cores-{n}-small"), &mut m, SMALLEST, 100, &light);
+            picture(&format!("cores-{n}-max"), &mut m, LARGE, 100, &light);
+            if n == 128 {
+                picture("contrast-cores", &mut m, DEFAULT, 100, &contrast());
+            }
+        }
+        let mut m = busy();
+        lock(&m.shared.notices).push(Notice::DiskLow);
+        picture("contrast", &mut m, DEFAULT, 100, &contrast());
+        open(&mut m, Measure::Gpu);
+        picture("contrast-GPU", &mut m, SMALLEST, 100, &contrast());
+
+        // Ranges as T17 will set them.
+        for (span, name) in [(10_800, "3h"), (3 * DAY, "3d"), (30 * DAY, "30d")] {
+            let mut m = busy();
+            m.set_view(View {
+                range: Range::Live(span),
+                ..m.view
+            });
+            let (from, to) = m.visible();
+            let step = if span > 10_800 { 60 } else { 1 };
+            let bucket = span / 700;
+            let pts = (0..700i64).map(|i| Pt {
+                t: from + i * bucket,
+                avg: 1500.0 + 1000.0 * ((i / 9) % 5) as f64,
+                peak: 6000.0,
+                n: bucket as u32,
+            });
+            m.set_points(pts.filter(|p| p.t < to - 20).collect(), step);
+            picture(&format!("live-{name}"), &mut m, DEFAULT, 100, &light);
+        }
+    }
 }

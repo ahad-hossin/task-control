@@ -60,18 +60,8 @@ impl Screen for Monitor {
     }
 }
 
-/// Empty screen, until T16 fills in `Monitor`.
-impl Screen for () {
-    fn draw(&mut self, _: &mut Gfx, _: &mut Ui, _: Rect, _: &Theme) {}
-
-    fn on_event(&mut self, _: &Event) -> bool {
-        false
-    }
-}
-
-/// T16 returns `Box::new(Monitor::new(shared))` here.
-fn screen(_shared: Arc<Shared>) -> Box<dyn Screen> {
-    Box::new(())
+fn screen(shared: Arc<Shared>) -> Box<dyn Screen> {
+    Box::new(Monitor::new(shared))
 }
 
 // Sizes in DIPs.
