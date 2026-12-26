@@ -24,7 +24,6 @@
 
 use std::mem::take;
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::{Duration, Instant};
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_A, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT,
@@ -76,8 +75,6 @@ const DAY: i64 = 86_400;
 const MIN_SECS: i64 = 10;
 /// A drag shorter than this, in DIPs, is a click.
 const CLICK: f32 = 4.0;
-/// At most one hover query in this time.
-const HOVER_EVERY: Duration = Duration::from_millis(80);
 /// Apps named in the tooltip.
 const TOP: usize = 5;
 
@@ -265,7 +262,6 @@ pub struct State {
     moment: Option<Moment>,
     /// The question for a moment that has not been answered, and its time.
     moment_asked: Option<(u64, i64)>,
-    moment_at: Option<Instant>,
 
     drag: Option<Drag>,
     /// What the mouse button went down on.
@@ -301,7 +297,6 @@ impl Default for State {
             hover: None,
             moment: None,
             moment_asked: None,
-            moment_at: None,
             drag: None,
             down: None,
             clicked: false,
@@ -665,17 +660,13 @@ fn look(m: &mut Monitor) {
         m.timebar.moment = Some(Moment { t, row: Some(row) });
         return;
     }
-    // Asked again with the next move, answer or tick.
-    let soon = st.moment_at.is_some_and(|at| at.elapsed() < HOVER_EVERY);
-    if st.moment_asked.is_some() || soon {
+    // One question at a time: its answer asks for the newest moment, so moves in between cost none.
+    if st.moment_asked.is_some() {
         return;
     }
     let level = st.level;
     match m.ask(Part::Timebar, Query::Moment { level, t }) {
-        Some(id) => {
-            m.timebar.moment_asked = Some((id, t));
-            m.timebar.moment_at = Some(Instant::now());
-        }
+        Some(id) => m.timebar.moment_asked = Some((id, t)),
         None => {
             let row = from_ring(m, t, false);
             m.timebar.moment = Some(Moment { t, row });
@@ -1787,6 +1778,7 @@ mod tests {
     use crate::ui::gfx::testutil::*;
     use crate::ui::theme::{resolve, Accent, Mode};
     use crate::ui::window;
+    use std::time::{Duration, Instant};
 
     const T0: i64 = 1_800_000_000;
     const GB: u64 = 1024 * 1024; // in KiB
@@ -2597,30 +2589,19 @@ mod tests {
         let first = asked(&rx);
         assert_eq!(first.len(), 1, "one question at a time");
         let answer = |t: i64| Reply::Moment(Some((row(from + t, 5), Vec::new())));
-        // Its answer is of no use any more, and it is too early for the next one.
+        // Its answer is of no use any more, but the newest moment is asked for at once.
         assert!(!reply(&mut m, first[0].1, answer(time(&first[0]))));
         assert!(m.timebar.moment.is_none());
-        go(&mut m, 1001);
-        assert_eq!(asked(&rx).len(), 0);
-        // After 80 ms the newest is asked for with whatever happens next.
-        let later = |m: &mut Monitor| {
-            let at = m.timebar.moment_at.as_mut().unwrap();
-            *at = at.checked_sub(HOVER_EVERY).unwrap();
-        };
-        later(&mut m);
-        tick(&mut m, T0);
         let next = asked(&rx);
-        assert_eq!((next.len(), time(&next[0])), (1, 994));
-        assert!(reply(&mut m, next[0].1, answer(994)));
-        assert_eq!(m.timebar.moment.as_ref().unwrap().t, from + 994);
+        assert_eq!((next.len(), time(&next[0])), (1, 980));
+        assert!(reply(&mut m, next[0].1, answer(980)));
+        assert_eq!(m.timebar.moment.as_ref().unwrap().t, from + 980);
         // The pointer rests.
         for t in T0 + 1..T0 + 20 {
-            later(&mut m);
             tick(&mut m, t);
         }
         assert_eq!(asked(&rx).len(), 0);
         // In a gap there is nothing to ask for.
-        later(&mut m);
         assert!(go(&mut m, 3000));
         assert_eq!(asked(&rx).len(), 0);
         assert!(m.timebar.hover.as_ref().unwrap().gap);
@@ -2629,7 +2610,6 @@ mod tests {
         let id = asked(&rx)[0].1;
         assert!(reply(&mut m, id, Reply::Failed));
         assert!(m.timebar.moment.as_ref().unwrap().row.is_none());
-        later(&mut m);
         tick(&mut m, T0 + 20);
         assert_eq!(asked(&rx).len(), 0, "not again and again");
     }
@@ -2975,7 +2955,6 @@ mod tests {
         };
         let over = |m: &mut Monitor, part: f32| {
             let p = plot(m);
-            m.timebar.moment_at = None; // the last question was long ago
             m.on_event(&Event::MouseMove {
                 x: p.x + p.w * part,
                 y: p.y + p.h * 0.5,
