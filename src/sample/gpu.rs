@@ -63,6 +63,47 @@ struct Adapter {
 #[derive(Default)]
 pub struct Gpus {
     adapters: Vec<Adapter>,
+    /// Goes up whenever the set of readable adapters changes.
+    generation: u64,
+}
+
+/// What one process used.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ProcGpuUse {
+    /// Busiest node over all adapters, 0.01%, since the previous read with the same `ProcGpu`: the
+    /// same meaning as `GpuRaw::gpu`. `None` on the first read, on the first read after the adapter
+    /// list changed, and when a counter went backwards.
+    pub gpu: Option<u64>,
+    /// Dedicated memory in bytes.
+    pub vram: u64,
+}
+
+/// Running time per node on each adapter a process holds a context on.
+type NodeTimes = Vec<(LUID, Vec<i64>)>;
+
+/// The previous read of one process. Keep one beside each process handle and drop it with the handle.
+/// It holds no heap memory for a process that has no GPU running time.
+#[derive(Default)]
+pub struct ProcGpu {
+    /// Time of the previous read, and the adapter generation it saw.
+    then: Option<(Instant, u64)>,
+    times: NodeTimes,
+}
+
+impl ProcGpu {
+    /// Stores `cur` and returns the use since the previous read.
+    fn update(&mut self, now: Instant, generation: u64, cur: NodeTimes) -> Option<u64> {
+        let gpu = match self.then {
+            Some((then, seen)) if seen == generation => {
+                process_use(&self.times, &cur, elapsed_100ns(then, now))
+            }
+            // Adapters were added, removed or given new LUIDs: nothing to compare with.
+            _ => None,
+        };
+        self.then = Some((now, generation));
+        self.times = cur;
+        gpu
+    }
 }
 
 impl Gpus {
@@ -100,6 +141,13 @@ impl Gpus {
                 adapter.prev = old.prev.take();
             }
         }
+        let readable = |list: &[Adapter]| -> Vec<LUID> {
+            let on = list.iter().filter(|a| a.fails < MAX_FAILS);
+            on.map(|a| a.luid).collect()
+        };
+        if readable(&self.adapters) != readable(&found) {
+            self.generation += 1;
+        }
         self.adapters = found;
     }
 
@@ -126,23 +174,28 @@ impl Gpus {
             .collect()
     }
 
-    /// Running time in 100 ns summed over all nodes of all adapters, and dedicated VRAM bytes, for one process.
+    /// GPU use and dedicated VRAM of one process. `state` belongs to that process alone.
     ///
-    /// The time is a sum, not the busiest node's, because only a sum stays correct when the caller
-    /// takes the difference of two reads; clamp the difference to the elapsed time.
-    /// `None` means unknown: no adapter is readable, or a read failed part way (take the next read as a new baseline).
+    /// `None` means unknown: no adapter is readable. The state is then cleared, so the next read
+    /// is a first read.
     /// The memory is what the process itself committed (the Windows counter "GPU Process Memory\Local Usage"),
     /// so the figures of all processes add up to no more than the adapter's. Task Manager's per-process
     /// column also counts memory shared between processes and can be higher.
     /// The handle needs `PROCESS_QUERY_INFORMATION`. With only the limited right the kernel answers
-    /// exactly as for a process that never touched the GPU, so such a process reads as `Some((0, 0))`.
-    pub fn read_process(&self, process: HANDLE) -> Option<(u64, u64)> {
-        self.process(process, true)
+    /// exactly as for a process that never touched the GPU, so such a process reads as zero use.
+    pub fn read_process(&self, process: HANDLE, state: &mut ProcGpu) -> Option<ProcGpuUse> {
+        let Some((times, vram)) = self.process(process, true) else {
+            *state = ProcGpu::default();
+            return None;
+        };
+        let gpu = state.update(Instant::now(), self.generation, times);
+        Some(ProcGpuUse { gpu, vram })
     }
 
+    /// Node times and dedicated bytes of one process.
     /// `gate` asks first whether the process uses the adapter at all, which saves every other call for most processes.
-    fn process(&self, process: HANDLE, gate: bool) -> Option<(u64, u64)> {
-        let (mut time, mut bytes, mut readable) = (0u64, 0u64, false);
+    fn process(&self, process: HANDLE, gate: bool) -> Option<(NodeTimes, u64)> {
+        let (mut all, mut bytes, mut readable) = (NodeTimes::new(), 0u64, false);
         for a in self.adapters.iter().filter(|a| a.fails < MAX_FAILS) {
             readable = true;
             // SAFETY: `query` only needs a handle value; a bad one makes the call fail.
@@ -152,28 +205,25 @@ impl Gpus {
                 if !used && gate {
                     continue;
                 }
-                for node in 0..a.nodes {
-                    match query(D3DKMT_QUERYSTATISTICS_PROCESS_NODE, a.luid, process, node) {
-                        Some(r) => time += r.ProcessNodeInformation.RunningTime.max(0) as u64,
-                        None if used => return None,
-                        None => {}
-                    }
-                }
+                // A failing node or segment read means the process has nothing there: some
+                // processes open the adapter and never render.
+                let times: Vec<i64> = (0..a.nodes)
+                    .map(|node| {
+                        query(D3DKMT_QUERYSTATISTICS_PROCESS_NODE, a.luid, process, node)
+                            .map_or(0, |r| r.ProcessNodeInformation.RunningTime)
+                    })
+                    .collect();
                 for &segment in &a.segments {
-                    match query(
-                        D3DKMT_QUERYSTATISTICS_PROCESS_SEGMENT,
-                        a.luid,
-                        process,
-                        segment,
-                    ) {
-                        Some(r) => bytes += r.ProcessSegmentInformation.BytesCommitted,
-                        None if used => return None,
-                        None => {}
-                    }
+                    let kind = D3DKMT_QUERYSTATISTICS_PROCESS_SEGMENT;
+                    bytes += query(kind, a.luid, process, segment)
+                        .map_or(0, |r| r.ProcessSegmentInformation.BytesCommitted);
+                }
+                if times.iter().any(|&t| t != 0) {
+                    all.push((a.luid, times));
                 }
             }
         }
-        readable.then_some((time, bytes))
+        readable.then_some((all, bytes))
     }
 }
 
@@ -204,10 +254,10 @@ impl Adapter {
             return (None, None);
         }
         self.fails = 0;
-        let gpu = self.prev.as_ref().and_then(|(then, prev)| {
-            let elapsed = now.duration_since(*then).as_nanos() / 100;
-            adapter_use(prev, &cur, elapsed as u64)
-        });
+        let gpu = self
+            .prev
+            .as_ref()
+            .and_then(|(then, prev)| adapter_use(prev, &cur, elapsed_100ns(*then, now)));
         self.prev = Some((now, cur));
         (gpu, (!self.segments.is_empty()).then_some((used, total)))
     }
@@ -232,6 +282,24 @@ fn adapter_use(prev: &[i64], cur: &[i64], elapsed_100ns: u64) -> Option<u64> {
         busiest = busiest.max(Some(node_use(p, c, elapsed_100ns)?));
     }
     busiest
+}
+
+/// The busiest node of one process over all adapters, 0.01%.
+fn process_use(prev: &NodeTimes, cur: &NodeTimes, elapsed_100ns: u64) -> Option<u64> {
+    let mut busiest = 0;
+    for (luid, times) in cur {
+        let before = prev.iter().find(|p| p.0 == *luid).map(|p| p.1.as_slice());
+        for (node, &time) in times.iter().enumerate() {
+            // No earlier entry: the process had no context on this adapter, so it started at zero.
+            let was = before.map_or(Some(0), |b| b.get(node).copied())?;
+            busiest = busiest.max(node_use(was, time, elapsed_100ns)?);
+        }
+    }
+    Some(busiest)
+}
+
+fn elapsed_100ns(then: Instant, now: Instant) -> u64 {
+    (now.duration_since(then).as_nanos() / 100) as u64
 }
 
 /// False when the used figure cannot be real.
@@ -411,6 +479,123 @@ mod tests {
         assert_eq!(adapter_use(&[], &[], 10_000_000), None);
     }
 
+    const A: LUID = LUID {
+        LowPart: 1,
+        HighPart: 0x7fff_fff0,
+    };
+    const B: LUID = LUID {
+        LowPart: 2,
+        HighPart: 0x7fff_fff0,
+    };
+    const SECOND: u64 = 10_000_000;
+
+    #[test]
+    fn process_use_is_the_busiest_node() {
+        // Two nodes busy at once: 60% and 50% is 60%, not 110%.
+        let prev = vec![(A, vec![0, 0])];
+        let cur = vec![(A, vec![6_000_000, 5_000_000])];
+        assert_eq!(process_use(&prev, &cur, SECOND), Some(6000));
+        // Two GPUs: the busiest node of either.
+        let prev = vec![(A, vec![10, 10]), (B, vec![10])];
+        let cur = vec![(A, vec![1_000_010, 10]), (B, vec![7_000_010])];
+        assert_eq!(process_use(&prev, &cur, SECOND), Some(7000));
+        // First use of an adapter since the previous read starts from zero.
+        assert_eq!(
+            process_use(&vec![], &vec![(A, vec![3_000_000])], SECOND),
+            Some(3000)
+        );
+        // The context on A is gone; B goes on.
+        assert_eq!(
+            process_use(&prev, &vec![(B, vec![2_000_010])], SECOND),
+            Some(2000)
+        );
+        // No GPU use at all is a known zero.
+        assert_eq!(process_use(&vec![], &vec![], SECOND), Some(0));
+        // A counter went backwards, or the node count changed: unknown.
+        assert_eq!(process_use(&prev, &vec![(B, vec![5])], SECOND), None);
+        assert_eq!(process_use(&prev, &vec![(B, vec![10, 10])], SECOND), None);
+    }
+
+    #[test]
+    fn process_state_follows_nodes_adapters_and_time() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let hour = 3600 * SECOND as i64;
+        let mut state = ProcGpu::default();
+        assert_eq!(
+            state.update(at(0), 1, vec![(A, vec![hour, 0])]),
+            None,
+            "first read"
+        );
+        // The process moves from node 0, where it ran for an hour, to node 1.
+        assert_eq!(
+            state.update(at(1), 1, vec![(A, vec![hour, 5_000_000])]),
+            Some(5000)
+        );
+        // A skipped round: time is measured per state, so 2 s here.
+        assert_eq!(
+            state.update(at(3), 1, vec![(A, vec![hour, 15_000_000])]),
+            Some(5000)
+        );
+        // A second adapter appears: no comparison across the change, then normal again.
+        let both = |a: i64, b: i64| vec![(A, vec![hour, a]), (B, vec![b])];
+        assert_eq!(state.update(at(4), 2, both(15_000_000, hour)), None);
+        assert_eq!(
+            state.update(at(5), 2, both(16_000_000, hour + 2_000_000)),
+            Some(2000)
+        );
+        // Adapter A disappears between reads.
+        assert_eq!(
+            state.update(at(6), 3, vec![(B, vec![hour + 2_000_000])]),
+            None
+        );
+        assert_eq!(
+            state.update(at(7), 3, vec![(B, vec![hour + 6_000_000])]),
+            Some(4000)
+        );
+        // A driver reset gives the adapter a new LUID and restarts its counters.
+        assert_eq!(state.update(at(8), 4, vec![(A, vec![1_000_000])]), None);
+        assert_eq!(
+            state.update(at(9), 4, vec![(A, vec![4_000_000])]),
+            Some(3000)
+        );
+    }
+
+    fn dead_adapter() -> Adapter {
+        Adapter {
+            luid: A,
+            key: "TEST".into(),
+            name: String::new(),
+            driver: String::new(),
+            nodes: 1,
+            segments: vec![0],
+            prev: None,
+            fails: 0,
+        }
+    }
+
+    /// With an adapter listed, a process without a context on it reads as zero and keeps an empty state.
+    #[test]
+    fn idle_process_state_holds_no_heap_memory() {
+        let gpus = Gpus {
+            adapters: vec![dead_adapter()],
+            generation: 0,
+        };
+        let (mut state, me) = (ProcGpu::default(), unsafe { GetCurrentProcess() });
+        let first = gpus.read_process(me, &mut state);
+        assert_eq!(first, Some(ProcGpuUse { gpu: None, vram: 0 }));
+        let second = gpus.read_process(me, &mut state);
+        assert_eq!(
+            second,
+            Some(ProcGpuUse {
+                gpu: Some(0),
+                vram: 0
+            })
+        );
+        assert_eq!(state.times.capacity(), 0);
+        assert!(size_of::<ProcGpu>() <= 64);
+    }
+
     #[test]
     fn vram_sanity() {
         assert!(vram_ok(0, 0));
@@ -498,12 +683,13 @@ mod tests {
         gpus.refresh();
         gpus.read_total();
         let (handles, slot) = (handle_count(), top_adapter_slot());
+        let mut state = ProcGpu::default();
         for _ in 0..1000 {
             gpus.refresh();
         }
         for _ in 0..200 {
             gpus.read_total();
-            gpus.read_process(unsafe { GetCurrentProcess() });
+            gpus.read_process(unsafe { GetCurrentProcess() }, &mut state);
         }
         // Other tests start and end threads in this process meanwhile, so allow some noise;
         // a leak in 1200 rounds would show as hundreds.
@@ -519,7 +705,8 @@ mod tests {
     fn reads_are_sane_on_any_machine() {
         let mut gpus = Gpus::default();
         assert!(gpus.read_total().is_empty());
-        assert_eq!(gpus.read_process(unsafe { GetCurrentProcess() }), None);
+        let (mut state, me) = (ProcGpu::default(), unsafe { GetCurrentProcess() });
+        assert_eq!(gpus.read_process(me, &mut state), None);
         gpus.refresh();
         let first = gpus.read_total();
         assert!(
@@ -544,25 +731,28 @@ mod tests {
         assert_eq!(keys.len(), second.len(), "a device is listed once");
     }
 
+    /// Process states compare reads only within one generation.
+    #[test]
+    fn refresh_marks_a_changed_adapter_set() {
+        let mut gpus = Gpus {
+            adapters: vec![dead_adapter()],
+            generation: 0,
+        };
+        gpus.refresh();
+        assert_eq!(gpus.generation, 1, "the test adapter went away");
+        gpus.refresh();
+        assert_eq!(gpus.generation, 1, "nothing changed");
+    }
+
     /// An adapter that stops answering is switched off, and `refresh` drops it.
     #[test]
     fn failing_adapter_is_switched_off() {
-        let dead = Adapter {
-            luid: LUID {
-                LowPart: 1,
-                HighPart: 0x7fff_ffff,
-            },
-            key: "TEST".into(),
-            name: String::new(),
-            driver: String::new(),
-            nodes: 1,
-            segments: vec![0],
-            prev: None,
-            fails: 0,
-        };
         let mut gpus = Gpus {
-            adapters: vec![dead],
+            adapters: vec![dead_adapter()],
+            generation: 0,
         };
+        let (mut state, me) = (ProcGpu::default(), unsafe { GetCurrentProcess() });
+        assert!(gpus.read_process(me, &mut state).is_some());
         for _ in 0..5 {
             let read = gpus.read_total();
             assert_eq!(
@@ -571,7 +761,8 @@ mod tests {
             );
         }
         assert_eq!(gpus.adapters[0].fails, MAX_FAILS);
-        assert_eq!(gpus.read_process(unsafe { GetCurrentProcess() }), None);
+        assert_eq!(gpus.read_process(me, &mut state), None);
+        assert!(state.then.is_none(), "an unknown read clears the state");
         gpus.refresh();
         assert!(gpus.adapters.iter().all(|a| a.key != "TEST"));
     }
@@ -662,15 +853,18 @@ mod tests {
             calls_before += processes.len() as u32 * (1 + rest);
             calls_after += processes.len() as u32 + users * rest;
         }
+        let sum = |r: Option<(NodeTimes, u64)>| {
+            r.map(|(times, bytes)| (times.iter().flat_map(|t| &t.1).sum::<i64>(), bytes))
+        };
         for &(pid, handle, _) in &processes {
-            let gated = gpus.process(handle, true);
-            let all = gpus.process(handle, false);
+            let gated = sum(gpus.process(handle, true));
+            let all = sum(gpus.process(handle, false));
             // Nothing the gate skips may hold time or memory. Running time only grows, so the
             // later full read can be ahead, never behind.
             match (gated, all) {
                 (Some((0, 0)), Some(all)) => assert_eq!(all, (0, 0), "pid {pid} lost by the gate"),
                 (Some((t1, _)), Some((t2, _))) => assert!(t2 >= t1, "pid {pid}"),
-                (None, _) | (_, None) => {} // The process exited between the two reads.
+                (None, _) | (_, None) => panic!("an adapter is readable"),
             }
         }
         let before = median_ms(|| {
@@ -678,11 +872,14 @@ mod tests {
                 let _ = gpus.process(p.1, false);
             })
         });
+        let mut states: Vec<ProcGpu> = processes.iter().map(|_| ProcGpu::default()).collect();
         let after = median_ms(|| {
-            processes.iter().for_each(|p| {
-                let _ = gpus.read_process(p.1);
-            })
+            for (p, state) in processes.iter().zip(&mut states) {
+                let _ = gpus.read_process(p.1, state);
+            }
         });
+        let heap = states.iter().filter(|s| s.times.capacity() > 0).count();
+        println!("{heap} of {} states hold heap memory", states.len());
         println!(
             "{} processes opened ({full} with the full right); one round: every call {before:.3} ms \
              ({calls_before} calls), gated {after:.3} ms ({calls_after} calls)",
@@ -700,15 +897,13 @@ mod tests {
         gpus.refresh();
         gpus.read_total();
         let processes = open_all();
-        let mut prev: Vec<Option<(u64, u64)>> =
-            processes.iter().map(|p| gpus.read_process(p.1)).collect();
-        let mut then = Instant::now();
+        let mut states: Vec<ProcGpu> = processes.iter().map(|_| ProcGpu::default()).collect();
+        for (p, state) in processes.iter().zip(&mut states) {
+            gpus.read_process(p.1, state);
+        }
         for _ in 0..20 {
             std::thread::sleep(Duration::from_secs(1));
             let total = gpus.read_total();
-            let now = Instant::now();
-            let elapsed = (now - then).as_nanos() as u64 / 100;
-            then = now;
             let clock = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -719,15 +914,16 @@ mod tests {
                     g.gpu, g.vram_kb, g.vram_total_kb
                 );
             }
-            for (i, &(pid, handle, _)) in processes.iter().enumerate() {
-                let cur = gpus.read_process(handle);
-                if let (Some((t0, _)), Some((t1, bytes))) = (prev[i], cur) {
-                    if bytes > 0 || t1 > t0 {
-                        let gpu = node_use(t0 as i64, t1 as i64, elapsed);
-                        println!("t={clock} pid={pid} gpu={gpu:?} vram_kb={}", bytes / 1024);
+            for (&(pid, handle, _), state) in processes.iter().zip(&mut states) {
+                if let Some(u) = gpus.read_process(handle, state) {
+                    if u.vram > 0 || u.gpu != Some(0) {
+                        println!(
+                            "t={clock} pid={pid} gpu={:?} vram_kb={}",
+                            u.gpu,
+                            u.vram / 1024
+                        );
                     }
                 }
-                prev[i] = cur;
             }
         }
         close_all(processes);
