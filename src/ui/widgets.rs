@@ -334,7 +334,7 @@ impl MenuItem {
         match (self.action, self.label.is_empty()) {
             (0, true) => 9.0,
             (0, false) => 28.0,
-            _ => 34.0,
+            _ => 36.0,
         }
     }
 }
@@ -493,7 +493,7 @@ pub fn popup(g: &mut Gfx, r: Rect, radius: f32, t: &Theme) {
             w: r.w + 2.0 * d,
             h: r.h + 2.0 * d,
         };
-        g.rrect(shade, radius + d, Some(Color(0x0800_0000)), None);
+        g.rrect(shade, radius + d, Some(Color(0x0500_0000)), None);
     }
     g.rrect(r, radius, Some(t.panel), Some((rule(t), 1.0)));
 }

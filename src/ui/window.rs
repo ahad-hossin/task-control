@@ -4,6 +4,7 @@
 //! message that arrives in the middle of another one gets default handling (see `wndproc`).
 
 use std::cell::{Cell, RefCell};
+use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
@@ -176,12 +177,19 @@ struct Saved {
     accents: [Option<Accent>; 2],
 }
 
+/// Handle and state of the window.
+type Open = (HWND, Rc<RefCell<Window>>);
+
 thread_local! {
     static SAVED: Cell<Saved> = const {
         Cell::new(Saved { place: None, mode: None, accents: [None; 2] })
     };
     /// The one open window. Its handle is null while it is being created.
-    static OPEN: RefCell<Option<(HWND, Rc<RefCell<Window>>)>> = const { RefCell::new(None) };
+    ///
+    /// Never dropped with the thread: by then Windows holds a lock under which letting go of
+    /// Direct2D hangs. A window still open at the end of the thread is left to Windows.
+    static OPEN: ManuallyDrop<RefCell<Option<Open>>> =
+        const { ManuallyDrop::new(RefCell::new(None)) };
 }
 
 fn update_saved(f: impl FnOnce(&mut Saved)) {
@@ -733,8 +741,8 @@ impl Window {
             self.draw_about(g, size, &t);
         }
         if self.ui.keyboard && self.active {
-            if let Some(r) = self.ui.focused().map(|w| w.rect) {
-                focus_ring(g, r, size, &t);
+            if let Some(w) = self.ui.focused() {
+                focus_ring(g, w, size, &t);
             }
         }
     }
@@ -1131,14 +1139,28 @@ fn edge(t: &Theme) -> Option<(Color, f32)> {
     high_contrast_theme(t).then_some((t.text, 1.0))
 }
 
-/// 2 px outline around `r`, kept inside the window.
-fn focus_ring(g: &mut Gfx, r: Rect, win: (f32, f32), t: &Theme) {
-    let (x0, y0) = ((r.x - 2.0).max(2.0), (r.y - 2.0).max(2.0));
-    let x1 = (r.x + r.w + 2.0).min(win.0 - 2.0);
-    let y1 = (r.y + r.h + 2.0).min(win.1 - 2.0);
+/// 2 px outline around the focused widget, kept inside the window. In a menu row it goes inside.
+fn focus_ring(g: &mut Gfx, w: &Widget, win: (f32, f32), t: &Theme) {
+    let row = w.role == Role::MenuItem;
+    let out = if row { -3.0 } else { 2.0 };
+    let (x0, y0) = ((w.rect.x - out).max(2.0), (w.rect.y - out).max(2.0));
+    let x1 = (w.rect.x + w.rect.w + out).min(win.0 - 2.0);
+    let y1 = (w.rect.y + w.rect.h + out).min(win.1 - 2.0);
     let r = rect(x0, y0, x1 - x0, y1 - y0);
-    let radius = if r.h <= 40.0 { r.h / 2.0 } else { 8.0 };
-    g.rrect(r, radius, None, Some((t.focus, 2.0)));
+    let radius = if row {
+        4.0
+    } else if r.h <= 40.0 {
+        r.h / 2.0
+    } else {
+        8.0
+    };
+    // On the filled row of high contrast mode only the text color of that fill is visible.
+    let color = if row && high_contrast_theme(t) {
+        t.on_accent
+    } else {
+        t.focus
+    };
+    g.rrect(r, radius, None, Some((color, 2.0)));
 }
 
 fn high_contrast() -> bool {
@@ -1399,7 +1421,7 @@ fn open_with(
     dpi_override: Option<u32>,
     activate: bool,
 ) -> Result<HWND> {
-    if let Some(hwnd) = OPEN.with_borrow(|open| open.as_ref().map(|o| o.0)) {
+    if let Some(hwnd) = OPEN.with(|open| open.borrow().as_ref().map(|o| o.0)) {
         return Ok(hwnd);
     }
     let saved = SAVED.get();
@@ -1434,7 +1456,7 @@ fn open_with(
             lpszClassName: class,
             ..Default::default()
         });
-        OPEN.set(Some((HWND::default(), win.clone())));
+        OPEN.with(|open| open.replace(Some((HWND::default(), win.clone()))));
         let made = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             class,
@@ -1452,7 +1474,7 @@ fn open_with(
         let hwnd = match made {
             Ok(hwnd) => hwnd,
             Err(e) => {
-                OPEN.take();
+                OPEN.with(|open| open.take());
                 return Err(e);
             }
         };
@@ -1484,11 +1506,10 @@ fn open_with(
 
 /// The state behind `hwnd`, if it is the main window of this thread.
 fn state(hwnd: HWND) -> Option<Rc<RefCell<Window>>> {
-    let find = |open: &RefCell<Option<(HWND, Rc<RefCell<Window>>)>>| {
+    OPEN.with(|open| {
         let open = open.try_borrow().ok()?;
         open.as_ref().filter(|o| o.0 == hwnd).map(|o| o.1.clone())
-    };
-    OPEN.try_with(find).ok().flatten()
+    })
 }
 
 /// Reads the widget list of the last frame. `None` when `hwnd` is not the main window of this
@@ -1561,8 +1582,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     let default = || DefWindowProcW(hwnd, msg, wp, lp);
     match msg {
         WM_NCCREATE => {
-            OPEN.with_borrow_mut(|open| {
-                if let Some(open) = open {
+            OPEN.with(|open| {
+                if let Some(open) = &mut *open.borrow_mut() {
                     open.0 = hwnd;
                     open.1.borrow_mut().hwnd = hwnd;
                 }
@@ -1688,7 +1709,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let _ = KillTimer(Some(hwnd), RETRY_TIMER);
             // Frees everything here, or, if the window was destroyed from inside a handler, as
             // soon as that handler returns.
-            drop(OPEN.take());
+            drop(OPEN.with(|open| open.take()));
             drop(state);
             return default();
         }
@@ -1723,7 +1744,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::ui::gfx::testutil::{gui_objects, mb, memory, out_dir, pump};
+    use crate::ui::gfx::testutil::{gui_objects, mb, median, memory, out_dir, pump};
     use crate::ui::widgets::TextBox;
 
     const TAB: u32 = 10;
@@ -2268,18 +2289,28 @@ mod tests {
             }
             Window::close(hwnd);
             pump();
-            assert!(OPEN.with_borrow(Option::is_none));
+            assert!(OPEN.with(|open| open.borrow().is_none()));
             closed.push(report(&format!("closed {round:2}")));
         }
-        let (first, last) = (closed[0], closed[19]);
         assert_eq!(
             Arc::strong_count(&shared),
             1,
             "nothing holds the shared state"
         );
-        assert!(last.0 - first.0 < 0.5, "private bytes climb");
-        assert!(last.1 - first.1 < 0.5, "private working set climbs");
+        let (first, last) = (closed[0], closed[19]);
         assert!(last.2.abs_diff(first.2) <= 2 && last.3.abs_diff(first.3) <= 2);
+        // The first few closes fill caches inside Windows' own libraries, as in `gfx_memory`.
+        // After that it is flat, also over 300 rounds.
+        let level = |rounds: &[(f64, f64, u32, u32)]| {
+            (
+                median(rounds.iter().map(|r| r.0).collect()),
+                median(rounds.iter().map(|r| r.1).collect()),
+            )
+        };
+        let (early, late) = (level(&closed[5..12]), level(&closed[13..]));
+        println!("median after closing 6 to 12 and 14 to 20: {early:.2?}, {late:.2?}");
+        assert!(late.0 - early.0 < 0.5, "private bytes climb");
+        assert!(late.1 - early.1 < 0.5, "private working set climbs");
     }
 
     #[test]
@@ -2337,7 +2368,9 @@ mod tests {
             println!("work area {:?}", info.rcWork);
             assert_eq!((corner.x, corner.y), (info.rcWork.left, info.rcWork.top));
             assert_eq!(client.right, info.rcWork.right - info.rcWork.left);
-            assert_eq!(client.bottom, info.rcWork.bottom - info.rcWork.top);
+            // A taskbar that hides itself takes nothing from the work area, only this line.
+            let line = info.rcWork.bottom - info.rcWork.top - client.bottom;
+            assert!(line == 0 || (line == 2 && info.rcWork.bottom == info.rcMonitor.bottom));
             assert!(place_of(hwnd).unwrap().max);
             send(hwnd, WM_SYSCOMMAND, SC_RESTORE as usize, 0);
             pump();
@@ -2402,7 +2435,7 @@ mod tests {
             send(hwnd, WM_SYSCOMMAND, SC_CLOSE as usize, 0);
             pump();
             assert!(!IsWindow(Some(hwnd)).as_bool());
-            assert!(OPEN.with_borrow(Option::is_none));
+            assert!(OPEN.with(|open| open.borrow().is_none()));
             assert!(with_ui(hwnd, |_| ()).is_none());
             Window::close(hwnd);
             assert_eq!(GetForegroundWindow(), front, "the focus was taken");
