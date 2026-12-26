@@ -121,9 +121,11 @@ SQLite in WAL mode. The writer commits every 10 seconds, so a crash loses at mos
   1 second level an app appears only when it is active or its memory changed by more than 1%, with a full
   list every minute.
 - A level is deleted only after its rollup into the next level is committed.
-- Expected size: about 180 MB for the first two levels, plus up to about 215 MB per year on a PC that is
-  always on. This was calculated from 45 seconds of real activity here (129 apps), with an allowance for
-  network, GPU and power values. Phase 1 replaces it with a longer measurement. Settings shows the size.
+- Expected size: about 190 MB for the first two levels (90 MB of seconds, 100 MB of minutes), plus about
+  240 MB per year on a PC that is always on. Recording writes about 11 MB per hour to the disk. These are
+  measured on synthetic data (130 apps, 24 active each second), not on real use: rows a tenth larger take
+  about 310 MB per year, because one fewer fits on a page. The phase 1 soak replaces them with a
+  measurement of real use. Settings shows the size.
 - Range picks the level: up to 3 hours uses seconds, up to 30 days uses minutes, longer uses 5 minutes. If
   the preferred level no longer covers the range, the next one is used.
 - The time menu has 5 minutes, 3 hours, 1 day, 3 days, 30 days, 1 year, all time and custom.
