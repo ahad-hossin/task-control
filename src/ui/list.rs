@@ -32,16 +32,15 @@ use crate::apps::{self, AppKind, Registry};
 use crate::model::*;
 use crate::pack;
 use crate::recorder::{lock, Query, Reply, Shared, Unknown};
-use crate::rollup::reconstruct;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::graph::{self, Pt, Scale};
 use crate::ui::monitor::{Monitor, Part, View, LIST_IDS, LIST_ROWS};
 use crate::ui::theme::{Color, Theme};
-use crate::ui::timebar::Range;
+use crate::ui::timebar::{app_text, app_value, from_ring, Range};
 use crate::ui::widgets::{
     high_contrast_theme, inside, Event, Menu, MenuItem, Role, TextBox, Ui, Widget, SEARCH_ID,
 };
-use crate::ui::{fmt, WM_QUERY_DONE};
+use crate::ui::WM_QUERY_DONE;
 
 /// Height of a row at every window size.
 pub const ROW_H: f32 = 40.0;
@@ -69,6 +68,8 @@ const RING_SECS: i64 = 300;
 const ICON: f32 = 16.0;
 /// Most icons kept, 1 KB each at 100% scale.
 const MAX_ICONS: usize = 128;
+/// The database is asked again this long after it gave no answer.
+const RETRY: Duration = Duration::from_secs(10);
 /// Icon threads, when files do not answer. Otherwise there is one.
 const MAX_LOADERS: usize = 4;
 
@@ -119,6 +120,8 @@ pub struct State {
     moment: Option<(u64, Level)>,
     /// Request ID of the rows for the mini graphs, and the level asked.
     asked: Option<(u64, Level)>,
+    /// When the database last gave no answer, which it does while it is being opened.
+    failed: Option<Instant>,
     /// The view changed after `asked` was sent.
     ask_again: bool,
 
@@ -215,18 +218,6 @@ struct Snap {
     running: HashSet<u32>,
 }
 
-fn amount(measure: Measure, e: &Entry) -> u64 {
-    let v = &e.v;
-    match measure {
-        Measure::Cpu => v[A_CPU],
-        Measure::Mem => v[A_MEM],
-        Measure::Disk => v[A_DISK_R].saturating_add(v[A_DISK_W]),
-        Measure::Gpu => v[A_GPU],
-        Measure::Net => v[A_NET_RX].saturating_add(v[A_NET_TX]),
-        Measure::Procs => v[A_PROCS],
-    }
-}
-
 /// True for what a row holds as the sum of its seconds.
 fn is_sum(measure: Measure) -> bool {
     matches!(measure, Measure::Disk | Measure::Net)
@@ -238,23 +229,7 @@ fn value_of(measure: Measure, e: &Entry, snap: &Snap) -> Option<u64> {
         Measure::Gpu => !snap.unknown.gpu && !snap.unknown.gpu_apps.contains(&e.id),
         _ => true,
     };
-    let secs = u64::from(snap.secs.max(1));
-    let v = amount(measure, e);
-    known.then_some(if is_sum(measure) {
-        v.saturating_add(secs / 2) / secs
-    } else {
-        v
-    })
-}
-
-fn value_text(measure: Measure, v: Option<u64>) -> Option<String> {
-    let v = v?;
-    Some(match measure {
-        Measure::Cpu | Measure::Gpu => fmt::pct(v),
-        Measure::Mem => fmt::bytes(v.saturating_mul(1024)),
-        Measure::Disk | Measure::Net => fmt::rate(v),
-        Measure::Procs => v.to_string(),
-    })
+    known.then(|| app_value(e, measure, snap.secs))
 }
 
 /// 0 for an everyday value, 1 for a high and 2 for a very high one.
@@ -339,7 +314,7 @@ impl Minis {
                 full.then_some(list)
             });
             for e in whole.unwrap_or_default() {
-                self.sums(e.id).last = amount(measure, &e);
+                self.sums(e.id).last = app_value(&e, measure, 1);
             }
         }
         for row in rows {
@@ -353,11 +328,11 @@ impl Minis {
                 for e in &list {
                     let gone = e.mask >> A_PROCS & 1 == 1 && e.v[A_PROCS] == 0;
                     if gone || e.mask & keeps != 0 {
-                        self.sums(e.id).last = amount(measure, e);
+                        self.sums(e.id).last = app_value(e, measure, 1);
                     }
                 }
             }
-            let none = list.iter().all(|e| amount(measure, e) == 0);
+            let none = list.iter().all(|e| app_value(e, measure, 1) == 0);
             if row.t < from || measure == Measure::Gpu && !row.gpu_known || off && none {
                 continue;
             }
@@ -381,7 +356,7 @@ impl Minis {
                 self.apps.values_mut().for_each(|a| add(a, a.last));
             } else {
                 for e in &list {
-                    add(self.sums(e.id), amount(measure, e));
+                    add(self.sums(e.id), app_value(e, measure, 1));
                 }
             }
         }
@@ -519,6 +494,13 @@ fn fill_minis(m: &mut Monitor, rows: &[Row], level: Level) {
 fn update(m: &mut Monitor) {
     // A change of the view shows also while the list is paused.
     if m.list.old && (!m.list.paused || m.list.resort) {
+        if m.list.failed.is_some_and(|t| t.elapsed() > RETRY) {
+            m.list.failed = None;
+            reload_minis(m);
+            if let Some(t) = m.view.pinned.filter(|_| m.list.rows.is_empty()) {
+                load_moment(m, t);
+            }
+        }
         m.list.old = false;
         m.list.changed = true;
         take_second(m);
@@ -574,19 +556,9 @@ fn take_second(m: &mut Monitor) {
 
 /// Shows the pinned moment: from the ring if it is there, or else from the database.
 fn load_moment(m: &mut Monitor, t: i64) {
-    // A list is whole once a minute, and the others build on it.
-    let rows: Vec<Row> = {
-        let live = lock(&m.shared.live);
-        let at = live.ring.iter().rposition(|r| r.t == t);
-        at.map_or(Vec::new(), |i| {
-            live.ring.range(i.saturating_sub(60)..=i).cloned().collect()
-        })
-    };
-    let full = |r: &Row| pack::decode(&r.apps).is_ok_and(|d| d.0);
-    if let Some(row) = rows.last().filter(|_| rows.iter().any(full)) {
-        let apps = reconstruct(&rows, true).pop().unwrap_or_default();
+    if let Some((row, apps)) = from_ring(m, t, true) {
         m.list.moment = None;
-        m.list.set_moment(t, Some((row, apps)));
+        m.list.set_moment(t, Some((&row, apps)));
     } else {
         ask_moment(m, Level::S1, t);
     }
@@ -615,6 +587,12 @@ fn new_row(app: u32, reg: &Registry) -> RowVm {
 }
 
 impl State {
+    fn note_failure(&mut self, reply: &Reply) {
+        if *reply == Reply::Failed {
+            self.failed = Some(Instant::now());
+        }
+    }
+
     /// `None` when nothing was recorded at that time.
     fn set_moment(&mut self, t: i64, moment: Option<(&Row, Vec<Entry>)>) {
         let (sys, apps) = moment.map_or(Default::default(), |(r, apps)| (r.sys.clone(), apps));
@@ -926,7 +904,10 @@ pub fn on_reply(m: &mut Monitor, id: u64, reply: Reply) -> bool {
                 ask_moment(m, next, t);
                 return m.list.changed;
             }
-            _ => m.list.set_moment(t, None),
+            (reply, _) => {
+                m.list.set_moment(t, None);
+                m.list.note_failure(&reply);
+            }
         }
         return true;
     }
@@ -942,7 +923,10 @@ pub fn on_reply(m: &mut Monitor, id: u64, reply: Reply) -> bool {
                 return false;
             }
             (Reply::Rows(rows), _) => fill_minis(m, &rows, level),
-            _ => fill_minis(m, &[], level),
+            (reply, _) => {
+                fill_minis(m, &[], level);
+                m.list.note_failure(&reply);
+            }
         }
         return true;
     }
@@ -1207,6 +1191,8 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
             format!("No app matches \u{201C}{}\u{201D}", s.search.text.trim())
         } else if waiting {
             "Reading history".into()
+        } else if view.pinned.is_some() && s.failed.is_some() {
+            "History cannot be read now".into()
         } else if view.pinned.is_some() {
             "No apps were recorded at this time".into()
         } else {
@@ -1434,7 +1420,7 @@ impl State {
 
 /// What a screen reader says after the name.
 fn spoken(row: &RowVm, measure: Measure) -> String {
-    let value = value_text(measure, row.value).unwrap_or("unknown".into());
+    let value = row.value.map_or("unknown".into(), |v| app_text(measure, v));
     let mut out = format!("{} {value}", measure_name(measure));
     if !row.publisher.is_empty() {
         out = format!("{out}, {}", row.publisher);
@@ -1477,7 +1463,9 @@ fn draw_row(
 
     // Value.
     let level = row.value.map_or(0, |v| heat(measure, v));
-    let text = value_text(measure, row.value).unwrap_or("\u{2013}".into());
+    let text = row
+        .value
+        .map_or("\u{2013}".into(), |v| app_text(measure, v));
     let value_font = font(13, [400, 500, 700][level]);
     let w = (g.text_width(&text, value_font).ceil() + 22.0).max(42.0);
     let pill = rect(columns.right - w, mid - 14.0, w, 28.0);
@@ -1711,11 +1699,17 @@ mod tests {
         rx
     }
 
+    /// The next question of the list. The time bar asks the others.
+    fn asked(rx: &Receiver<WriterMsg>) -> Option<(Query, u64)> {
+        rx.try_iter().find_map(|msg| match msg {
+            WriterMsg::Query(Query::Bounds | Query::Graph { .. }, _) => None,
+            WriterMsg::Query(q, id) => Some((q, id)),
+            _ => None,
+        })
+    }
+
     fn query(rx: &Receiver<WriterMsg>) -> (Query, u64) {
-        match rx.try_recv() {
-            Ok(WriterMsg::Query(q, id)) => (q, id),
-            _ => panic!("no query"),
-        }
+        asked(rx).expect("a query")
     }
 
     #[test]
@@ -1774,7 +1768,7 @@ mod tests {
                 (A_PROCS, 13),
             ],
         );
-        let text = |measure, snap: &Snap| value_text(measure, value_of(measure, &e, snap));
+        let text = |measure, snap: &Snap| value_of(measure, &e, snap).map(|v| app_text(measure, v));
         // A row of a minute, 50 seconds of which were recorded: sums become a rate.
         let minute = Snap {
             secs: 50,
@@ -1783,7 +1777,7 @@ mod tests {
         let is = |measure, what: &str| assert_eq!(text(measure, &minute).unwrap(), what);
         is(Measure::Cpu, "12.3%");
         is(Measure::Mem, "2.0 MB");
-        is(Measure::Disk, "121 B/s"); // 120.6
+        is(Measure::Disk, "120 B/s");
         is(Measure::Gpu, "0.5%");
         is(Measure::Net, "12 B/s");
         is(Measure::Procs, "13");
@@ -1865,6 +1859,22 @@ mod tests {
         // A pointer elsewhere holds nothing.
         m.on_event(&Event::MouseMove { x: 100.0, y: 100.0 });
         assert!(m.list.used.is_none());
+    }
+
+    #[test]
+    fn a_move_over_the_graph_makes_no_rows() {
+        let shared = shared(3);
+        for i in 0..300 {
+            second(&shared, T0 + i, true, &cpu(&[10, 20, 30]));
+        }
+        let mut m = screen(&shared);
+        let plot = graph::plot_rect(m.layout.graph);
+        assert!(m.on_event(&Event::MouseMove {
+            x: plot.x + 90.0,
+            y: plot.y + 9.0
+        }));
+        let s = &m.list;
+        assert!(!s.old && !s.changed && s.used.is_none());
     }
 
     #[test]
@@ -2155,7 +2165,7 @@ mod tests {
         for secs in [20_000, 30_000, 40_000] {
             show(&mut m, |v| v.range = Range::Live(secs));
         }
-        assert!(rx.try_recv().is_err());
+        assert!(asked(&rx).is_none());
         assert!(!on_reply(&mut m, 999, Reply::Rows(Vec::new())));
         assert!(!on_reply(
             &mut m,
@@ -2206,7 +2216,7 @@ mod tests {
         );
         // Ticks add to it and ask nothing.
         tick(&mut m, T0 + 100, &cpu(&[1, 2]));
-        assert!(rx.try_recv().is_err());
+        assert!(asked(&rx).is_none());
 
         // A range long ago stays as it is.
         show(&mut m, |v| v.range = Range::Fixed(T0 - 5000, T0 - 4700));
@@ -2230,8 +2240,12 @@ mod tests {
         on_reply(&mut m, id, Reply::Failed);
         tick(&mut m, T0 + 101, &cpu(&[1, 2]));
         tick(&mut m, T0 + 102, &cpu(&[1, 2]));
-        assert!(rx.try_recv().is_err());
+        assert!(asked(&rx).is_none());
         assert!(m.list.minis.columns.is_empty());
+        // After a failure it asks again, a while later.
+        m.list.failed = Instant::now().checked_sub(RETRY * 2);
+        tick(&mut m, T0 + 103, &cpu(&[1, 2]));
+        assert!(asked(&rx).is_some() && m.list.failed.is_none());
     }
 
     #[test]
