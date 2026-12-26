@@ -205,7 +205,7 @@ fn control(device: HANDLE, code: u32, input: &[u8], out: &mut [u8]) -> WinResult
     Ok(len as usize)
 }
 
-fn sha256(b: &[u8]) -> Option<[u8; 32]> {
+pub(super) fn sha256(b: &[u8]) -> Option<[u8; 32]> {
     let mut out = [0; 32];
     // SAFETY: plain call.
     let e = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, b, &mut out) };
@@ -243,7 +243,7 @@ fn decode(register: u32) -> Option<u32> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
@@ -332,6 +332,19 @@ mod tests {
         assert_eq!(other.join().unwrap(), WAIT_TIMEOUT);
         // SAFETY: this thread has the turn.
         unsafe { ReleaseMutex(*ours).unwrap() };
+    }
+
+    /// What the driver says to loading the module and to the request, for the output of the test
+    /// that installs it.
+    pub(in crate::sensors) fn answer() -> String {
+        let device = device().unwrap();
+        let loaded = load(*device);
+        let mut out = [0; 8];
+        let ran = control(*device, RUN, &REQUEST, &mut out);
+        format!(
+            "load {loaded:?}, run {ran:?} {:#x}",
+            u64::from_le_bytes(out)
+        )
     }
 
     /// For the user, as administrator, beside HWiNFO. Reads one register through the PawnIO that is
