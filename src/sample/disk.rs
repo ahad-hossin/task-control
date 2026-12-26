@@ -2,6 +2,7 @@
 
 use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
+use std::sync::Mutex;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -15,6 +16,7 @@ use windows::Win32::System::Ioctl::{
 };
 use windows::Win32::System::IO::DeviceIoControl;
 
+use crate::recorder::lock;
 use crate::sample::delta::delta;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -31,7 +33,15 @@ pub struct DiskRaw {
 }
 
 /// shortcut: drive numbers above 31 are not looked at; raise this if a machine has more.
-const MAX_DRIVES: u32 = 32;
+pub(crate) const MAX_DRIVES: u32 = 32;
+
+/// Number and key of every drive the sampler has now. Which of two drives with the same serial
+/// number has the plain key depends on which was found first, so nobody else can work it out.
+static KEYS: Mutex<Vec<(u32, String)>> = Mutex::new(Vec::new());
+
+pub(crate) fn keys() -> Vec<(u32, String)> {
+    lock(&KEYS).clone()
+}
 
 struct Drive {
     index: u32,
@@ -202,12 +212,19 @@ impl Disks {
             });
         }
         self.drives.sort_by_key(|d| d.index);
+        self.publish();
+    }
+
+    fn publish(&self) {
+        let keys = self.drives.iter().map(|d| (d.index, d.key.clone()));
+        *lock(&KEYS) = keys.collect();
     }
 
     /// One entry per drive that has a previous reading. A drive whose query fails is dropped
     /// until the next `refresh`.
     pub fn read(&mut self) -> Vec<DiskRaw> {
-        let mut out = Vec::with_capacity(self.drives.len());
+        let before = self.drives.len();
+        let mut out = Vec::with_capacity(before);
         self.drives.retain_mut(|d| {
             let mut perf = DISK_PERFORMANCE::default();
             let size = size_of::<DISK_PERFORMANCE>() as u32;
@@ -235,6 +252,9 @@ impl Disks {
             }
             true
         });
+        if self.drives.len() != before {
+            self.publish();
+        }
         out
     }
 }
@@ -413,6 +433,8 @@ mod tests {
         let read = disks.read();
         println!("{read:?}");
         assert!(!read.is_empty());
+        let published: Vec<String> = keys().into_iter().map(|k| k.1).collect();
+        assert!(read.iter().all(|d| published.contains(&d.key)));
         for d in &read {
             assert!(!d.key.is_empty() && !d.name.is_empty());
             assert!(d.active.is_some_and(|a| a <= 10_000), "{d:?}");

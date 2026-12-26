@@ -9,14 +9,15 @@ use std::time::Instant;
 
 use windows::core::PWSTR;
 use windows::Wdk::Graphics::Direct3D::{
-    D3DKMTCloseAdapter, D3DKMTEnumAdapters2, D3DKMTQueryAdapterInfo, D3DKMTQueryStatistics,
-    D3DKMT_ADAPTERINFO, D3DKMT_ADAPTERREGISTRYINFO, D3DKMT_ADAPTERTYPE, D3DKMT_CLOSEADAPTER,
-    D3DKMT_ENUMADAPTERS2, D3DKMT_PNP_KEY_HARDWARE, D3DKMT_QUERYADAPTERINFO, D3DKMT_QUERYSTATISTICS,
+    D3DKMTCloseAdapter, D3DKMTEnumAdapters2, D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo,
+    D3DKMTQueryStatistics, D3DKMT_ADAPTERINFO, D3DKMT_ADAPTERREGISTRYINFO, D3DKMT_ADAPTERTYPE,
+    D3DKMT_ADAPTER_PERFDATA, D3DKMT_CLOSEADAPTER, D3DKMT_ENUMADAPTERS2, D3DKMT_OPENADAPTERFROMLUID,
+    D3DKMT_PNP_KEY_HARDWARE, D3DKMT_QUERYADAPTERINFO, D3DKMT_QUERYSTATISTICS,
     D3DKMT_QUERYSTATISTICS_ADAPTER, D3DKMT_QUERYSTATISTICS_NODE,
     D3DKMT_QUERYSTATISTICS_PROCESS_ADAPTER, D3DKMT_QUERYSTATISTICS_PROCESS_NODE,
     D3DKMT_QUERYSTATISTICS_PROCESS_SEGMENT, D3DKMT_QUERYSTATISTICS_RESULT,
     D3DKMT_QUERYSTATISTICS_SEGMENT, D3DKMT_QUERYSTATISTICS_TYPE, D3DKMT_QUERY_DEVICE_IDS,
-    D3DKMT_QUERY_PHYSICAL_ADAPTER_PNP_KEY, D3DKMT_UMD_DRIVER_VERSION,
+    D3DKMT_QUERY_PHYSICAL_ADAPTER_PNP_KEY, D3DKMT_UMD_DRIVER_VERSION, KMTQAITYPE_ADAPTERPERFDATA,
     KMTQAITYPE_ADAPTERREGISTRYINFO, KMTQAITYPE_ADAPTERTYPE, KMTQAITYPE_PHYSICALADAPTERDEVICEIDS,
     KMTQAITYPE_PHYSICALADAPTERPNPKEY, KMTQAITYPE_UMD_DRIVER_VERSION, KMTQUERYADAPTERINFOTYPE,
 };
@@ -172,6 +173,21 @@ impl Gpus {
                 }
             })
             .collect()
+    }
+
+    /// Key, temperature in 0.1 °C and share of the power limit in 0.1 % of each adapter, where its
+    /// driver reports them. An adapter is opened for the read only, so none is held open while its
+    /// driver is replaced.
+    pub fn perf(&mut self) -> Vec<(String, Option<u32>, Option<u32>)> {
+        let all = self.adapters.iter();
+        all.map(|a| {
+            let p = perf_data(a.luid);
+            // The kernel fills in 0 for what the driver leaves out.
+            let some =
+                |f: fn(&D3DKMT_ADAPTER_PERFDATA) -> u32| p.as_ref().map(f).filter(|&v| v > 0);
+            (a.key.clone(), some(|p| p.Temperature), some(|p| p.Power))
+        })
+        .collect()
     }
 
     /// GPU use and dedicated VRAM of one process. `state` belongs to that process alone.
@@ -376,6 +392,23 @@ unsafe fn adapter_info<T>(adapter: u32, kind: KMTQUERYADAPTERINFOTYPE, data: &mu
     D3DKMTQueryAdapterInfo(&mut q).is_ok()
 }
 
+fn perf_data(luid: LUID) -> Option<D3DKMT_ADAPTER_PERFDATA> {
+    let mut open = D3DKMT_OPENADAPTERFROMLUID {
+        AdapterLuid: luid,
+        ..Default::default()
+    };
+    let mut data = D3DKMT_ADAPTER_PERFDATA::default();
+    // SAFETY: the handle is open until the close, and the type fits the property.
+    unsafe {
+        D3DKMTOpenAdapterFromLuid(&mut open).ok().ok()?;
+        let ok = adapter_info(open.hAdapter, KMTQAITYPE_ADAPTERPERFDATA, &mut data);
+        let _ = D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER {
+            hAdapter: open.hAdapter,
+        });
+        ok.then_some(data)
+    }
+}
+
 /// Reads what stays fixed about an adapter. `None` for adapters that are not a real GPU or cannot be read.
 ///
 /// # Safety
@@ -574,6 +607,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn perf_of_an_adapter_that_is_gone_is_unknown() {
+        let mut gpus = Gpus {
+            adapters: vec![dead_adapter()],
+            generation: 0,
+        };
+        assert_eq!(gpus.perf(), [("TEST".to_string(), None, None)]);
+    }
+
     /// With an adapter listed, a process without a context on it reads as zero and keeps an empty state.
     #[test]
     fn idle_process_state_holds_no_heap_memory() {
@@ -642,6 +684,7 @@ mod tests {
     fn struct_sizes() {
         assert_eq!(size_of::<D3DKMT_QUERYSTATISTICS>(), 808);
         assert_eq!(size_of::<D3DKMT_ADAPTERINFO>(), 20);
+        assert_eq!(size_of::<D3DKMT_ADAPTER_PERFDATA>(), 64);
         assert_eq!(size_of::<D3DKMT_ADAPTERREGISTRYINFO>(), 2080);
         assert_eq!(size_of::<D3DKMT_QUERY_PHYSICAL_ADAPTER_PNP_KEY>(), 24);
     }
@@ -679,6 +722,12 @@ mod tests {
     /// Runs on any machine, also one without a GPU, where the list stays empty.
     #[test]
     fn refresh_and_reads_leak_no_handles() {
+        crate::recorder::in_child("sample::gpu::tests::child_leaks_no_handles");
+    }
+
+    #[test]
+    #[ignore = "run in a child process by refresh_and_reads_leak_no_handles"]
+    fn child_leaks_no_handles() {
         let mut gpus = Gpus::default();
         gpus.refresh();
         gpus.read_total();
@@ -689,10 +738,10 @@ mod tests {
         }
         for _ in 0..200 {
             gpus.read_total();
+            gpus.perf();
             gpus.read_process(unsafe { GetCurrentProcess() }, &mut state);
         }
-        // Other tests start and end threads in this process meanwhile, so allow some noise;
-        // a leak in 1200 rounds would show as hundreds.
+        // Windows starts and ends threads of its own, so allow some noise.
         let now = handle_count();
         assert!(now < handles + 100, "handles went from {handles} to {now}");
         // Adapter handles are not counted above. A leaked one keeps its slot, so 1000 leaking rounds
@@ -720,6 +769,10 @@ mod tests {
         for g in &second {
             assert!(!g.key.is_empty());
             assert!(g.gpu.is_some_and(|v| v <= 10000), "{g:?}");
+            let perf = gpus.perf();
+            let p = perf.iter().find(|p| p.0 == g.key).unwrap();
+            assert!(p.1.is_none_or(|t| (1..1500).contains(&t)), "{p:?}");
+            assert!(p.2.is_none_or(|w| (1..3000).contains(&w)), "{p:?}");
             assert!(g
                 .vram_kb
                 .zip(g.vram_total_kb)
@@ -824,6 +877,9 @@ mod tests {
         let gib = gpu.vram_total_kb.unwrap() as f64 / 1048576.0;
         assert!((15.0..17.0).contains(&gib), "{gib} GiB");
         assert!(gpu.vram_kb.unwrap() > 0);
+        let perf = gpus.perf();
+        println!("{perf:?}");
+        assert!(perf[0].1.is_some() && perf[0].2.is_some());
         let mut again = Gpus::default();
         again.refresh();
         assert_eq!(again.read_total()[0].key, gpu.key);
