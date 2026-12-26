@@ -1,0 +1,17 @@
+The icons in this folder are "Solar" (Linear style) by 480 Design.
+https://www.figma.com/community/file/1166831539721848736
+
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+
+Source: the icons-d2 repository, Android vector drawables
+https://github.com/godwin159/icons-d2
+commit 8ba284df886bd286383b3ab928fa988fc81ae3f1
+packages/android/src/main/res/drawable/solar_<name>_linear.xml, saved here as <name>.xml
+
+Changes to the original artwork:
+- icons-d2 ships a modified version of Solar: the line icons are scaled to 92.5% around the
+  centre of the 24 x 24 canvas, corners are drawn with round joins, and shapes are rewritten
+  as plain paths for the Android format. Its LICENSE-ICONS.md at the commit above has the details.
+- Task Control copies those files unchanged. It ignores the colors in them and recolors
+  every icon when it is drawn, using the color of the current theme.
