@@ -1030,7 +1030,7 @@ pub fn start(shared: Arc<Shared>) -> Threads {
 }
 
 /// Waits for a thread to end. False if it has not after `at_most`: it is then left behind.
-fn join_within(thread: JoinHandle<()>, at_most: Duration) -> bool {
+pub(crate) fn join_within(thread: JoinHandle<()>, at_most: Duration) -> bool {
     let until = Instant::now() + at_most;
     while !thread.is_finished() {
         if Instant::now() >= until {

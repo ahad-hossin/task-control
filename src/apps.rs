@@ -5,9 +5,11 @@
 //! here checks a signature, so a name or publisher is only what the file claims (phase 2 verifies the signer).
 
 use std::collections::{HashMap, HashSet};
+use std::fs::Metadata;
 use std::mem::{size_of, ManuallyDrop};
+use std::os::windows::fs::MetadataExt;
 use std::sync::OnceLock;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows::core::{w, BOOL, GUID, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, S_OK, TRUE};
@@ -16,7 +18,10 @@ use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
     BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP, HDC,
 };
-use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW};
+use windows::Win32::Storage::FileSystem::{
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, FILE_ATTRIBUTE_OFFLINE,
+    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
@@ -284,13 +289,27 @@ pub fn file_stamp(path: &str) -> Option<(u64, i64)> {
     if !is_file_path(path) {
         return None;
     }
-    let md = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
-    let mtime = md
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs() as i64);
-    Some((md.len(), mtime))
+    stamp_of(&std::fs::metadata(path).ok()?)
+}
+
+/// The same from the metadata of an open file. `None` for a folder.
+pub(crate) fn stamp_of(md: &Metadata) -> Option<(u64, i64)> {
+    md.is_file()
+        .then(|| (md.len(), md.modified().map_or(0, unix)))
+}
+
+/// Unix seconds; 0 for a time before 1970.
+pub(crate) fn unix(t: SystemTime) -> i64 {
+    t.duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// True when the content is not on this PC, as with OneDrive's online-only files: reading it would download it.
+pub(crate) fn is_remote(md: &Metadata) -> bool {
+    let away = FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+    md.file_attributes() & away.0 != 0
 }
 
 /// Name, publisher, file size and modified time (Unix seconds) from the file's version information.
@@ -316,7 +335,10 @@ pub fn resolve_info(path: &str) -> (String, String, u64, i64) {
 }
 
 /// The file's raw version resource. Windows loads the file as data only; nothing in it runs.
-fn version_block(path: &str) -> Option<Vec<u8>> {
+pub(crate) fn version_block(path: &str) -> Option<Vec<u8>> {
+    if !is_file_path(path) || is_remote(&std::fs::metadata(path).ok()?) {
+        return None;
+    }
     let w = wide(path)?;
     let p = PCWSTR(w.as_ptr());
     // SAFETY: `w` is NUL-terminated and outlives both calls; the buffer is `len` bytes.
@@ -404,15 +426,22 @@ fn find(b: &[u8], p: &Node, key: &str) -> Option<Node> {
     kids(b, p).find(|n| text(b, n.key).eq_ignore_ascii_case(key))
 }
 
-/// Cleaned `FileDescription` and `CompanyName` of a version resource, each empty when missing. The string table is
+/// `FileDescription` and `CompanyName`.
+fn version_strings(b: &[u8]) -> (String, String) {
+    let [name, company] = version_texts(b, ["FileDescription", "CompanyName"]);
+    (name, company)
+}
+
+/// These strings of a version resource, cleaned, each empty when missing. The string table is
 /// the one named by the first `Translation` entry, or else the first table. `b` is untrusted: no length in it is
 /// believed past the end of its parent or of `b`.
-fn version_strings(b: &[u8]) -> (String, String) {
+pub(crate) fn version_texts<const N: usize>(b: &[u8], keys: [&str; N]) -> [String; N] {
+    let none = || keys.map(|_| String::new());
     let Some(root) = node(b, 0, b.len()) else {
-        return Default::default();
+        return none();
     };
     let Some(tables) = find(b, &root, "StringFileInfo") else {
-        return Default::default();
+        return none();
     };
     let table = find(b, &root, "VarFileInfo")
         .and_then(|v| find(b, &v, "Translation"))
@@ -423,13 +452,12 @@ fn version_strings(b: &[u8]) -> (String, String) {
         .and_then(|(lang, page)| find(b, &tables, &format!("{lang:04X}{page:04X}")))
         .or_else(|| kids(b, &tables).next());
     // A string has no children, so its value runs to the end of its node whatever its value length claims.
-    let get = |key| {
+    keys.map(|key| {
         table
             .and_then(|t| find(b, &t, key))
             .map(|n| clean(&text(b, (n.val.0, n.end)), MAX_NAME))
             .unwrap_or_default()
-    };
-    (get("FileDescription"), get("CompanyName"))
+    })
 }
 
 struct Icon(HICON);
