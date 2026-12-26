@@ -53,8 +53,19 @@ struct Api {
     listening: unsafe extern "system" fn() -> BOOL,
     event: unsafe extern "system" fn(Simple, UIA_EVENT_ID) -> HRESULT,
     structure: unsafe extern "system" fn(Simple, StructureChangeType, *mut i32, i32) -> HRESULT,
+    /// Says a text. Not there before Windows 10 1709.
+    notify: Option<Notify>,
     disconnect_all: unsafe extern "system" fn() -> HRESULT,
 }
+
+/// The last two are a BSTR each.
+type Notify = unsafe extern "system" fn(
+    Simple,
+    NotificationKind,
+    NotificationProcessing,
+    *const u16,
+    *const u16,
+) -> HRESULT;
 
 /// Empty until a client has asked. It then stays, as the library does.
 static API: OnceLock<Option<Api>> = OnceLock::new();
@@ -82,6 +93,7 @@ fn load() -> Option<Api> {
             listening: find(m, s!("UiaClientsAreListening"))?,
             event: find(m, s!("UiaRaiseAutomationEvent"))?,
             structure: find(m, s!("UiaRaiseStructureChangedEvent"))?,
+            notify: find(m, s!("UiaRaiseNotificationEvent")),
             disconnect_all: find(m, s!("UiaDisconnectAllProviders"))?,
         })
     }
@@ -160,6 +172,15 @@ pub fn frame_drawn(hwnd: HWND) {
                 }
                 News::Selected => (api.event)(from, UIA_SelectionItem_ElementSelectedEventId),
                 News::Focus => (api.event)(from, UIA_AutomationFocusChangedEventId),
+                News::Dialog => {
+                    let Some(notify) = api.notify else { continue };
+                    let text = with_ui(hwnd, |ui| ui.dialog.clone()).unwrap_or_default();
+                    // Both are only read, and outlive the call.
+                    let (text, id) = (BSTR::from(text.as_str()), BSTR::from("dialog"));
+                    let kind = NotificationKind_Other;
+                    let how = NotificationProcessing_ImportantAll;
+                    (notify)(from, kind, how, text.as_ptr(), id.as_ptr())
+                }
             }
         };
     }
@@ -170,6 +191,8 @@ enum News {
     Structure,
     Selected,
     Focus,
+    /// One has opened, and its text is read out.
+    Dialog,
 }
 
 /// The parts of a frame whose change is worth an event.
@@ -183,6 +206,7 @@ struct Seen {
     rows: usize,
     /// Tabs and rows, and whether each is selected.
     marks: Vec<(u32, bool)>,
+    dialog: String,
 }
 
 impl Seen {
@@ -195,6 +219,7 @@ impl Seen {
             fixed: fixed.iter().map(|w| w.id).collect(),
             rows: rows.len(),
             marks: marks.map(|w| (w.id, w.selected)).collect(),
+            dialog: ui.dialog.clone(),
         }
     }
 
@@ -209,6 +234,9 @@ impl Seen {
             if *on && self.marks.contains(&(*id, false)) {
                 news.push((*id, News::Selected));
             }
+        }
+        if !new.dialog.is_empty() && self.dialog != new.dialog {
+            news.push((0, News::Dialog));
         }
         if let Some(id) = new.focus.filter(|_| self.focus != new.focus) {
             news.push((id, News::Focus));
@@ -236,6 +264,7 @@ fn role_to_control_type(role: Role) -> UIA_CONTROLTYPE_ID {
         Role::MenuItem => UIA_MenuItemControlTypeId,
         Role::Text => UIA_TextControlTypeId,
         Role::Image => UIA_ImageControlTypeId,
+        Role::Switch => UIA_CheckBoxControlTypeId,
     }
 }
 
@@ -269,6 +298,7 @@ fn property(ui: &Ui, w: &Widget, id: UIA_PROPERTY_ID, keyboard: bool) -> VARIANT
         UIA_NamePropertyId => VARIANT::from(format!("{}, {}", w.name, w.value).as_str()),
         UIA_IsEnabledPropertyId => w.enabled.into(),
         UIA_IsKeyboardFocusablePropertyId => w.focusable().into(),
+        UIA_IsOffscreenPropertyId => (w.rect.h <= 0.0 || w.rect.w <= 0.0).into(),
         UIA_HasKeyboardFocusPropertyId => (keyboard && ui.focus == Some(w.id)).into(),
         _ => VARIANT::default(),
     }
@@ -276,12 +306,12 @@ fn property(ui: &Ui, w: &Widget, id: UIA_PROPERTY_ID, keyboard: bool) -> VARIANT
 
 fn has_pattern(w: &Widget, pattern: UIA_PATTERN_ID) -> bool {
     match pattern {
-        UIA_InvokePatternId => w.action != 0 && w.role != Role::Tab,
+        UIA_InvokePatternId => w.action != 0 && !matches!(w.role, Role::Tab | Role::Switch),
         UIA_SelectionItemPatternId => selectable(w),
         UIA_ExpandCollapsePatternId => w.expanded.is_some(),
         UIA_ValuePatternId => w.role == Role::Edit,
         // Only the checked row of a menu is known to be one that can be checked.
-        UIA_TogglePatternId => w.role == Role::MenuItem && w.selected,
+        UIA_TogglePatternId => w.role == Role::Switch || w.role == Role::MenuItem && w.selected,
         _ => false,
     }
 }
@@ -608,9 +638,10 @@ mod tests {
     use crate::recorder::Shared;
     use crate::ui::gfx::testutil::{gui_objects, mb, memory, pump};
     use crate::ui::gfx::{Gfx, Rect};
+    use crate::ui::screens::Screen;
     use crate::ui::theme::Theme;
     use crate::ui::widgets::{Event, Menu, SEARCH_ID};
-    use crate::ui::window::{self, Screen, Window};
+    use crate::ui::window::{self, Make, Window};
     use crate::ui::WM_TICK;
 
     static LIVE: AtomicUsize = AtomicUsize::new(0);
@@ -736,6 +767,7 @@ mod tests {
             (Role::MenuItem, 50011),
             (Role::Tab, 50019),
             (Role::Text, 50020),
+            (Role::Switch, 50002),
         ] {
             assert_eq!(role_to_control_type(role).0, number, "{role:?}");
         }
@@ -998,7 +1030,12 @@ mod tests {
             ..Default::default()
         };
         // Drawn at 150%, to see that the places follow.
-        let hwnd = window::open_with(Shared::new(None), Box::new(screen), Some(144), false);
+        let hwnd = window::open_with(
+            Shared::new(None),
+            Make::only(Box::new(screen)),
+            Some(144),
+            false,
+        );
         pump();
         hwnd.expect("window")
     }

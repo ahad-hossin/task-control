@@ -3124,7 +3124,7 @@ mod tests {
     /// The screen in the window, which the test can look into.
     struct Seen(Rc<RefCell<Monitor>>);
 
-    impl window::Screen for Seen {
+    impl crate::ui::screens::Screen for Seen {
         fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
             self.0.borrow_mut().draw(g, ui, r, t);
         }
@@ -3168,7 +3168,8 @@ mod tests {
         let threads = recorder::start(shared.clone());
         let m = Rc::new(RefCell::new(Monitor::new(shared.clone())));
         let screen = Box::new(Seen(m.clone()));
-        let hwnd = window::open_with(shared.clone(), screen, None, false).unwrap();
+        let hwnd =
+            window::open_with(shared.clone(), window::Make::only(screen), None, false).unwrap();
         shared.ui_hwnd.store(hwnd.0 as isize, Relaxed);
         live_for(4000);
         // As a screen reader does it.

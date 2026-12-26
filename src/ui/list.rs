@@ -853,6 +853,7 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             dragged
         }
         Event::MouseUp { .. } | Event::MouseLeave => s.scroll.on_event(ev),
+        _ => false,
     }
 }
 
