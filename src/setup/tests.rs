@@ -299,7 +299,6 @@ impl Clean {
         let _ = fs::remove_file(data("hang"));
         let _ = close(copies());
         let _ = task::tests::delete_any(task::NAME);
-        let _ = task::tests::delete_any(BY_HAND);
         let _ = reg::delete_key(Root::Machine, ENTRY);
         let _ = remove(programs_dir().unwrap().join(LINK));
         let _ = fs::remove_dir(DIR); // a link: only the link
@@ -313,8 +312,6 @@ impl Drop for Clean {
         Clean::now();
     }
 }
-
-const BY_HAND: &str = "Task Control Test by hand";
 
 /// Everything an installation changes.
 #[derive(PartialEq, Debug)]
@@ -528,8 +525,10 @@ fn admin_user_cannot_change() {
     assert_eq!(seen(), before);
     close(copies()).unwrap();
     assert!(!seen().running);
+    let _ = fs::remove_file(data("shown"));
     assert_eq!(run_child_unelevated("setup::tests::child", "run"), 0);
-    until("the task has started it", || seen().running);
+    until("the window", || shown().is_some());
+    assert!(seen().running); // counts only copies with administrator rights
 }
 
 /// Everyone may make tasks. Taking one over would leave our rights in its owner's hands.
@@ -544,22 +543,6 @@ fn admin_foreign_task_refused() {
     assert!(code == 2 && text.contains("was not made by Task Control"));
     assert!(task::register(true).is_err() && task::remove().is_err());
     assert!(!Path::new(DIR).exists());
-}
-
-/// A start by hand has a normal token, here from a second task. A prompt would fail the test.
-#[test]
-#[ignore = "needs admin"]
-fn admin_start_by_hand_needs_no_prompt() {
-    let Some(_clean) = Clean::start() else { return };
-    let _com = Com::new();
-    put_in(|_| Ok(())).unwrap();
-    close(copies()).unwrap();
-    let _ = fs::remove_file(data("shown"));
-    let xml = task::tests::normal_xml(EXE);
-    task::tests::make(BY_HAND, &xml).unwrap();
-    task::tests::run(BY_HAND).unwrap();
-    until("the window", || shown().is_some());
-    assert!(copies().iter().any(|c| c.installed)); // counts only those with our rights
 }
 
 /// The way out of P3: Windows starts a task again only if it could not be started.
@@ -642,10 +625,13 @@ fn child() {
             assert!(reg::set_text(Root::Machine, ENTRY, "UninstallString", "x").is_err());
             task::tests::try_to_change(denied);
         }
-        "run" => task::run().unwrap(),
+        "run" => {
+            task::run().unwrap();
+            assert!(show_window(10));
+        }
         "squat" => {
             assert!(!single::is_elevated());
-            task::tests::make(task::NAME, &task::tests::normal_xml(r"C:\x.exe")).unwrap();
+            task::tests::make(task::NAME, &task::tests::normal_xml()).unwrap();
         }
         other => panic!("unknown job {other}"),
     }

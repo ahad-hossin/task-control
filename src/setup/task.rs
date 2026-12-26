@@ -9,7 +9,7 @@ use windows::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMA
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::TaskScheduler::{
     IRegisteredTask, ITaskFolder, ITaskService, TaskScheduler, TASK_CREATE,
-    TASK_LOGON_INTERACTIVE_TOKEN, TASK_UPDATE,
+    TASK_DONT_ADD_PRINCIPAL_ACE, TASK_LOGON_INTERACTIVE_TOKEN, TASK_UPDATE,
 };
 use windows::Win32::System::Variant::VARIANT;
 
@@ -89,7 +89,8 @@ pub(super) fn register_xml(xml: &str) -> Result<()> {
         let task = root.RegisterTask(
             &NAME.into(),
             &xml.into(),
-            how.0,
+            // Otherwise Windows adds a rule of its own and does not keep ours apart from the folder's.
+            how.0 | TASK_DONT_ADD_PRINCIPAL_ACE.0,
             &none,
             &none,
             TASK_LOGON_INTERACTIVE_TOKEN,
@@ -97,7 +98,10 @@ pub(super) fn register_xml(xml: &str) -> Result<()> {
         )?;
         if !is_ours(&task) {
             let _ = root.DeleteTask(&NAME.into(), 0);
-            return Err(Error::new(E_FAIL, "Windows did not keep the task's rights"));
+            return Err(Error::new(
+                E_FAIL,
+                "Windows did not keep the rights of the task.",
+            ));
         }
     }
     Ok(())
@@ -187,15 +191,12 @@ pub(super) mod tests {
             .map(drop)
     }
 
-    pub fn run(name: &str) -> Result<()> {
-        unsafe { root()?.GetTask(&name.into())?.Run(&VARIANT::default()) }.map(drop)
-    }
-
-    /// Starts `exe` with the rights of a normal program.
-    pub fn normal_xml(exe: &str) -> String {
-        task_xml(&user_sid().unwrap(), false)
-            .replace("HighestAvailable", "LeastPrivilege")
-            .replace(EXE, exe)
+    /// What a normal program may register: no start at logon and no administrator rights.
+    pub fn normal_xml() -> String {
+        let xml =
+            task_xml(&user_sid().unwrap(), false).replace("HighestAvailable", "LeastPrivilege");
+        let (head, rest) = xml.split_once("<Triggers>").unwrap();
+        format!("{head}{}", rest.split_once("</Triggers>").unwrap().1)
     }
 
     /// `denied` is given the result of each way to change the task.

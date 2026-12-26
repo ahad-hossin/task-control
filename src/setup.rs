@@ -269,6 +269,8 @@ impl Undo {
 
 /// `at` is asked after each step, by its letter in the plan. Tests let it fail.
 fn put_in(at: impl Fn(char) -> Done) -> Result<(), (i32, String)> {
+    let _com = Com::new();
+    let _one = only_one().map_err(|text| (2, text))?;
     let mut undo = Undo::default();
     let Err(text) = steps(&mut undo, &at) else {
         return Ok(());
@@ -292,8 +294,6 @@ fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
     if installed() {
         return Err("This is the installed copy already. To update, start the new file.".into());
     }
-    let _com = Com::new();
-    let _one = only_one()?;
     let _ = single::enable_debug_privilege(); // to see and end copies of other users
     if !session_is_ours() {
         return Err("Sign in with the administrator account that will use Task Control, and install it there.".into());
