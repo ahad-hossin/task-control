@@ -2186,8 +2186,11 @@ mod tests {
         m
     }
 
+    /// Side in pixels and picture, by app and scale in percent.
+    type Scaled = HashMap<(u32, u32), (u32, Option<Vec<u8>>)>;
+
     thread_local! {
-        static SCALED: std::cell::RefCell<HashMap<(u32, u32), (u32, Option<Vec<u8>>)>> = Default::default();
+        static SCALED: std::cell::RefCell<Scaled> = Default::default();
     }
 
     fn contrast() -> Theme {
@@ -2223,7 +2226,7 @@ mod tests {
         let mut ui = Ui::default();
         SCALED.with(|all| {
             for (k, i) in all.borrow().iter().filter(|(k, _)| k.1 == zoom) {
-                ui.icons.put(k.0, i.0, i.1.clone());
+                ui.icons.fill(k.0, i.0, i.1.clone());
             }
         });
         let r = rect(0.0, 44.0, w, h - 116.0);

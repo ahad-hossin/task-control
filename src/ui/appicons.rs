@@ -136,8 +136,14 @@ impl AppIcons {
         new
     }
 
+    /// Keeps all icons a picture may need, however many.
+    #[cfg(test)]
+    pub fn fill(&mut self, app: u32, px: u32, bgra: Option<Vec<u8>>) {
+        self.icons.insert(app, Icon { px, bgra, used: 0 });
+    }
+
     /// Keeps an icon, in place of the one that was not used for the longest time.
-    pub(crate) fn put(&mut self, app: u32, px: u32, bgra: Option<Vec<u8>>) {
+    fn put(&mut self, app: u32, px: u32, bgra: Option<Vec<u8>>) {
         while self.icons.len() >= MAX_ICONS && !self.icons.contains_key(&app) {
             let oldest = self.icons.iter().min_by_key(|i| i.1.used);
             let Some(oldest) = oldest.map(|i| *i.0) else {

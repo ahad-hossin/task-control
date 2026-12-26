@@ -606,11 +606,13 @@ impl Window {
         match (to, &mut self.panel) {
             (Spot::Page, _) => self.screen.on_event(ev),
             (Spot::Panel, Some(side)) => {
-                let bar = match ev {
-                    Event::MouseDown { .. } | Event::MouseMove { .. } => true,
-                    Event::MouseUp { .. } | Event::MouseLeave => true,
-                    _ => false,
-                };
+                let bar = matches!(
+                    ev,
+                    Event::MouseDown { .. }
+                        | Event::MouseMove { .. }
+                        | Event::MouseUp { .. }
+                        | Event::MouseLeave
+                );
                 let wheel = matches!(ev, Event::Wheel { .. });
                 (bar && side.scroll.on_event(ev))
                     || side.screen.on_event(ev)
