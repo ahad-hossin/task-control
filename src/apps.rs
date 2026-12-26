@@ -1,8 +1,45 @@
 //! Path to app: ID, name, publisher, type, icon pixels. T8.
+//!
+//! File names and version information come from any program on the PC and this process runs elevated, so both are
+//! untrusted: every length is bounded, and every name passes through `clean` before it is stored or shown. Nothing
+//! here checks a signature, so a name or publisher is only what the file claims (phase 2 verifies the signer).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::mem::{size_of, ManuallyDrop};
+use std::sync::OnceLock;
+use std::time::UNIX_EPOCH;
+
+use windows::core::{w, BOOL, GUID, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, S_OK, TRUE};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
+    BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP, HDC,
+};
+use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+};
+use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+use windows::Win32::UI::Shell::{IVirtualDesktopManager, SHDefExtractIconW, VirtualDesktopManager};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DestroyIcon, EnumWindows, FindWindowExW, GetClassNameW, GetIconInfo, GetWindow,
+    GetWindowThreadProcessId, InternalGetWindowText, IsWindowVisible, GW_OWNER, HICON, ICONINFO,
+};
 
 use crate::db::AppRow;
+
+/// Longest stored name or publisher, in characters.
+const MAX_NAME: usize = 128;
+/// UTF-16 units read from one version string before cleaning.
+const MAX_TEXT_UNITS: usize = 1024;
+/// Larger version blocks are not read. A real one is a few KiB.
+const MAX_VERSION_BYTES: u32 = 512 * 1024;
+/// Largest icon edge `icon_bgra` accepts.
+const MAX_ICON_PX: u32 = 256;
+
+// The upper-case table Windows itself uses for ordinal, case-ignoring comparison of names.
+windows::core::link!("ntdll.dll" "system" fn RtlUpcaseUnicodeChar(c: u16) -> u16);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AppKind {
@@ -19,55 +56,942 @@ pub struct AppMeta {
 }
 
 /// App IDs by path, compared without case. Lives behind a mutex in `recorder::Shared`.
+///
+/// A path is a Win32 path, or a bare image name for a process whose path cannot be read (System, Registry,
+/// Memory Compression). Until `set_info` is called, the name is the file name without its extension.
 #[derive(Default)]
-pub struct Registry {}
+pub struct Registry {
+    ids: HashMap<Box<[u16]>, u32>,
+    metas: HashMap<u32, AppMeta>,
+    new: Vec<(u32, String)>,
+    max: u32,
+}
 
 impl Registry {
     /// Fills the registry from `Db::load_apps` at start.
-    pub fn load(&mut self, _apps: Vec<AppRow>) {
-        todo!()
+    pub fn load(&mut self, apps: Vec<AppRow>) {
+        for (id, path, name, publisher) in apps {
+            self.ids.entry(fold(&path)).or_insert(id);
+            self.max = self.max.max(id);
+            let name = name
+                .map(|n| clean(&n))
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| stem_name(&path));
+            let publisher = clean(&publisher.unwrap_or_default());
+            self.metas.insert(
+                id,
+                AppMeta {
+                    path,
+                    name,
+                    publisher,
+                },
+            );
+        }
     }
 
     /// Existing ID for the path, or the next free one.
-    pub fn intern(&mut self, _path: &str) -> u32 {
-        todo!()
+    pub fn intern(&mut self, path: &str) -> u32 {
+        let key = fold(path);
+        if let Some(&id) = self.ids.get(&key) {
+            return id;
+        }
+        self.max += 1;
+        let id = self.max;
+        self.ids.insert(key, id);
+        self.metas.insert(
+            id,
+            AppMeta {
+                path: path.to_string(),
+                name: stem_name(path),
+                publisher: String::new(),
+            },
+        );
+        self.new.push((id, path.to_string()));
+        id
     }
 
     /// IDs and paths created by `intern` since the last call. The sampler sends each as `WriterMsg::NewApp`.
     pub fn take_new(&mut self) -> Vec<(u32, String)> {
-        todo!()
+        std::mem::take(&mut self.new)
     }
 
-    pub fn meta(&self, _id: u32) -> Option<&AppMeta> {
-        todo!()
+    pub fn meta(&self, id: u32) -> Option<&AppMeta> {
+        self.metas.get(&id)
     }
 
     /// Stores the name and publisher the writer thread resolved.
-    pub fn set_info(&mut self, _id: u32, _name: &str, _publisher: &str) {
-        todo!()
+    pub fn set_info(&mut self, id: u32, name: &str, publisher: &str) {
+        if let Some(m) = self.metas.get_mut(&id) {
+            let name = clean(name);
+            m.name = if name.is_empty() {
+                stem_name(&m.path)
+            } else {
+                name
+            };
+            m.publisher = clean(publisher);
+        }
     }
 
     /// Every ID and path, for re-inserting after a database recovery.
     pub fn all(&self) -> Vec<(u32, String)> {
-        todo!()
+        let mut v: Vec<_> = self
+            .metas
+            .iter()
+            .map(|(&id, m)| (id, m.path.clone()))
+            .collect();
+        v.sort_unstable();
+        v
     }
 }
 
-/// Name, publisher, file size and modified time (Unix seconds) from the file's version information.
-pub fn resolve_info(_path: &str) -> (String, String, u64, i64) {
-    todo!()
+/// Key under which two paths that differ only in case are equal, by Windows' rules and not Rust's.
+fn fold(path: &str) -> Box<[u16]> {
+    path.encode_utf16()
+        // SAFETY: a pure table lookup in ntdll.
+        .map(|c| unsafe { RtlUpcaseUnicodeChar(c) })
+        .collect()
 }
 
-/// Premultiplied BGRA pixels, `px * px * 4` bytes.
-pub fn icon_bgra(_path: &str, _px: u32) -> Option<Vec<u8>> {
-    todo!()
+/// Characters that draw nothing or reorder their neighbours. Not a complete list of look-alikes.
+fn hidden(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{2800}' | '\u{3164}' | '\u{FEFF}'
+        | '\u{FFA0}'
+        | '\u{200B}'..='\u{200F}'   // zero width, left-to-right and right-to-left marks
+        | '\u{202A}'..='\u{202E}'   // direction embeddings and overrides
+        | '\u{2060}'..='\u{206F}'   // word joiner, direction isolates
+        | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{E0000}'..='\u{E007F}')
+}
+
+/// A name safe to store and show: no control or hidden characters, single spaces, at most `MAX_NAME` characters.
+fn clean(s: &str) -> String {
+    let mut out = String::new();
+    let (mut n, mut gap) = (0, false);
+    for c in s.chars() {
+        if c.is_whitespace() {
+            gap = n > 0;
+        } else if !c.is_control() && !hidden(c) {
+            if n + usize::from(gap) >= MAX_NAME {
+                break;
+            }
+            if gap {
+                out.push(' ');
+                n += 1;
+                gap = false;
+            }
+            out.push(c);
+            n += 1;
+        }
+    }
+    out
+}
+
+/// File name without folder and extension, cleaned. Never empty.
+fn stem_name(path: &str) -> String {
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    let stem = match file.rfind('.') {
+        Some(i) if i > 0 => &file[..i],
+        _ => file,
+    };
+    let name = clean(stem);
+    if name.is_empty() {
+        "Unnamed".to_string()
+    } else {
+        name
+    }
+}
+
+/// A full drive or network path. Bare names are never given to a file function, which would search for them.
+fn is_file_path(path: &str) -> bool {
+    let b = path.as_bytes();
+    path.starts_with(r"\\") || (b.len() > 3 && b[0].is_ascii_alphabetic() && &b[1..3] == b":\\")
+}
+
+/// NUL-terminated UTF-16. `None` if the path holds a NUL, which would cut it short.
+fn wide(path: &str) -> Option<Vec<u16>> {
+    (!path.contains('\0')).then(|| path.encode_utf16().chain([0]).collect())
+}
+
+/// File size and modified time (Unix seconds), or `None` for a bare name or a file that cannot be read.
+///
+/// A program that updates itself in place keeps its path: compare this with what `resolve_info` returned and call
+/// `resolve_info` again when either value differs.
+///
+/// May block for many seconds (disconnected network drive, sleeping disk). Writer thread only, never under a lock.
+pub fn file_stamp(path: &str) -> Option<(u64, i64)> {
+    if !is_file_path(path) {
+        return None;
+    }
+    let md = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    let mtime = md
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs() as i64);
+    Some((md.len(), mtime))
+}
+
+/// Name, publisher, file size and modified time (Unix seconds) from the file's version information.
+///
+/// The name is `FileDescription`, or the file name without extension. The publisher is `CompanyName`, or empty.
+/// Both are what the file claims: nothing is verified. A bare name or an unreadable file gives size and time 0.
+///
+/// May block for many seconds (disconnected network drive, sleeping disk). Writer thread only, never under a lock
+/// and never from the sampler or the window.
+pub fn resolve_info(path: &str) -> (String, String, u64, i64) {
+    let Some((size, mtime)) = file_stamp(path) else {
+        return (stem_name(path), String::new(), 0, 0);
+    };
+    let (name, publisher) = version_block(path)
+        .map(|b| version_strings(&b))
+        .unwrap_or_default();
+    let name = if name.is_empty() {
+        stem_name(path)
+    } else {
+        name
+    };
+    (name, publisher, size, mtime)
+}
+
+/// The file's raw version resource. Windows loads the file as data only; nothing in it runs.
+fn version_block(path: &str) -> Option<Vec<u8>> {
+    let w = wide(path)?;
+    let p = PCWSTR(w.as_ptr());
+    // SAFETY: `w` is NUL-terminated and outlives both calls; the buffer is `len` bytes.
+    unsafe {
+        let len = GetFileVersionInfoSizeW(p, None);
+        if len == 0 || len > MAX_VERSION_BYTES {
+            return None;
+        }
+        let mut buf = vec![0u8; len as usize];
+        GetFileVersionInfoW(p, None, len, buf.as_mut_ptr().cast()).ok()?;
+        Some(buf)
+    }
+}
+
+/// One node of a version resource, as byte offsets into the block. All offsets are inside the block.
+#[derive(Clone, Copy)]
+struct Node {
+    key: (usize, usize),
+    val: (usize, usize),
+    kids: usize,
+    end: usize,
+}
+
+fn align4(n: usize) -> usize {
+    (n + 3) & !3
+}
+
+fn u16_at(b: &[u8], at: usize) -> Option<usize> {
+    let s = b.get(at..at.checked_add(2)?)?;
+    Some(u16::from_le_bytes([s[0], s[1]]) as usize)
+}
+
+/// Reads the node at `at`. Its stated lengths are clamped to `limit`, the end of its parent.
+fn node(b: &[u8], at: usize, limit: usize) -> Option<Node> {
+    let limit = limit.min(b.len());
+    let len = u16_at(b, at)?;
+    if len < 6 || at + 6 > limit {
+        return None;
+    }
+    let end = (at + len).min(limit);
+    let val_len = u16_at(b, at + 2)?;
+    let text = u16_at(b, at + 4)? == 1;
+    let mut k = at + 6;
+    loop {
+        if k + 2 > end {
+            return None; // key without an end
+        }
+        if b[k] == 0 && b[k + 1] == 0 {
+            break;
+        }
+        k += 2;
+    }
+    let val = align4(k + 2).min(end);
+    let val_end = (val + if text { val_len * 2 } else { val_len }).min(end);
+    Some(Node {
+        key: (at + 6, k),
+        val: (val, val_end),
+        kids: align4(val_end).min(end),
+        end,
+    })
+}
+
+/// Children of `p`. Each step moves forward by at least 6 bytes, so it ends.
+fn kids<'a>(b: &'a [u8], p: &Node) -> impl Iterator<Item = Node> + 'a {
+    let (mut at, end) = (p.kids, p.end);
+    std::iter::from_fn(move || {
+        let n = node(b, at, end)?;
+        at = align4(n.end);
+        Some(n)
+    })
+}
+
+/// UTF-16 text in `b[from..to]`, up to the first NUL and `MAX_TEXT_UNITS`.
+fn text(b: &[u8], (from, to): (usize, usize)) -> String {
+    let units: Vec<u16> = b[from..to]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&u| u != 0)
+        .take(MAX_TEXT_UNITS)
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+fn find(b: &[u8], p: &Node, key: &str) -> Option<Node> {
+    kids(b, p).find(|n| text(b, n.key).eq_ignore_ascii_case(key))
+}
+
+/// Cleaned `FileDescription` and `CompanyName` of a version resource, each empty when missing. The string table is
+/// the one named by the first `Translation` entry, or else the first table. `b` is untrusted: no length in it is
+/// believed past the end of its parent or of `b`.
+fn version_strings(b: &[u8]) -> (String, String) {
+    let Some(root) = node(b, 0, b.len()) else {
+        return Default::default();
+    };
+    let Some(tables) = find(b, &root, "StringFileInfo") else {
+        return Default::default();
+    };
+    let table = find(b, &root, "VarFileInfo")
+        .and_then(|v| find(b, &v, "Translation"))
+        .and_then(|t| {
+            let v = &b[t.val.0..t.val.1];
+            Some((u16_at(v, 0)?, u16_at(v, 2)?))
+        })
+        .and_then(|(lang, page)| find(b, &tables, &format!("{lang:04X}{page:04X}")))
+        .or_else(|| kids(b, &tables).next());
+    // A string has no children, so its value runs to the end of its node whatever its value length claims.
+    let get = |key| {
+        table
+            .and_then(|t| find(b, &t, key))
+            .map(|n| clean(&text(b, (n.val.0, n.end))))
+            .unwrap_or_default()
+    };
+    (get("FileDescription"), get("CompanyName"))
+}
+
+struct Icon(HICON);
+impl Drop for Icon {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: the icon is ours and is destroyed once.
+            let _ = unsafe { DestroyIcon(self.0) };
+        }
+    }
+}
+
+struct Bitmap(HBITMAP);
+impl Drop for Bitmap {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: the bitmap is ours, selected into no DC, and is deleted once.
+            let _ = unsafe { DeleteObject(self.0.into()) };
+        }
+    }
+}
+
+struct Dc(HDC);
+impl Drop for Dc {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: the DC is ours and is deleted once.
+            let _ = unsafe { DeleteDC(self.0) };
+        }
+    }
+}
+
+/// Top-down 32-bit pixels of a bitmap that is exactly `px` by `px`.
+fn bitmap_bits(dc: HDC, bmp: HBITMAP, px: u32) -> Option<Vec<u8>> {
+    if bmp.is_invalid() {
+        return None;
+    }
+    let mut bm = BITMAP::default();
+    let mut info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: px as i32,
+            biHeight: -(px as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits = vec![0u8; (px * px * 4) as usize];
+    // SAFETY: `bm` has the size passed; `bits` holds `px` rows of `px` 32-bit pixels, as `info` describes.
+    unsafe {
+        let got = GetObjectW(
+            bmp.into(),
+            size_of::<BITMAP>() as i32,
+            Some((&raw mut bm).cast()),
+        );
+        if got == 0 || bm.bmWidth != px as i32 || bm.bmHeight != px as i32 {
+            return None;
+        }
+        let rows = GetDIBits(
+            dc,
+            bmp,
+            0,
+            px,
+            Some(bits.as_mut_ptr().cast()),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        (rows == px as i32).then_some(bits)
+    }
+}
+
+/// Premultiplied BGRA pixels, `px * px * 4` bytes. `None` for a bare name, a file without an icon, or `px`
+/// outside 1 to 256.
+///
+/// Reads the file, so it may block for many seconds (disconnected network drive, sleeping disk). Never call it
+/// under a lock. Every icon, bitmap and DC it creates is released on every path.
+pub fn icon_bgra(path: &str, px: u32) -> Option<Vec<u8>> {
+    if !(1..=MAX_ICON_PX).contains(&px) || !is_file_path(path) {
+        return None;
+    }
+    let w = wide(path)?;
+    let mut h = HICON::default();
+    // SAFETY: `w` is NUL-terminated; every handle received goes straight into a guard that releases it.
+    unsafe {
+        let hr = SHDefExtractIconW(PCWSTR(w.as_ptr()), 0, 0, Some(&mut h), None, px);
+        let icon = Icon(h);
+        if hr != S_OK || icon.0.is_invalid() {
+            return None;
+        }
+        let mut info = ICONINFO::default();
+        GetIconInfo(icon.0, &mut info).ok()?;
+        let (color, mask) = (Bitmap(info.hbmColor), Bitmap(info.hbmMask));
+        let dc = Dc(CreateCompatibleDC(None));
+        if dc.0.is_invalid() {
+            return None;
+        }
+        // shortcut: a black-and-white icon has no colour bitmap and gives None, upgrade if such apps matter.
+        let mut bgra = bitmap_bits(dc.0, color.0, px)?;
+        if bgra.chunks_exact(4).all(|p| p[3] == 0) {
+            // No alpha channel: the mask says which pixels are see-through (white).
+            let m = bitmap_bits(dc.0, mask.0, px)?;
+            for (p, m) in bgra.chunks_exact_mut(4).zip(m.chunks_exact(4)) {
+                p[3] = if m[0] == 0 { 255 } else { 0 };
+            }
+        }
+        for p in bgra.chunks_exact_mut(4) {
+            let a = p[3] as u32;
+            for c in &mut p[..3] {
+                *c = ((*c as u32 * a + 127) / 255) as u8;
+            }
+        }
+        Some(bgra)
+    }
+}
+
+thread_local! {
+    // shortcut: COM stays initialised on the calling thread and the manager is never released, so nothing is torn
+    // down while a thread exits. Fine for the one window thread, upgrade if short-lived threads call this.
+    static DESKTOPS: ManuallyDrop<Option<IVirtualDesktopManager>> = ManuallyDrop::new(unsafe {
+        // SAFETY: plain COM start-up. A thread already in another mode keeps it and can still create the object.
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_INPROC_SERVER).ok()
+    });
+}
+
+/// A cloaked window counts only if it is cloaked for being on another virtual desktop. A suspended Store app's
+/// window is cloaked too, but belongs to no desktop or to the current one.
+fn on_other_desktop(hwnd: HWND) -> bool {
+    DESKTOPS.with(|d| {
+        d.as_ref().is_some_and(|d| {
+            // SAFETY: COM calls on the thread that created the object.
+            unsafe {
+                d.GetWindowDesktopId(hwnd)
+                    .is_ok_and(|id| id != GUID::zeroed())
+                    && d.IsWindowOnCurrentVirtualDesktop(hwnd)
+                        .is_ok_and(|on| !on.as_bool())
+            }
+        })
+    })
+}
+
+/// The process to credit for a top-level window, or `None` if the window does not make its process an app.
+fn window_pid(hwnd: HWND) -> Option<u32> {
+    // SAFETY: window queries with buffers of the stated size. None of them sends a message, so a hung window
+    // cannot stall us.
+    unsafe {
+        let mut title = [0u16; 2];
+        let mut cloaked = 0u32;
+        if !IsWindowVisible(hwnd).as_bool()
+            || GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.is_invalid())
+            || InternalGetWindowText(hwnd, &mut title) <= 0
+        {
+            return None;
+        }
+        let is_cloaked = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&raw mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        )
+        .is_ok()
+            && cloaked != 0;
+        if is_cloaked && !on_other_desktop(hwnd) {
+            return None;
+        }
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(hwnd, &mut class).clamp(0, 64) as usize;
+        // A Store app draws inside a frame owned by ApplicationFrameHost: the app is the frame's core window.
+        let target = if String::from_utf16_lossy(&class[..n]) == "ApplicationFrameWindow" {
+            FindWindowExW(
+                Some(hwnd),
+                None,
+                w!("Windows.UI.Core.CoreWindow"),
+                PCWSTR::null(),
+            )
+            .ok()?
+        } else {
+            hwnd
+        };
+        let mut pid = 0;
+        GetWindowThreadProcessId(target, Some(&mut pid));
+        (pid != 0).then_some(pid)
+    }
 }
 
 /// Process IDs that own a visible, unowned, titled top-level window.
+///
+/// Cloaked windows are left out, except those on another virtual desktop. A Store app's window is credited to
+/// the app, not to ApplicationFrameHost. Call it from the window thread, and only while the window is open.
 pub fn windows_pids() -> HashSet<u32> {
-    todo!()
+    unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
+        // SAFETY: `lp` is the set below, alive for the whole `EnumWindows` call.
+        let pids = unsafe { &mut *(lp.0 as *mut HashSet<u32>) };
+        pids.extend(window_pid(hwnd));
+        TRUE
+    }
+    let mut pids = HashSet::new();
+    // SAFETY: the callback runs only during this call, on this thread.
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut pids as isize)) };
+    pids
 }
 
-pub fn kind(_path: &str, _has_window: bool) -> AppKind {
-    todo!()
+/// The Windows folder without a trailing backslash, or empty if it cannot be read.
+fn windows_dir() -> &'static str {
+    static DIR: OnceLock<String> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let mut buf = [0u16; 260];
+        // SAFETY: the buffer length is passed with it.
+        let n = unsafe { GetSystemWindowsDirectoryW(Some(&mut buf)) } as usize;
+        let dir = String::from_utf16_lossy(buf.get(..n).unwrap_or_default());
+        dir.trim_end_matches('\\').to_string()
+    })
+}
+
+/// Whether `path` is inside folder `dir`, without case. A path that climbs out with `..` is not.
+fn under(path: &str, dir: &str) -> bool {
+    let (p, d) = (fold(path), fold(dir));
+    !d.is_empty()
+        && p.len() > d.len()
+        && p[..d.len()] == d[..]
+        && p[d.len()] == u16::from(b'\\')
+        && !path.split(['\\', '/']).any(|part| part == "..")
+}
+
+/// `Windows` for a bare name (System, Registry, Memory Compression) or a file under the Windows folder, else
+/// `App` with a window and `Background` without. Only groups the list: the folder is no proof of who made a file.
+pub fn kind(path: &str, has_window: bool) -> AppKind {
+    if !is_file_path(path) || under(path, windows_dir()) {
+        AppKind::Windows
+    } else if has_window {
+        AppKind::App
+    } else {
+        AppKind::Background
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentProcessId, GetGuiResources, GR_GDIOBJECTS, GR_USEROBJECTS,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    };
+
+    fn cmd_exe() -> String {
+        format!(r"{}\System32\cmd.exe", windows_dir())
+    }
+
+    fn temp_file(name: &str, bytes: &[u8]) -> String {
+        let dir = std::env::temp_dir().join(format!("taskcontrol-apps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        p.to_str().unwrap().to_string()
+    }
+
+    // Version resource builder. `value` is raw bytes; `text` picks the unit of the value length.
+    fn vnode(key: &str, text: bool, value: &[u8], kids: &[Vec<u8>]) -> Vec<u8> {
+        let mut b = vec![0u8; 6];
+        b.extend(key.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        b.resize(align4(b.len()), 0);
+        b.extend(value);
+        for k in kids {
+            b.resize(align4(b.len()), 0);
+            b.extend(k);
+        }
+        let val_len = if text { value.len() / 2 } else { value.len() };
+        let len = b.len() as u16;
+        b[0..2].copy_from_slice(&len.to_le_bytes());
+        b[2..4].copy_from_slice(&(val_len as u16).to_le_bytes());
+        b[4..6].copy_from_slice(&u16::from(text).to_le_bytes());
+        b
+    }
+
+    fn utf16z(s: &str) -> Vec<u8> {
+        s.encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    }
+
+    fn vstr(key: &str, value: &str) -> Vec<u8> {
+        vnode(key, true, &utf16z(value), &[])
+    }
+
+    fn vtable(lang: &str, name: &str, publisher: &str) -> Vec<u8> {
+        vnode(
+            lang,
+            true,
+            &[],
+            &[
+                vstr("CompanyName", publisher),
+                vstr("FileDescription", name),
+            ],
+        )
+    }
+
+    fn vblock(tables: &[Vec<u8>], translation: Option<[u16; 2]>) -> Vec<u8> {
+        let mut top = vec![vnode("StringFileInfo", true, &[], tables)];
+        if let Some([lang, page]) = translation {
+            let v: Vec<u8> = [lang, page]
+                .into_iter()
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            top.push(vnode(
+                "VarFileInfo",
+                true,
+                &[],
+                &[vnode("Translation", false, &v, &[])],
+            ));
+        }
+        vnode("VS_VERSION_INFO", false, &[0u8; 52], &top)
+    }
+
+    #[test]
+    fn info_of_cmd() {
+        let (name, publisher, size, mtime) = resolve_info(&cmd_exe());
+        assert_eq!(publisher, "Microsoft Corporation");
+        assert!(!name.is_empty() && name != "cmd");
+        assert!(size > 0 && mtime > 0);
+    }
+
+    #[test]
+    fn info_without_version_data() {
+        let p = temp_file("Plain Tool.exe", b"not a program");
+        assert_eq!(
+            resolve_info(&p),
+            (
+                "Plain Tool".into(),
+                String::new(),
+                13,
+                file_stamp(&p).unwrap().1
+            )
+        );
+        // Updated in place: same path, new stamp.
+        let before = file_stamp(&p);
+        std::fs::write(&p, b"a longer program").unwrap();
+        assert_ne!(file_stamp(&p), before);
+    }
+
+    #[test]
+    fn info_never_opens_bare_names() {
+        for name in [
+            "System",
+            "Registry",
+            "Memory Compression",
+            "cmd.exe",
+            r"..\cmd.exe",
+            "",
+        ] {
+            let (_, publisher, size, mtime) = resolve_info(name);
+            assert_eq!((publisher.as_str(), size, mtime), ("", 0, 0), "{name}");
+            assert_eq!(file_stamp(name), None);
+            assert_eq!(icon_bgra(name, 20), None);
+        }
+        assert_eq!(resolve_info("Memory Compression").0, "Memory Compression");
+        assert_eq!(resolve_info("MsMpEng.exe").0, "MsMpEng");
+        // A NUL would cut the path short at the Windows call.
+        assert_eq!(wide("C:\\a\0b.exe"), None);
+        assert_eq!(resolve_info("C:\\Windows\\System32\\cmd.exe\0.txt").2, 0);
+    }
+
+    #[test]
+    fn registry_ids() {
+        let mut r = Registry::default();
+        r.load(vec![
+            (
+                4,
+                r"C:\Old\app.exe".into(),
+                Some("Old\u{202E} App".into()),
+                None,
+            ),
+            (9, "System".into(), None, None),
+        ]);
+        assert_eq!(r.intern(r"c:\old\APP.EXE"), 4);
+        assert_eq!(r.meta(4).unwrap().name, "Old App");
+        assert_eq!(r.meta(9).unwrap().name, "System");
+        assert!(r.take_new().is_empty());
+
+        let a = r.intern(r"C:\A\b.exe");
+        assert_eq!(a, 10);
+        assert_eq!(r.intern(r"c:\a\B.EXE"), a);
+        // Windows' case rules: É and é are one letter, ß is not SS.
+        let e = r.intern("C:\\caf\u{c9}\\x.exe");
+        assert_eq!(e, 11);
+        assert_eq!(r.intern("c:\\caf\u{e9}\\X.exe"), e);
+        assert_ne!(r.intern("C:\\stra\u{df}e.exe"), r.intern("C:\\STRASSE.exe"));
+        assert_eq!(r.meta(a).unwrap().name, "b");
+        assert_eq!(
+            r.take_new()[..2],
+            [
+                (10, r"C:\A\b.exe".into()),
+                (11, "C:\\caf\u{c9}\\x.exe".into())
+            ]
+        );
+        assert!(r.take_new().is_empty());
+
+        r.set_info(a, "Bee\r\n\u{202E}Tool", "  Bee\tCo  ");
+        assert_eq!(
+            r.meta(a).unwrap(),
+            &AppMeta {
+                path: r"C:\A\b.exe".into(),
+                name: "Bee Tool".into(),
+                publisher: "Bee Co".into()
+            }
+        );
+        r.set_info(a, "\u{202E}\u{200B}", "");
+        assert_eq!(r.meta(a).unwrap().name, "b");
+        assert_eq!(r.all().len(), 6);
+        assert_eq!(r.all()[0], (4, r"C:\Old\app.exe".into()));
+    }
+
+    #[test]
+    fn kinds() {
+        let win = windows_dir();
+        assert!(!win.is_empty());
+        assert_eq!(
+            kind(&format!(r"{win}\explorer.exe"), true),
+            AppKind::Windows
+        );
+        assert_eq!(
+            kind(&format!(r"{}\SYSTEM32\cmd.exe", win.to_lowercase()), false),
+            AppKind::Windows
+        );
+        assert_eq!(kind(r"C:\Program Files\x\y.exe", true), AppKind::App);
+        assert_eq!(
+            kind(r"C:\Program Files\x\y.exe", false),
+            AppKind::Background
+        );
+        for name in ["System", "Registry", "Memory Compression"] {
+            assert_eq!(kind(name, false), AppKind::Windows);
+        }
+        // Not the Windows folder: a sibling with the same start, and a path that climbs out of it.
+        assert_eq!(kind(&format!(r"{win}Apps\y.exe"), true), AppKind::App);
+        assert_eq!(
+            kind(&format!(r"{win}\..\Users\x\y.exe"), true),
+            AppKind::App
+        );
+        assert_eq!(
+            kind(&format!(r"{win}/../Users/x/y.exe"), true),
+            AppKind::App
+        );
+    }
+
+    #[test]
+    fn icon_pixels_and_no_leak() {
+        let cmd = cmd_exe();
+        let px = icon_bgra(&cmd, 20).unwrap();
+        assert_eq!(px.len(), 1600);
+        assert!(px.chunks_exact(4).any(|p| p[3] == 255));
+        assert!(px
+            .chunks_exact(4)
+            .all(|p| p[..3].iter().all(|&c| c <= p[3])));
+        assert_eq!(icon_bgra(&cmd, 0), None);
+        assert_eq!(icon_bgra(&cmd, 257), None);
+        let plain = temp_file("no-icon.bin", b"nothing");
+        assert_eq!(icon_bgra(&plain, 20), None);
+
+        // SAFETY: counters of this process.
+        let count = |what| unsafe { GetGuiResources(GetCurrentProcess(), what) } as i64;
+        let before = (count(GR_GDIOBJECTS), count(GR_USEROBJECTS));
+        for i in 0..500 {
+            // Success and failure paths.
+            let _ = icon_bgra(if i % 5 == 0 { &plain } else { &cmd }, 20);
+        }
+        // A leak is at least one object per call. Other tests in this process may hold a few.
+        assert!((count(GR_GDIOBJECTS) - before.0).abs() < 50);
+        assert!((count(GR_USEROBJECTS) - before.1).abs() < 50);
+    }
+
+    #[test]
+    fn window_makes_an_app() {
+        let make = |title, owner: Option<HWND>| unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                title,
+                WS_POPUP | WS_VISIBLE,
+                -32000,
+                -32000,
+                1,
+                1,
+                owner,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let me = unsafe { GetCurrentProcessId() };
+        let titled = make(w!("Task Control test"), None);
+        let untitled = make(PCWSTR::null(), None);
+        let owned = make(w!("Task Control owned"), Some(titled));
+        assert_eq!(window_pid(titled), Some(me));
+        assert_eq!(window_pid(untitled), None);
+        assert_eq!(window_pid(owned), None);
+        assert!(windows_pids().contains(&me));
+        unsafe {
+            DestroyWindow(owned).unwrap();
+            DestroyWindow(untitled).unwrap();
+            DestroyWindow(titled).unwrap();
+        }
+        assert_eq!(window_pid(titled), None);
+    }
+
+    #[test]
+    fn names_cannot_disguise() {
+        // Right-to-left override: would show as "photoexe.png".
+        assert_eq!(stem_name("C:\\x\\photo\u{202E}gnp.exe"), "photognp");
+        assert_eq!(clean("a\u{0}b\u{7}c\u{1b}[31m\u{9f}"), "abc[31m");
+        assert_eq!(clean("  Good \r\n\t  Name\u{2028}Ltd  "), "Good Name Ltd");
+        assert_eq!(
+            clean("s\u{200B}v\u{200D}c\u{2066}h\u{2069}o\u{FEFF}s\u{AD}t\u{E0041}"),
+            "svchost"
+        );
+        assert_eq!(clean("\u{3164}\u{2800}\u{202E}"), "");
+        assert_eq!(stem_name("C:\\x\\\u{202E}.exe"), "Unnamed");
+        assert_eq!(stem_name(""), "Unnamed");
+        assert_eq!(stem_name(".config"), ".config");
+        assert_eq!(clean(&"x".repeat(5000)).chars().count(), MAX_NAME);
+        assert_eq!(clean(&"\u{e9} ".repeat(5000)).chars().count(), MAX_NAME - 1);
+        assert_eq!(
+            clean("Caf\u{e9} \u{65e5}\u{672c}"),
+            "Caf\u{e9} \u{65e5}\u{672c}"
+        );
+    }
+
+    #[test]
+    fn version_strings_well_formed() {
+        let en = vtable("040904B0", "Good Tool", "Good Co");
+        let de = vtable("040704b0", "Gutes Werkzeug", "Gut GmbH");
+        let good = ("Good Tool".to_string(), "Good Co".to_string());
+        assert_eq!(
+            version_strings(&vblock(std::slice::from_ref(&en), None)),
+            good
+        );
+        let both = [en, de];
+        assert_eq!(version_strings(&vblock(&both, Some([0x409, 0x4B0]))), good);
+        // The first translation picks the table, in either letter case.
+        assert_eq!(
+            version_strings(&vblock(&both, Some([0x407, 0x4B0]))),
+            ("Gutes Werkzeug".to_string(), "Gut GmbH".to_string())
+        );
+        // A translation with no table falls back to the first table.
+        assert_eq!(version_strings(&vblock(&both, Some([0x411, 0x4B0]))), good);
+        assert_eq!(version_strings(&[]), Default::default());
+        // The slack Windows leaves after the block is ignored.
+        let mut padded = vblock(&both, None);
+        padded.extend([0xAB; 300]);
+        assert_eq!(version_strings(&padded), good);
+    }
+
+    #[test]
+    fn version_strings_hostile_values() {
+        let long = "A".repeat(20000);
+        let t = vtable("040904B0", "Evil\u{202E}\u{7}\r\nTool\u{200B}", &long);
+        let (name, publisher) = version_strings(&vblock(&[t], None));
+        assert_eq!(name, "Evil Tool");
+        assert_eq!(publisher, "A".repeat(MAX_NAME));
+
+        // A value with no NUL and a value length far past the block stops at the end of its node.
+        let mut s = vnode("FileDescription", true, &utf16z("Name")[..8], &[]);
+        s[2..4].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        let mut b = vblock(&[vnode("040904B0", true, &[], &[s])], None);
+        assert_eq!(version_strings(&b).0, "Name");
+        b.extend(utf16z("SECRET"));
+        assert_eq!(version_strings(&b).0, "Name");
+
+        // Every length field set past the end: still inside the slice.
+        let mut lying = vblock(&[vtable("040904B0", "Good Tool", "Good Co")], None);
+        for at in 0..lying.len() - 5 {
+            if lying[at + 4..at + 6] == [1, 0] || at == 0 {
+                lying[at..at + 4].copy_from_slice(&[0xFF; 4]);
+            }
+        }
+        let _ = version_strings(&lying);
+
+        // A child of length 0 ends the walk instead of repeating forever.
+        let mut zero = vblock(&[vtable("040904B0", "Good Tool", "Good Co")], None);
+        let child = node(&zero, 0, zero.len()).unwrap().kids;
+        zero[child..child + 2].copy_from_slice(&[0, 0]);
+        assert_eq!(version_strings(&zero), Default::default());
+    }
+
+    #[test]
+    fn version_strings_survive_damage() {
+        let b = vblock(
+            &[
+                vtable("040904B0", "Good Tool", "Good Co"),
+                vtable("040704B0", "Gutes Werkzeug", "Gut GmbH"),
+            ],
+            Some([0x407, 0x4B0]),
+        );
+        let check = |b: &[u8]| {
+            let (name, publisher) = version_strings(b);
+            assert!(name.chars().count() <= MAX_NAME && publisher.chars().count() <= MAX_NAME);
+        };
+        // Cut anywhere.
+        for n in 0..b.len() {
+            check(&b[..n]);
+        }
+        // Any one byte wrong.
+        for at in 0..b.len() {
+            for v in [0x00, 0x01, 0x7F, 0xFF] {
+                let mut m = b.clone();
+                m[at] = v;
+                check(&m);
+            }
+        }
+        // Noise.
+        let mut seed = 0x2545_F491u32;
+        for len in 0..600 {
+            let noise: Vec<u8> = (0..len)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (seed >> 24) as u8
+                })
+                .collect();
+            check(&noise);
+        }
+    }
 }
