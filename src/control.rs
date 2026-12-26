@@ -2015,6 +2015,10 @@ mod tests {
     fn tests_cannot_act_on_anything_else() {
         let mut p = Program::new("gate");
         let key = p.start();
+        // Not what it starts with: a child inherits a low class, as on the machines of GitHub.
+        println!("base priority at the start: {}", base(key));
+        let t = Target::open(key, &app(&p.path), true, PROCESS_SET_INFORMATION).unwrap();
+        t.set_class(Prio::High).unwrap();
         lock(&MADE).retain(|m| !same(m, &p.path));
         let right = PROCESS_TERMINATE | PROCESS_SUSPEND_RESUME | PROCESS_SET_INFORMATION;
         let t = Target::open(key, &app(&p.path), true, right).unwrap();
@@ -2025,7 +2029,9 @@ mod tests {
         ] {
             assert_eq!(res, Err("not a test program".into()));
         }
-        assert!(p.runs(key) && base(key) == 8);
+        assert_eq!(base(key), 13);
+        assert!(p.lives(key));
+        assert!(p.runs(key));
     }
 
     #[test]
