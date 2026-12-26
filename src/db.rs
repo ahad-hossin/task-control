@@ -2684,6 +2684,146 @@ mod tests {
         }
     }
 
+    /// A number for all that a version 1 file holds, for files too big for `contents`.
+    fn digest(path: &Path) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let conn = Connection::open(path).unwrap();
+        let mut hash = DefaultHasher::new();
+        let level = format!("t,n,{},dev,apps", COLS_1.join(","));
+        for (table, cols) in [
+            ("s1", level.as_str()),
+            ("m1", &level),
+            ("m5", &level),
+            (
+                "app",
+                "id,path,name,publisher,file_size,file_mtime,first_seen",
+            ),
+            ("device", "id,kind,key,name"),
+        ] {
+            let sql = format!("SELECT {cols} FROM {table} NOT INDEXED ORDER BY 1");
+            let mut stmt = conn.prepare(&sql).unwrap();
+            let n = stmt.column_count();
+            let mut rows = stmt.query([]).unwrap();
+            while let Some(r) = rows.next().unwrap() {
+                for i in 0..n {
+                    let v = r.get_ref(i).unwrap();
+                    v.data_type().to_string().hash(&mut hash);
+                    match v {
+                        ValueRef::Integer(i) => i.hash(&mut hash),
+                        ValueRef::Text(b) | ValueRef::Blob(b) => b.hash(&mut hash),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        hash.finish()
+    }
+
+    /// The version 1 file for the measurements: `history.db` in the folder `TC_V1`, made by a program of
+    /// version 1. It is only copied.
+    fn big_version_1(tmp: &Temp) {
+        let dir = std::env::var_os("TC_V1").expect("TC_V1: a folder with a version 1 history.db");
+        fs::copy(Path::new(&dir).join("history.db"), tmp.file()).unwrap();
+    }
+
+    #[test]
+    #[ignore = "measurement on the file in TC_V1; run in a release build"]
+    fn measure_upgrade() {
+        use windows::Win32::System::ProcessStatus::{
+            K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        };
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        let peak = || {
+            let mut c = PROCESS_MEMORY_COUNTERS::default();
+            let size = size_of_val(&c) as u32;
+            // SAFETY: `c` outlives the call.
+            unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, size) }.unwrap();
+            c.PeakPagefileUsage as f64 / 1e6
+        };
+        let tmp = Temp::new("measure-upgrade");
+        big_version_1(&tmp);
+        let size = |p: &Path| fs::metadata(p).map_or(0, |m| m.len());
+        let before = size(&tmp.file());
+        let first = digest(&tmp.file());
+        let _ = fs::remove_file(tmp.0.join("history.db-wal"));
+        let (memory, dir) = (peak(), tmp.0.clone());
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let theirs = done.clone();
+        let most = std::thread::spawn(move || {
+            let mut most = 0;
+            while !theirs.load(std::sync::atomic::Ordering::Relaxed) {
+                let files = fs::read_dir(&dir).unwrap().flatten();
+                let now: u64 = files.map(|f| size(&f.path())).sum();
+                most = most.max(now);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            most
+        });
+        let begun = Instant::now();
+        let (db, outcome) = tmp.open();
+        let took = begun.elapsed();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(outcome, OpenOutcome::Opened);
+        let mb = |n: u64| n as f64 / 1e6;
+        println!("opened in {took:?}, the copy included");
+        println!(
+            "file {:.1} MB, now {:.1} MB, copy {:.1} MB, most in the folder {:.1} MB",
+            mb(before),
+            mb(db.size_bytes()),
+            mb(size(&tmp.bak())),
+            mb(most.join().unwrap())
+        );
+        println!("peak memory {memory:.1} MB before, {:.1} MB after", peak());
+        db.close_clean();
+        println!("file {:.1} MB after a clean stop", mb(size(&tmp.file())));
+        let begun = Instant::now();
+        drop(tmp.open());
+        println!("opened again in {:?}", begun.elapsed());
+        assert_eq!((digest(&tmp.file()), digest(&tmp.bak())), (first, first));
+    }
+
+    /// The process that `killed_for_real` kills.
+    #[test]
+    #[ignore = "started by another test"]
+    fn upgrade_child() {
+        if let Some(dir) = std::env::var_os("TC_CHILD") {
+            let _ = open(Path::new(&dir)).unwrap();
+        }
+    }
+
+    /// Ends a program in the middle of the upgrade, at `TC_KILL_MS` (a list of times).
+    #[test]
+    #[ignore = "uses the file in TC_V1; run in a release build"]
+    fn killed_for_real() {
+        let times = std::env::var("TC_KILL_MS").unwrap_or("100,300,600".into());
+        let mut first = None;
+        for ms in times.split(',') {
+            let tmp = Temp::new("killed-for-real");
+            big_version_1(&tmp);
+            let first = *first.get_or_insert_with(|| digest(&tmp.file()));
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "db::tests::upgrade_child", "--ignored"])
+                .env("TC_CHILD", &tmp.0)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(ms.trim().parse().unwrap()));
+            let ended = child.try_wait().unwrap().is_some();
+            let _ = child.kill();
+            child.wait().unwrap();
+            let state = (tmp.tmp().exists(), tmp.bak().exists());
+            let version = version_of(&tmp.file());
+            println!("{ms} ms: ended {ended}, (tmp, bak) {state:?}, version {version}");
+            assert!(version == 1 || (version == 2 && state == (false, true)));
+            let (db, outcome) = tmp.open();
+            assert_eq!(outcome, OpenOutcome::Opened);
+            assert_eq!(one::<i64>(&db, "PRAGMA user_version"), 2);
+            drop(db);
+            assert_eq!((digest(&tmp.file()), digest(&tmp.bak())), (first, first));
+            assert!(!tmp.tmp().exists() && tmp.damaged().is_empty());
+        }
+    }
+
     // ---- Speed and size on a database of realistic size -------------------------------------------------
 
     struct Lcg(u64);

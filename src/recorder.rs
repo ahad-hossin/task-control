@@ -1865,7 +1865,9 @@ mod tests {
             unsafe { GetProcessIoCounters(me, &mut io) }.unwrap();
             io.WriteTransferCount
         };
-        let dir = test_dir("measure");
+        // `TC_DIR`: a folder with a copy of a history, which stays.
+        let given = std::env::var_os("TC_DIR").map(PathBuf::from);
+        let dir = given.clone().unwrap_or_else(|| test_dir("measure"));
         let shared = Shared::new(Some(dir.clone()));
         let threads = start(shared.clone());
         sleep(Duration::from_secs(30));
@@ -1904,6 +1906,8 @@ mod tests {
             file as f64 / rows.max(1) as f64 * 3600.0 / MIB as f64
         );
         println!("notices: {:?}", lock(&shared.notices));
-        let _ = std::fs::remove_dir_all(dir);
+        if given.is_none() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
