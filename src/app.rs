@@ -9,6 +9,9 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags};
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 
 use crate::model::Level;
 use crate::recorder::{self, Notice, Shared};
@@ -51,9 +54,13 @@ pub fn run() -> i32 {
             _ => false,
         };
         if !known {
+            use_console(false);
             eprintln!("usage: taskcontrol [--headless | --dbinfo] [--data <dir>] [--dpi <n>]");
             return 2;
         }
+    }
+    if mode != Mode::Tray {
+        use_console(mode == Mode::Headless);
     }
     let fallback = || PathBuf::from(DATA_DIR);
     if mode == Mode::DbInfo {
@@ -76,26 +83,55 @@ pub fn run() -> i32 {
     if dir.is_none() {
         shared.notify(Notice::FolderRefused(data.unwrap_or_else(fallback)));
     }
-    let threads = recorder::start(shared.clone());
-    let code = if mode == Mode::Headless {
+    if mode == Mode::Headless {
+        let threads = recorder::start(shared);
         wait_for_ctrl_c();
-        0
-    } else {
-        ui::run_message_loop(shared, &guard, dpi)
-    };
-    threads.stop();
-    code
+        threads.stop();
+        return 0;
+    }
+    // Before anything that asks Windows for a size. Failing leaves a blurry window.
+    // SAFETY: plain call.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let threads = recorder::start(shared.clone());
+    ui::run_message_loop(shared, &guard, dpi, Box::new(move || threads.stop()))
 }
 
 static CTRL: OnceLock<Sender<()>> = OnceLock::new();
 
-// The crate's console functions sit behind a feature that is not enabled, for this one call.
+// The crate's console functions sit behind a feature that is not enabled, for these few calls.
 #[link(name = "kernel32")]
 extern "system" {
     fn SetConsoleCtrlHandler(
         handler: Option<unsafe extern "system" fn(u32) -> i32>,
         add: i32,
     ) -> i32;
+    fn AttachConsole(pid: u32) -> i32;
+    fn AllocConsole() -> i32;
+    fn GetStdHandle(which: u32) -> isize;
+    fn SetStdHandle(which: u32, handle: isize) -> i32;
+    fn GetFileType(handle: isize) -> u32;
+}
+
+/// The program is built without a console, or one would open with every start from Explorer. So
+/// what prints, or waits for Ctrl+C, joins the terminal it was started from. With `or_new` it gets
+/// a console of its own if there is none, as after the admin prompt, so that Ctrl+C is possible.
+/// The tray never does this: it would end when the terminal is closed.
+fn use_console(or_new: bool) {
+    const PARENT: u32 = u32::MAX;
+    const OUT_AND_ERR: [u32; 2] = [-11i32 as u32, -12i32 as u32];
+    // SAFETY: plain calls; a handle that is not valid only makes them fail.
+    unsafe {
+        let before = OUT_AND_ERR.map(|which| GetStdHandle(which));
+        if AttachConsole(PARENT) == 0 && or_new {
+            AllocConsole();
+        }
+        // Joining a console replaces the output handles, also those of `> file` and of a pipe.
+        for (which, handle) in OUT_AND_ERR.into_iter().zip(before) {
+            if matches!(GetFileType(handle), 1 | 3) {
+                SetStdHandle(which, handle); // 1: a file, 3: a pipe
+            }
+        }
+    }
 }
 
 unsafe extern "system" fn on_ctrl(kind: u32) -> i32 {
