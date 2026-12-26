@@ -191,9 +191,9 @@ fn open(p: &ProcRaw) -> (String, Option<Arc<ProcHandle>>) {
         {
             return (bare(), None);
         }
-        // shortcut: a path longer than 1024 characters falls back to the image name; raise the
-        // buffer if such apps show up split from their group.
-        let mut buf = [0u16; 1024];
+        // The longest path there is: a program could hide in one that does not fit, because
+        // without its path it would be taken for a part of Windows that has no file.
+        let mut buf = [0u16; 32768];
         let mut len = buf.len() as u32;
         let named =
             QueryFullProcessImageNameW(h.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);

@@ -211,7 +211,7 @@ impl Registry {
 }
 
 /// Key under which two paths that differ only in case are equal, by Windows' rules and not Rust's.
-fn fold(path: &str) -> Box<[u16]> {
+pub(crate) fn fold(path: &str) -> Box<[u16]> {
     path.encode_utf16()
         // SAFETY: a pure table lookup in ntdll.
         .map(|c| unsafe { RtlUpcaseUnicodeChar(c) })
@@ -269,13 +269,13 @@ fn stem_name(path: &str) -> String {
 }
 
 /// A full drive or network path. Bare names are never given to a file function, which would search for them.
-fn is_file_path(path: &str) -> bool {
+pub(crate) fn is_file_path(path: &str) -> bool {
     let b = path.as_bytes();
     path.starts_with(r"\\") || (b.len() > 3 && b[0].is_ascii_alphabetic() && &b[1..3] == b":\\")
 }
 
 /// NUL-terminated UTF-16. `None` if the path holds a NUL, which would cut it short.
-fn wide(path: &str) -> Option<Vec<u16>> {
+pub(crate) fn wide(path: &str) -> Option<Vec<u16>> {
     (!path.contains('\0')).then(|| path.encode_utf16().chain([0]).collect())
 }
 
@@ -663,7 +663,7 @@ pub fn windows_pids() -> HashSet<u32> {
 }
 
 /// The Windows folder without a trailing backslash, or empty if it cannot be read.
-fn windows_dir() -> &'static str {
+pub(crate) fn windows_dir() -> &'static str {
     static DIR: OnceLock<String> = OnceLock::new();
     DIR.get_or_init(|| {
         let mut buf = [0u16; 260];
@@ -675,7 +675,7 @@ fn windows_dir() -> &'static str {
 }
 
 /// Whether `path` is inside folder `dir`, without case. A path that climbs out with `..` is not.
-fn under(path: &str, dir: &str) -> bool {
+pub(crate) fn under(path: &str, dir: &str) -> bool {
     let (p, d) = (fold(path), fold(dir));
     !d.is_empty()
         && p.len() > d.len()
