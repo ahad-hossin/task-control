@@ -323,16 +323,16 @@ impl Minis {
     }
 
     /// Adds rows in order of time. `carry` is true for rows of one second, where an app that is
-    /// not named has the memory and processes it had. `off` says that the values are unknown now,
-    /// and so were in a row without any.
-    fn feed(&mut self, rows: &[Second], measure: Measure, carry: bool, off: bool) {
+    /// not named has the memory and processes it had; for that, the rows can start before `from`.
+    /// `off` says that the values are unknown now, and so were in a row without any.
+    fn feed(&mut self, rows: &[Second], measure: Measure, carry: bool, from: i64, off: bool) {
         let keeps = match measure {
             Measure::Mem => 1 << A_MEM,
             Measure::Procs => 1 << A_PROCS,
             _ => 0,
         };
         let carry = carry && keeps != 0;
-        if carry && self.apps.is_empty() {
+        if carry && self.seen.is_none() {
             // The first rows may name few apps: those of the first whole list ran before it too.
             let whole = rows.iter().find_map(|r| {
                 let (full, list) = pack::decode(&r.apps).ok()?;
@@ -346,8 +346,19 @@ impl Minis {
             let Ok((full, list)) = pack::decode(&row.apps) else {
                 continue; // unknown, which is a gap
             };
+            if carry {
+                if full {
+                    self.apps.values_mut().for_each(|a| a.last = 0);
+                }
+                for e in &list {
+                    let gone = e.mask >> A_PROCS & 1 == 1 && e.v[A_PROCS] == 0;
+                    if gone || e.mask & keeps != 0 {
+                        self.sums(e.id).last = amount(measure, e);
+                    }
+                }
+            }
             let none = list.iter().all(|e| amount(measure, e) == 0);
-            if measure == Measure::Gpu && !row.gpu_known || off && none {
+            if row.t < from || measure == Measure::Gpu && !row.gpu_known || off && none {
                 continue;
             }
             let column = row.t.div_euclid(self.width.max(1));
@@ -360,27 +371,17 @@ impl Minis {
             if let Some(c) = self.columns.back_mut() {
                 c.1 += row.n;
             }
-            if carry && full {
-                self.apps.values_mut().for_each(|a| a.last = 0);
-            }
-            let add = |app: &mut Sums, v: f32| {
+            let weight = if is_sum(measure) { 1.0 } else { row.n as f32 };
+            let add = |app: &mut Sums, v: u64| {
                 if let Some(sum) = app.sums.back_mut() {
-                    *sum += v;
+                    *sum += v as f32 * weight;
                 }
             };
-            let weight = if is_sum(measure) { 1.0 } else { row.n as f32 };
-            for e in &list {
-                let app = self.sums(e.id);
-                let gone = e.mask >> A_PROCS & 1 == 1 && e.v[A_PROCS] == 0;
-                if !carry {
-                    add(app, amount(measure, e) as f32 * weight);
-                } else if gone || e.mask & keeps != 0 {
-                    app.last = amount(measure, e);
-                }
-            }
             if carry {
-                for app in self.apps.values_mut() {
-                    add(app, app.last as f32 * weight);
+                self.apps.values_mut().for_each(|a| add(a, a.last));
+            } else {
+                for e in &list {
+                    add(self.sums(e.id), amount(measure, e));
                 }
             }
         }
@@ -498,15 +499,15 @@ fn fill_minis(m: &mut Monitor, rows: &[Row], level: Level) {
     let after = rows.last().map_or(i64::MIN, |r| r.t + level.secs());
     let (ring, seen, off) = {
         let live = lock(&m.shared.live);
-        let ring = live.ring.iter().filter(|r| r.t >= after && r.t < span.1);
+        let ring = live.ring.iter().filter(|r| r.t < span.1);
         let ring: Vec<Second> = ring.map(Second::from).collect();
         let seen = live.ring.back().map(|r| r.t);
         (ring, seen, is_off(measure, &live.unknown))
     };
     let mut minis = Minis::new(span, level.secs());
     let rows: Vec<Second> = rows.iter().map(Second::from).collect();
-    minis.feed(&rows, measure, level == Level::S1, false);
-    minis.feed(&ring, measure, true, off);
+    minis.feed(&rows, measure, level == Level::S1, i64::MIN, false);
+    minis.feed(&ring, measure, true, after, off);
     minis.slide(span);
     minis.seen = Some(seen.unwrap_or(i64::MIN));
     m.list.minis = minis;
@@ -567,7 +568,7 @@ fn take_second(m: &mut Monitor) {
         s.minis.seen = Some(last.t);
     }
     fresh.retain(|r| r.t < span.1);
-    s.minis.feed(&fresh, measure, true, off);
+    s.minis.feed(&fresh, measure, true, i64::MIN, off);
     s.minis.slide(span);
 }
 
@@ -2186,6 +2187,23 @@ mod tests {
         assert!(data
             .windows(2)
             .all(|w| w[0].t + i64::from(w[0].n) == w[1].t));
+        // Memory is named once a minute. What was named before the stored rows end counts too.
+        show(&mut m, |v| v.measure = Measure::Mem);
+        let (_, id) = query(&rx);
+        lock(&shared.live).ring.clear();
+        for i in 0..100 {
+            let named = [entry(1, &[(A_MEM, 700), (A_PROCS, 1)])];
+            let apps = if i % 60 == 0 { &named[..] } else { &[] };
+            second(&shared, T0 + i, i % 60 == 0, apps);
+        }
+        let minute = row(T0 - 30, 60, true, &[entry(1, &[(A_MEM, 700)])]);
+        assert!(on_reply(&mut m, id, Reply::Rows(vec![minute])));
+        let one = m.list.minis.points(1);
+        let data: Vec<f64> = one.iter().filter(|p| p.n > 0).map(|p| p.avg).collect();
+        assert!(
+            !data.is_empty() && data.iter().all(|v| *v == 700.0),
+            "{data:?}"
+        );
         // Ticks add to it and ask nothing.
         tick(&mut m, T0 + 100, &cpu(&[1, 2]));
         assert!(rx.try_recv().is_err());
