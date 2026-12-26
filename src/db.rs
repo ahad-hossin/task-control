@@ -1,14 +1,52 @@
 //! SQLite storage, recovery, rollup, pruning and range queries. T3.
+//!
+//! The history cannot be recorded again, so the rules here are about never losing it:
+//! - `m1_done` and `m5_done` say "every row of the finer level below this time has been rolled up since it was
+//!   last written". Writing a row below a mark lowers the mark in the same transaction, and deleting never
+//!   passes a mark that is committed.
+//! - A rollup row is never replaced by one that covers less recording.
+//! - A damaged file is renamed and kept. It is never deleted, overwritten or written to.
 
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, Result};
+use rusqlite::config::DbConfig;
+use rusqlite::types::ValueRef;
+use rusqlite::{ffi, Connection, ErrorCode, OptionalExtension, Result};
 
-use crate::model::{Entry, Level, Measure, Row};
+use crate::model::{
+    Entry, Level, Measure, Row, SysVals, D_DISK_PK, D_DISK_R, D_DISK_W, D_GPU, D_GPU_PK, NS,
+    SYS_COLS,
+};
+use crate::pack;
+use crate::rollup::{reconstruct, rollup};
 use crate::ui::graph::Pt;
+
+const FILE: &str = "history.db";
+const APP_ID: i64 = 0x5443_4C31;
+const VERSION: i64 = 1;
+const TABLES: i64 = 6;
+/// Seconds a level is kept: S1 for 3 days, M1 for 30 days.
+const KEEP_S1: i64 = 259_200;
+const KEEP_M1: i64 = 2_592_000;
+/// Most buckets rolled per level in one call, so catching up after a long stop cannot stall the writer thread.
+const ROLL_MAX: usize = 120;
+/// Most of a level deleted in one call, counted in seconds from its oldest row: 6 hours of S1, 5 days of M1.
+/// A clock that is wrong for a few minutes can therefore cost only the oldest part of a level, not all of it.
+const PRUNE_S1: i64 = 21_600;
+const PRUNE_M1: i64 = 432_000;
+/// Most points or sampled rows one query returns.
+const MAX_BUCKETS: i128 = 4096;
+/// The longest S1 range `pick_level` asks for.
+const MAX_S1_ROWS: i64 = 10_800;
+const GIB: u64 = 1 << 30;
+/// `meta` keys that are not settings.
+const RESERVED: [&str; 4] = ["clean", "m1_done", "m5_done", "recovered_from"];
 
 pub struct Db {
     conn: Connection,
+    path: PathBuf,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -19,9 +57,347 @@ pub enum OpenOutcome {
     TooNew(u32),
 }
 
+enum Checked {
+    /// The database and whether it was created now.
+    Ready(Db, bool),
+    TooNew(u32),
+    Damaged,
+}
+
 /// Opens `history.db` in `dir`. The database is `None` only for `TooNew`.
-pub fn open(_dir: &Path) -> Result<(Option<Db>, OpenOutcome)> {
-    todo!()
+///
+/// A damaged file is renamed to `history.damaged-YYYYMMDD-HHMMSS.db` and a new one is started. An error means
+/// nothing was changed and the caller must run without storage: this covers a file locked by another program,
+/// and a damaged file that could not be renamed.
+pub fn open(dir: &Path) -> Result<(Option<Db>, OpenOutcome)> {
+    fs::create_dir_all(dir).map_err(io_err)?;
+    let path = dir.join(FILE);
+    let checked = match open_file(&path) {
+        Err(e) if Db::is_corruption(&e) => Checked::Damaged,
+        other => other?,
+    };
+    match checked {
+        Checked::Ready(db, true) => Ok((Some(db), OpenOutcome::Created)),
+        Checked::Ready(db, false) => Ok((Some(db), OpenOutcome::Opened)),
+        Checked::TooNew(v) => Ok((None, OpenOutcome::TooNew(v))),
+        Checked::Damaged => {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH);
+            let kept = set_aside(&path, &stamp(now.map_or(0, |d| d.as_secs())))?;
+            let Checked::Ready(db, _) = open_file(&path)? else {
+                return Err(io_err("the new history file is not usable"));
+            };
+            set_meta(&db.conn, "recovered_from", kept.to_string_lossy())?;
+            Ok((Some(db), OpenOutcome::Recovered { kept }))
+        }
+    }
+}
+
+/// Opens and checks one file. The connection is closed again unless the result is `Ready`.
+fn open_file(path: &Path) -> Result<Checked> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_secs(2))?;
+    // Closing must not copy the log into the main file: that would write to a file that may be damaged, or
+    // that a newer version owns. `close_clean` does it on purpose instead.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    // Nothing is written until the file is known to be ours and of a version we know.
+    let app_id: i64 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let (objects, ours): (i64, Option<i64>) = conn.query_row(
+        "SELECT count(*), sum(type='table' AND name IN ('meta','app','device','s1','m1','m5'))
+         FROM sqlite_master",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let created = app_id == 0 && version == 0 && objects == 0;
+    if !created {
+        if app_id != APP_ID {
+            return Ok(Checked::Damaged);
+        }
+        if version > VERSION {
+            return Ok(Checked::TooNew(u32::try_from(version).unwrap_or(u32::MAX)));
+        }
+        if version < 1 || ours != Some(TABLES) {
+            return Ok(Checked::Damaged);
+        }
+        // The whole file is read only after an unclean stop (plan Q17).
+        if meta_int(&conn, "clean")? != Some(1) {
+            let res: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+            if res != "ok" {
+                return Ok(Checked::Damaged);
+            }
+        }
+    }
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-512;
+         PRAGMA wal_autocheckpoint=256;",
+    )?;
+    migrate(&conn, version)?;
+    set_meta(&conn, "clean", 0)?;
+    let path = path.to_path_buf();
+    Ok(Checked::Ready(Db { conn, path }, created))
+}
+
+/// Brings the schema from version `from` to `VERSION`. Version 0 is a new, empty file.
+/// The first real migration must copy the file to `history.v<N>.bak` before it alters anything (plan T3 step 7).
+fn migrate(conn: &Connection, from: i64) -> Result<()> {
+    match from {
+        0 => conn.execute_batch(&schema()),
+        _ => Ok(()),
+    }
+}
+
+fn schema() -> String {
+    let level = |t: &str| {
+        format!(
+            "CREATE TABLE {t}(t INTEGER PRIMARY KEY, n INTEGER NOT NULL, {} INTEGER,
+             dev BLOB NOT NULL, apps BLOB NOT NULL) WITHOUT ROWID;",
+            SYS_COLS.join(" INTEGER, ")
+        )
+    };
+    format!(
+        "BEGIN;
+         CREATE TABLE meta(key TEXT PRIMARY KEY, value) WITHOUT ROWID;
+         CREATE TABLE app(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT,
+                          publisher TEXT, file_size INTEGER, file_mtime INTEGER, first_seen INTEGER NOT NULL);
+         CREATE TABLE device(id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, key TEXT NOT NULL, name TEXT,
+                             UNIQUE(kind,key));
+         {} {} {}
+         PRAGMA application_id={APP_ID}; PRAGMA user_version={VERSION};
+         COMMIT;",
+        level("s1"),
+        level("m1"),
+        level("m5")
+    )
+}
+
+/// Moves a damaged database and its `-wal` and `-shm` files to a name that is not in use and returns the new
+/// path of the main file. On an error every file is back under its old name.
+fn set_aside(path: &Path, stamp: &str) -> Result<PathBuf> {
+    let with = |p: &Path, suffix: &str| {
+        let mut s = p.as_os_str().to_owned();
+        s.push(suffix);
+        PathBuf::from(s)
+    };
+    // `rename` replaces an existing file on Windows, so a free name is looked for first. An existence check
+    // that fails counts as "in use".
+    let taken = |p: &Path| p.try_exists().unwrap_or(true);
+    let kept = (1..1000)
+        .map(|k| {
+            let tail = if k == 1 {
+                String::new()
+            } else {
+                format!("-{k}")
+            };
+            path.with_file_name(format!("history.damaged-{stamp}{tail}.db"))
+        })
+        .find(|kept| !["", "-wal", "-shm"].iter().any(|s| taken(&with(kept, s))))
+        .ok_or_else(|| io_err("no free name for the damaged history file"))?;
+    // The main file goes last: if a step fails, the database is still where it was.
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for suffix in ["-wal", "-shm", ""] {
+        let (src, dst) = (with(path, suffix), with(&kept, suffix));
+        if !taken(&src) {
+            continue;
+        }
+        if let Err(e) = fs::rename(&src, &dst) {
+            for (src, dst) in moved.iter().rev() {
+                let _ = fs::rename(dst, src);
+            }
+            return Err(io_err(e));
+        }
+        moved.push((src, dst));
+    }
+    Ok(kept)
+}
+
+/// `YYYYMMDD-HHMMSS` in UTC.
+fn stamp(unix: u64) -> String {
+    let (days, s) = ((unix / 86_400) as i64, unix % 86_400);
+    // Days to a calendar date (Howard Hinnant's `civil_from_days`).
+    let z = days + 719_468;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}",
+        s / 3600,
+        s % 3600 / 60,
+        s % 60
+    )
+}
+
+fn io_err(e: impl ToString) -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_CANTOPEN), Some(e.to_string()))
+}
+
+/// Start of the `step`-second bucket that holds `t`.
+fn floor(t: i64, step: i64) -> i64 {
+    t.saturating_sub(t.rem_euclid(step))
+}
+
+fn int(r: &rusqlite::Row, i: usize) -> Option<i64> {
+    match r.get_ref(i) {
+        Ok(ValueRef::Integer(v)) => Some(v),
+        _ => None,
+    }
+}
+
+fn real(r: &rusqlite::Row, i: usize) -> Option<f64> {
+    match r.get_ref(i) {
+        Ok(ValueRef::Integer(v)) => Some(v as f64),
+        Ok(ValueRef::Real(v)) => Some(v),
+        _ => None,
+    }
+}
+
+fn blob(r: &rusqlite::Row, i: usize) -> Vec<u8> {
+    match r.get_ref(i) {
+        Ok(ValueRef::Blob(b)) => b.to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+fn row_n(r: &rusqlite::Row, i: usize) -> u32 {
+    int(r, i).and_then(|n| u32::try_from(n).ok()).unwrap_or(0)
+}
+
+/// `meta` value if it is an integer. Anything else reads as missing, which is always the safe side.
+fn meta_int(conn: &Connection, key: &str) -> Result<Option<i64>> {
+    let v = conn
+        .query_row("SELECT value FROM meta WHERE key=?1", [key], |r| {
+            Ok(int(r, 0))
+        })
+        .optional()?;
+    Ok(v.flatten())
+}
+
+fn set_meta(conn: &Connection, key: &str, v: impl rusqlite::ToSql) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(key,value) VALUES(?1,?2)",
+        (key, v),
+    )?;
+    Ok(())
+}
+
+/// Lowers a rollup mark to `to` if it is above it.
+fn lower_mark(conn: &Connection, key: &str, to: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE meta SET value=?2 WHERE key=?1 AND value>?2",
+        (key, to),
+    )?;
+    Ok(())
+}
+
+/// Column list shared by every read and write of a level table.
+fn cols() -> String {
+    format!("t,n,{},dev,apps", SYS_COLS.join(","))
+}
+
+/// Reads a row without trusting the file: a value of the wrong type reads as unknown, never as an error,
+/// so one bad row cannot stop a rollup or a query. Rows whose time is not an integer are left out.
+fn read_rows(conn: &Connection, level: Level, from: i64, to: i64, limit: i64) -> Result<Vec<Row>> {
+    let sql = format!(
+        "SELECT {} FROM {} WHERE t>=?1 AND t<?2 ORDER BY t LIMIT ?3",
+        cols(),
+        level.table()
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut rows = stmt.query((from, to, limit))?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        let Some(t) = int(r, 0) else { continue };
+        let mut sys = SysVals {
+            n: row_n(r, 1),
+            ..SysVals::default()
+        };
+        for (i, v) in sys.v.iter_mut().enumerate() {
+            *v = int(r, 2 + i).and_then(|x| u64::try_from(x).ok());
+        }
+        out.push(Row {
+            t,
+            sys,
+            dev: blob(r, 2 + NS),
+            apps: blob(r, 3 + NS),
+        });
+    }
+    Ok(out)
+}
+
+/// Writes rows. With `keep_larger`, a stored row that covers more recording than the new one is kept.
+fn put_rows(conn: &Connection, level: Level, rows: &[Row], keep_larger: bool) -> Result<()> {
+    let table = level.table();
+    let marks = vec!["?"; NS + 4].join(",");
+    let sql = if keep_larger {
+        let set: Vec<String> = cols()
+            .split(',')
+            .skip(1)
+            .map(|c| format!("{c}=excluded.{c}"))
+            .collect();
+        format!(
+            "INSERT INTO {table}({}) VALUES({marks}) ON CONFLICT(t) DO UPDATE SET {}
+             WHERE excluded.n>={table}.n",
+            cols(),
+            set.join(",")
+        )
+    } else {
+        format!("INSERT OR REPLACE INTO {table}({}) VALUES({marks})", cols())
+    };
+    let mut stmt = conn.prepare_cached(&sql)?;
+    for row in rows {
+        stmt.raw_bind_parameter(1, row.t)?;
+        stmt.raw_bind_parameter(2, row.sys.n)?;
+        for (i, v) in row.sys.v.iter().enumerate() {
+            // SQLite integers are signed.
+            stmt.raw_bind_parameter(3 + i, v.map(|v| i64::try_from(v).unwrap_or(i64::MAX)))?;
+        }
+        stmt.raw_bind_parameter(3 + NS, &row.dev)?;
+        stmt.raw_bind_parameter(4 + NS, &row.apps)?;
+        stmt.raw_execute()?;
+    }
+    Ok(())
+}
+
+/// Rolls complete buckets of `src` that end at or before `limit` into `dst`, starting at the mark of `dst`,
+/// and returns the new mark. One bucket of rows is in memory at a time.
+fn roll_level(conn: &Connection, src: Level, dst: Level, limit: i64) -> Result<i64> {
+    let key = if dst == Level::M1 {
+        "m1_done"
+    } else {
+        "m5_done"
+    };
+    let step = dst.secs();
+    let mark = meta_int(conn, key)?;
+    let mut cursor = mark.unwrap_or(i64::MIN);
+    let next_sql = format!("SELECT min(t) FROM {} WHERE t>=?1 AND t<?2", src.table());
+    let mut done = false;
+    for _ in 0..ROLL_MAX {
+        let next = conn
+            .prepare_cached(&next_sql)?
+            .query_row((cursor, limit), |r| Ok(int(r, 0)))?;
+        let Some(t) = next else {
+            done = true;
+            break;
+        };
+        let bucket = floor(t, step);
+        let rows = read_rows(conn, src, bucket, bucket.saturating_add(step), step)?;
+        put_rows(conn, dst, &[rollup(&rows, bucket, src == Level::S1)], true)?;
+        if dst == Level::M1 {
+            // A minute row was written, so its 5-minute bucket has to be rolled again.
+            lower_mark(conn, "m5_done", floor(bucket, 300))?;
+        }
+        cursor = bucket.saturating_add(step);
+    }
+    // With nothing left below `limit`, everything below it is rolled up. The mark never moves back here:
+    // only a write below it lowers it.
+    let new = if done { cursor.max(limit) } else { cursor };
+    if mark != Some(new) {
+        set_meta(conn, key, new)?;
+    }
+    Ok(new)
 }
 
 /// One stored app: id, path, name, publisher.
@@ -29,91 +405,1623 @@ pub type AppRow = (u32, String, Option<String>, Option<String>);
 
 impl Db {
     pub fn load_apps(&self) -> Result<Vec<AppRow>> {
-        todo!()
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id,path,name,publisher FROM app ORDER BY id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        rows.collect()
     }
 
-    pub fn insert_app(&self, _id: u32, _path: &str, _now: i64) -> Result<()> {
-        todo!()
+    /// Inserting the same ID and path again does nothing. An ID or path that is already stored with a
+    /// different partner is an error, since stored history refers to the ID.
+    pub fn insert_app(&self, id: u32, path: &str, now: i64) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO app(id,path,first_seen) SELECT ?1,?2,?3
+             WHERE NOT EXISTS (SELECT 1 FROM app WHERE id=?1 AND path=?2)",
+            )?
+            .execute((id, path, now))?;
+        Ok(())
     }
 
     pub fn set_app_info(
         &self,
-        _id: u32,
-        _name: &str,
-        _publisher: &str,
-        _size: u64,
-        _mtime: i64,
+        id: u32,
+        name: &str,
+        publisher: &str,
+        size: u64,
+        mtime: i64,
     ) -> Result<()> {
-        todo!()
+        self.conn
+            .prepare_cached(
+                "UPDATE app SET name=?2, publisher=?3, file_size=?4, file_mtime=?5 WHERE id=?1",
+            )?
+            .execute((
+                id,
+                name,
+                publisher,
+                i64::try_from(size).unwrap_or(i64::MAX),
+                mtime,
+            ))?;
+        Ok(())
     }
 
-    pub fn device_id(&self, _kind: u8, _key: &str, _name: &str) -> Result<u32> {
-        todo!()
+    /// ID of the device, added if it is new. The stored name follows the latest one given.
+    pub fn device_id(&self, kind: u8, key: &str, name: &str) -> Result<u32> {
+        self.conn.query_row(
+            "INSERT INTO device(kind,key,name) VALUES(?1,?2,?3)
+             ON CONFLICT(kind,key) DO UPDATE SET name=excluded.name RETURNING id",
+            (kind, key, name),
+            |r| r.get(0),
+        )
     }
 
     /// One transaction, INSERT OR REPLACE.
-    pub fn write_rows(&mut self, _level: Level, _rows: &[Row]) -> Result<()> {
-        todo!()
+    ///
+    /// A row at or below a rollup mark (the clock went back, or the row arrived after its minute was rolled
+    /// up) lowers the mark to the start of its bucket, so the bucket is rolled again before anything in it can
+    /// be deleted. Nothing is deleted here: a clock set to an old year must not erase history.
+    pub fn write_rows(&mut self, level: Level, rows: &[Row]) -> Result<()> {
+        let Some(first) = rows.iter().map(|r| r.t).min() else {
+            return Ok(());
+        };
+        let tx = self.conn.transaction()?;
+        put_rows(&tx, level, rows, false)?;
+        if level == Level::S1 {
+            lower_mark(&tx, "m1_done", floor(first, 60))?;
+        }
+        if level != Level::M5 {
+            lower_mark(&tx, "m5_done", floor(first, 300))?;
+        }
+        tx.commit()
     }
 
-    pub fn roll_and_prune(&mut self, _now: i64) -> Result<()> {
-        todo!()
+    /// Rolls up, commits, and only then deletes what is both past its keeping time and covered by the
+    /// committed rollup marks. After a long stop it catches up over several calls.
+    pub fn roll_and_prune(&mut self, now: i64) -> Result<()> {
+        self.roll(now)?;
+        self.prune(now)
+    }
+
+    /// Transaction A: S1 into M1 for minutes that ended 5 seconds ago or earlier, then M1 into M5.
+    fn roll(&mut self, now: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let limit = floor(now.saturating_sub(5), 60);
+        let m1_done = roll_level(&tx, Level::S1, Level::M1, limit)?;
+        // A 5-minute bucket is complete once all of its minutes are rolled up and it has ended.
+        roll_level(&tx, Level::M1, Level::M5, floor(m1_done.min(limit), 300))?;
+        tx.commit()
+    }
+
+    /// Transaction B. The marks are read back from the database first, so they are committed ones.
+    fn prune(&mut self, now: i64) -> Result<()> {
+        let marks = [
+            (
+                Level::S1,
+                KEEP_S1,
+                PRUNE_S1,
+                meta_int(&self.conn, "m1_done")?,
+            ),
+            (
+                Level::M1,
+                KEEP_M1,
+                PRUNE_M1,
+                meta_int(&self.conn, "m5_done")?,
+            ),
+        ];
+        let tx = self.conn.transaction()?;
+        for (level, keep, span, done) in marks {
+            // No mark means nothing is known to be rolled up, so nothing may go.
+            let Some(done) = done else { continue };
+            let table = level.table();
+            let oldest = tx.query_row(&format!("SELECT min(t) FROM {table}"), [], |r| {
+                Ok(int(r, 0))
+            })?;
+            let Some(oldest) = oldest else { continue };
+            let bound = now
+                .saturating_sub(keep)
+                .min(done)
+                .min(oldest.saturating_add(span));
+            tx.execute(&format!("DELETE FROM {table} WHERE t<?1"), [bound])?;
+        }
+        tx.commit()
     }
 
     /// Oldest and newest `t` per level, in `Level` order.
     pub fn bounds(&self) -> Result<[Option<(i64, i64)>; 3]> {
-        todo!()
+        let mut out = [None; 3];
+        for (o, level) in out.iter_mut().zip([Level::S1, Level::M1, Level::M5]) {
+            let t = level.table();
+            // Two separate lookups: `min` and `max` in one SELECT would read the whole table.
+            *o = self.conn.query_row(
+                &format!("SELECT (SELECT min(t) FROM {t}), (SELECT max(t) FROM {t})"),
+                [],
+                |r| Ok(int(r, 0).zip(int(r, 1))),
+            )?;
+        }
+        Ok(out)
     }
 
     /// Disk and Net plot read plus write and received plus sent. `device` reads one entry of the packed `dev` list.
+    ///
+    /// One point per bucket that has data, at most 4096. `avg` is the average weighted by seconds (for Disk
+    /// and Net the bytes per second), `peak` the highest stored peak, `n` the seconds of recording with a
+    /// known value. Unknown values give no point.
     pub fn graph(
         &self,
-        _level: Level,
-        _from: i64,
-        _to: i64,
-        _buckets: u32,
-        _measure: Measure,
-        _device: Option<u32>,
+        level: Level,
+        from: i64,
+        to: i64,
+        buckets: u32,
+        measure: Measure,
+        device: Option<u32>,
     ) -> Result<Vec<Pt>> {
-        todo!()
+        let span = i128::from(to) - i128::from(from);
+        if span <= 0 || buckets == 0 {
+            return Ok(Vec::new());
+        }
+        // No more buckets than the range can have rows.
+        let secs = i128::from(level.secs());
+        let buckets = i128::from(buckets)
+            .min((span + secs - 1) / secs)
+            .min(MAX_BUCKETS);
+        if let (Some(id), Measure::Disk | Measure::Gpu) = (device, measure) {
+            return self.graph_device(level, from, to, (span, buckets), measure, id);
+        }
+        // (value, value weighted for the average, peak)
+        let (val, num, peak) = match measure {
+            Measure::Cpu => ("cpu", "cpu*n", "coalesce(cpu_pk,cpu)"),
+            Measure::Mem => ("mem", "mem*n", "coalesce(mem_pk,mem)"),
+            Measure::Gpu => ("gpu", "gpu*n", "coalesce(gpu_pk,gpu)"),
+            Measure::Procs => ("procs", "procs*n", "coalesce(procs_pk,procs)"),
+            Measure::Disk => (
+                "disk_r+disk_w",
+                "disk_r+disk_w",
+                "coalesce(disk_pk,(disk_r+disk_w)*1.0/n)",
+            ),
+            Measure::Net => (
+                "net_rx+net_tx",
+                "net_rx+net_tx",
+                "coalesce(net_pk,(net_rx+net_tx)*1.0/n)",
+            ),
+        };
+        // One aggregate per bucket: the rows are read in key order inside SQLite, with no sort and no
+        // per-row call. `total` cannot overflow.
+        let sql = format!(
+            "SELECT min(t), total({num})/sum(n), max({peak}), sum(n) FROM {}
+             WHERE t>=?1 AND t<?2 AND {val} IS NOT NULL",
+            level.table()
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        // First time of bucket `b`: the smallest t with (t-from)*buckets/span >= b.
+        let edge = |b: i128| (i128::from(from) + (b * span + buckets - 1) / buckets) as i64;
+        let mut out = Vec::new();
+        for b in 0..buckets {
+            let pt = stmt.query_row((edge(b), edge(b + 1)), |r| {
+                Ok((int(r, 0), real(r, 1), real(r, 2), int(r, 3)))
+            })?;
+            if let (Some(t), Some(avg), Some(peak), Some(n)) = pt {
+                out.push(Pt {
+                    t,
+                    avg,
+                    peak,
+                    n: u32::try_from(n).unwrap_or(u32::MAX),
+                });
+            }
+        }
+        Ok(out)
     }
 
-    pub fn rows(&self, _level: Level, _from: i64, _to: i64, _max_rows: u32) -> Result<Vec<Row>> {
-        todo!()
+    /// One device: the `dev` lists in range are decoded and bucketed here. Rows without the device give no point.
+    fn graph_device(
+        &self,
+        level: Level,
+        from: i64,
+        to: i64,
+        (span, buckets): (i128, i128),
+        measure: Measure,
+        id: u32,
+    ) -> Result<Vec<Pt>> {
+        let sql = format!(
+            "SELECT t,n,dev FROM {} WHERE t>=?1 AND t<?2 ORDER BY t",
+            level.table()
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut rows = stmt.query((from, to))?;
+        let mut out: Vec<Pt> = Vec::new();
+        // Bucket of the last point in `out`, and its weighted sum.
+        let (mut cur, mut sum) = (-1i128, 0f64);
+        let close = |out: &mut Vec<Pt>, sum: f64| {
+            if let Some(p) = out.last_mut() {
+                p.avg = sum / f64::from(p.n);
+            }
+        };
+        while let Some(r) = rows.next()? {
+            let (Some(t), n) = (int(r, 0), row_n(r, 1)) else {
+                continue;
+            };
+            let Ok(ValueRef::Blob(bytes)) = r.get_ref(2) else {
+                continue;
+            };
+            let Ok((_, entries)) = pack::decode(bytes) else {
+                continue;
+            };
+            let Some(e) = entries.iter().find(|e| e.id == id) else {
+                continue;
+            };
+            if n == 0 {
+                continue;
+            }
+            let has = |i: usize| e.mask >> i & 1 == 1;
+            let (weighted, peak) = if measure == Measure::Disk {
+                let v = (e.v[D_DISK_R] + e.v[D_DISK_W]) as f64;
+                let pk = if has(D_DISK_PK) {
+                    e.v[D_DISK_PK] as f64
+                } else {
+                    v / f64::from(n)
+                };
+                (v, pk)
+            } else {
+                let v = e.v[D_GPU] as f64;
+                let pk = if has(D_GPU_PK) {
+                    e.v[D_GPU_PK] as f64
+                } else {
+                    v
+                };
+                (v * f64::from(n), pk)
+            };
+            let b = (i128::from(t) - i128::from(from)) * buckets / span;
+            if b != cur {
+                close(&mut out, sum);
+                (cur, sum) = (b, 0.0);
+                out.push(Pt {
+                    t,
+                    avg: 0.0,
+                    peak,
+                    n: 0,
+                });
+            }
+            sum += weighted;
+            if let Some(p) = out.last_mut() {
+                p.peak = p.peak.max(peak);
+                p.n = p.n.saturating_add(n);
+            }
+        }
+        close(&mut out, sum);
+        Ok(out)
     }
 
-    pub fn moment(&self, _level: Level, _t: i64) -> Result<Option<(Row, Vec<Entry>)>> {
-        todo!()
+    /// At S1 every row in range, at most 3 hours of them. At M1 and M5 at most `max_rows` rows, one from
+    /// each equal part of the range.
+    pub fn rows(&self, level: Level, from: i64, to: i64, max_rows: u32) -> Result<Vec<Row>> {
+        if level == Level::S1 {
+            return read_rows(&self.conn, level, from, to, MAX_S1_ROWS);
+        }
+        // shortcut: mini graphs on long ranges sample rows instead of aggregating them, upgrade if spikes are missed
+        let span = i128::from(to) - i128::from(from);
+        let parts = i128::from(max_rows).min(MAX_BUCKETS);
+        let edge = |i: i128| (i128::from(from) + span * i / parts) as i64;
+        let mut out = Vec::new();
+        if span > 0 {
+            for i in 0..parts {
+                out.extend(read_rows(&self.conn, level, edge(i), edge(i + 1), 1)?);
+            }
+        }
+        Ok(out)
     }
 
-    pub fn get_setting(&self, _key: &str) -> Result<Option<String>> {
-        todo!()
+    /// The row whose step holds `t`, with its complete app list. The list is empty if it cannot be decoded.
+    pub fn moment(&self, level: Level, t: i64) -> Result<Option<(Row, Vec<Entry>)>> {
+        if level != Level::S1 {
+            let start = floor(t, level.secs());
+            let row = read_rows(&self.conn, level, start, start.saturating_add(1), 1)?.pop();
+            return Ok(row.map(|r| {
+                let entries = pack::decode(&r.apps).map(|d| d.1).unwrap_or_default();
+                (r, entries)
+            }));
+        }
+        // A full list is written every minute, so 61 rows always reach back to one. `reconstruct` starts
+        // again at each full list it meets.
+        let mut rows = read_rows(
+            &self.conn,
+            level,
+            t.saturating_sub(60),
+            t.saturating_add(1),
+            61,
+        )?;
+        if rows.last().is_none_or(|r| r.t != t) {
+            return Ok(None);
+        }
+        let entries = reconstruct(&rows, true).pop().unwrap_or_default();
+        Ok(rows.pop().map(|r| (r, entries)))
     }
 
-    pub fn set_setting(&self, _key: &str, _v: &str) -> Result<()> {
-        todo!()
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        let v = self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key=?1", [key], |r| {
+                Ok(match r.get_ref(0)? {
+                    ValueRef::Text(s) => Some(String::from_utf8_lossy(s).into_owned()),
+                    ValueRef::Integer(i) => Some(i.to_string()),
+                    ValueRef::Real(f) => Some(f.to_string()),
+                    _ => None,
+                })
+            })
+            .optional()?;
+        Ok(v.flatten())
     }
 
+    /// The keys the database keeps for itself (`clean`, `m1_done`, `m5_done`, `recovered_from`) are refused:
+    /// a wrong rollup mark would let history be deleted before it is rolled up.
+    pub fn set_setting(&self, key: &str, v: &str) -> Result<()> {
+        if RESERVED.contains(&key) {
+            return Err(rusqlite::Error::InvalidParameterName(key.to_owned()));
+        }
+        set_meta(&self.conn, key, v)
+    }
+
+    /// Size of the database file plus its write-ahead log.
     pub fn size_bytes(&self) -> u64 {
-        todo!()
+        let mut wal = self.path.clone().into_os_string();
+        wal.push("-wal");
+        [self.path.as_path(), Path::new(&wal)]
+            .iter()
+            .filter_map(|p| fs::metadata(p).ok())
+            .map(|m| m.len())
+            .sum()
     }
 
+    /// Marks the stop as clean, so the next start does not have to read the whole file to check it.
     pub fn close_clean(self) {
-        todo!()
+        if set_meta(&self.conn, "clean", 1).is_ok() {
+            let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+        }
     }
 
     /// SQLITE_CORRUPT or SQLITE_NOTADB.
-    pub fn is_corruption(_e: &rusqlite::Error) -> bool {
-        todo!()
+    pub fn is_corruption(e: &rusqlite::Error) -> bool {
+        matches!(
+            e.sqlite_error_code(),
+            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+        )
     }
 }
 
 /// `oldest` is the oldest stored `t` per level, in `Level` order.
-pub fn pick_level(_from: i64, _to: i64, _oldest: [Option<i64>; 3]) -> Level {
-    todo!()
+///
+/// Up to 3 hours uses seconds, up to 30 days minutes, longer 5 minutes. A level that does not reach back to
+/// `from` gives way to the next one, unless no coarser level holds anything older.
+pub fn pick_level(from: i64, to: i64, oldest: [Option<i64>; 3]) -> Level {
+    const LEVELS: [Level; 3] = [Level::S1, Level::M1, Level::M5];
+    let span = to.saturating_sub(from);
+    let first = match span {
+        ..=10_800 => 0,
+        10_801..=2_592_000 => 1,
+        _ => 2,
+    };
+    for i in first..3 {
+        let reach = oldest[i].unwrap_or(i64::MAX);
+        // A coarser level starts up to one of its own steps earlier without holding older data.
+        let coarser_has_more = (i + 1..3)
+            .any(|j| oldest[j].is_some_and(|o| o <= reach.saturating_sub(LEVELS[j].secs())));
+        if reach <= from || !coarser_has_more {
+            return LEVELS[i];
+        }
+    }
+    Level::M5
 }
 
 /// Stop below 1 GiB free, resume at 1.1 GiB or more.
-pub fn disk_ok(_free_bytes: u64, _was_ok: bool) -> bool {
-    todo!()
+pub fn disk_ok(free_bytes: u64, was_ok: bool) -> bool {
+    free_bytes >= if was_ok { GIB } else { GIB + GIB / 10 }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::Instant;
+
+    use super::*;
+    use crate::model::{
+        A_CPU, A_CPU_PK, A_DISK_R, A_DISK_W, A_GPU, A_MEM, A_MEM_PK, A_NET_RX, A_NET_TX, A_PROCS,
+        A_VRAM, S_CPU, S_CPU_PK, S_DISK_R, S_DISK_W, S_MEM,
+    };
+
+    /// A folder under the system temp folder, removed when dropped.
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(name: &str) -> Temp {
+            let dir = std::env::temp_dir()
+                .join(format!("taskcontrol-test-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Temp(dir)
+        }
+
+        fn file(&self) -> PathBuf {
+            self.0.join(FILE)
+        }
+
+        fn open(&self) -> (Db, OpenOutcome) {
+            let (db, outcome) = open(&self.0).unwrap();
+            (db.unwrap(), outcome)
+        }
+
+        fn damaged(&self) -> Vec<PathBuf> {
+            let mut v: Vec<PathBuf> = fs::read_dir(&self.0)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.to_string_lossy().contains("damaged"))
+                .collect();
+            v.sort();
+            v
+        }
+
+        /// What a crash would leave: the database and its log as they are on disk now, copied while the
+        /// connection is open and without any clean close.
+        fn crash(&self, name: &str) -> Temp {
+            let copy = Temp::new(name);
+            for f in [FILE.to_owned(), format!("{FILE}-wal")] {
+                if self.0.join(&f).exists() {
+                    fs::copy(self.0.join(&f), copy.0.join(&f)).unwrap();
+                }
+            }
+            copy
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn entry(id: u32, fields: &[(usize, u64)]) -> Entry {
+        let mut e = Entry {
+            id,
+            ..Entry::default()
+        };
+        for &(i, v) in fields {
+            e.v[i] = v;
+            e.mask |= 1 << i;
+        }
+        e
+    }
+
+    fn s1(t: i64, cpu: u64) -> Row {
+        let mut r = Row {
+            t,
+            dev: pack::encode(&[], true),
+            apps: pack::encode(&[], t % 60 == 0),
+            ..Row::default()
+        };
+        r.sys.n = 1;
+        r.sys.v[S_CPU] = Some(cpu);
+        r
+    }
+
+    fn write(db: &mut Db, written: &mut BTreeSet<i64>, range: std::ops::Range<i64>) {
+        let rows: Vec<Row> = range.map(|t| s1(t, 100)).collect();
+        db.write_rows(Level::S1, &rows).unwrap();
+        written.extend(rows.iter().map(|r| r.t));
+    }
+
+    fn one<T: rusqlite::types::FromSql>(db: &Db, sql: &str) -> T {
+        db.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    fn n_of(db: &Db, level: Level, t: i64) -> i64 {
+        let sql = format!("SELECT n FROM {} WHERE t=?1", level.table());
+        db.conn
+            .query_row(&sql, [t], |r| r.get(0))
+            .optional()
+            .unwrap()
+            .unwrap_or(0)
+    }
+
+    /// The rule that must hold after every step, whatever the clock did: each second that was written is
+    /// still in `s1`, or its minute is in `m1` covering at least as many seconds as were written, or its
+    /// 5-minute bucket is in `m5` likewise.
+    fn assert_no_loss(db: &Db, written: &BTreeSet<i64>) {
+        for &t in written {
+            let in_bucket = |step: i64| {
+                let start = floor(t, step);
+                written.range(start..start + step).count() as i64
+            };
+            let kept = one::<i64>(db, &format!("SELECT count(*) FROM s1 WHERE t={t}")) == 1
+                || n_of(db, Level::M1, floor(t, 60)) >= in_bucket(60)
+                || n_of(db, Level::M5, floor(t, 300)) >= in_bucket(300);
+            assert!(kept, "second {t} is in no level");
+        }
+    }
+
+    const DAY: i64 = 86_400;
+    /// 2026-12-26 00:00:00 UTC, on a 5-minute boundary.
+    const T0: i64 = 1_798_243_200;
+
+    #[test]
+    fn pick_level_follows_span_and_coverage() {
+        let all = [Some(0), Some(0), Some(0)];
+        assert_eq!(pick_level(100_000, 110_800, all), Level::S1);
+        assert_eq!(pick_level(100_000, 110_801, all), Level::M1);
+        assert_eq!(pick_level(0, 2_592_000, all), Level::M1);
+        assert_eq!(pick_level(0, 2_592_001, all), Level::M5);
+        // S1 starts after `from` and M1 holds older data.
+        assert_eq!(
+            pick_level(5000, 5300, [Some(5100), Some(600), Some(600)]),
+            Level::M1
+        );
+        assert_eq!(pick_level(5000, 5300, [None, None, None]), Level::S1);
+        // A new database: no level reaches `from`, and the coarser ones hold nothing older than S1.
+        assert_eq!(
+            pick_level(0, 10_800, [Some(10_130), Some(10_080), Some(9900)]),
+            Level::S1
+        );
+        assert_eq!(
+            pick_level(0, 10_800, [None, Some(5000), Some(4800)]),
+            Level::M1
+        );
+    }
+
+    #[test]
+    fn disk_ok_has_two_limits() {
+        assert!(disk_ok(2 * GIB, true));
+        assert!(!disk_ok(GIB - 1, true));
+        assert!(!disk_ok(GIB + GIB / 20, false));
+        assert!(disk_ok(GIB + GIB / 10, false));
+    }
+
+    #[test]
+    fn rolls_seconds_into_minutes() {
+        let tmp = Temp::new("roll");
+        let (mut db, outcome) = tmp.open();
+        assert_eq!(outcome, OpenOutcome::Created);
+        let rows: Vec<Row> = (6000..6180).map(|t| s1(t, t as u64 % 100)).collect();
+        db.write_rows(Level::S1, &rows).unwrap();
+        db.roll_and_prune(6200).unwrap();
+        let m1 = db.rows(Level::M1, 6000, 6180, 3).unwrap();
+        let got: Vec<_> = m1.iter().map(|r| (r.t, r.sys.n, r.sys.v[S_CPU])).collect();
+        // Means of t mod 100: 29.5, 56.17 and 49.5.
+        assert_eq!(
+            got,
+            [
+                (6000, 60, Some(30)),
+                (6060, 60, Some(56)),
+                (6120, 60, Some(50))
+            ]
+        );
+        assert_eq!(m1[1].sys.v[S_CPU_PK], Some(99));
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 180);
+        // The 5-minute bucket 6000..6300 has not ended.
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM m5"), 0);
+        db.roll_and_prune(6400).unwrap();
+        assert_eq!(n_of(&db, Level::M5, 6000), 180);
+        assert_eq!(
+            db.bounds().unwrap(),
+            [Some((6000, 6179)), Some((6000, 6120)), Some((6000, 6000))]
+        );
+    }
+
+    #[test]
+    fn deletes_only_after_the_rollup_is_committed() {
+        let tmp = Temp::new("prune");
+        let (mut db, _) = tmp.open();
+        let old = T0 - 4 * DAY;
+        let mut written = BTreeSet::new();
+        write(&mut db, &mut written, old..old + 10);
+        db.roll_and_prune(T0).unwrap();
+        assert_eq!(n_of(&db, Level::M1, old), 10);
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 0);
+        assert_no_loss(&db, &written);
+
+        // The rollup fails: nothing is deleted.
+        let tmp = Temp::new("prune-fail");
+        let (mut db, _) = tmp.open();
+        write(&mut db, &mut written, old..old + 10);
+        db.conn.execute_batch("DROP TABLE m1").unwrap();
+        assert!(db.roll_and_prune(T0).is_err());
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 10);
+    }
+
+    #[test]
+    fn clock_back_overwrites_and_rolls_again() {
+        let tmp = Temp::new("clock-back");
+        let (mut db, _) = tmp.open();
+        let rows: Vec<Row> = (1000..1060).map(|t| s1(t, 100)).collect();
+        db.write_rows(Level::S1, &rows).unwrap();
+        db.roll_and_prune(1100).unwrap();
+        assert_eq!(meta_int(&db.conn, "m1_done").unwrap(), Some(1080));
+
+        db.write_rows(Level::S1, &[s1(1030, 9999)]).unwrap();
+        assert_eq!(one::<i64>(&db, "SELECT cpu FROM s1 WHERE t=1030"), 9999);
+        assert_eq!(meta_int(&db.conn, "m1_done").unwrap(), Some(1020));
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 60);
+
+        db.roll_and_prune(1100).unwrap();
+        let m1 = db.moment(Level::M1, 1030).unwrap().unwrap().0;
+        assert_eq!((m1.t, m1.sys.n), (1020, 40));
+        assert_eq!(m1.sys.v[S_CPU], Some((39 * 100 + 9999 + 20) / 40));
+        assert_eq!(m1.sys.v[S_CPU_PK], Some(9999));
+    }
+
+    /// Rows of a minute that arrive after the minute was rolled up, as happens every minute when the writer
+    /// still holds the last seconds in its buffer.
+    #[test]
+    fn late_rows_are_rolled_before_they_can_be_deleted() {
+        let tmp = Temp::new("late");
+        let (mut db, _) = tmp.open();
+        let mut written = BTreeSet::new();
+        write(&mut db, &mut written, T0..T0 + 56);
+        db.roll_and_prune(T0 + 65).unwrap();
+        assert_eq!(n_of(&db, Level::M1, T0), 56);
+
+        write(&mut db, &mut written, T0 + 56..T0 + 60);
+        assert_eq!(meta_int(&db.conn, "m1_done").unwrap(), Some(T0));
+        // A crash now, then only the deleting step, far in the future: the minute is not touched.
+        let crashed = tmp.crash("late-crash");
+        let (mut after, outcome) = crashed.open();
+        assert_eq!(outcome, OpenOutcome::Opened);
+        after.prune(T0 + 10 * DAY).unwrap();
+        assert_eq!(one::<i64>(&after, "SELECT count(*) FROM s1"), 60);
+
+        db.roll_and_prune(T0 + 10 * DAY).unwrap();
+        assert_eq!(n_of(&db, Level::M1, T0), 60);
+        assert_eq!(n_of(&db, Level::M5, T0), 60);
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 0);
+        assert_no_loss(&db, &written);
+    }
+
+    #[test]
+    fn clock_years_ahead_then_corrected() {
+        let tmp = Temp::new("clock-ahead");
+        let (mut db, _) = tmp.open();
+        let mut written = BTreeSet::new();
+        write(&mut db, &mut written, T0..T0 + 7200);
+        for now in [T0 + 3600, T0 + 7200] {
+            db.roll_and_prune(now).unwrap();
+        }
+        // The clock jumps 5 years ahead and stays there for 10 minutes.
+        let far = T0 + 5 * 365 * DAY;
+        for minute in 0..10 {
+            let at = far + minute * 60;
+            write(&mut db, &mut written, at..at + 60);
+            db.roll_and_prune(at + 60).unwrap();
+            assert_no_loss(&db, &written);
+        }
+        // Everything recorded so far looked old to that clock, and all of it is still held by a rollup.
+        assert_eq!(
+            one::<i64>(&db, &format!("SELECT sum(n) FROM m5 WHERE t<{far}")),
+            7200
+        );
+
+        // The clock is corrected. New rows are far below the marks that the wrong clock left behind.
+        write(&mut db, &mut written, T0 + 7200..T0 + 7500);
+        assert_eq!(meta_int(&db.conn, "m1_done").unwrap(), Some(T0 + 7200));
+        for now in [T0 + 7505, T0 + 7800, T0 + 4 * DAY, T0 + 40 * DAY] {
+            db.roll_and_prune(now).unwrap();
+            assert_no_loss(&db, &written);
+        }
+        assert_eq!(n_of(&db, Level::M5, T0 + 7200), 300);
+        // The rows from the wrong clock are ahead of the real clock and are kept.
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 600);
+    }
+
+    /// Like the one above, but every stored second is gone when the clock is corrected, so the new rows are
+    /// not older than any stored row. Only the comparison with the mark catches this.
+    #[test]
+    fn clock_corrected_with_no_seconds_left() {
+        let tmp = Temp::new("clock-empty");
+        let (mut db, _) = tmp.open();
+        let mut written = BTreeSet::new();
+        let far = T0 + 5 * 365 * DAY;
+        write(&mut db, &mut written, far..far + 60);
+        db.roll_and_prune(far + 70).unwrap();
+        db.roll_and_prune(far + 10 * DAY).unwrap();
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 0);
+
+        write(&mut db, &mut written, T0..T0 + 60);
+        db.prune(T0 + 10 * DAY).unwrap();
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 60);
+        db.roll_and_prune(T0 + 10 * DAY).unwrap();
+        assert_eq!(n_of(&db, Level::M1, T0), 60);
+        assert_no_loss(&db, &written);
+    }
+
+    #[test]
+    fn clock_set_back_a_year_then_corrected() {
+        let tmp = Temp::new("clock-year");
+        let (mut db, _) = tmp.open();
+        let mut written = BTreeSet::new();
+        // A year ago this PC recorded 10 minutes. Seconds and minutes of it are long gone.
+        let past = T0 - 365 * DAY;
+        write(&mut db, &mut written, past..past + 600);
+        db.roll_and_prune(past + 700).unwrap();
+        db.roll_and_prune(past + 40 * DAY).unwrap();
+        db.roll_and_prune(past + 41 * DAY).unwrap();
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 0);
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM m1"), 0);
+        assert_eq!(n_of(&db, Level::M5, past), 300);
+
+        write(&mut db, &mut written, T0..T0 + 600);
+        db.roll_and_prune(T0 + 610).unwrap();
+        // The clock goes back a year for 90 seconds, onto the old bucket.
+        write(&mut db, &mut written, past + 30..past + 120);
+        assert_eq!(meta_int(&db.conn, "m5_done").unwrap(), Some(past));
+        db.roll_and_prune(past + 125).unwrap();
+        assert_no_loss(&db, &written);
+        // Nothing was deleted, and the old bucket was not replaced by one that covers less.
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 690);
+        assert_eq!(n_of(&db, Level::M1, past + 60), 60);
+        assert_eq!(n_of(&db, Level::M5, past), 300);
+
+        // Corrected again.
+        write(&mut db, &mut written, T0 + 600..T0 + 900);
+        for now in [T0 + 905, T0 + 5 * DAY, T0 + 45 * DAY] {
+            db.roll_and_prune(now).unwrap();
+            assert_no_loss(&db, &written);
+        }
+        assert_eq!(n_of(&db, Level::M5, T0 + 600), 300);
+        assert_eq!(n_of(&db, Level::M5, past), 300);
+    }
+
+    #[test]
+    fn crash_between_any_two_steps_loses_nothing() {
+        let tmp = Temp::new("crash");
+        let (mut db, _) = tmp.open();
+        let old = T0 - 4 * DAY;
+        let mut written = BTreeSet::new();
+        write(&mut db, &mut written, old..old + 300);
+
+        // After the write.
+        let a = tmp.crash("crash-a");
+        let (mut db_a, outcome) = a.open();
+        assert_eq!(outcome, OpenOutcome::Opened);
+        assert_eq!(one::<i64>(&db_a, "SELECT count(*) FROM s1"), 300);
+
+        // After the rollup is committed, before anything is deleted.
+        db_a.roll(T0).unwrap();
+        let b = a.crash("crash-b");
+        let (mut db_b, _) = b.open();
+        assert_eq!(one::<i64>(&db_b, "SELECT count(*) FROM s1"), 300);
+        assert_eq!(n_of(&db_b, Level::M5, old), 300);
+        assert_no_loss(&db_b, &written);
+
+        // After the delete.
+        db_b.roll_and_prune(T0).unwrap();
+        let c = b.crash("crash-c");
+        let (db_c, _) = c.open();
+        assert_eq!(one::<i64>(&db_c, "SELECT count(*) FROM s1"), 0);
+        assert_eq!(one::<i64>(&db_c, "SELECT sum(n) FROM m1"), 300);
+        assert_no_loss(&db_c, &written);
+        assert!(a.damaged().is_empty() && b.damaged().is_empty() && c.damaged().is_empty());
+    }
+
+    /// After a rollup's source rows are gone, rolling the bucket again from what little arrives later must
+    /// not replace it.
+    #[test]
+    fn a_rollup_is_not_replaced_by_one_that_covers_less() {
+        let tmp = Temp::new("keep-larger");
+        let (mut db, _) = tmp.open();
+        let old = T0 - 4 * DAY;
+        let rows: Vec<Row> = (old..old + 60).map(|t| s1(t, 500)).collect();
+        db.write_rows(Level::S1, &rows).unwrap();
+        db.roll_and_prune(T0).unwrap();
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 0);
+
+        db.write_rows(Level::S1, &[s1(old + 7, 9000)]).unwrap();
+        db.roll_and_prune(T0).unwrap();
+        let m1 = db.moment(Level::M1, old).unwrap().unwrap().0;
+        assert_eq!((m1.sys.n, m1.sys.v[S_CPU]), (60, Some(500)));
+    }
+
+    #[test]
+    fn a_row_that_cannot_be_decoded_stops_nothing() {
+        let tmp = Temp::new("bad-row");
+        let (mut db, _) = tmp.open();
+        let mut rows: Vec<Row> = (T0..T0 + 60).map(|t| s1(t, 200)).collect();
+        rows[0].apps = pack::encode(&[entry(7, &[(A_MEM, 900), (A_PROCS, 1)])], true);
+        rows[10].apps = vec![0xEE; 40];
+        rows[10].dev = Vec::new();
+        db.write_rows(Level::S1, &rows).unwrap();
+        // Values of the wrong type, as a damaged page could hold.
+        db.conn
+            .execute(
+                "UPDATE s1 SET cpu=x'00', mem='x', apps=7 WHERE t=?1",
+                [T0 + 20],
+            )
+            .unwrap();
+
+        let (row, entries) = db.moment(Level::S1, T0 + 10).unwrap().unwrap();
+        assert_eq!((row.sys.v[S_CPU], entries.len()), (Some(200), 0));
+        let (row, entries) = db.moment(Level::S1, T0 + 20).unwrap().unwrap();
+        assert_eq!(
+            (row.sys.v[S_CPU], row.sys.v[S_MEM], entries.len()),
+            (None, None, 0)
+        );
+        assert_eq!(
+            db.moment(Level::S1, T0 + 30).unwrap().unwrap().1[0].v[A_MEM],
+            900
+        );
+        assert_eq!(db.rows(Level::S1, T0, T0 + 60, 0).unwrap().len(), 60);
+        let pts = db
+            .graph(Level::S1, T0, T0 + 60, 60, Measure::Cpu, None)
+            .unwrap();
+        assert_eq!(pts.len(), 59);
+
+        db.roll_and_prune(T0 + 4 * DAY).unwrap();
+        let (m1, apps) = db.moment(Level::M1, T0).unwrap().unwrap();
+        // All 60 seconds are counted; the unknown CPU value is left out of the average.
+        assert_eq!((m1.sys.n, m1.sys.v[S_CPU]), (60, Some(200)));
+        // The app is counted for the 58 rows whose list could be read.
+        assert_eq!(apps[0].v[A_MEM], 870);
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 0);
+    }
+
+    #[test]
+    fn damaged_file_is_renamed_and_kept() {
+        let tmp = Temp::new("damaged");
+        fs::write(tmp.file(), [0xFFu8; 4096]).unwrap();
+        let (mut db, outcome) = tmp.open();
+        let OpenOutcome::Recovered { kept } = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(fs::read(&kept).unwrap(), [0xFFu8; 4096]);
+        assert_eq!(
+            db.get_setting("recovered_from").unwrap(),
+            Some(kept.to_string_lossy().into_owned())
+        );
+        db.write_rows(Level::S1, &[s1(5, 1)]).unwrap();
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 1);
+        db.close_clean();
+
+        // A second damaged file, most likely within the same second: the first one is not replaced.
+        fs::write(tmp.file(), [0xEEu8; 5000]).unwrap();
+        let (_db, outcome) = tmp.open();
+        let OpenOutcome::Recovered { kept: second } = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_ne!(kept, second);
+        assert_eq!(fs::read(&kept).unwrap(), [0xFFu8; 4096]);
+        assert_eq!(fs::read(&second).unwrap(), [0xEEu8; 5000]);
+    }
+
+    #[test]
+    fn set_aside_never_takes_a_name_in_use() {
+        let tmp = Temp::new("aside");
+        let taken = tmp.0.join("history.damaged-20261226-101500.db");
+        fs::write(&taken, b"first").unwrap();
+        // A log file alone also makes a name unusable.
+        fs::write(
+            tmp.0.join("history.damaged-20261226-101500-2.db-wal"),
+            b"log",
+        )
+        .unwrap();
+        fs::write(tmp.file(), b"second").unwrap();
+        fs::write(tmp.0.join("history.db-wal"), b"second log").unwrap();
+
+        let kept = set_aside(&tmp.file(), "20261226-101500").unwrap();
+        assert_eq!(kept, tmp.0.join("history.damaged-20261226-101500-3.db"));
+        assert_eq!(fs::read(&taken).unwrap(), b"first");
+        assert_eq!(fs::read(&kept).unwrap(), b"second");
+        assert_eq!(
+            fs::read(tmp.0.join("history.damaged-20261226-101500-3.db-wal")).unwrap(),
+            b"second log"
+        );
+        assert!(!tmp.file().exists() && !tmp.0.join("history.db-wal").exists());
+    }
+
+    #[test]
+    fn stamp_is_a_utc_date() {
+        assert_eq!(stamp(0), "19700101-000000");
+        assert_eq!(stamp(1_709_164_800 + 86_399), "20240229-235959");
+        assert_eq!(stamp(T0 as u64 + 3661), "20261226-010101");
+    }
+
+    /// The damaged file cannot be renamed: it is left exactly as it is and no new database is started.
+    #[test]
+    fn damaged_file_that_cannot_be_renamed_is_left_alone() {
+        let tmp = Temp::new("no-rename");
+        fs::write(tmp.file(), [0xFFu8; 4096]).unwrap();
+        fs::write(tmp.0.join("history.db-wal"), b"log").unwrap();
+        // Shared for reading and writing but not for deleting, which is what a rename needs.
+        let hold = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(tmp.file())
+            .unwrap();
+        assert!(open(&tmp.0).is_err());
+        drop(hold);
+        assert_eq!(fs::read(tmp.file()).unwrap(), [0xFFu8; 4096]);
+        assert_eq!(fs::read(tmp.0.join("history.db-wal")).unwrap(), b"log");
+        assert!(tmp.damaged().is_empty());
+    }
+
+    #[test]
+    fn a_locked_database_is_not_damage() {
+        let tmp = Temp::new("locked");
+        let (mut db, _) = tmp.open();
+        db.write_rows(Level::S1, &[s1(5, 1)]).unwrap();
+        db.close_clean();
+        let before = fs::read(tmp.file()).unwrap();
+
+        // Another program holds the file with no sharing at all.
+        let hold = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(tmp.file())
+            .unwrap();
+        let err = open(&tmp.0).err().unwrap();
+        assert!(!Db::is_corruption(&err));
+        drop(hold);
+        assert!(tmp.damaged().is_empty());
+        assert_eq!(fs::read(tmp.file()).unwrap(), before);
+
+        // Another connection is in the middle of a write.
+        let other = Connection::open(tmp.file()).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let err = open(&tmp.0).err().unwrap();
+        assert_eq!(err.sqlite_error_code(), Some(ErrorCode::DatabaseBusy));
+        drop(other);
+        assert!(tmp.damaged().is_empty());
+
+        let (db, outcome) = tmp.open();
+        assert_eq!(outcome, OpenOutcome::Opened);
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 1);
+    }
+
+    #[test]
+    fn newer_file_is_not_touched() {
+        let tmp = Temp::new("too-new");
+        tmp.open().0.close_clean();
+        Connection::open(tmp.file())
+            .unwrap()
+            .execute_batch("PRAGMA user_version=2")
+            .unwrap();
+        let before = fs::read(tmp.file()).unwrap();
+        let (db, outcome) = open(&tmp.0).unwrap();
+        assert!(db.is_none());
+        assert_eq!(outcome, OpenOutcome::TooNew(2));
+        assert_eq!(fs::read(tmp.file()).unwrap(), before);
+    }
+
+    #[test]
+    fn a_file_of_another_program_is_kept() {
+        let tmp = Temp::new("foreign");
+        let other = Connection::open(tmp.file()).unwrap();
+        other
+            .execute_batch("CREATE TABLE notes(x); INSERT INTO notes VALUES('mine')")
+            .unwrap();
+        drop(other);
+        let before = fs::read(tmp.file()).unwrap();
+        let (_db, outcome) = tmp.open();
+        let OpenOutcome::Recovered { kept } = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(fs::read(kept).unwrap(), before);
+    }
+
+    #[test]
+    fn unclean_stop_is_checked_and_opened() {
+        let tmp = Temp::new("unclean");
+        let (mut db, _) = tmp.open();
+        db.write_rows(Level::S1, &[s1(5, 1)]).unwrap();
+        assert_eq!(db.get_setting("clean").unwrap().as_deref(), Some("0"));
+        drop(db);
+        let (db, outcome) = tmp.open();
+        assert_eq!(outcome, OpenOutcome::Opened);
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 1);
+        db.close_clean();
+        let conn = Connection::open(tmp.file()).unwrap();
+        assert_eq!(meta_int(&conn, "clean").unwrap(), Some(1));
+        // The log was emptied into the database file.
+        let wal = tmp.0.join("history.db-wal");
+        assert!(!wal.exists() || fs::metadata(wal).unwrap().len() == 0);
+    }
+
+    #[test]
+    fn moment_fills_in_unchanged_values() {
+        let tmp = Temp::new("moment");
+        let (mut db, _) = tmp.open();
+        let first = entry(
+            7,
+            &[(A_CPU, 100), (A_MEM, 1000), (A_PROCS, 1), (A_DISK_R, 10)],
+        );
+        let mut rows = vec![s1(600, 0), s1(601, 0), s1(602, 0)];
+        rows[0].apps = pack::encode(&[first], true);
+        rows[1].apps = pack::encode(&[entry(7, &[(A_CPU, 300)])], false);
+        db.write_rows(Level::S1, &rows).unwrap();
+        let (row, apps) = db.moment(Level::S1, 602).unwrap().unwrap();
+        assert_eq!(row.t, 602);
+        assert_eq!(
+            (apps[0].id, apps[0].v[A_MEM], apps[0].v[A_CPU]),
+            (7, 1000, 0)
+        );
+        assert_eq!(db.moment(Level::S1, 603).unwrap(), None);
+        assert_eq!(db.moment(Level::M1, 602).unwrap(), None);
+    }
+
+    #[test]
+    fn graph_leaves_gaps_empty() {
+        let tmp = Temp::new("graph");
+        let (mut db, _) = tmp.open();
+        let mut rows: Vec<Row> = (0..10)
+            .chain(20..30)
+            .map(|t| s1(t, t as u64 * 10))
+            .collect();
+        rows[3].sys.v[S_DISK_R] = Some(700);
+        rows[3].sys.v[S_DISK_W] = Some(300);
+        db.write_rows(Level::S1, &rows).unwrap();
+        let pts = db.graph(Level::S1, 0, 30, 30, Measure::Cpu, None).unwrap();
+        let ts: Vec<i64> = pts.iter().map(|p| p.t).collect();
+        assert_eq!(ts, (0..10).chain(20..30).collect::<Vec<i64>>());
+        assert_eq!(
+            pts[12],
+            Pt {
+                t: 22,
+                avg: 220.0,
+                peak: 220.0,
+                n: 1
+            }
+        );
+
+        // Three buckets of 10 seconds: the middle one has no point.
+        let pts = db.graph(Level::S1, 0, 30, 3, Measure::Cpu, None).unwrap();
+        assert_eq!(pts.len(), 2);
+        assert_eq!(
+            pts[0],
+            Pt {
+                t: 0,
+                avg: 45.0,
+                peak: 90.0,
+                n: 10
+            }
+        );
+        assert_eq!(pts[1].t, 20);
+        // Unknown disk values give no point; the one known second gives its rate.
+        let pts = db.graph(Level::S1, 0, 30, 3, Measure::Disk, None).unwrap();
+        assert_eq!(
+            pts,
+            [Pt {
+                t: 3,
+                avg: 1000.0,
+                peak: 1000.0,
+                n: 1
+            }]
+        );
+        // More buckets than seconds, an empty range and no buckets.
+        assert_eq!(
+            db.graph(Level::S1, 0, 30, 5000, Measure::Cpu, None)
+                .unwrap()
+                .len(),
+            20
+        );
+        assert!(db
+            .graph(Level::S1, 30, 0, 10, Measure::Cpu, None)
+            .unwrap()
+            .is_empty());
+        assert!(db
+            .graph(Level::S1, 0, 30, 0, Measure::Cpu, None)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn graph_of_minutes_weights_by_seconds_and_keeps_peaks() {
+        let tmp = Temp::new("graph-m1");
+        let (mut db, _) = tmp.open();
+        let mut rows = vec![s1(600, 1000), s1(660, 4000)];
+        rows[0].sys.n = 60;
+        rows[0].sys.v[S_CPU_PK] = Some(5000);
+        rows[0].sys.v[S_DISK_R] = Some(6000);
+        rows[0].sys.v[S_DISK_W] = Some(0);
+        rows[0].sys.v[crate::model::S_DISK_PK] = Some(900);
+        rows[1].sys.n = 30;
+        rows[1].sys.v[S_CPU_PK] = Some(4500);
+        rows[1].sys.v[S_DISK_R] = Some(3000);
+        rows[1].sys.v[S_DISK_W] = Some(0);
+        db.write_rows(Level::M1, &rows).unwrap();
+        let pts = db
+            .graph(Level::M1, 600, 900, 1, Measure::Cpu, None)
+            .unwrap();
+        assert_eq!(
+            pts,
+            [Pt {
+                t: 600,
+                avg: 2000.0,
+                peak: 5000.0,
+                n: 90
+            }]
+        );
+        let pts = db
+            .graph(Level::M1, 600, 900, 1, Measure::Disk, None)
+            .unwrap();
+        assert_eq!(
+            pts,
+            [Pt {
+                t: 600,
+                avg: 100.0,
+                peak: 900.0,
+                n: 90
+            }]
+        );
+    }
+
+    #[test]
+    fn graph_of_one_device() {
+        let tmp = Temp::new("graph-dev");
+        let (mut db, _) = tmp.open();
+        let disk = db.device_id(0, "disk0", "Disk 0").unwrap();
+        let gpu = db.device_id(1, "gpu0", "GPU").unwrap();
+        assert_ne!(disk, gpu);
+        assert_eq!(db.device_id(0, "disk0", "Disk 0 (C:)").unwrap(), disk);
+        assert_eq!(
+            one::<String>(&db, "SELECT name FROM device WHERE key='disk0'"),
+            "Disk 0 (C:)"
+        );
+
+        let mut rows: Vec<Row> = (0..4).map(|t| s1(t, 0)).collect();
+        for (i, r) in rows.iter_mut().enumerate().take(3) {
+            let v = i as u64 + 1;
+            r.dev = pack::encode(
+                &[
+                    entry(disk, &[(D_DISK_R, 100 * v), (D_DISK_W, 50)]),
+                    entry(gpu, &[(D_GPU, 1000 * v)]),
+                ],
+                true,
+            );
+        }
+        db.write_rows(Level::S1, &rows).unwrap();
+        let pts = db
+            .graph(Level::S1, 0, 4, 2, Measure::Disk, Some(disk))
+            .unwrap();
+        assert_eq!(
+            pts,
+            [
+                Pt {
+                    t: 0,
+                    avg: 200.0,
+                    peak: 250.0,
+                    n: 2
+                },
+                Pt {
+                    t: 2,
+                    avg: 350.0,
+                    peak: 350.0,
+                    n: 1
+                }
+            ]
+        );
+        let pts = db
+            .graph(Level::S1, 0, 4, 1, Measure::Gpu, Some(gpu))
+            .unwrap();
+        assert_eq!(
+            pts,
+            [Pt {
+                t: 0,
+                avg: 2000.0,
+                peak: 3000.0,
+                n: 3
+            }]
+        );
+        assert!(db
+            .graph(Level::S1, 0, 4, 1, Measure::Gpu, Some(99))
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn rows_are_sampled_evenly_on_coarse_levels() {
+        let tmp = Temp::new("rows");
+        let (mut db, _) = tmp.open();
+        let mut rows: Vec<Row> = (0..100).map(|i| s1(i * 60, i as u64)).collect();
+        rows.iter_mut().for_each(|r| r.sys.n = 60);
+        db.write_rows(Level::M1, &rows).unwrap();
+        let got = db.rows(Level::M1, 0, 6000, 10).unwrap();
+        let ts: Vec<i64> = got.iter().map(|r| r.t).collect();
+        assert_eq!(ts, (0..10).map(|i| i * 600).collect::<Vec<i64>>());
+        assert_eq!(got[3], rows[30]);
+        // Fewer rows than asked for: each one once.
+        assert_eq!(db.rows(Level::M1, 0, 600, 120).unwrap().len(), 10);
+        assert!(db.rows(Level::M1, 0, 6000, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn apps_and_settings() {
+        let tmp = Temp::new("apps");
+        let (db, _) = tmp.open();
+        db.insert_app(1, r"C:\a.exe", 10).unwrap();
+        db.insert_app(2, r"C:\b.exe", 11).unwrap();
+        // The same app again, as after a recovery, changes nothing.
+        db.insert_app(1, r"C:\a.exe", 99).unwrap();
+        assert_eq!(one::<i64>(&db, "SELECT first_seen FROM app WHERE id=1"), 10);
+        // An ID or a path stored with a different partner is refused.
+        assert!(db.insert_app(1, r"C:\other.exe", 12).is_err());
+        assert!(db.insert_app(3, r"c:\A.EXE", 12).is_err());
+        db.set_app_info(2, "B", "B Corp", 1234, 77).unwrap();
+        assert_eq!(
+            db.load_apps().unwrap(),
+            [
+                (1, r"C:\a.exe".to_owned(), None, None),
+                (
+                    2,
+                    r"C:\b.exe".to_owned(),
+                    Some("B".to_owned()),
+                    Some("B Corp".to_owned())
+                )
+            ]
+        );
+
+        assert_eq!(db.get_setting("theme").unwrap(), None);
+        db.set_setting("theme", "dark").unwrap();
+        db.set_setting("theme", "light").unwrap();
+        assert_eq!(db.get_setting("theme").unwrap().as_deref(), Some("light"));
+        // A setting cannot move a rollup mark.
+        assert!(db.set_setting("m1_done", "99999999999").is_err());
+        assert!(db.size_bytes() > 0);
+    }
+
+    // ---- Speed and size on a database of realistic size -------------------------------------------------
+
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self, below: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (self.0 >> 33) % below
+        }
+    }
+
+    const APPS: u32 = 130;
+
+    fn bench_sys(g: &mut Lcg, n: u32) -> SysVals {
+        let mut sys = SysVals {
+            n,
+            ..SysVals::default()
+        };
+        for (i, v) in sys.v.iter_mut().enumerate() {
+            *v = Some(match SYS_COLS[i] {
+                "mem" | "mem_pk" | "commit_kb" | "vram" | "vram_pk" => 9_000_000 + g.next(900_000),
+                "mem_total" | "vram_total" => 33_000_000,
+                "disk_r" | "disk_w" | "net_rx" | "net_tx" => g.next(3_000_000) * u64::from(n),
+                "disk_pk" | "net_pk" => g.next(40_000_000),
+                "procs" | "procs_pk" => 280 + g.next(20),
+                "threads" => 4000 + g.next(500),
+                "handles" => 120_000 + g.next(9000),
+                _ => g.next(6000),
+            });
+        }
+        sys
+    }
+
+    fn bench_dev(g: &mut Lcg, n: u64) -> Vec<u8> {
+        use crate::model::{D_DISK_ACT, D_VRAM, D_VRAM_TOTAL};
+        let disk = |id, g: &mut Lcg| {
+            entry(
+                id,
+                &[
+                    (D_DISK_R, g.next(2_000_000) * n),
+                    (D_DISK_W, g.next(1_000_000) * n),
+                    (D_DISK_ACT, g.next(3000)),
+                ],
+            )
+        };
+        let gpu = entry(
+            3,
+            &[
+                (D_GPU, g.next(4000)),
+                (D_VRAM, 2_000_000 + g.next(500_000)),
+                (D_VRAM_TOTAL, 12_000_000),
+            ],
+        );
+        pack::encode(&[disk(1, g), disk(2, g), gpu], true)
+    }
+
+    fn bench_mem(id: u32) -> u64 {
+        8000 + u64::from(id) * 7919 % 600_000
+    }
+
+    /// A rolled-up row: all 130 apps with memory, about half with CPU, a quarter with disk, an eighth with
+    /// network and a few with GPU, each with its peaks.
+    fn bench_coarse(g: &mut Lcg, t: i64, n: u32) -> Row {
+        use crate::model::{A_DISK_PK, A_GPU_PK, A_NET_PK, A_VRAM_PK};
+        let apps: Vec<Entry> = (1..=APPS)
+            .map(|id| {
+                let mem = bench_mem(id) + g.next(4000);
+                let mut f = vec![
+                    (A_MEM, mem),
+                    (A_MEM_PK, mem + g.next(8000)),
+                    (A_PROCS, 1 + u64::from(id % 4)),
+                ];
+                if id % 2 == 0 {
+                    f.extend([(A_CPU, 1 + g.next(60)), (A_CPU_PK, 10 + g.next(2500))]);
+                }
+                if id % 4 == 0 {
+                    let (r, w) = (g.next(4_000_000), g.next(2_000_000));
+                    f.extend([(A_DISK_R, r), (A_DISK_W, w), (A_DISK_PK, r / 3 + w / 5 + 1)]);
+                }
+                if id % 8 == 0 {
+                    let (rx, tx) = (g.next(900_000), g.next(200_000));
+                    f.extend([(A_NET_RX, rx), (A_NET_TX, tx), (A_NET_PK, rx / 4 + 1)]);
+                }
+                if id % 26 == 0 {
+                    let vram = 100_000 + g.next(900_000);
+                    f.extend([
+                        (A_GPU, 1 + g.next(900)),
+                        (A_GPU_PK, 100 + g.next(5000)),
+                        (A_VRAM, vram),
+                        (A_VRAM_PK, vram + g.next(50_000)),
+                    ]);
+                }
+                entry(id, &f)
+            })
+            .collect();
+        Row {
+            t,
+            sys: bench_sys(g, n),
+            dev: bench_dev(g, u64::from(n)),
+            apps: pack::encode(&apps, true),
+        }
+    }
+
+    /// A one-second row: 24 active apps, 3 of them with changed memory, and the full list once a minute.
+    fn bench_second(g: &mut Lcg, t: i64) -> Row {
+        let full = t % 60 == 0;
+        let mut apps: Vec<Entry> = Vec::new();
+        if full {
+            apps.extend((1..=APPS).map(|id| {
+                entry(
+                    id,
+                    &[(A_MEM, bench_mem(id)), (A_PROCS, 1 + u64::from(id % 4))],
+                )
+            }));
+        }
+        for k in 0..24u64 {
+            let id = 1 + (g.next(5) + k * 5) as u32;
+            let mut f = vec![(A_CPU, 1 + g.next(400))];
+            if k % 3 == 0 {
+                f.extend([(A_DISK_R, g.next(300_000)), (A_DISK_W, 1 + g.next(90_000))]);
+            }
+            if k % 4 == 0 {
+                f.extend([(A_NET_RX, 1 + g.next(60_000)), (A_NET_TX, 1 + g.next(9000))]);
+            }
+            if k % 8 == 0 {
+                f.push((A_MEM, bench_mem(id) + g.next(9000)));
+            }
+            if k == 23 {
+                f.extend([(A_GPU, 1 + g.next(3000)), (A_VRAM, 300_000 + g.next(9000))]);
+            }
+            if full {
+                let slot = &mut apps[id as usize - 1];
+                for (i, v) in f {
+                    slot.v[i] = v;
+                    slot.mask |= 1 << i;
+                }
+            } else {
+                apps.push(entry(id, &f));
+            }
+        }
+        Row {
+            t,
+            sys: bench_sys(g, 1),
+            dev: bench_dev(g, 1),
+            apps: pack::encode(&apps, full),
+        }
+    }
+
+    /// Run with: `cargo test --release --lib bench_history -- --ignored --nocapture`
+    ///
+    /// Builds 3 days of seconds, 30 days of minutes and 1 year of 5-minute rows, then times the queries the
+    /// window sends. The 10 year graph reads rows in key order, so its time is the 1 year time on 10 times
+    /// the rows; it is measured here as 10 passes over the year, which a file 10 times the size would only
+    /// make slower (less of it stays in the file cache).
+    #[test]
+    #[ignore = "speed and size measurement; run in a release build"]
+    fn bench_history() {
+        let tmp = Temp::new("bench");
+        let (mut db, _) = tmp.open();
+        db.conn
+            .execute_batch("PRAGMA synchronous=OFF; PRAGMA wal_autocheckpoint=20000;")
+            .unwrap();
+        let mut g = Lcg(0x2545_F491_4F6C_DD1D);
+        let now = T0;
+        let started = Instant::now();
+        let mut size_after = Vec::new();
+        let mut blob_bytes = Vec::new();
+        let plan: [(Level, i64); 3] = [
+            (Level::M5, 365 * DAY),
+            (Level::M1, 30 * DAY),
+            (Level::S1, 3 * DAY),
+        ];
+        for (level, back) in plan {
+            let step = level.secs();
+            let mut t = now - back;
+            let (mut rows, mut bytes, mut count) = (Vec::new(), 0u64, 0u64);
+            while t < now {
+                rows.push(match level {
+                    Level::S1 => bench_second(&mut g, t),
+                    _ => bench_coarse(&mut g, t, step as u32),
+                });
+                t += step;
+                if rows.len() == 4000 || t >= now {
+                    bytes += rows.iter().map(|r| r.apps.len() as u64).sum::<u64>();
+                    count += rows.len() as u64;
+                    db.write_rows(level, &rows).unwrap();
+                    rows.clear();
+                }
+            }
+            db.conn
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+                .unwrap();
+            size_after.push((level, count, db.size_bytes()));
+            blob_bytes.push(bytes / count);
+        }
+        for id in 1..=APPS {
+            db.insert_app(id, &format!(r"C:\Program Files\App {id}\app{id}.exe"), now)
+                .unwrap();
+        }
+        println!("built in {:.1} s", started.elapsed().as_secs_f64());
+        let mut prev = 0;
+        for ((level, count, size), blob) in size_after.iter().zip(&blob_bytes) {
+            println!(
+                "{:?}: {count} rows, {:.1} MB, {} bytes per row in the file, app list {blob} bytes",
+                level,
+                (size - prev) as f64 / 1e6,
+                (size - prev) / count
+            );
+            prev = *size;
+        }
+        println!("whole file: {:.1} MB", prev as f64 / 1e6);
+
+        // Measure as the program runs: a new connection with the real settings.
+        db.close_clean();
+        let (mut db, outcome) = tmp.open();
+        assert_eq!(outcome, OpenOutcome::Opened);
+        let time = |name: &str, f: &mut dyn FnMut() -> usize| {
+            let mut best = f64::MAX;
+            let mut len = 0;
+            for _ in 0..3 {
+                let at = Instant::now();
+                len = f();
+                best = best.min(at.elapsed().as_secs_f64() * 1000.0);
+            }
+            println!("{name}: {best:.1} ms ({len} items)");
+            best
+        };
+        let year = now - 365 * DAY;
+        let graph =
+            |db: &Db, level, from, m, dev| db.graph(level, from, now, 1000, m, dev).unwrap().len();
+        time("bounds", &mut || db.bounds().unwrap().len());
+        time("graph 3 hours, S1, CPU", &mut || {
+            graph(&db, Level::S1, now - 10_800, Measure::Cpu, None)
+        });
+        time("graph 30 days, M1, CPU", &mut || {
+            graph(&db, Level::M1, now - 30 * DAY, Measure::Cpu, None)
+        });
+        let y = time("graph 1 year, M5, CPU", &mut || {
+            graph(&db, Level::M5, year, Measure::Cpu, None)
+        });
+        time("graph 1 year, M5, Disk", &mut || {
+            graph(&db, Level::M5, year, Measure::Disk, None)
+        });
+        let ten = time(
+            "graph 10 years, M5, CPU (10 passes over the year)",
+            &mut || {
+                (0..10)
+                    .map(|_| graph(&db, Level::M5, year, Measure::Cpu, None))
+                    .sum()
+            },
+        );
+        time("graph 1 year, M5, one disk", &mut || {
+            graph(&db, Level::M5, year, Measure::Disk, Some(1))
+        });
+        time("rows 3 hours, S1 (every row)", &mut || {
+            db.rows(Level::S1, now - 10_800, now, 120).unwrap().len()
+        });
+        time("rows 30 days, M1 (120 sampled)", &mut || {
+            db.rows(Level::M1, now - 30 * DAY, now, 120).unwrap().len()
+        });
+        time("rows 1 year, M5 (120 sampled)", &mut || {
+            db.rows(Level::M5, year, now, 120).unwrap().len()
+        });
+        time("moment S1", &mut || {
+            db.moment(Level::S1, now - 4000 - 59)
+                .unwrap()
+                .unwrap()
+                .1
+                .len()
+        });
+        time("moment M5", &mut || {
+            db.moment(Level::M5, now - 100 * DAY)
+                .unwrap()
+                .unwrap()
+                .1
+                .len()
+        });
+
+        // The writer once a minute. The data above was written straight into each level, so the first calls
+        // roll all of it again; they show what catching up after a long stop costs per call.
+        let minute: Vec<Row> = (now..now + 60).map(|t| bench_second(&mut g, t)).collect();
+        db.write_rows(Level::S1, &minute).unwrap();
+        let (mut calls, mut worst) = (0, 0f64);
+        while meta_int(&db.conn, "m1_done").unwrap() != Some(now + 60)
+            || meta_int(&db.conn, "m5_done").unwrap() != Some(now)
+        {
+            let at = Instant::now();
+            db.roll_and_prune(now + 65).unwrap();
+            worst = worst.max(at.elapsed().as_secs_f64() * 1000.0);
+            calls += 1;
+        }
+        println!("roll_and_prune while catching up: {calls} calls, slowest {worst:.0} ms");
+        let minute: Vec<Row> = (now + 60..now + 120)
+            .map(|t| bench_second(&mut g, t))
+            .collect();
+        db.write_rows(Level::S1, &minute).unwrap();
+        let at = Instant::now();
+        db.roll_and_prune(now + 125).unwrap();
+        println!(
+            "roll_and_prune, one new minute: {:.2} ms",
+            at.elapsed().as_secs_f64() * 1000.0
+        );
+
+        // Two schema changes to propose, tried here only. Neither is part of the schema.
+        // 1. An index over the system columns, so long graphs do not walk the app lists.
+        let size = |db: &Db| {
+            db.conn
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+                .unwrap();
+            db.size_bytes() as f64 / 1e6
+        };
+        let before = size(&db);
+        db.conn
+            .execute_batch(&format!(
+                "CREATE INDEX m5_sys ON m5(t,n,{})",
+                SYS_COLS.join(",")
+            ))
+            .unwrap();
+        println!(
+            "index on m5(t, n, system columns): +{:.1} MB per year",
+            size(&db) - before
+        );
+        let yi = time("graph 1 year, M5, CPU, with the index", &mut || {
+            graph(&db, Level::M5, year, Measure::Cpu, None)
+        });
+        println!(
+            "graph 10 years: {ten:.0} ms now, about {:.0} ms with the index (1 year: {y:.0} and {yi:.0} ms)",
+            yi * 10.0
+        );
+        // 2. The level tables as ordinary tables with larger pages. WITHOUT ROWID keeps at most about 1 KB
+        //    of a row in place and spills the rest onto a page of its own, most of which stays empty.
+        let ddl: String = one(&db, "SELECT sql FROM sqlite_master WHERE name='m5'");
+        let ddl = ddl
+            .replace("TABLE m5", "TABLE x.m5")
+            .replace("WITHOUT ROWID", "");
+        for page in [4096, 8192, 16384] {
+            let file = tmp.0.join(format!("rowid-{page}.db"));
+            db.conn
+                .execute_batch(&format!(
+                    "ATTACH '{}' AS x; PRAGMA x.page_size={page}; {ddl};
+                     INSERT INTO x.m5 SELECT * FROM main.m5;",
+                    file.display()
+                ))
+                .unwrap();
+            let at = Instant::now();
+            let n: i64 = one(&db, "SELECT sum(n) FROM x.m5 WHERE cpu IS NOT NULL");
+            assert_eq!(n, 365 * DAY);
+            println!(
+                "m5 as an ordinary table, {page} byte pages: {:.1} MB per year, reading one column of the year {:.0} ms",
+                fs::metadata(&file).unwrap().len() as f64 / 1e6,
+                at.elapsed().as_secs_f64() * 1000.0
+            );
+            db.conn.execute_batch("DETACH x").unwrap();
+        }
+        println!(
+            "m5 as it is (WITHOUT ROWID, 4096 byte pages): {:.1} MB per year",
+            size_after[0].2 as f64 / 1e6
+        );
+    }
 }
