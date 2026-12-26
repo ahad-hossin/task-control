@@ -14,7 +14,8 @@
 //! - **Queries.** `ask` sends one and returns its request ID. The answer comes to `on_reply` of
 //!   the part that asked, also when it is no longer wanted: compare the ID with the last one.
 //! - **IDs.** Widgets and actions are numbered from `MONITOR_IDS`, `TIMEBAR_IDS` and `LIST_IDS`.
-//!   `SEARCH_ID` belongs to the list.
+//!   `SEARCH_ID` belongs to the list, whose rows are numbered by app: see `LIST_ROWS`. A screen
+//!   reader says the name of a widget and then its value, so a value goes into only one of them.
 //!
 //! **Drawing** goes banners, tabs, graph, details line, `timebar::draw`, `list::draw`,
 //! `timebar::draw_over`. This is also the order the Tab key follows.
@@ -54,6 +55,9 @@ use crate::ui::{fmt, list, timebar};
 pub const MONITOR_IDS: Ids<u32> = 0x100..0x1_0000;
 pub const TIMEBAR_IDS: Ids<u32> = 0x1_0000..0x2_0000;
 pub const LIST_IDS: Ids<u32> = 0x2_0000..WINDOW_IDS;
+/// The part of `LIST_IDS` for rows: the row of an app has this plus the app's ID, wherever it
+/// is in the list, so that a screen reader stays with the app when the order changes.
+pub const LIST_ROWS: Ids<u32> = 0x10_0000..WINDOW_IDS;
 
 /// The graph. Its widget is there unless the per-core view is open.
 pub const GRAPH: u32 = 0x100;
@@ -556,7 +560,17 @@ impl Monitor {
         let view = self.view;
         match action {
             CORES => {
-                self.cores_on = !self.cores_on;
+                let on = !self.cores_on;
+                if on {
+                    // It is live only, so a look at the past ends here.
+                    let (range, pinned) = (LIVE, None);
+                    self.set_view(View {
+                        range,
+                        pinned,
+                        ..view
+                    });
+                }
+                self.cores_on = on;
                 self.want_cores(true);
             }
             DEVICE => self.device_menu = true,
@@ -1971,6 +1985,7 @@ mod tests {
         assert!(!want(), "it has no history");
         m.on_event(&Event::Action(CORES));
         assert!(want());
+        assert_eq!(m.view.range, LIVE);
         drop(m);
         assert!(!want());
     }
@@ -2311,11 +2326,17 @@ mod tests {
             let hwnd = open();
             live_for(5);
             report(&format!("{round}: window open 5 s, CPU tab"));
-            for id in (TAB..TAB + 6).chain([TAB, CORES]) {
+            for id in (TAB..TAB + 6).chain([TAB]) {
                 press(hwnd, id);
                 live_for(2);
             }
-            report(&format!("{round}: after every tab and the per-core view"));
+            report(&format!("{round}: after every tab"));
+            press(hwnd, CORES);
+            live_for(8);
+            report(&format!("{round}: per-core view"));
+            press(hwnd, CORES);
+            live_for(8);
+            report(&format!("{round}: back on the CPU graph"));
             close(hwnd);
             report(&format!("{round}: 5 s after closing"));
         }
