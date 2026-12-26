@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use windows::core::{w, Result};
+use windows::core::{w, Owned, Result};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -33,7 +33,7 @@ use crate::ui::widgets::{
     high_contrast_theme, inside, popup, Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID,
     WINDOW_IDS,
 };
-use crate::ui::{uia, WM_QUERY_DONE, WM_TICK};
+use crate::ui::{make_icon, uia, WM_QUERY_DONE, WM_TICK};
 
 /// Whether `WM_GETOBJECT` and `WM_NCDESTROY` go to `uia`. T19 sets this to true.
 const SCREEN_READER: bool = false;
@@ -239,19 +239,18 @@ pub struct Window {
     opened: Instant,
     /// Position after opening. It is saved on closing only when it changed.
     placed: Option<Place>,
+    /// For the taskbar and Alt+Tab, which do not make copies.
+    icons: Vec<Owned<HICON>>,
 }
 
 impl Window {
     /// Creates and shows the main window. `dpi_override` forces a scale for screenshots.
     ///
     /// Call it on the thread that runs the message loop. With a window already open it returns
-    /// that one.
+    /// that one. Bringing it to the front is up to the caller.
     pub fn open(shared: Arc<Shared>, dpi_override: Option<u32>) -> Result<HWND> {
         let screen = screen(shared.clone());
-        let hwnd = open_with(shared, screen, dpi_override, true)?;
-        // SAFETY: plain call. Windows may refuse, and then flashes the taskbar button.
-        let _ = unsafe { SetForegroundWindow(hwnd) };
-        Ok(hwnd)
+        open_with(shared, screen, dpi_override, true)
     }
 
     /// Destroys the window, which frees every graphics object.
@@ -287,6 +286,7 @@ impl Window {
             tries: 0,
             opened: Instant::now(),
             placed: None,
+            icons: Vec::new(),
         };
         win.retheme();
         win
@@ -296,7 +296,6 @@ impl Window {
 
     /// Asks the database for `keys`. The answers come with `WM_QUERY_DONE`.
     fn ask(&mut self, keys: Vec<&'static str>) {
-        // The top bit marks request IDs of the window, so they never meet those of a screen.
         static NEXT: AtomicU64 = AtomicU64::new(OWN);
         let Some(writer) = self.shared.writer.get() else {
             return;
@@ -317,10 +316,10 @@ impl Window {
         let mut mine = Vec::new();
         // Answers to a window that was closed before they came are dropped here too.
         lock(&self.shared.replies).retain_mut(|(id, reply)| {
-            if *id & OWN != 0 {
+            if own(*id) {
                 mine.push((*id, std::mem::replace(reply, Reply::Failed)));
             }
-            *id & OWN == 0
+            !own(*id)
         });
         let mut placed = false;
         for (id, reply) in mine {
@@ -1051,8 +1050,13 @@ impl Window {
     }
 }
 
-/// Bit that marks request IDs of the window.
+/// First request ID of the window. Screens number theirs from 1, and the controller uses
+/// `u64::MAX`, so this is the quarter of the numbers whose top two bits are 1 and 0.
 const OWN: u64 = 1 << 63;
+
+fn own(id: u64) -> bool {
+    id >> 62 == OWN >> 62
+}
 
 impl Color {
     /// From Windows' 0x00BBGGRR.
@@ -1479,6 +1483,16 @@ fn open_with(
             }
         };
         attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
+        let mut icons = Vec::new();
+        for (which, side) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            let px = GetSystemMetricsForDpi(side, GetDpiForWindow(hwnd).max(96));
+            if let Ok(icon) = make_icon(px.clamp(16, 256)) {
+                let (which, handle) = (WPARAM(which as usize), LPARAM(icon.0 as isize));
+                SendMessageW(hwnd, WM_SETICON, Some(which), Some(handle));
+                icons.push(icon);
+            }
+        }
+        win.borrow_mut().icons = icons;
         // The writer usually has answered by now, and the window opens right the first time.
         if win.borrow_mut().take_replies() {
             restore_place(hwnd, dpi_override);
@@ -2125,12 +2139,13 @@ mod tests {
         win.shared.writer.set(tx).ok().unwrap();
         win.shared.recording.store(true, Relaxed);
         lock(&win.shared.replies).push((7, Reply::Setting(Some("of a screen".into()))));
+        lock(&win.shared.replies).push((u64::MAX, Reply::Failed)); // of the controller
         win.ask(vec![PLACE_KEY, THEME_KEY, ACCENT_KEYS[0], ACCENT_KEYS[1]]);
         // The database is not open yet.
         assert_eq!(serve(&win, &rx, |_| Reply::Failed), []);
         assert!(!win.take_replies());
         assert_eq!((win.failed.len(), win.asked.len()), (4, 0));
-        assert_eq!(lock(&win.shared.replies).len(), 1, "others keep theirs");
+        assert_eq!(lock(&win.shared.replies).len(), 2, "others keep theirs");
         // The user chooses an accent before the second try: the old one must not come back.
         win.ask(vec![PLACE_KEY, THEME_KEY, ACCENT_KEYS[0], ACCENT_KEYS[1]]);
         win.failed.clear();
@@ -2156,7 +2171,7 @@ mod tests {
         lock(&win.shared.replies).push((OWN | 1 << 40, Reply::Setting(Some("light".into()))));
         win.take_replies();
         assert!(win.theme.dark);
-        assert_eq!(lock(&win.shared.replies).len(), 1);
+        assert_eq!(lock(&win.shared.replies).len(), 2);
         reset();
     }
 
