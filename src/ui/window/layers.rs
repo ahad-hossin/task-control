@@ -118,7 +118,7 @@ fn dummy(owner: u8, rows: u32, log: &Log) -> Dummy {
 }
 
 /// For the picture tests with the real Monitor screen, whose cog has a menu.
-pub(super) fn panel(p: &Panel, _: &Arc<Shared>) -> Option<Box<dyn Screen>> {
+pub(in crate::ui) fn panel(p: &Panel, _: &Arc<Shared>) -> Option<Box<dyn Screen>> {
     (*p != Panel::Settings).then(|| Box::new(dummy(p.owner(), 30, &Log::default())) as _)
 }
 

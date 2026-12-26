@@ -795,12 +795,7 @@ impl Monitor {
                 break;
             }
         }
-        // Every value is cut by its share if it still does not fit.
-        let over = (row_width(&tabs) - r.w).max(0.0);
-        let values: f32 = tabs.iter().map(|tab| tab.value_w).sum();
-        for tab in &mut tabs {
-            tab.value_w -= tab.value_w * (over / values).min(1.0);
-        }
+        fit_tabs(&mut tabs, self.view.measure, r.w);
         let mut x = r.x;
         for tab in &tabs {
             let id = TAB + tab.measure as u32;
@@ -816,8 +811,10 @@ impl Monitor {
             g.rrect(pill, r.h / 2.0, Some(fill), edge(t).filter(|_| !on));
             let name = rect(x + tab.pad, r.y, tab.name_w, r.h);
             g.text(tab.name, name, tab.font, ink, Align::Left);
-            let value = rect(name.x + name.w + VALUE_GAP, r.y, tab.value_w, r.h);
-            g.text(&tab.value, value, font(12, 500), soft, Align::Right);
+            if tab.value_w > 0.0 {
+                let value = rect(name.x + name.w + VALUE_GAP, r.y, tab.value_w, r.h);
+                g.text(&tab.value, value, font(12, 500), soft, Align::Right);
+            }
             ui.add(Widget {
                 action: id,
                 selected: on,
@@ -1220,6 +1217,7 @@ struct Tab {
     value: String,
     font: Font,
     name_w: f32,
+    /// 0 when there is no room for the value.
     value_w: f32,
     pad: f32,
     gap: f32,
@@ -1265,7 +1263,30 @@ impl Tab {
     }
 
     fn width(&self) -> f32 {
-        self.name_w + VALUE_GAP + self.value_w + 2.0 * self.pad
+        let value = if self.value_w > 0.0 {
+            VALUE_GAP + self.value_w
+        } else {
+            0.0
+        };
+        self.name_w + value + 2.0 * self.pad
+    }
+}
+
+/// Takes values away until the tabs fit into `w`. A value is there as a whole or not at all: that
+/// of the open tab first, then the others from the left. The screen reader has all of them.
+fn fit_tabs(tabs: &mut [Tab], open: Measure, w: f32) {
+    if row_width(tabs) <= w {
+        return;
+    }
+    let wide: Vec<f32> = tabs.iter().map(|t| t.value_w).collect();
+    tabs.iter_mut().for_each(|t| t.value_w = 0.0);
+    let mut order: Vec<usize> = (0..tabs.len()).collect();
+    order.sort_by_key(|i| tabs[*i].measure != open);
+    for i in order {
+        tabs[i].value_w = wide[i];
+        if row_width(tabs) > w {
+            tabs[i].value_w = 0.0;
+        }
     }
 }
 
@@ -1881,6 +1902,32 @@ mod tests {
         sys.v[S_NET_RX] = Some(5);
         assert_eq!(tab_value(Measure::Cpu, &sys).as_deref(), Some("0%"));
         assert_eq!(tab_value(Measure::Net, &sys), None);
+    }
+
+    #[test]
+    fn eight_tabs_fit_the_smallest_window_with_whole_values() {
+        let mut g = Gfx::offscreen(8, 8, 96.0).expect("gfx");
+        let mut sys = row(T0, 9990).sys;
+        for (i, v) in [
+            (S_DISK_R, 1022 << 20),
+            (S_CPU_TEMP, 1150),
+            (S_E_CPU, 12_000),
+        ] {
+            sys.v[i] = Some(v);
+        }
+        for (open, _) in TABS {
+            let all = TABS.iter();
+            let all = all.map(|&(m, name)| Tab::new(&mut g, m, name, &sys, true));
+            let mut tabs: Vec<Tab> = all.collect();
+            let wide: Vec<f32> = tabs.iter().map(|t| t.value_w).collect();
+            fit_tabs(&mut tabs, open, 640.0 - 2.0 * MARGIN);
+            assert!(row_width(&tabs) <= 640.0 - 2.0 * MARGIN, "{open:?}");
+            for (tab, wide) in tabs.iter().zip(wide) {
+                assert!([0.0, wide].contains(&tab.value_w), "a part of a value");
+                assert!(tab.measure != open || tab.value_w > 0.0);
+            }
+            assert!(tabs.iter().filter(|t| t.value_w > 0.0).count() >= 3);
+        }
     }
 
     #[test]
@@ -2729,7 +2776,7 @@ mod tests {
         ] {
             long.sys.v[i] = Some(v);
         }
-        for (measure, name) in tabs() {
+        for (measure, name) in TABS {
             let mut m = Monitor::new(shared([long.clone()]));
             lock(&m.shared.live).details.uptime_s = Some(400 * 86_400);
             m.on_event(&Event::Tick);

@@ -2378,7 +2378,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 }
 
 #[cfg(test)]
-mod layers;
+pub(super) mod layers;
 
 #[cfg(test)]
 mod tests {
@@ -3336,6 +3336,55 @@ mod tests {
         println!("median after closing 6 to 12 and 14 to 20: {early:.2?}, {late:.2?}");
         assert!(late.0 - early.0 < 0.5, "private bytes climb");
         assert!(late.1 - early.1 < 0.5, "private working set climbs");
+    }
+
+    /// The Monitor screen with a made-up panel of 30 rows, opened and closed 200 times.
+    #[test]
+    #[ignore = "opens a window"]
+    fn panel_memory() {
+        aware();
+        reset();
+        let shared = Shared::new(None);
+        lock(&shared.live)
+            .ring
+            .extend((0..300).map(|t| Twins::row(1_800_000_000 + t).0));
+        let make = Make {
+            panel: Box::new(super::layers::panel),
+            ..Make::only(Box::new(Monitor::new(shared.clone())))
+        };
+        let hwnd = open_with(shared, make, None, false).expect("window");
+        pump();
+        let now = |what: &str| {
+            let (m, (gdi, user)) = (memory(), gui_objects());
+            let (all, set) = (mb(m.private), mb(m.private_ws));
+            println!("{what}: {all:.2} MB private bytes, {set:.2} MB private working set, {gdi} GDI, {user} USER");
+            (all, gdi, user)
+        };
+        let act = |f: &dyn Fn(&mut Window)| {
+            f(&mut state(hwnd).unwrap().borrow_mut());
+            // SAFETY: plain call to a window of this thread.
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            pump();
+        };
+        now("window open");
+        let round = || {
+            act(&|w| _ = w.open_panel(Panel::App(1)));
+            assert!(with_ui(hwnd, |ui| ui.get(PANEL_CLOSE).is_some()).unwrap());
+            act(&|w| w.close_panel(true));
+        };
+        act(&|w| _ = w.open_panel(Panel::App(1)));
+        now("panel open");
+        act(&|w| w.close_panel(true));
+        // Any 2000 frames fill caches of Windows' own libraries by some MB. Then it is flat, also
+        // over 1200 rounds.
+        (0..2000).for_each(|_| act(&|w| w.dirty = true));
+        (0..200).for_each(|_| round());
+        let before = now("closed 200 times");
+        (0..200).for_each(|_| round());
+        let after = now("closed 400 times");
+        assert_eq!((after.1, after.2), (before.1, before.2));
+        assert!(after.0 - before.0 < 1.5, "private bytes climb");
+        Window::close(hwnd);
     }
 
     #[test]
