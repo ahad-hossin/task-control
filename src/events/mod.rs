@@ -1,6 +1,4 @@
 //! What happened on the PC: the event type, and the start and stop of the detectors. E1.
-//!
-//! Stub: nothing is detected and nothing is stored.
 
 pub mod apps;
 pub mod browsers;
@@ -14,7 +12,7 @@ pub mod winlog;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
-use crate::recorder::Shared;
+use crate::recorder::{Reply, Shared};
 
 pub use store::{Mark, Stored};
 pub use watch::Watcher;
@@ -51,39 +49,226 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// In the order of their numbers, which begin at 1 and have no gaps.
+    pub const ALL: [Kind; 25] = [
+        Kind::NewApp,
+        Kind::AppUpdated,
+        Kind::Camera,
+        Kind::Mic,
+        Kind::Location,
+        Kind::StartupAdded,
+        Kind::StartupChanged,
+        Kind::ServiceAdded,
+        Kind::ServiceRemoved,
+        Kind::DriverAdded,
+        Kind::DriverRemoved,
+        Kind::Hosts,
+        Kind::ExtAdded,
+        Kind::ExtPermissions,
+        Kind::TempHigh,
+        Kind::TempOk,
+        Kind::Slow,
+        Kind::Crash,
+        Kind::Hang,
+        Kind::Start,
+        Kind::Shutdown,
+        Kind::Sleep,
+        Kind::Wake,
+        Kind::Unexpected,
+        Kind::DiskHealth,
+    ];
+
     /// `None` for a number of a later version.
-    pub fn from_u8(_n: u8) -> Option<Kind> {
-        None
+    pub fn from_u8(n: u8) -> Option<Kind> {
+        Kind::ALL.get(usize::from(n).checked_sub(1)?).copied()
     }
 
     pub fn title(self) -> &'static str {
-        "Event"
+        match self {
+            Kind::NewApp => "New app",
+            Kind::AppUpdated => "App updated",
+            Kind::Camera => "Camera used",
+            Kind::Mic => "Microphone used",
+            Kind::Location => "Location used",
+            Kind::StartupAdded => "Startup item added",
+            Kind::StartupChanged => "Startup item changed",
+            Kind::ServiceAdded => "Service added",
+            Kind::ServiceRemoved => "Service removed",
+            Kind::DriverAdded => "Driver added",
+            Kind::DriverRemoved => "Driver removed",
+            Kind::Hosts => "Hosts file changed",
+            Kind::ExtAdded => "Browser extension added",
+            Kind::ExtPermissions => "Extension wants more permissions",
+            Kind::TempHigh => "Critical temperature",
+            Kind::TempOk => "Temperature back to normal",
+            Kind::Slow => "Slowdown",
+            Kind::Crash => "App crashed",
+            Kind::Hang => "App stopped responding",
+            Kind::Start => "Windows started",
+            Kind::Shutdown => "Windows shut down",
+            Kind::Sleep => "PC went to sleep",
+            Kind::Wake => "PC woke up",
+            Kind::Unexpected => "Unexpected shutdown",
+            Kind::DiskHealth => "Disk health warning",
+        }
     }
 
     /// One or two sentences for the event panel.
     pub fn about(self) -> &'static str {
-        ""
+        match self {
+            Kind::NewApp => {
+                "This app ran for the first time since Task Control is on this PC. If you do not \
+                 know it, look at who made it and where its file is."
+            }
+            Kind::AppUpdated => {
+                "The file of this app is not the same as before. This is normal after an update."
+            }
+            Kind::Camera => {
+                "Windows noted that this app used the camera. You can choose which apps may do \
+                 that in Windows Settings, under Privacy & security."
+            }
+            Kind::Mic => {
+                "Windows noted that this app used the microphone. You can choose which apps may do \
+                 that in Windows Settings, under Privacy & security."
+            }
+            Kind::Location => {
+                "Windows noted that this app asked where the PC is. You can choose which apps may \
+                 do that in Windows Settings, under Privacy & security."
+            }
+            Kind::StartupAdded => {
+                "This now starts by itself when you sign in. You can switch it off on the System \
+                 page."
+            }
+            Kind::StartupChanged => {
+                "What starts here when you sign in is not the same as before, or it was switched \
+                 on again."
+            }
+            Kind::ServiceAdded => {
+                "A service runs in the background, also when nobody is signed in. Programs add \
+                 them when they are installed."
+            }
+            Kind::ServiceRemoved => {
+                "This service is gone. That is normal after a program was removed or updated."
+            }
+            Kind::DriverAdded => {
+                "A driver lets Windows use a device and runs deep inside Windows. Drivers come \
+                 with Windows updates, new devices and some programs."
+            }
+            Kind::DriverRemoved => {
+                "This driver is gone. That is normal after a program or a device was removed."
+            }
+            Kind::Hosts => {
+                "This file decides where some web addresses lead. Ad blockers and some programs \
+                 change it, and so can harmful ones."
+            }
+            Kind::ExtAdded => {
+                "An extension can read and change the pages you visit, as far as its permissions \
+                 go. Extensions a developer loads from a folder, and switching one on or off, are \
+                 not seen here."
+            }
+            Kind::ExtPermissions => {
+                "A new version of this extension may do more than the one before. Remove it in the \
+                 browser if you do not want that."
+            }
+            Kind::TempHigh => {
+                "This part was close to the highest temperature it should have for a minute. Check \
+                 the fans, and whether dust blocks the air."
+            }
+            Kind::TempOk => "This part has cooled down again.",
+            Kind::Slow => {
+                "The PC was almost fully busy, so everything may have felt slow. The app named \
+                 here used the most."
+            }
+            Kind::Crash => {
+                "This app ended because of an error. If it happens often, update the app or \
+                 install it again."
+            }
+            Kind::Hang => {
+                "This app did not react for a while and was closed. If it happens often, update \
+                 the app or install it again."
+            }
+            Kind::Start => "Windows was started.",
+            Kind::Shutdown => "Windows was shut down or restarted.",
+            Kind::Sleep => "Nothing is recorded while the PC sleeps.",
+            Kind::Wake => "The PC runs again after it was asleep.",
+            Kind::Unexpected => {
+                "Windows ended without shutting down first. The reason can be a power cut, a crash \
+                 of Windows, or the power button."
+            }
+            Kind::DiskHealth => {
+                "This drive reports a problem, or its errors have gone up. Make a copy of your \
+                 important files now."
+            }
+        }
     }
 
     /// Name in `ui::icons::ICONS`.
     pub fn icon(self) -> &'static str {
-        "pulse"
+        match self {
+            Kind::NewApp | Kind::AppUpdated => "widget_2",
+            Kind::Camera | Kind::Mic | Kind::Location => "info_circle",
+            Kind::StartupAdded | Kind::StartupChanged | Kind::Start => "play",
+            Kind::ServiceAdded | Kind::ServiceRemoved => "settings",
+            Kind::DriverAdded | Kind::DriverRemoved => "cpu",
+            Kind::Hosts => "global",
+            Kind::ExtAdded | Kind::ExtPermissions => "plug_circle",
+            Kind::TempHigh | Kind::TempOk | Kind::Slow => "pulse",
+            Kind::Crash | Kind::Unexpected => "close_circle",
+            Kind::Hang => "pause",
+            Kind::Shutdown => "close",
+            Kind::Sleep => "moon",
+            Kind::Wake => "sun",
+            Kind::DiskHealth => "ssd_round",
+        }
     }
 
     /// Two of the same become one when no more than this many seconds are between them.
     pub fn gap(self) -> i64 {
-        0
+        match self {
+            Kind::Crash | Kind::Hang => 86_400,
+            Kind::AppUpdated | Kind::Location => 3600,
+            Kind::NewApp | Kind::Camera | Kind::Mic | Kind::Hosts => 600,
+            Kind::Slow | Kind::TempHigh | Kind::TempOk => 300,
+            _ => 0,
+        }
     }
 
     /// Stored as read: never counts as news.
     pub fn quiet(self) -> bool {
-        false
+        matches!(
+            self,
+            Kind::Start | Kind::Shutdown | Kind::Sleep | Kind::Wake
+        )
     }
 
     pub fn group(self) -> Group {
-        Group::Apps
+        match self {
+            Kind::NewApp | Kind::AppUpdated => Group::Apps,
+            Kind::Camera | Kind::Mic | Kind::Location => Group::Privacy,
+            Kind::StartupAdded
+            | Kind::StartupChanged
+            | Kind::ServiceAdded
+            | Kind::ServiceRemoved
+            | Kind::DriverAdded
+            | Kind::DriverRemoved
+            | Kind::Hosts => Group::Startup,
+            Kind::ExtAdded | Kind::ExtPermissions => Group::Browser,
+            Kind::Slow => Group::Slow,
+            Kind::Crash
+            | Kind::Hang
+            | Kind::Start
+            | Kind::Shutdown
+            | Kind::Sleep
+            | Kind::Wake
+            | Kind::Unexpected => Group::Crashes,
+            Kind::TempHigh | Kind::TempOk | Kind::DiskHealth => Group::Hardware,
+        }
     }
 }
+
+/// `Event::key` of the files of Windows, which are one event a day for all of them: with this
+/// key the gap is a day, whatever the kind.
+pub const WINDOWS_FILES: &str = "windows";
 
 /// The filters of the Events page.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -107,7 +292,7 @@ pub enum Who {
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Event {
-    /// Unix seconds. `until` is the end, or the same as `t`.
+    /// When it began, in Unix seconds. `until` is the end, or the same as `t`.
     pub t: i64,
     pub until: i64,
     pub kind: Kind,
@@ -117,12 +302,30 @@ pub struct Event {
     pub subject: String,
     /// Lines `Label: value`, shown as they are.
     pub detail: String,
-    /// How many this stands for. 0: the one before goes on.
+    /// How many this stands for. 0: the one before goes on or has ended, so `until` and `detail`
+    /// change and it does not become unread. Without one before, nothing is stored.
     pub n: u32,
 }
 
-/// Stores an event. From any thread; never blocks.
-pub fn record(_shared: &Arc<Shared>, _ev: Event) {}
+/// Stores an event. From any thread; never blocks. While nothing can be stored it is dropped.
+pub fn record(shared: &Arc<Shared>, ev: Event) {
+    send(shared, ev, true);
+}
+
+fn send(shared: &Arc<Shared>, ev: Event, again: bool) {
+    let to = shared.clone();
+    shared.write_db(Box::new(move |db| {
+        let conn = db.conn();
+        let res = store::put(conn, std::slice::from_ref(&ev));
+        if res.is_ok() {
+            store::refresh(&to, conn)?;
+        } else if again {
+            // A damaged file is replaced after this job, and a busy one may be free by then.
+            send(&to, ev, false);
+        }
+        res.map(|()| Reply::Done)
+    }));
+}
 
 /// Events the user has not looked at.
 pub fn unread(shared: &Shared) -> u32 {
@@ -131,5 +334,119 @@ pub fn unread(shared: &Shared) -> u32 {
 
 /// Starts the thread that waits for changes.
 pub fn start(shared: &Arc<Shared>) -> Watcher {
+    let to = shared.clone();
+    shared.write_db(Box::new(move |db| {
+        store::refresh(&to, db.conn()).map(|()| Reply::Done)
+    }));
     watch::start(shared)
+}
+
+/// A writer thread whose file, in a new folder, is open. End it with `WriterMsg::Stop`.
+#[cfg(test)]
+pub(crate) fn test_writer(
+    name: &str,
+) -> (Arc<Shared>, std::path::PathBuf, std::thread::JoinHandle<()>) {
+    let dir = crate::recorder::test_dir(name);
+    let shared = Shared::new(Some(dir.clone()));
+    let (_, thread) = crate::recorder::spawn_writer(shared.clone());
+    assert!(on_db(&shared, |_| ()).is_some());
+    (shared, dir, thread)
+}
+
+/// Runs `f` on the writer thread after everything sent before. `None`: nothing is stored.
+#[cfg(test)]
+pub(crate) fn on_db<T: Send + 'static>(
+    shared: &Arc<Shared>,
+    f: impl FnOnce(&mut rusqlite::Connection) -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    shared.write_db(Box::new(move |db| {
+        let _ = tx.send(f(db.conn()));
+        Ok(Reply::Done)
+    }));
+    rx.recv_timeout(std::time::Duration::from_secs(20)).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recorder::{lock, WriterMsg};
+
+    #[test]
+    fn kinds_are_complete() {
+        for (i, k) in Kind::ALL.into_iter().enumerate() {
+            assert_eq!(k as usize, i + 1);
+            assert_eq!(Kind::from_u8(k as u8), Some(k));
+            assert!(!k.title().is_empty() && k.about().ends_with('.'), "{k:?}");
+            let icons = crate::ui::icons::ICONS;
+            assert!(icons.iter().any(|(name, _)| *name == k.icon()), "{k:?}");
+        }
+        for n in [0, 26, 40, 255] {
+            assert_eq!(Kind::from_u8(n), None);
+        }
+    }
+
+    fn hang(t: i64) -> Event {
+        Event {
+            t,
+            until: t,
+            kind: Kind::Hang,
+            who: Who::Nobody,
+            key: format!("k{t}"),
+            subject: "a.exe".into(),
+            detail: String::new(),
+            n: 1,
+        }
+    }
+
+    #[test]
+    fn recorded_events_are_counted_read_and_cleared() {
+        let (shared, dir, thread) = test_writer("record");
+        for i in 0..3 {
+            record(&shared, hang(i * 1000));
+        }
+        let ids = on_db(&shared, |c| {
+            c.execute("INSERT INTO baseline VALUES('s','','')", [])
+                .unwrap();
+            let all = store::page(c, &store::Filter::default(), None, 10).unwrap();
+            all.iter().map(|s| s.id).collect::<Vec<_>>()
+        })
+        .unwrap();
+        assert_eq!((unread(&shared), ids.len()), (3, 3));
+        let gen = shared.events_gen.load(Relaxed);
+        store::mark_read(&shared, Some(ids[1]));
+        on_db(&shared, |_| ());
+        assert_eq!(unread(&shared), 2);
+        assert_ne!(shared.events_gen.load(Relaxed), gen);
+        store::mark_read(&shared, None);
+        on_db(&shared, |_| ());
+        assert_eq!(unread(&shared), 0);
+        // What was read stays read, and what is unread is counted when the detectors start.
+        record(&shared, hang(5000));
+        store::clear(&shared);
+        let left = "SELECT (SELECT count(*) FROM event), (SELECT count(*) FROM baseline)";
+        let left = on_db(&shared, move |c| {
+            c.query_row(left, [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+        });
+        assert_eq!(left.unwrap().unwrap(), (0, 1));
+        assert_eq!(unread(&shared), 0);
+        shared.writer.get().unwrap().send(WriterMsg::Stop).unwrap();
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn nothing_stored_is_no_error() {
+        let shared = Shared::new(None);
+        record(&shared, hang(1)); // no writer
+        let (tx, thread) = crate::recorder::spawn_writer(shared.clone());
+        record(&shared, hang(1));
+        store::mark_read(&shared, None);
+        store::clear(&shared);
+        assert!(on_db(&shared, |_| ()).is_none());
+        assert_eq!(unread(&shared), 0);
+        assert!(lock(&shared.notices).is_empty());
+        tx.send(WriterMsg::Stop).unwrap();
+        thread.join().unwrap();
+    }
 }
