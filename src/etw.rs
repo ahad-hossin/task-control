@@ -14,10 +14,10 @@ use windows::core::{w, Error, Result, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_WMI_INSTANCE_NOT_FOUND, WIN32_ERROR};
 use windows::Win32::System::Diagnostics::Etw::{
     CloseTrace, ControlTraceW, OpenTraceW, ProcessTrace, StartTraceW, CONTROLTRACE_HANDLE,
-    EVENT_RECORD, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_FLAG_NETWORK_TCPIP, EVENT_TRACE_LOGFILEW,
-    EVENT_TRACE_PROPERTIES, EVENT_TRACE_REAL_TIME_MODE, EVENT_TRACE_SYSTEM_LOGGER_MODE,
-    PROCESSTRACE_HANDLE, PROCESS_TRACE_MODE_EVENT_RECORD, PROCESS_TRACE_MODE_REAL_TIME,
-    WNODE_FLAG_TRACED_GUID,
+    EVENT_RECORD, EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_CONTROL_STOP,
+    EVENT_TRACE_FLAG_NETWORK_TCPIP, EVENT_TRACE_LOGFILEW, EVENT_TRACE_PROPERTIES,
+    EVENT_TRACE_REAL_TIME_MODE, EVENT_TRACE_SYSTEM_LOGGER_MODE, PROCESSTRACE_HANDLE,
+    PROCESS_TRACE_MODE_EVENT_RECORD, PROCESS_TRACE_MODE_REAL_TIME, WNODE_FLAG_TRACED_GUID,
 };
 
 const SESSION_NAME: PCWSTR = w!("TaskControl-Kernel");
@@ -48,9 +48,15 @@ fn props() -> Props {
     p.Wnode.Guid = SESSION_GUID;
     p.Wnode.ClientContext = 1; // timestamps from the performance counter
     p.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+    // Buffers are non-paged kernel memory. A send or receive event is about 64 bytes (88 for
+    // IPv6), so one 64 KB buffer holds about 1000 of them and is handed to the consumer as soon as
+    // it is full. The minimum keeps an idle PC at 128 KB (Windows may raise it to its own floor,
+    // since system loggers buffer per processor). The maximum is what a burst may use while the
+    // consumer catches up: worst case 64 x 64 KB = 4 MiB. Events beyond that are dropped by
+    // Windows and reported by `lost`.
     p.BufferSize = 64; // KB
     p.MinimumBuffers = 2;
-    p.MaximumBuffers = 8;
+    p.MaximumBuffers = 64;
     p.LogFileMode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE;
     p.FlushTimer = 1; // seconds
     p.EnableFlags = EVENT_TRACE_FLAG_NETWORK_TCPIP;
@@ -59,6 +65,21 @@ fn props() -> Props {
     Props {
         p,
         name: [0; NAME_SPACE],
+    }
+}
+
+/// Current properties of a session, by handle or by name (the other one is null or zero).
+fn query(
+    session: CONTROLTRACE_HANDLE,
+    name: PCWSTR,
+) -> std::result::Result<EVENT_TRACE_PROPERTIES, WIN32_ERROR> {
+    let mut p = props();
+    // SAFETY: `p` is a properties buffer of the size it states, with room for the name.
+    let rc = unsafe { ControlTraceW(session, name, &mut p.p, EVENT_TRACE_CONTROL_QUERY) };
+    if rc == WIN32_ERROR(0) {
+        Ok(p.p)
+    } else {
+        Err(rc)
     }
 }
 
@@ -136,6 +157,8 @@ pub struct NetTrace {
     trace: PROCESSTRACE_HANDLE,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
+    /// The session's lost count at the last call of `lost`.
+    lost_seen: AtomicU32,
 }
 
 impl NetTrace {
@@ -164,6 +187,7 @@ impl NetTrace {
                 exit: AtomicU32::new(RUNNING),
             }),
             thread: None,
+            lost_seen: AtomicU32::new(0),
         };
 
         let mut log = LogFile(Box::default());
@@ -209,6 +233,21 @@ impl NetTrace {
     /// (not zero), drop this value and call `start` again.
     pub fn is_running(&self) -> bool {
         self.shared.exit.load(Ordering::Acquire) == RUNNING
+    }
+
+    /// Events plus whole buffers that Windows dropped since the last call, because the buffers
+    /// were full. Not zero means the bytes drained for this interval are too low. `None` when the
+    /// session cannot be asked (it has ended, or the query failed): then nothing is known.
+    ///
+    /// Cost: one `ControlTraceW` query, which is one system call on a 376-byte stack buffer, with
+    /// no allocation and no lock of ours. Meant to be called once per drain.
+    pub fn lost(&self) -> Option<u32> {
+        if !self.is_running() {
+            return None; // the handle value may already belong to somebody else's session
+        }
+        let p = query(self.session, PCWSTR::null()).ok()?;
+        let total = p.EventsLost.wrapping_add(p.RealTimeBuffersLost);
+        Some(total.wrapping_sub(self.lost_seen.swap(total, Ordering::Relaxed)))
     }
 
     /// Stops the session and waits for the consumer thread. Dropping does the same.
@@ -385,6 +424,7 @@ mod tests {
     #[test]
     fn properties_buffer_layout() {
         assert_eq!(size_of::<EVENT_TRACE_PROPERTIES>(), 120);
+        assert_eq!(size_of::<Props>(), 376); // the size named in the doc of `lost`
         assert_eq!(
             size_of::<Props>(),
             size_of::<EVENT_TRACE_PROPERTIES>() + 2 * NAME_SPACE
@@ -400,7 +440,7 @@ mod tests {
         assert_eq!(p.p.EnableFlags.0, 0x0001_0000);
         assert_eq!(
             (p.p.BufferSize, p.p.MinimumBuffers, p.p.MaximumBuffers),
-            (64, 2, 8)
+            (64, 2, 64)
         );
         assert_eq!(p.p.FlushTimer, 1);
         let name = unsafe { SESSION_NAME.to_string() }.unwrap();
@@ -408,7 +448,7 @@ mod tests {
         assert!(name.encode_utf16().count() < NAME_SPACE); // with its NUL
     }
 
-    // The tests below need an admin prompt: cargo test --lib etw -- --ignored
+    // The tests below need an admin prompt: cargo test --lib etw -- --ignored --nocapture
     // They only ever start, stop and query the session named TaskControl-Kernel.
 
     /// The session name is one per machine, so these tests must not overlap.
@@ -425,13 +465,71 @@ mod tests {
         true
     }
 
+    /// Asks Windows by name, so no other program and no display language is involved.
     fn session_listed() -> bool {
-        let out = std::process::Command::new("logman")
-            .args(["query", "-ets"])
-            .output()
-            .expect("run logman");
-        assert!(out.status.success(), "logman query -ets failed");
-        String::from_utf8_lossy(&out.stdout).contains("TaskControl-Kernel")
+        match query(CONTROLTRACE_HANDLE::default(), SESSION_NAME) {
+            Ok(_) => true,
+            Err(ERROR_WMI_INSTANCE_NOT_FOUND) => false,
+            Err(e) => panic!("query by name failed: {e:?}"),
+        }
+    }
+
+    /// Sends `total` bytes over a loopback TCP pair inside this process, as fast as it can.
+    fn loopback(total: u64) -> Duration {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let start = Instant::now();
+        let sender = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            let chunk = vec![0x5Au8; 1 << 20];
+            let mut left = total;
+            while left > 0 {
+                let n = left.min(chunk.len() as u64) as usize;
+                s.write_all(&chunk[..n]).unwrap();
+                left -= n as u64;
+            }
+        });
+        let (mut receiver, _) = listener.accept().unwrap();
+        let mut buf = vec![0u8; 1 << 20];
+        let mut got = 0u64;
+        loop {
+            let n = receiver.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            got += n as u64;
+        }
+        sender.join().unwrap();
+        assert_eq!(got, total);
+        start.elapsed()
+    }
+
+    /// (bytes received, bytes sent) counted for this process, after the last buffers arrived.
+    fn counted(trace: &NetTrace) -> (u64, u64) {
+        std::thread::sleep(Duration::from_secs(2)); // the flush timer is 1 s
+        let rows = trace.drain();
+        let me = std::process::id();
+        println!("{} process IDs seen, this one is {me}", rows.len());
+        rows.iter()
+            .find(|r| r.0 == me)
+            .map_or((0, 0), |r| (r.1, r.2))
+    }
+
+    /// Kernel plus user time of the consumer thread so far.
+    fn consumer_cpu(trace: &NetTrace) -> Duration {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{FILETIME, HANDLE};
+        use windows::Win32::System::Threading::GetThreadTimes;
+
+        let thread = HANDLE(trace.thread.as_ref().unwrap().as_raw_handle());
+        let mut t = [FILETIME::default(); 4];
+        let [created, exited, kernel, user] = &mut t;
+        unsafe { GetThreadTimes(thread, created, exited, kernel, user) }.unwrap();
+        let ticks = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+        Duration::from_nanos((ticks(t[2]) + ticks(t[3])) * 100)
     }
 
     #[test]
@@ -455,42 +553,62 @@ mod tests {
     #[test]
     #[ignore = "needs admin"]
     fn loopback_megabyte_is_counted_for_this_process() {
-        use std::io::{Read, Write};
-        use std::net::{TcpListener, TcpStream};
         const MIB: u64 = 1 << 20;
-
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let trace = NetTrace::start().expect("start");
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let sender = std::thread::spawn(move || {
-            let mut s = TcpStream::connect(addr).unwrap();
-            s.write_all(&vec![0x5Au8; MIB as usize]).unwrap();
-        });
-        let mut got = Vec::new();
-        listener.accept().unwrap().0.read_to_end(&mut got).unwrap();
-        sender.join().unwrap();
-        assert_eq!(got.len() as u64, MIB);
-
-        std::thread::sleep(Duration::from_secs(2));
+        loopback(MIB);
+        let (rx, tx) = counted(&trace);
         assert!(trace.is_running());
-        let rows = trace.drain();
-        let me = std::process::id();
-        let (rx, tx) = rows
-            .iter()
-            .find(|r| r.0 == me)
-            .map_or((0, 0), |r| (r.1, r.2));
-        println!(
-            "pid {me}: received {rx} bytes, sent {tx} bytes; {} process IDs seen",
-            rows.len()
-        );
+        println!("1 MiB sent: received {rx} bytes, sent {tx} bytes");
         trace.stop();
         if rx == 0 && tx == 0 {
             println!("LOOPBACK NOT TRACED");
         } else {
             assert!(rx >= MIB && tx >= MIB, "received {rx}, sent {tx}");
         }
+    }
+
+    #[test]
+    #[ignore = "needs admin"]
+    fn fast_two_gibibytes_lose_no_events() {
+        const TOTAL: u64 = 2 << 30;
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let trace = NetTrace::start().expect("start");
+        assert_eq!(trace.lost(), Some(0));
+
+        let took = loopback(TOTAL);
+        let (rx, tx) = counted(&trace);
+        let cpu = consumer_cpu(&trace);
+        let lost = trace.lost();
+        let buffers = query(trace.session, PCWSTR::null()).map(|p| p.NumberOfBuffers);
+        let timer = Instant::now();
+        for _ in 0..1000 {
+            let _ = trace.lost();
+        }
+        let per_call = timer.elapsed() / 1000;
+        assert!(trace.is_running());
+        trace.stop();
+
+        let secs = took.as_secs_f64();
+        println!(
+            "sent {TOTAL} bytes in {secs:.2} s ({:.0} MiB/s)",
+            2048.0 / secs
+        );
+        println!(
+            "counted: received {rx} ({:.2}%), sent {tx} ({:.2}%)",
+            rx as f64 * 100.0 / TOTAL as f64,
+            tx as f64 * 100.0 / TOTAL as f64
+        );
+        println!("events lost: {lost:?}; session buffers allocated: {buffers:?} of 64 KB");
+        println!("consumer thread CPU time: {cpu:?}; one lost() call: {per_call:?}");
+
+        if rx == 0 && tx == 0 {
+            println!("LOOPBACK NOT TRACED: nothing above says anything about lost events");
+            return;
+        }
+        assert_eq!(lost, Some(0), "Windows dropped events");
+        assert!(rx >= TOTAL / 100 * 99, "received {rx} of {TOTAL}");
+        assert!(tx >= TOTAL / 100 * 99, "sent {tx} of {TOTAL}");
     }
 
     #[test]
