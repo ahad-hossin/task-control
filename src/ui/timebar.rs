@@ -612,6 +612,13 @@ fn point(m: &Monitor, t: i64) -> Option<&Pt> {
     point_at(m.points(), m.timebar.level.secs(), t)
 }
 
+/// Value of that point. While the points of another view are on their way, those on the graph may
+/// be of another measure.
+fn point_text(m: &Monitor, t: i64) -> Option<String> {
+    let p = point(m, t).filter(|_| !m.timebar.waiting())?;
+    Some(value_text(m.view.measure, p.avg.round() as u64))
+}
+
 fn hover_at(m: &Monitor, x: f32) -> Option<Hover> {
     let t = m.time_at(x)?;
     let p = point(m, t);
@@ -1202,7 +1209,7 @@ fn range_text(m: &Monitor) -> String {
 fn pinned_text(m: &Monitor) -> Option<String> {
     let t = m.view.pinned?;
     let time = when(m, t, m.timebar.level == Level::S1);
-    let value = point(m, t).map(|p| value_text(m.view.measure, p.avg.round() as u64));
+    let value = point_text(m, t);
     Some(match value {
         Some(value) => format!("{time}, {value}"),
         None => time,
@@ -1733,7 +1740,7 @@ fn draw_tooltip(m: &Monitor, g: &mut Gfx, h: &Hover, x: f32, r: Rect, t: &Theme)
         "No data".into()
     } else {
         let of_row = current.and(tip.total);
-        let of_point = || point(m, h.t).map(|p| value_text(m.view.measure, p.avg.round() as u64));
+        let of_point = || point_text(m, h.t);
         of_row.or_else(of_point).unwrap_or_default()
     };
     let solid = t.on_tooltip;
