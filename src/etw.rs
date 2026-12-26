@@ -89,29 +89,65 @@ struct Shared {
     map: Mutex<HashMap<u32, (u64, u64)>>,
     /// `RUNNING`, or the result of `ProcessTrace` once the consumer thread is over.
     exit: AtomicU32,
+    /// Bytes left out because they never left the PC. Kept only so that the live tests, which
+    /// can only make loopback traffic, can see that their events arrived.
+    #[cfg(test)]
+    skipped: Mutex<HashMap<u32, (u64, u64)>>,
 }
 
 impl Shared {
     fn add(&self, pid: u32, size: u32, sent: bool) {
-        // A poisoned lock still holds a usable map, and this must never panic.
-        let mut map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
-        if map.len() >= MAX_PIDS && !map.contains_key(&pid) {
-            return; // nobody is draining: drop new process IDs instead of growing
-        }
-        let e = map.entry(pid).or_default();
-        let n = if sent { &mut e.1 } else { &mut e.0 };
-        *n = n.saturating_add(u64::from(size));
+        add_to(&self.map, pid, size, sent);
     }
 }
 
-/// (process ID, size, sent) of a TCP or UDP send or receive event; `None` for everything else.
+fn add_to(map: &Mutex<HashMap<u32, (u64, u64)>>, pid: u32, size: u32, sent: bool) {
+    // A poisoned lock still holds a usable map, and this must never panic.
+    let mut map = map.lock().unwrap_or_else(PoisonError::into_inner);
+    if map.len() >= MAX_PIDS && !map.contains_key(&pid) {
+        return; // nobody is draining: drop new process IDs instead of growing
+    }
+    let e = map.entry(pid).or_default();
+    let n = if sent { &mut e.1 } else { &mut e.0 };
+    *n = n.saturating_add(u64::from(size));
+}
+
+/// True when the event's traffic stays inside this PC: an address is loopback (127.0.0.0/8, ::1,
+/// or 127.0.0.0/8 mapped into IPv6), or both addresses are the same, as when a program talks to
+/// the PC's own LAN address. The adapter counters behind the network total never see such
+/// traffic, so counting it would let one app show more than the whole PC.
+///
+/// The destination address follows the process ID and size, then the source address, both in
+/// network byte order. Data too short to hold them is not local: the event counts.
+fn local(v6: bool, data: &[u8]) -> bool {
+    const MAPPED: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff];
+    const LOOPBACK6: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    if v6 {
+        let (Some(d), Some(s)) = (data.get(8..24), data.get(24..40)) else {
+            return false;
+        };
+        let lo = |a: &[u8]| a == LOOPBACK6 || (a[..12] == MAPPED && a[12] == 127);
+        lo(d) || lo(s) || d == s
+    } else {
+        let (Some(d), Some(s)) = (data.get(8..12), data.get(12..16)) else {
+            return false;
+        };
+        d[0] == 127 || s[0] == 127 || d == s
+    }
+}
+
+/// (process ID, size, sent, stays inside this PC) of a TCP or UDP send or receive event; `None`
+/// for everything else.
 ///
 /// All eight events (TCP and UDP, IPv4 and IPv6, send and receive) start with the process ID as
-/// u32 and the transfer size as u32. Opcodes 10 and 26 are sent, 11 and 27 received.
-fn parse(provider: &GUID, opcode: u8, data: &[u8]) -> Option<(u32, u32, bool)> {
-    let sent = match opcode {
-        10 | 26 => true,
-        11 | 27 => false,
+/// u32 and the transfer size as u32. Opcodes 10 and 26 are sent, 11 and 27 received; 26 and 27
+/// are the IPv6 forms.
+fn parse(provider: &GUID, opcode: u8, data: &[u8]) -> Option<(u32, u32, bool, bool)> {
+    let (sent, v6) = match opcode {
+        10 => (true, false),
+        11 => (false, false),
+        26 => (true, true),
+        27 => (false, true),
         _ => return None,
     };
     if *provider != TCP_IP && *provider != UDP_IP {
@@ -119,7 +155,7 @@ fn parse(provider: &GUID, opcode: u8, data: &[u8]) -> Option<(u32, u32, bool)> {
     }
     let pid = u32::from_le_bytes(data.get(0..4)?.try_into().ok()?);
     let size = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?);
-    Some((pid, size, sent))
+    Some((pid, size, sent, local(v6, data)))
 }
 
 /// Runs on the consumer thread for every event of the session, so it stays cheap and cannot panic.
@@ -140,9 +176,17 @@ unsafe extern "system" fn on_event(record: *mut EVENT_RECORD) {
         std::slice::from_raw_parts(rec.UserData.cast::<u8>(), usize::from(rec.UserDataLength))
     };
     let header = &rec.EventHeader;
-    if let Some((pid, size, sent)) = parse(&header.ProviderId, header.EventDescriptor.Opcode, data)
-    {
+    let Some((pid, size, sent, local)) =
+        parse(&header.ProviderId, header.EventDescriptor.Opcode, data)
+    else {
+        return;
+    };
+    if !local {
         shared.add(pid, size, sent);
+    }
+    #[cfg(test)]
+    if local {
+        add_to(&shared.skipped, pid, size, sent);
     }
 }
 
@@ -185,6 +229,8 @@ impl NetTrace {
             shared: Arc::new(Shared {
                 map: Mutex::new(HashMap::new()),
                 exit: AtomicU32::new(RUNNING),
+                #[cfg(test)]
+                skipped: Mutex::new(HashMap::new()),
             }),
             thread: None,
             lost_seen: AtomicU32::new(0),
@@ -306,31 +352,130 @@ mod tests {
     use std::mem::offset_of;
     use std::time::{Duration, Instant};
 
+    /// Process ID, size, then filler: as addresses, two different remote ones.
     fn payload(pid: u32, size: u32, extra: usize) -> Vec<u8> {
         let mut v = pid.to_le_bytes().to_vec();
         v.extend(size.to_le_bytes());
-        v.resize(8 + extra, 0xAA);
+        v.extend((0..extra).map(|i| 0x20 + i as u8));
         v
+    }
+
+    /// An event as Windows lays it out: process ID, size, destination, source, then the ports,
+    /// sequence number and connection ID (12 bytes).
+    fn event(dst: std::net::IpAddr, src: std::net::IpAddr) -> Vec<u8> {
+        use std::net::IpAddr::{V4, V6};
+        let mut v = payload(1, 100, 0);
+        for a in [dst, src] {
+            match a {
+                V4(a) => v.extend(a.octets()),
+                V6(a) => v.extend(a.octets()),
+            }
+        }
+        v.extend([0u8; 12]);
+        v
+    }
+
+    /// Whether an event between these two addresses is left out, checked in both directions.
+    fn is_local(a: &str, b: &str) -> bool {
+        let (a, b): (std::net::IpAddr, std::net::IpAddr) = (a.parse().unwrap(), b.parse().unwrap());
+        assert_eq!(a.is_ipv6(), b.is_ipv6());
+        let (send, recv) = if a.is_ipv6() { (26, 27) } else { (10, 11) };
+        let one = parse(&TCP_IP, send, &event(a, b)).unwrap().3;
+        for (opcode, data) in [
+            (recv, event(a, b)),
+            (send, event(b, a)),
+            (recv, event(b, a)),
+        ] {
+            assert_eq!(parse(&UDP_IP, opcode, &data).unwrap().3, one, "{a} {b}");
+        }
+        one
     }
 
     fn shared() -> Shared {
         Shared {
             map: Mutex::new(HashMap::new()),
             exit: AtomicU32::new(RUNNING),
+            skipped: Mutex::new(HashMap::new()),
         }
+    }
+
+    #[test]
+    fn event_helper_has_the_sizes_windows_uses() {
+        assert_eq!(
+            event("1.2.3.4".parse().unwrap(), "5.6.7.8".parse().unwrap()).len(),
+            28
+        );
+        assert_eq!(
+            event("::2".parse().unwrap(), "::3".parse().unwrap()).len(),
+            52
+        );
+    }
+
+    #[test]
+    fn remote_traffic_counts() {
+        assert!(!is_local("192.168.1.20", "142.250.74.14"));
+        assert!(!is_local("192.168.1.20", "192.168.1.1"));
+        assert!(!is_local("10.0.0.5", "10.0.0.6"));
+        assert!(!is_local("192.168.1.20", "128.0.0.1")); // 127 only in the first octet counts
+        assert!(!is_local("192.168.1.127", "1.127.0.1"));
+        assert!(!is_local("0.0.0.0", "192.168.1.255")); // a send from an unbound socket
+        assert!(!is_local("2a00:1450:4001:81b::200e", "2001:db8::1234"));
+        assert!(!is_local("fe80::1", "fe80::2"));
+        assert!(!is_local("::2", "::3")); // close to ::1 but not it
+        assert!(!is_local("::ffff:192.168.1.20", "::ffff:8.8.8.8"));
+        assert!(!is_local("::fffe:127.0.0.1", "2001:db8::1")); // not the mapped prefix
+    }
+
+    #[test]
+    fn loopback_and_same_address_traffic_is_left_out() {
+        assert!(is_local("127.0.0.1", "127.0.0.1"));
+        assert!(is_local("127.0.0.1", "192.168.1.20")); // one side is enough
+        assert!(is_local("127.255.255.254", "10.0.0.5")); // all of 127.0.0.0/8
+        assert!(is_local("192.168.1.20", "192.168.1.20")); // the PC's own LAN address
+        assert!(is_local("::1", "::1"));
+        assert!(is_local("::1", "2001:db8::1"));
+        assert!(is_local("::ffff:127.0.0.1", "::ffff:192.168.1.20"));
+        assert!(is_local("::ffff:127.9.8.7", "2001:db8::1"));
+        assert!(is_local("2001:db8::1234", "2001:db8::1234"));
+        assert!(is_local("fe80::1", "fe80::1"));
+    }
+
+    #[test]
+    fn data_too_short_for_the_addresses_counts() {
+        let lo4 = event("127.0.0.1".parse().unwrap(), "127.0.0.1".parse().unwrap());
+        let lo6 = event("::1".parse().unwrap(), "::1".parse().unwrap());
+        for len in 8..16 {
+            assert_eq!(
+                parse(&TCP_IP, 10, &lo4[..len]),
+                Some((1, 100, true, false)),
+                "{len}"
+            );
+        }
+        for len in 8..40 {
+            assert_eq!(
+                parse(&TCP_IP, 27, &lo6[..len]),
+                Some((1, 100, false, false)),
+                "{len}"
+            );
+        }
+        assert_eq!(parse(&TCP_IP, 10, &lo4[..16]), Some((1, 100, true, true)));
+        assert_eq!(parse(&TCP_IP, 27, &lo6[..40]), Some((1, 100, false, true)));
     }
 
     #[test]
     fn parse_reads_pid_and_size_of_send_and_receive() {
         let v4 = payload(1234, 1460, 20); // WMI_TCPIP_V4 is 28 bytes
         let v6 = payload(77, 9000, 44); // WMI_TCPIP_V6 is 52 bytes
-        assert_eq!(parse(&TCP_IP, 10, &v4), Some((1234, 1460, true)));
-        assert_eq!(parse(&TCP_IP, 11, &v4), Some((1234, 1460, false)));
-        assert_eq!(parse(&TCP_IP, 26, &v6), Some((77, 9000, true)));
-        assert_eq!(parse(&TCP_IP, 27, &v6), Some((77, 9000, false)));
-        assert_eq!(parse(&UDP_IP, 10, &v4), Some((1234, 1460, true)));
-        assert_eq!(parse(&UDP_IP, 27, &v6), Some((77, 9000, false)));
-        assert_eq!(parse(&TCP_IP, 11, &v4[..8]), Some((1234, 1460, false)));
+        assert_eq!(parse(&TCP_IP, 10, &v4), Some((1234, 1460, true, false)));
+        assert_eq!(parse(&TCP_IP, 11, &v4), Some((1234, 1460, false, false)));
+        assert_eq!(parse(&TCP_IP, 26, &v6), Some((77, 9000, true, false)));
+        assert_eq!(parse(&TCP_IP, 27, &v6), Some((77, 9000, false, false)));
+        assert_eq!(parse(&UDP_IP, 10, &v4), Some((1234, 1460, true, false)));
+        assert_eq!(parse(&UDP_IP, 27, &v6), Some((77, 9000, false, false)));
+        assert_eq!(
+            parse(&TCP_IP, 11, &v4[..8]),
+            Some((1234, 1460, false, false))
+        );
     }
 
     #[test]
@@ -415,10 +560,21 @@ mod tests {
             rec.UserContext = std::ptr::null_mut();
             on_event(&mut rec); // no context
             on_event(std::ptr::null_mut()); // no record
+
+            // Loopback: left out of the figures, seen only by the test counter.
+            let lo = "127.0.0.1".parse().unwrap();
+            let mut local = event(lo, lo);
+            rec.UserContext = (&raw const s).cast_mut().cast();
+            rec.UserData = local.as_mut_ptr().cast();
+            rec.UserDataLength = local.len() as u16;
+            on_event(&mut rec);
         }
         let map = s.map.lock().unwrap();
         assert_eq!(map.len(), 1);
         assert_eq!(map[&4321], (1000, 0));
+        let skipped = s.skipped.lock().unwrap();
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[&1], (100, 0));
     }
 
     #[test]
@@ -507,15 +663,19 @@ mod tests {
         start.elapsed()
     }
 
-    /// (bytes received, bytes sent) counted for this process, after the last buffers arrived.
-    fn counted(trace: &NetTrace) -> (u64, u64) {
+    /// (bytes received, bytes sent) for this process after the last buffers arrived: first what
+    /// `drain` reports, then what was left out as traffic inside the PC.
+    fn counted(trace: &NetTrace) -> [(u64, u64); 2] {
         std::thread::sleep(Duration::from_secs(2)); // the flush timer is 1 s
         let rows = trace.drain();
         let me = std::process::id();
-        println!("{} process IDs seen, this one is {me}", rows.len());
-        rows.iter()
+        println!("{} process IDs reported, this one is {me}", rows.len());
+        let reported = rows
+            .iter()
             .find(|r| r.0 == me)
-            .map_or((0, 0), |r| (r.1, r.2))
+            .map_or((0, 0), |r| (r.1, r.2));
+        let skipped = trace.shared.skipped.lock().unwrap();
+        [reported, skipped.get(&me).copied().unwrap_or_default()]
     }
 
     /// Kernel plus user time of the consumer thread so far.
@@ -552,15 +712,17 @@ mod tests {
 
     #[test]
     #[ignore = "needs admin"]
-    fn admin_loopback_megabyte_is_counted_for_this_process() {
+    fn admin_loopback_megabyte_is_seen_and_left_out() {
         const MIB: u64 = 1 << 20;
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let trace = NetTrace::start().expect("start");
         loopback(MIB);
-        let (rx, tx) = counted(&trace);
+        let [reported, (rx, tx)] = counted(&trace);
         assert!(trace.is_running());
-        println!("1 MiB sent: received {rx} bytes, sent {tx} bytes");
+        println!("1 MiB sent over loopback: seen received {rx}, sent {tx}; reported {reported:?}");
         trace.stop();
+        // This process talks to nobody else, so its reported figure must stay empty.
+        assert_eq!(reported, (0, 0), "loopback bytes were reported");
         if rx == 0 && tx == 0 {
             println!("LOOPBACK NOT TRACED");
         } else {
@@ -577,7 +739,7 @@ mod tests {
         assert_eq!(trace.lost(), Some(0));
 
         let took = loopback(TOTAL);
-        let (rx, tx) = counted(&trace);
+        let [reported, (rx, tx)] = counted(&trace);
         let cpu = consumer_cpu(&trace);
         let lost = trace.lost();
         let buffers = query(trace.session, PCWSTR::null()).map(|p| p.NumberOfBuffers);
@@ -595,9 +757,13 @@ mod tests {
             2048.0 / secs
         );
         println!(
-            "counted: received {rx} ({:.2}%), sent {tx} ({:.2}%)",
+            "seen and left out as loopback: received {rx} ({:.2}%), sent {tx} ({:.2}%)",
             rx as f64 * 100.0 / TOTAL as f64,
             tx as f64 * 100.0 / TOTAL as f64
+        );
+        println!(
+            "reported for this process: received {}, sent {}",
+            reported.0, reported.1
         );
         println!("events lost: {lost:?}; session buffers allocated: {buffers:?} of 64 KB");
         println!("consumer thread CPU time: {cpu:?}; one lost() call: {per_call:?}");
@@ -606,6 +772,7 @@ mod tests {
             println!("LOOPBACK NOT TRACED: nothing above says anything about lost events");
             return;
         }
+        assert_eq!(reported, (0, 0), "loopback bytes were reported");
         assert_eq!(lost, Some(0), "Windows dropped events");
         assert!(rx >= TOTAL / 100 * 99, "received {rx} of {TOTAL}");
         assert!(tx >= TOTAL / 100 * 99, "sent {tx} of {TOTAL}");
