@@ -1,4 +1,15 @@
 //! Pure aggregation and reconstruction. T2.
+//!
+//! # Peaks that are left out
+//!
+//! A peak field of a rolled-up app or device entry is written only when it says more than the entry
+//! already does. Read a peak with [`app_peak`] or [`dev_peak`], never straight from `Entry::v`. A missing
+//! peak means:
+//! - for the peak of an averaged field (CPU, memory, GPU, VRAM, disk active time): the average itself;
+//! - for a rate peak (`A_DISK_PK`, `A_NET_PK`, `D_DISK_PK`): the average rate, which is the two byte counts
+//!   added, divided by the seconds `n` of the row, rounded.
+//!
+//! Level S1 entries never carry peaks, so the same rule reads them: the value of the second is its peak.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -144,8 +155,7 @@ impl Acc {
                 Kind::Avg(pk) => {
                     self.sum[i] += u128::from(v) * u128::from(n);
                     if let Some(p) = pk {
-                        // S1 input has no peak bit: the value is its own peak.
-                        self.max[p] = self.max[p].max(if has(e, p) { e.v[p] } else { v });
+                        self.max[p] = self.max[p].max(peak(e, p, n, kinds, rates));
                     }
                 }
                 Kind::Sum => self.sum[i] += u128::from(v),
@@ -153,18 +163,20 @@ impl Acc {
                 Kind::Peak => {}
             }
         }
-        for &(pk, a, b) in rates {
-            let rate = if has(e, pk) {
-                e.v[pk]
-            } else {
-                val(e, a).saturating_add(val(e, b)) / n.max(1)
-            };
-            self.max[pk] = self.max[pk].max(rate);
+        for &(pk, ..) in rates {
+            self.max[pk] = self.max[pk].max(peak(e, pk, n, kinds, rates));
         }
     }
 
     /// Averages are over `n_total`, the whole bucket, so an app present for half of it has half the average.
-    fn finish(&self, id: u32, n_total: u64, kinds: &[Kind; NF]) -> Entry {
+    /// A peak that a reader would work out anyway is left out (see the module text).
+    fn finish(
+        &self,
+        id: u32,
+        n_total: u64,
+        kinds: &[Kind; NF],
+        rates: &[(usize, usize, usize)],
+    ) -> Entry {
         let mut e = Entry {
             id,
             ..Entry::default()
@@ -180,8 +192,40 @@ impl Acc {
                 e.mask |= 1 << i;
             }
         }
+        for pk in 0..NF {
+            if kinds[pk] == Kind::Peak && has(&e, pk) {
+                let stored = std::mem::take(&mut e.v[pk]);
+                e.mask &= !(1 << pk);
+                if peak(&e, pk, n_total, kinds, rates) != stored {
+                    e.v[pk] = stored;
+                    e.mask |= 1 << pk;
+                }
+            }
+        }
         e
     }
+}
+
+/// The one reader of peak fields: the stored peak, or what a missing one stands for.
+fn peak(e: &Entry, pk: usize, n: u64, kinds: &[Kind; NF], rates: &[(usize, usize, usize)]) -> u64 {
+    if has(e, pk) {
+        return e.v[pk];
+    }
+    if let Some(&(_, a, b)) = rates.iter().find(|r| r.0 == pk) {
+        return round_div(u128::from(val(e, a)) + u128::from(val(e, b)), n.max(1));
+    }
+    let of = kinds.iter().position(|k| *k == Kind::Avg(Some(pk)));
+    of.map_or(0, |i| val(e, i))
+}
+
+/// Peak field `pk` (an `A_*_PK` number) of an app entry from a row that covers `n` seconds.
+pub fn app_peak(e: &Entry, pk: usize, n: u32) -> u64 {
+    peak(e, pk, u64::from(n), &APP_KIND, &APP_RATE)
+}
+
+/// Peak field `pk` (a `D_*_PK` number) of a device entry from a row that covers `n` seconds.
+pub fn dev_peak(e: &Entry, pk: usize, n: u32) -> u64 {
+    peak(e, pk, u64::from(n), &DEV_KIND, &DEV_RATE)
 }
 
 fn round_div(sum: u128, n: u64) -> u64 {
@@ -192,10 +236,15 @@ fn round_div(sum: u128, n: u64) -> u64 {
     u64::try_from((sum + n / 2) / n).unwrap_or(u64::MAX)
 }
 
-fn finish_all(accs: &BTreeMap<u32, Acc>, n_total: u64, kinds: &[Kind; NF]) -> Vec<u8> {
+fn finish_all(
+    accs: &BTreeMap<u32, Acc>,
+    n_total: u64,
+    kinds: &[Kind; NF],
+    rates: &[(usize, usize, usize)],
+) -> Vec<u8> {
     let entries: Vec<Entry> = accs
         .iter()
-        .map(|(&id, a)| a.finish(id, n_total, kinds))
+        .map(|(&id, a)| a.finish(id, n_total, kinds, rates))
         .filter(|e| e.mask != 0)
         .collect();
     pack::encode(&entries, true)
@@ -234,8 +283,8 @@ pub fn rollup(rows: &[Row], bucket_t: i64, carry: bool) -> Row {
             n: u32::try_from(n_total).unwrap_or(u32::MAX),
             v: roll_sys(rows),
         },
-        dev: finish_all(&devs, n_total, &DEV_KIND),
-        apps: finish_all(&apps, n_total, &APP_KIND),
+        dev: finish_all(&devs, n_total, &DEV_KIND, &DEV_RATE),
+        apps: finish_all(&apps, n_total, &APP_KIND, &APP_RATE),
     }
 }
 
@@ -395,7 +444,9 @@ mod tests {
         let a = app(&r, 7);
         assert_eq!((r.t, r.sys.n), (600, 3));
         assert_eq!((a.v[A_CPU], a.v[A_CPU_PK]), (133, 300));
-        assert_eq!((a.v[A_MEM], a.v[A_MEM_PK]), (1000, 1000));
+        // Memory never moved, so its peak is left out and read back as the average.
+        assert!(!has(&a, A_MEM_PK));
+        assert_eq!((a.v[A_MEM], app_peak(&a, A_MEM_PK, 3)), (1000, 1000));
         assert_eq!(a.v[A_PROCS], 1);
         assert_eq!((a.v[A_DISK_R], a.v[A_DISK_PK]), (10, 10));
         // Zero fields are dropped.
@@ -547,6 +598,39 @@ mod tests {
         // Row 1 gives nothing for the app; rows 0 and 2 still count.
         assert_eq!((a.v[A_CPU], a.v[A_MEM]), (33, 667));
         assert!(reconstruct(&rows, true)[1].is_empty());
+    }
+
+    /// Peaks left out of minute rows are read back correctly when the minutes are rolled into 5 minutes.
+    #[test]
+    fn left_out_peaks_survive_a_second_rollup() {
+        let minute = |t: i64, mem: u64, disk: u64| {
+            let rows: Vec<Row> = (t..t + 60)
+                .map(|s| {
+                    let fields = [(A_MEM, mem), (A_PROCS, 1), (A_DISK_R, disk), (A_CPU, 50)];
+                    row(s, 1, s % 60 == 0, &[entry(7, &fields)])
+                })
+                .collect();
+            rollup(&rows, t, true)
+        };
+        // Constant within each minute: no peak is stored at all.
+        let (a, b) = (minute(600, 1000, 40), minute(660, 3000, 100));
+        for (m, mem, disk) in [(&a, 1000, 40), (&b, 3000, 100)] {
+            let e = app(m, 7);
+            assert_eq!(
+                e.mask,
+                1 << A_MEM | 1 << A_PROCS | 1 << A_DISK_R | 1 << A_CPU
+            );
+            assert_eq!(app_peak(&e, A_MEM_PK, 60), mem);
+            assert_eq!(app_peak(&e, A_DISK_PK, 60), disk);
+            assert_eq!(app_peak(&e, A_CPU_PK, 60), 50);
+        }
+        let five = rollup(&[a, b], 600, false);
+        let e = app(&five, 7);
+        assert_eq!((e.v[A_MEM], e.v[A_MEM_PK]), (2000, 3000));
+        assert_eq!((e.v[A_DISK_R], e.v[A_DISK_PK]), (8400, 100));
+        // CPU stayed flat over both minutes, so there is still nothing to store.
+        assert!(!has(&e, A_CPU_PK));
+        assert_eq!(app_peak(&e, A_CPU_PK, 120), 50);
     }
 
     #[test]

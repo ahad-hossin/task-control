@@ -20,13 +20,21 @@ use crate::model::{
     SYS_COLS,
 };
 use crate::pack;
-use crate::rollup::{reconstruct, rollup};
+use crate::rollup::{dev_peak, reconstruct, rollup};
 use crate::ui::graph::Pt;
 
 const FILE: &str = "history.db";
 const APP_ID: i64 = 0x5443_4C31;
 const VERSION: i64 = 1;
-const TABLES: i64 = 6;
+/// Tables and indexes a file of ours must have.
+const OBJECTS: i64 = 8;
+/// Page size of a new file. Measured by `bench_page_size` on rolled-up rows of about 2 KB: with 4 KB pages a
+/// year takes 237 to 453 MB depending on whether two rows still fit a page, with 8 KB 237 to 309 MB, with
+/// 16 KB 237 to 268 MB; an hour of recording writes 8, 11 and 16 MB. 8 KB avoids the cliff of 4 KB without
+/// the extra writing of 16 KB.
+const PAGE_SIZE: u32 = 8192;
+/// The log is copied into the main file after about this many bytes.
+const CHECKPOINT_BYTES: u32 = 1 << 20;
 /// Seconds a level is kept: S1 for 3 days, M1 for 30 days.
 const KEEP_S1: i64 = 259_200;
 const KEEP_M1: i64 = 2_592_000;
@@ -70,9 +78,14 @@ enum Checked {
 /// nothing was changed and the caller must run without storage: this covers a file locked by another program,
 /// and a damaged file that could not be renamed.
 pub fn open(dir: &Path) -> Result<(Option<Db>, OpenOutcome)> {
+    open_paged(dir, PAGE_SIZE)
+}
+
+/// `open` with the page size a new file gets.
+fn open_paged(dir: &Path, page: u32) -> Result<(Option<Db>, OpenOutcome)> {
     fs::create_dir_all(dir).map_err(io_err)?;
     let path = dir.join(FILE);
-    let checked = match open_file(&path) {
+    let checked = match open_file(&path, page) {
         Err(e) if Db::is_corruption(&e) => Checked::Damaged,
         other => other?,
     };
@@ -81,19 +94,26 @@ pub fn open(dir: &Path) -> Result<(Option<Db>, OpenOutcome)> {
         Checked::Ready(db, false) => Ok((Some(db), OpenOutcome::Opened)),
         Checked::TooNew(v) => Ok((None, OpenOutcome::TooNew(v))),
         Checked::Damaged => {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH);
-            let kept = set_aside(&path, &stamp(now.map_or(0, |d| d.as_secs())))?;
-            let Checked::Ready(db, _) = open_file(&path)? else {
-                return Err(io_err("the new history file is not usable"));
-            };
-            set_meta(&db.conn, "recovered_from", kept.to_string_lossy())?;
+            let (db, kept) = start_over(&path, page)?;
             Ok((Some(db), OpenOutcome::Recovered { kept }))
         }
     }
 }
 
+/// Sets the damaged file at `path` aside and starts a new one there. Returns it with the kept file's path.
+/// No connection to the file may be open. On an error the damaged file is where it was, untouched.
+fn start_over(path: &Path, page: u32) -> Result<(Db, PathBuf)> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let kept = set_aside(path, &stamp(now.map_or(0, |d| d.as_secs())))?;
+    let Checked::Ready(db, _) = open_file(path, page)? else {
+        return Err(io_err("the new history file is not usable"));
+    };
+    set_meta(&db.conn, "recovered_from", kept.to_string_lossy())?;
+    Ok((db, kept))
+}
+
 /// Opens and checks one file. The connection is closed again unless the result is `Ready`.
-fn open_file(path: &Path) -> Result<Checked> {
+fn open_file(path: &Path, page: u32) -> Result<Checked> {
     let conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_secs(2))?;
     // Closing must not copy the log into the main file: that would write to a file that may be damaged, or
@@ -103,7 +123,7 @@ fn open_file(path: &Path) -> Result<Checked> {
     let app_id: i64 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let (objects, ours): (i64, Option<i64>) = conn.query_row(
-        "SELECT count(*), sum(type='table' AND name IN ('meta','app','device','s1','m1','m5'))
+        "SELECT count(*), sum(name IN ('meta','app','device','s1','m1','m5','m1_sys','m5_sys'))
          FROM sqlite_master",
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -116,7 +136,7 @@ fn open_file(path: &Path) -> Result<Checked> {
         if version > VERSION {
             return Ok(Checked::TooNew(u32::try_from(version).unwrap_or(u32::MAX)));
         }
-        if version < 1 || ours != Some(TABLES) {
+        if version < 1 || ours != Some(OBJECTS) {
             return Ok(Checked::Damaged);
         }
         // The whole file is read only after an unclean stop (plan Q17).
@@ -127,10 +147,19 @@ fn open_file(path: &Path) -> Result<Checked> {
             }
         }
     }
+    if created {
+        // Only an empty file takes a page size, and only before it switches to the log.
+        conn.execute_batch(&format!("PRAGMA page_size={page}"))?;
+    }
     conn.execute_batch(
-        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-512;
-         PRAGMA wal_autocheckpoint=256;",
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-512;",
     )?;
+    // The checkpoint limit counts pages, so it follows the page size the file really has.
+    let page: u32 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+    conn.execute_batch(&format!(
+        "PRAGMA wal_autocheckpoint={}",
+        CHECKPOINT_BYTES / page.max(512)
+    ))?;
     migrate(&conn, version)?;
     set_meta(&conn, "clean", 0)?;
     let path = path.to_path_buf();
@@ -150,8 +179,16 @@ fn schema() -> String {
     let level = |t: &str| {
         format!(
             "CREATE TABLE {t}(t INTEGER PRIMARY KEY, n INTEGER NOT NULL, {} INTEGER,
-             dev BLOB NOT NULL, apps BLOB NOT NULL) WITHOUT ROWID;",
+             dev BLOB NOT NULL, apps BLOB NOT NULL);",
             SYS_COLS.join(" INTEGER, ")
+        )
+    };
+    // Everything a graph reads, without the app lists: a year of 5-minute rows is a few MB here and
+    // hundreds of MB in the table. S1 is only ever read a few hours at a time and has none.
+    let index = |t: &str| {
+        format!(
+            "CREATE INDEX {t}_sys ON {t}(t,n,{},dev);",
+            SYS_COLS.join(",")
         )
     };
     format!(
@@ -161,12 +198,14 @@ fn schema() -> String {
                           publisher TEXT, file_size INTEGER, file_mtime INTEGER, first_seen INTEGER NOT NULL);
          CREATE TABLE device(id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, key TEXT NOT NULL, name TEXT,
                              UNIQUE(kind,key));
-         {} {} {}
+         {} {} {} {} {}
          PRAGMA application_id={APP_ID}; PRAGMA user_version={VERSION};
          COMMIT;",
         level("s1"),
         level("m1"),
-        level("m5")
+        level("m5"),
+        index("m1"),
+        index("m5")
     )
 }
 
@@ -297,8 +336,16 @@ fn cols() -> String {
     format!("t,n,{},dev,apps", SYS_COLS.join(","))
 }
 
+/// What a graph reads from: the index over the system columns and `dev` where the level has one.
+fn graph_source(level: Level) -> String {
+    match level {
+        Level::S1 => "s1".to_owned(),
+        _ => format!("{0} INDEXED BY {0}_sys", level.table()),
+    }
+}
+
 /// Reads a row without trusting the file: a value of the wrong type reads as unknown, never as an error,
-/// so one bad row cannot stop a rollup or a query. Rows whose time is not an integer are left out.
+/// so one bad row cannot stop a rollup or a query.
 fn read_rows(conn: &Connection, level: Level, from: i64, to: i64, limit: i64) -> Result<Vec<Row>> {
     let sql = format!(
         "SELECT {} FROM {} WHERE t>=?1 AND t<?2 ORDER BY t LIMIT ?3",
@@ -590,7 +637,7 @@ impl Db {
         let sql = format!(
             "SELECT min(t), total({num})/sum(n), max({peak}), sum(n) FROM {}
              WHERE t>=?1 AND t<?2 AND {val} IS NOT NULL",
-            level.table()
+            graph_source(level)
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         // First time of bucket `b`: the smallest t with (t-from)*buckets/span >= b.
@@ -624,7 +671,7 @@ impl Db {
     ) -> Result<Vec<Pt>> {
         let sql = format!(
             "SELECT t,n,dev FROM {} WHERE t>=?1 AND t<?2 ORDER BY t",
-            level.table()
+            graph_source(level)
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let mut rows = stmt.query((from, to))?;
@@ -652,23 +699,12 @@ impl Db {
             if n == 0 {
                 continue;
             }
-            let has = |i: usize| e.mask >> i & 1 == 1;
             let (weighted, peak) = if measure == Measure::Disk {
                 let v = (e.v[D_DISK_R] + e.v[D_DISK_W]) as f64;
-                let pk = if has(D_DISK_PK) {
-                    e.v[D_DISK_PK] as f64
-                } else {
-                    v / f64::from(n)
-                };
-                (v, pk)
+                (v, dev_peak(e, D_DISK_PK, n) as f64)
             } else {
                 let v = e.v[D_GPU] as f64;
-                let pk = if has(D_GPU_PK) {
-                    e.v[D_GPU_PK] as f64
-                } else {
-                    v
-                };
-                (v * f64::from(n), pk)
+                (v * f64::from(n), dev_peak(e, D_GPU_PK, n) as f64)
             };
             let b = (i128::from(t) - i128::from(from)) * buckets / span;
             if b != cur {
@@ -778,6 +814,20 @@ impl Db {
         }
     }
 
+    /// For damage found while running (`is_corruption`): closes this connection, sets the damaged file aside
+    /// by the same rules as `open`, and starts a new, empty database in its place. Returns it with the path
+    /// of the kept file.
+    ///
+    /// The new file has no apps and no devices: insert every known app again with its old ID
+    /// (`insert_app` stores the ID it is given) and ask for every device ID again with `device_id`.
+    /// On an error the damaged file is where it was, untouched, and the caller runs without storage.
+    pub fn recover(self) -> Result<(Db, PathBuf)> {
+        let path = self.path.clone();
+        // Closing does not write to the file (see `open_file`).
+        drop(self);
+        start_over(&path, PAGE_SIZE)
+    }
+
     /// SQLITE_CORRUPT or SQLITE_NOTADB.
     pub fn is_corruption(e: &rusqlite::Error) -> bool {
         matches!(
@@ -819,6 +869,7 @@ pub fn disk_ok(free_bytes: u64, was_ok: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::io::Write;
     use std::os::windows::fs::OpenOptionsExt;
     use std::time::Instant;
 
@@ -849,11 +900,15 @@ mod tests {
             (db.unwrap(), outcome)
         }
 
+        /// Main files that were set aside; each can have a `-wal` and `-shm` beside it.
         fn damaged(&self) -> Vec<PathBuf> {
             let mut v: Vec<PathBuf> = fs::read_dir(&self.0)
                 .unwrap()
                 .map(|e| e.unwrap().path())
-                .filter(|p| p.to_string_lossy().contains("damaged"))
+                .filter(|p| {
+                    let name = p.to_string_lossy();
+                    name.contains("damaged") && name.ends_with(".db")
+                })
                 .collect();
             v.sort();
             v
@@ -1636,6 +1691,10 @@ mod tests {
         // The same app again, as after a recovery, changes nothing.
         db.insert_app(1, r"C:\a.exe", 99).unwrap();
         assert_eq!(one::<i64>(&db, "SELECT first_seen FROM app WHERE id=1"), 10);
+        // IDs are the caller's: gaps and order are kept, as when a registry is stored again after recovery.
+        db.insert_app(40, r"C:\z.exe", 12).unwrap();
+        assert_eq!(db.load_apps().unwrap().pop().unwrap().0, 40);
+        db.conn.execute("DELETE FROM app WHERE id=40", []).unwrap();
         // An ID or a path stored with a different partner is refused.
         assert!(db.insert_app(1, r"C:\other.exe", 12).is_err());
         assert!(db.insert_app(3, r"c:\A.EXE", 12).is_err());
@@ -1660,6 +1719,101 @@ mod tests {
         // A setting cannot move a rollup mark.
         assert!(db.set_setting("m1_done", "99999999999").is_err());
         assert!(db.size_bytes() > 0);
+    }
+
+    /// The file is damaged while the program runs. The writer recovers without a restart, and the apps it
+    /// holds in memory go into the new file under the IDs that the live data still uses.
+    #[test]
+    fn recover_while_running_keeps_the_file_and_the_app_ids() {
+        let tmp = Temp::new("recover");
+        let (mut db, _) = tmp.open();
+        let apps = [(3u32, r"C:\a.exe"), (17, r"C:\b.exe"), (9, r"C:\c.exe")];
+        for (id, path) in apps {
+            db.insert_app(id, path, 5).unwrap();
+        }
+        // More than the connection keeps in memory, so reading has to go to the file.
+        let list: Vec<Entry> = (1..200).map(|id| entry(id, &[(A_MEM, 123_456)])).collect();
+        let mut rows: Vec<Row> = (0..3000).map(|t| s1(t, 100)).collect();
+        rows.iter_mut()
+            .for_each(|r| r.apps = pack::encode(&list, true));
+        db.write_rows(Level::S1, &rows).unwrap();
+        db.conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        // Another handle overwrites the whole file.
+        let len = fs::metadata(tmp.file()).unwrap().len() as usize;
+        let garbage = vec![0xA5u8; len];
+        fs::OpenOptions::new()
+            .write(true)
+            .open(tmp.file())
+            .unwrap()
+            .write_all(&garbage)
+            .unwrap();
+        let err = db.rows(Level::S1, 0, 3000, 0).unwrap_err();
+        assert!(Db::is_corruption(&err), "{err:?}");
+
+        let (mut db, kept) = db.recover().unwrap();
+        assert_eq!(fs::read(&kept).unwrap(), garbage);
+        assert_eq!(tmp.damaged(), std::slice::from_ref(&kept));
+        assert_eq!(
+            db.get_setting("recovered_from").unwrap(),
+            Some(kept.to_string_lossy().into_owned())
+        );
+        assert!(db.load_apps().unwrap().is_empty());
+        for (id, path) in apps {
+            db.insert_app(id, path, 700).unwrap();
+        }
+        let ids: Vec<u32> = db.load_apps().unwrap().iter().map(|a| a.0).collect();
+        assert_eq!(ids, [3, 9, 17]);
+        db.write_rows(Level::S1, &[s1(700, 1)]).unwrap();
+        db.roll_and_prune(800).unwrap();
+        assert_eq!(n_of(&db, Level::M1, 660), 1);
+
+        // The same again, but the damaged file cannot be renamed: it stays as it is, with no new file.
+        db.conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        let before = fs::read(tmp.file()).unwrap();
+        let hold = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(tmp.file())
+            .unwrap();
+        assert!(db.recover().is_err());
+        drop(hold);
+        assert_eq!(fs::read(tmp.file()).unwrap(), before);
+        assert_eq!(tmp.damaged(), [kept]);
+    }
+
+    #[test]
+    fn new_file_layout() {
+        let tmp = Temp::new("layout");
+        let (db, _) = tmp.open();
+        assert_eq!(one::<u32>(&db, "PRAGMA page_size"), PAGE_SIZE);
+        assert_eq!(
+            one::<u32>(&db, "PRAGMA wal_autocheckpoint") * PAGE_SIZE,
+            CHECKPOINT_BYTES
+        );
+        assert_eq!(one::<i64>(&db, "PRAGMA cache_size"), -512);
+        assert_eq!(one::<String>(&db, "PRAGMA journal_mode"), "wal");
+        // Graphs of minutes and 5 minutes never touch the table, with or without a device.
+        for sql in [
+            "SELECT total(cpu*n), max(net_pk) FROM m5 INDEXED BY m5_sys WHERE t>=1 AND t<9",
+            "SELECT t,n,dev FROM m1 INDEXED BY m1_sys WHERE t>=1 AND t<9 ORDER BY t",
+        ] {
+            let plan: String = db
+                .conn
+                .query_row(&format!("EXPLAIN QUERY PLAN {sql}"), [], |r| r.get(3))
+                .unwrap();
+            assert!(
+                plan.contains("COVERING INDEX") && !plan.contains("TEMP"),
+                "{plan}"
+            );
+        }
+        // A file without the index is not one of ours.
+        db.conn.execute_batch("DROP INDEX m5_sys").unwrap();
+        db.close_clean();
+        assert!(matches!(tmp.open().1, OpenOutcome::Recovered { .. }));
     }
 
     // ---- Speed and size on a database of realistic size -------------------------------------------------
@@ -1698,46 +1852,47 @@ mod tests {
         sys
     }
 
+    /// Two disks and one GPU. Rolled-up rows (`n` above 1) carry peaks.
     fn bench_dev(g: &mut Lcg, n: u64) -> Vec<u8> {
-        use crate::model::{D_DISK_ACT, D_VRAM, D_VRAM_TOTAL};
-        let disk = |id, g: &mut Lcg| {
-            entry(
-                id,
-                &[
-                    (D_DISK_R, g.next(2_000_000) * n),
-                    (D_DISK_W, g.next(1_000_000) * n),
-                    (D_DISK_ACT, g.next(3000)),
-                ],
-            )
-        };
-        let gpu = entry(
-            3,
-            &[
-                (D_GPU, g.next(4000)),
-                (D_VRAM, 2_000_000 + g.next(500_000)),
-                (D_VRAM_TOTAL, 12_000_000),
-            ],
-        );
-        pack::encode(&[disk(1, g), disk(2, g), gpu], true)
+        use crate::model::{D_DISK_ACT, D_DISK_ACT_PK, D_VRAM, D_VRAM_PK, D_VRAM_TOTAL};
+        let mut list = Vec::new();
+        for id in [1, 2] {
+            let (r, w, act) = (g.next(2_000_000) * n, g.next(1_000_000) * n, g.next(3000));
+            let mut f = vec![(D_DISK_R, r), (D_DISK_W, w), (D_DISK_ACT, act)];
+            if n > 1 {
+                f.extend([(D_DISK_PK, (r + w) / n * 6), (D_DISK_ACT_PK, act + 4000)]);
+            }
+            list.push(entry(id, &f));
+        }
+        let (gpu, vram) = (g.next(4000), 2_000_000 + g.next(500_000));
+        let mut f = vec![(D_GPU, gpu), (D_VRAM, vram), (D_VRAM_TOTAL, 12_000_000)];
+        if n > 1 {
+            f.extend([(D_GPU_PK, gpu + 3000), (D_VRAM_PK, vram + 90_000)]);
+        }
+        list.push(entry(3, &f));
+        pack::encode(&list, true)
     }
 
     fn bench_mem(id: u32) -> u64 {
         8000 + u64::from(id) * 7919 % 600_000
     }
 
-    /// A rolled-up row: all 130 apps with memory, about half with CPU, a quarter with disk, an eighth with
-    /// network and a few with GPU, each with its peaks.
-    fn bench_coarse(g: &mut Lcg, t: i64, n: u32) -> Row {
+    /// A rolled-up row of all 130 apps. Half of them are idle: memory that does not move and nothing else.
+    /// Of the others, all use CPU, half disk, a quarter network and a few the GPU, each with its peaks.
+    /// With `flat` off, every peak is written even where it equals the average, as before the rule in `rollup`.
+    fn bench_coarse(g: &mut Lcg, t: i64, n: u32, flat: bool) -> Row {
         use crate::model::{A_DISK_PK, A_GPU_PK, A_NET_PK, A_VRAM_PK};
+        use crate::rollup::app_peak;
         let apps: Vec<Entry> = (1..=APPS)
             .map(|id| {
-                let mem = bench_mem(id) + g.next(4000);
+                let idle = id % 2 == 1;
+                let mem = bench_mem(id) + if idle { 0 } else { g.next(4000) };
                 let mut f = vec![
                     (A_MEM, mem),
-                    (A_MEM_PK, mem + g.next(8000)),
+                    (A_MEM_PK, mem + if idle { 0 } else { g.next(8000) }),
                     (A_PROCS, 1 + u64::from(id % 4)),
                 ];
-                if id % 2 == 0 {
+                if !idle {
                     f.extend([(A_CPU, 1 + g.next(60)), (A_CPU_PK, 10 + g.next(2500))]);
                 }
                 if id % 4 == 0 {
@@ -1757,7 +1912,17 @@ mod tests {
                         (A_VRAM_PK, vram + g.next(50_000)),
                     ]);
                 }
-                entry(id, &f)
+                let mut e = entry(id, &f);
+                if flat {
+                    for pk in [A_MEM_PK, A_CPU_PK, A_DISK_PK, A_NET_PK, A_GPU_PK, A_VRAM_PK] {
+                        let mut without = e;
+                        without.mask &= !(1 << pk);
+                        if app_peak(&without, pk, n) == app_peak(&e, pk, n) {
+                            e = without;
+                        }
+                    }
+                }
+                e
             })
             .collect();
         Row {
@@ -1813,74 +1978,210 @@ mod tests {
         }
     }
 
-    /// Run with: `cargo test --release --lib bench_history -- --ignored --nocapture`
-    ///
-    /// Builds 3 days of seconds, 30 days of minutes and 1 year of 5-minute rows, then times the queries the
-    /// window sends. The 10 year graph reads rows in key order, so its time is the 1 year time on 10 times
-    /// the rows; it is measured here as 10 passes over the year, which a file 10 times the size would only
-    /// make slower (less of it stays in the file cache).
-    #[test]
-    #[ignore = "speed and size measurement; run in a release build"]
-    fn bench_history() {
-        let tmp = Temp::new("bench");
-        let (mut db, _) = tmp.open();
+    const MB: f64 = 1e6;
+
+    /// File size in MB after the log is emptied into it.
+    fn settled(db: &Db) -> f64 {
+        db.conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        db.size_bytes() as f64 / MB
+    }
+
+    /// Writes `back` seconds of one level up to `now` as fast as the disk takes it. Returns the row count
+    /// and the average size of the app list.
+    fn bench_fill(
+        db: &mut Db,
+        g: &mut Lcg,
+        level: Level,
+        back: i64,
+        now: i64,
+        flat: bool,
+    ) -> (u64, u64) {
         db.conn
             .execute_batch("PRAGMA synchronous=OFF; PRAGMA wal_autocheckpoint=20000;")
             .unwrap();
-        let mut g = Lcg(0x2545_F491_4F6C_DD1D);
+        let step = level.secs();
+        let mut t = now - back;
+        let (mut rows, mut bytes, mut count) = (Vec::new(), 0u64, 0u64);
+        while t < now {
+            rows.push(match level {
+                Level::S1 => bench_second(g, t),
+                _ => bench_coarse(g, t, step as u32, flat),
+            });
+            t += step;
+            if rows.len() == 4000 || t >= now {
+                bytes += rows.iter().map(|r| r.apps.len() as u64).sum::<u64>();
+                count += rows.len() as u64;
+                db.write_rows(level, &rows).unwrap();
+                rows.clear();
+            }
+        }
+        (count, bytes / count)
+    }
+
+    /// Bytes this process has written to files so far.
+    fn written_bytes() -> u64 {
+        use windows::Win32::System::Threading::{
+            GetCurrentProcess, GetProcessIoCounters, IO_COUNTERS,
+        };
+        let mut c = IO_COUNTERS::default();
+        // SAFETY: the pseudo handle of this process is always valid, and `c` is a plain output struct.
+        unsafe { GetProcessIoCounters(GetCurrentProcess(), &mut c) }.unwrap();
+        c.WriteTransferCount
+    }
+
+    /// Drops the file from the system's file cache as far as a normal user can: opening a file without
+    /// buffering makes Windows discard its cached pages.
+    fn evict(path: &Path) {
+        const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_NO_BUFFERING)
+            .open(path)
+            .unwrap();
+    }
+
+    /// Run with: `cargo test --release --lib bench_page_size -- --ignored --nocapture --test-threads=1`
+    ///
+    /// For each page size: the size of a year of 5-minute rows, and the bytes written to disk by one hour of
+    /// recording as the writer does it (10 rows committed every 10 seconds, one roll a minute, real settings).
+    #[test]
+    #[ignore = "size and write measurement; run in a release build"]
+    fn bench_page_size() {
+        for page in [4096, 8192, 16384] {
+            let tmp = Temp::new(&format!("page-{page}"));
+            let (db, _) = open_paged(&tmp.0, page).unwrap();
+            let mut db = db.unwrap();
+            let mut g = Lcg(0x2545_F491_4F6C_DD1D);
+            bench_fill(&mut db, &mut g, Level::M5, 365 * DAY, T0, true);
+            let year = settled(&db);
+            db.close_clean();
+
+            let (db, _) = open_paged(&tmp.0, page).unwrap();
+            let mut db = db.unwrap();
+            let before = written_bytes();
+            let mut rows = Vec::new();
+            for t in T0..T0 + 3600 {
+                rows.push(bench_second(&mut g, t));
+                if t % 10 == 9 {
+                    db.write_rows(Level::S1, &rows).unwrap();
+                    rows.clear();
+                }
+                if t % 60 == 5 {
+                    db.roll_and_prune(t).unwrap();
+                }
+            }
+            let hour = (written_bytes() - before) as f64 / MB;
+            assert_eq!(n_of(&db, Level::M1, T0 + 3480), 60);
+
+            // Rows a little larger (every peak written, about 2.2 KB): two of them no longer fit a 4 KB page.
+            let tmp = Temp::new(&format!("page-{page}-larger"));
+            let (db, _) = open_paged(&tmp.0, page).unwrap();
+            let mut db = db.unwrap();
+            bench_fill(&mut db, &mut g, Level::M5, 365 * DAY, T0, false);
+            println!(
+                "{page} byte pages: {year:.1} MB per year of 5-minute rows ({:.1} MB with larger rows), \
+                 {hour:.1} MB written per hour of recording",
+                settled(&db)
+            );
+        }
+    }
+
+    /// Run with: `cargo test --release --lib bench_history -- --ignored --nocapture --test-threads=1`
+    ///
+    /// Builds 3 days of seconds, 30 days of minutes and 1 year of 5-minute rows, then times what the window
+    /// asks for. A 10 year graph reads 10 times the index entries of a 1 year graph in key order; it is
+    /// measured as 10 passes over the year.
+    #[test]
+    #[ignore = "speed and size measurement; run in a release build"]
+    fn bench_history() {
         let now = T0;
+        let year = now - 365 * DAY;
+
+        // Size of the year with every peak written, to compare with the rule that leaves flat peaks out.
+        let all_peaks = {
+            let tmp = Temp::new("bench-peaks");
+            let (mut db, _) = tmp.open();
+            let (_, list) = bench_fill(&mut db, &mut Lcg(1), Level::M5, 365 * DAY, now, false);
+            (settled(&db), list)
+        };
+
+        let tmp = Temp::new("bench");
+        let (mut db, _) = tmp.open();
+        let mut g = Lcg(0x2545_F491_4F6C_DD1D);
         let started = Instant::now();
-        let mut size_after = Vec::new();
-        let mut blob_bytes = Vec::new();
-        let plan: [(Level, i64); 3] = [
+        let mut prev = settled(&db);
+        let mut m5_list = 0;
+        for (level, back) in [
             (Level::M5, 365 * DAY),
             (Level::M1, 30 * DAY),
             (Level::S1, 3 * DAY),
-        ];
-        for (level, back) in plan {
-            let step = level.secs();
-            let mut t = now - back;
-            let (mut rows, mut bytes, mut count) = (Vec::new(), 0u64, 0u64);
-            while t < now {
-                rows.push(match level {
-                    Level::S1 => bench_second(&mut g, t),
-                    _ => bench_coarse(&mut g, t, step as u32),
-                });
-                t += step;
-                if rows.len() == 4000 || t >= now {
-                    bytes += rows.iter().map(|r| r.apps.len() as u64).sum::<u64>();
-                    count += rows.len() as u64;
-                    db.write_rows(level, &rows).unwrap();
-                    rows.clear();
-                }
+        ] {
+            let (count, list) = bench_fill(&mut db, &mut g, level, back, now, true);
+            let size = settled(&db);
+            println!(
+                "{level:?}: {count} rows, {:.1} MB, {:.0} bytes per row in the file, app list {list} bytes",
+                size - prev,
+                (size - prev) * MB / count as f64
+            );
+            if level == Level::M5 {
+                m5_list = list;
+                println!(
+                    "  the same year with every peak written: {:.1} MB, app list {} bytes",
+                    all_peaks.0, all_peaks.1
+                );
             }
-            db.conn
-                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
-                .unwrap();
-            size_after.push((level, count, db.size_bytes()));
-            blob_bytes.push(bytes / count);
+            prev = size;
         }
         for id in 1..=APPS {
             db.insert_app(id, &format!(r"C:\Program Files\App {id}\app{id}.exe"), now)
                 .unwrap();
         }
-        println!("built in {:.1} s", started.elapsed().as_secs_f64());
-        let mut prev = 0;
-        for ((level, count, size), blob) in size_after.iter().zip(&blob_bytes) {
-            println!(
-                "{:?}: {count} rows, {:.1} MB, {} bytes per row in the file, app list {blob} bytes",
-                level,
-                (size - prev) as f64 / 1e6,
-                (size - prev) / count
-            );
-            prev = *size;
-        }
-        println!("whole file: {:.1} MB", prev as f64 / 1e6);
+        println!(
+            "whole file: {prev:.1} MB, built in {:.1} s (app list {m5_list} bytes with flat peaks left out)",
+            started.elapsed().as_secs_f64()
+        );
 
         // Measure as the program runs: a new connection with the real settings.
         db.close_clean();
+        let once = |name: &str, f: &mut dyn FnMut() -> usize| {
+            let at = Instant::now();
+            let len = f();
+            let ms = at.elapsed().as_secs_f64() * 1000.0;
+            println!("{name}: {ms:.1} ms ({len} items)");
+        };
+        let check = |tmp: &Temp| {
+            let conn = Connection::open(tmp.file()).unwrap();
+            conn.execute_batch("PRAGMA cache_size=-512").unwrap();
+            let ok: String = conn
+                .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ok, "ok");
+            1
+        };
+        evict(&tmp.file());
+        once("quick_check of the whole file, cold", &mut || check(&tmp));
+        once("quick_check of the whole file, warm", &mut || check(&tmp));
+        evict(&tmp.file());
         let (mut db, outcome) = tmp.open();
         assert_eq!(outcome, OpenOutcome::Opened);
+        let graph =
+            |db: &Db, level, from, m, dev| db.graph(level, from, now, 1000, m, dev).unwrap().len();
+        once("graph 1 year, M5, CPU, cold", &mut || {
+            graph(&db, Level::M5, year, Measure::Cpu, None)
+        });
+        once("moment M5, cold", &mut || {
+            db.moment(Level::M5, now - 200 * DAY)
+                .unwrap()
+                .unwrap()
+                .1
+                .len()
+        });
+        once("rows 1 year, M5 (120 sampled), cold", &mut || {
+            db.rows(Level::M5, year, now, 120).unwrap().len()
+        });
+
         let time = |name: &str, f: &mut dyn FnMut() -> usize| {
             let mut best = f64::MAX;
             let mut len = 0;
@@ -1890,11 +2191,11 @@ mod tests {
                 best = best.min(at.elapsed().as_secs_f64() * 1000.0);
             }
             println!("{name}: {best:.1} ms ({len} items)");
-            best
         };
-        let year = now - 365 * DAY;
-        let graph =
-            |db: &Db, level, from, m, dev| db.graph(level, from, now, 1000, m, dev).unwrap().len();
+        let ten = |db: &Db, m, dev| -> usize {
+            (0..10).map(|_| graph(db, Level::M5, year, m, dev)).sum()
+        };
+        println!("-- warm, best of 3 --");
         time("bounds", &mut || db.bounds().unwrap().len());
         time("graph 3 hours, S1, CPU", &mut || {
             graph(&db, Level::S1, now - 10_800, Measure::Cpu, None)
@@ -1902,23 +2203,45 @@ mod tests {
         time("graph 30 days, M1, CPU", &mut || {
             graph(&db, Level::M1, now - 30 * DAY, Measure::Cpu, None)
         });
-        let y = time("graph 1 year, M5, CPU", &mut || {
+        time("graph 1 year, M5, CPU", &mut || {
             graph(&db, Level::M5, year, Measure::Cpu, None)
         });
         time("graph 1 year, M5, Disk", &mut || {
             graph(&db, Level::M5, year, Measure::Disk, None)
         });
-        let ten = time(
-            "graph 10 years, M5, CPU (10 passes over the year)",
-            &mut || {
-                (0..10)
-                    .map(|_| graph(&db, Level::M5, year, Measure::Cpu, None))
-                    .sum()
-            },
-        );
+        time("graph 10 years, M5, CPU", &mut || {
+            ten(&db, Measure::Cpu, None)
+        });
+        time("graph 3 hours, S1, one disk", &mut || {
+            graph(&db, Level::S1, now - 10_800, Measure::Disk, Some(1))
+        });
+        time("graph 30 days, M1, one disk", &mut || {
+            graph(&db, Level::M1, now - 30 * DAY, Measure::Disk, Some(1))
+        });
         time("graph 1 year, M5, one disk", &mut || {
             graph(&db, Level::M5, year, Measure::Disk, Some(1))
         });
+        time("graph 1 year, M5, one GPU", &mut || {
+            graph(&db, Level::M5, year, Measure::Gpu, Some(3))
+        });
+        time("graph 10 years, M5, one disk", &mut || {
+            ten(&db, Measure::Disk, Some(1))
+        });
+        time(
+            "  1 year of dev lists read from the table instead of the index",
+            &mut || {
+                let mut stmt = db
+                    .conn
+                    .prepare("SELECT t,n,dev FROM m5 NOT INDEXED WHERE t>=?1 ORDER BY t")
+                    .unwrap();
+                let mut rows = stmt.query([year]).unwrap();
+                let mut bytes = 0;
+                while let Some(r) = rows.next().unwrap() {
+                    bytes += blob(r, 2).len();
+                }
+                bytes
+            },
+        );
         time("rows 3 hours, S1 (every row)", &mut || {
             db.rows(Level::S1, now - 10_800, now, 120).unwrap().len()
         });
@@ -1968,60 +2291,20 @@ mod tests {
             at.elapsed().as_secs_f64() * 1000.0
         );
 
-        // Two schema changes to propose, tried here only. Neither is part of the schema.
-        // 1. An index over the system columns, so long graphs do not walk the app lists.
-        let size = |db: &Db| {
-            db.conn
-                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
-                .unwrap();
-            db.size_bytes() as f64 / 1e6
-        };
-        let before = size(&db);
+        // What the index costs: a second copy of it, and one without `dev`.
+        let base = settled(&db);
+        let cols = SYS_COLS.join(",");
         db.conn
-            .execute_batch(&format!(
-                "CREATE INDEX m5_sys ON m5(t,n,{})",
-                SYS_COLS.join(",")
-            ))
+            .execute_batch(&format!("CREATE INDEX x1 ON m5(t,n,{cols},dev)"))
             .unwrap();
+        let with_dev = settled(&db) - base;
+        db.conn
+            .execute_batch(&format!("CREATE INDEX x2 ON m5(t,n,{cols})"))
+            .unwrap();
+        let without_dev = settled(&db) - base - with_dev;
         println!(
-            "index on m5(t, n, system columns): +{:.1} MB per year",
-            size(&db) - before
-        );
-        let yi = time("graph 1 year, M5, CPU, with the index", &mut || {
-            graph(&db, Level::M5, year, Measure::Cpu, None)
-        });
-        println!(
-            "graph 10 years: {ten:.0} ms now, about {:.0} ms with the index (1 year: {y:.0} and {yi:.0} ms)",
-            yi * 10.0
-        );
-        // 2. The level tables as ordinary tables with larger pages. WITHOUT ROWID keeps at most about 1 KB
-        //    of a row in place and spills the rest onto a page of its own, most of which stays empty.
-        let ddl: String = one(&db, "SELECT sql FROM sqlite_master WHERE name='m5'");
-        let ddl = ddl
-            .replace("TABLE m5", "TABLE x.m5")
-            .replace("WITHOUT ROWID", "");
-        for page in [4096, 8192, 16384] {
-            let file = tmp.0.join(format!("rowid-{page}.db"));
-            db.conn
-                .execute_batch(&format!(
-                    "ATTACH '{}' AS x; PRAGMA x.page_size={page}; {ddl};
-                     INSERT INTO x.m5 SELECT * FROM main.m5;",
-                    file.display()
-                ))
-                .unwrap();
-            let at = Instant::now();
-            let n: i64 = one(&db, "SELECT sum(n) FROM x.m5 WHERE cpu IS NOT NULL");
-            assert_eq!(n, 365 * DAY);
-            println!(
-                "m5 as an ordinary table, {page} byte pages: {:.1} MB per year, reading one column of the year {:.0} ms",
-                fs::metadata(&file).unwrap().len() as f64 / 1e6,
-                at.elapsed().as_secs_f64() * 1000.0
-            );
-            db.conn.execute_batch("DETACH x").unwrap();
-        }
-        println!(
-            "m5 as it is (WITHOUT ROWID, 4096 byte pages): {:.1} MB per year",
-            size_after[0].2 as f64 / 1e6
+            "index on m5 per year: {with_dev:.1} MB with dev, {without_dev:.1} MB without, so dev costs {:.1} MB",
+            with_dev - without_dev
         );
     }
 }
