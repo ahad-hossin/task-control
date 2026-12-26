@@ -117,8 +117,8 @@ pub struct Gfx {
     icons: HashMap<(usize, u32), Vec<IconGeo>>,
     /// Bitmap and its side in pixels.
     bitmaps: HashMap<u32, (ID2D1Bitmap, u32)>,
-    /// Keyed by top and bottom color.
-    gradients: HashMap<(u32, u32), ID2D1LinearGradientBrush>,
+    /// Keyed by the stops: the bits of each position, and its color.
+    gradients: HashMap<Vec<(u32, u32)>, ID2D1LinearGradientBrush>,
     formats: HashMap<Font, IDWriteTextFormat>,
     /// One brush for every solid color: its color is set before each use.
     brush: ID2D1SolidColorBrush,
@@ -133,6 +133,7 @@ pub struct Gfx {
     hwnd: Option<HWND>,
     /// Target size in pixels.
     size: (u32, u32),
+    dpi: f32,
     /// The window's DC, held from `begin` to `end`.
     hdc: Option<HDC>,
     drawing: bool,
@@ -281,6 +282,7 @@ impl Gfx {
                 d2d,
                 hwnd,
                 size,
+                dpi,
                 hdc: None,
                 drawing: false,
                 lost: false,
@@ -302,8 +304,14 @@ impl Gfx {
         let dpi = sane_dpi(dpi);
         // SAFETY: plain COM call.
         unsafe { self.rt.SetDpi(dpi, dpi) };
+        self.dpi = dpi;
         self.icons.clear();
         self.bitmaps.clear();
+    }
+
+    /// Pixels per DIP: 1 at 100%, 1.5 at 150%. Always finite and above zero.
+    pub fn scale(&self) -> f32 {
+        self.dpi / 96.0
     }
 
     pub fn begin(&mut self, background: Color) {
@@ -603,32 +611,81 @@ impl Gfx {
     ///
     /// `top` is at the highest point of the outline and `bottom` at the lowest.
     pub fn gradient_fill(&mut self, pts: &[(f32, f32)], top: Color, bottom: Color) {
-        if !self.drawing {
-            return;
-        }
         let ys = || pts.iter().filter(|p| finite(**p)).map(|p| clamp_coord(p.1));
         let y0 = ys().fold(f32::INFINITY, f32::min);
         let y1 = ys().fold(f32::NEG_INFINITY, f32::max);
-        if y0.partial_cmp(&y1) != Some(std::cmp::Ordering::Less) {
+        self.gradient_fill_between(pts, &[(0.0, top), (1.0, bottom)], y0, y1);
+    }
+
+    /// Fills the closed outline `pts` with a vertical gradient that does not depend on the
+    /// outline: each stop is a position from 0 at `y0` to 1 at `y1`, and its color.
+    /// Stops go in rising order of position. Above `y0` and below `y1` the end colors hold.
+    pub fn gradient_fill_between(
+        &mut self,
+        pts: &[(f32, f32)],
+        stops: &[(f32, Color)],
+        y0: f32,
+        y1: f32,
+    ) {
+        if !self.drawing {
             return;
         }
-        let Some(geo) = self.path(pts, true) else {
+        let Some(brush) = self.gradient(stops, y0, y1) else {
             return;
         };
-        let key = (top.0, bottom.0);
+        if let Some(geo) = self.path(pts, true) {
+            // SAFETY: plain COM call.
+            unsafe { self.rt.FillGeometry(&geo, &brush, None) };
+        }
+    }
+
+    /// `polyline` with the gradient of `gradient_fill_between` as its color.
+    pub fn gradient_line(
+        &mut self,
+        pts: &[(f32, f32)],
+        stops: &[(f32, Color)],
+        y0: f32,
+        y1: f32,
+        width: f32,
+    ) {
+        if !self.drawing || !width.is_finite() || width <= 0.0 {
+            return;
+        }
+        let Some(brush) = self.gradient(stops, y0, y1) else {
+            return;
+        };
+        if let Some(geo) = self.path(pts, false) {
+            // SAFETY: plain COM call.
+            unsafe { self.rt.DrawGeometry(&geo, &brush, width, &self.round) };
+        }
+    }
+
+    /// Cached brush for `stops`, set to run from `y0` down to `y1`. `None` unless `y0 < y1`.
+    fn gradient(
+        &mut self,
+        stops: &[(f32, Color)],
+        y0: f32,
+        y1: f32,
+    ) -> Option<ID2D1LinearGradientBrush> {
+        let usable = y0.is_finite() && y1.is_finite() && y0 < y1;
+        if !usable || stops.is_empty() || stops.iter().any(|s| !s.0.is_finite()) {
+            return None;
+        }
+        let key: Vec<(u32, u32)> = stops.iter().map(|s| (s.0.to_bits(), s.1 .0)).collect();
         if !self.gradients.contains_key(&key) {
+            // Stops follow the scale of each graph, so the cache is bounded by starting over.
+            if self.gradients.len() >= 64 {
+                self.gradients.clear();
+            }
+            let stops: Vec<D2D1_GRADIENT_STOP> = stops
+                .iter()
+                .map(|s| D2D1_GRADIENT_STOP {
+                    position: s.0.clamp(0.0, 1.0),
+                    color: color_f(s.1),
+                })
+                .collect();
             // SAFETY: the stops and properties outlive the calls.
-            let made = unsafe {
-                let stops = [
-                    D2D1_GRADIENT_STOP {
-                        position: 0.0,
-                        color: color_f(top),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 1.0,
-                        color: color_f(bottom),
-                    },
-                ];
+            let brush = unsafe {
                 self.rt
                     .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
                     .and_then(|collection| {
@@ -638,20 +695,17 @@ impl Gfx {
                             &collection,
                         )
                     })
-            };
-            let Ok(brush) = made else {
-                return;
-            };
-            self.gradients.insert(key, brush);
-        }
-        if let Some(brush) = self.gradients.get(&key) {
-            // SAFETY: plain COM calls.
-            unsafe {
-                brush.SetStartPoint(v2!(0.0, y0));
-                brush.SetEndPoint(v2!(0.0, y1));
-                self.rt.FillGeometry(&geo, brush, None);
             }
+            .ok()?;
+            self.gradients.insert(key.clone(), brush);
         }
+        let brush = self.gradients.get(&key)?.clone();
+        // SAFETY: plain COM calls.
+        unsafe {
+            brush.SetStartPoint(v2!(0.0, clamp_coord(y0)));
+            brush.SetEndPoint(v2!(0.0, clamp_coord(y1)));
+        }
+        Some(brush)
     }
 
     /// Moves the origin of everything drawn next. (0, 0) is the normal state.
@@ -1308,6 +1362,16 @@ mod tests {
             Color(t.accent.0 & 0x10FF_FFFF),
         );
 
+        // A line whose color follows the height.
+        let stops = [(0.0, Color(0xFFD9_3A3F)), (0.6, t.accent), (1.0, t.accent)];
+        let zigzag = [
+            (350.0, y + 60.0),
+            (380.0, y + 36.0),
+            (410.0, y + 60.0),
+            (440.0, y + 36.0),
+        ];
+        g.gradient_line(&zigzag, &stops, y + 36.0, y + 60.0, 2.0);
+
         // None of these may draw or fail.
         let bad = rect(f32::NAN, 0.0, f32::INFINITY, -4.0);
         let small = rect(0.0, 0.0, 16.0, 16.0);
@@ -1326,6 +1390,13 @@ mod tests {
         g.bitmap(9, &[], u32::MAX, small);
         g.gradient_fill(&[(0.0, 0.0), (f32::NAN, f32::NAN)], t.accent, t.accent);
         g.gradient_fill(&[(0.0, 5.0), (9.0, 5.0), (4.0, 5.0)], t.accent, t.accent);
+        let tri = [(0.0, 0.0), (9.0, 0.0), (4.0, 9.0)];
+        g.gradient_fill_between(&tri, &[], 0.0, 9.0);
+        g.gradient_fill_between(&tri, &[(f32::NAN, t.accent)], 0.0, 9.0);
+        g.gradient_fill_between(&tri, &[(0.0, t.accent)], 9.0, 9.0);
+        g.gradient_line(&tri, &[(0.0, t.accent)], f32::NAN, 9.0, 1.0);
+        g.gradient_line(&tri, &[(0.0, t.accent)], 0.0, 9.0, f32::NAN);
+        assert!(g.scale().is_finite() && g.scale() > 0.0);
         g.push_clip(bad);
         g.rrect(rect(0.0, 0.0, w, h), 0.0, Some(Color(0xFFFF_0000)), None);
         g.pop_clip();
