@@ -367,12 +367,12 @@ impl Controller {
                 self.main.set(main);
                 bring_forward(main);
             }
-            Err(_) if !self.open_failed.replace(true) => {
-                self.balloon(
+            Err(_) if !self.open_failed.get() => {
+                self.open_failed.set(self.balloon(
                     "The window could not be opened",
                     "Task Control keeps running in the tray. You can try to open it again.",
                     true,
-                );
+                ));
             }
             Err(_) => {}
         }
@@ -862,7 +862,7 @@ mod tests {
     use super::gfx::testutil::{gui_objects, mb, memory};
     use super::*;
     use crate::model::Row;
-    use crate::recorder::{self, in_child, spawn_writer, test_dir};
+    use crate::recorder::{self, spawn_writer, test_dir};
 
     thread_local! {
         static FAIL: Cell<bool> = const { Cell::new(false) };
@@ -1263,7 +1263,7 @@ mod tests {
         assert_eq!(out, 1);
     }
 
-    /// Shows one real notification for a few seconds.
+    /// Shows a few real notifications for some seconds.
     #[test]
     #[ignore = "needs a desktop"]
     fn failed_open_is_told_and_the_loop_goes_on() {
@@ -1312,31 +1312,23 @@ mod tests {
         drop(kept);
     }
 
-    /// Memory with the tray icon, the recorder and no window. Without admin rights, so without the
-    /// kernel trace and the file: `cargo test --release --lib measure_tray -- --ignored --nocapture`
+    /// Memory with the tray icon, the recorder and no window. Without admin rights there is no
+    /// kernel trace. Run it alone, in a release build:
+    /// `cargo test --release --lib measure_tray -- --ignored --nocapture`
     #[test]
     #[ignore = "measurement, half a minute"]
     fn measure_tray_only() {
-        if std::env::var_os("TASKCONTROL_CHILD").is_none() {
-            std::env::set_var("TASKCONTROL_CHILD", "1");
-            return in_child("ui::tests::measure_tray_only");
-        }
         let dir = test_dir("tray-memory");
         let shared = Shared::new(Some(dir.clone()));
         let threads = recorder::start(shared.clone());
         drive(&shared, false, |hwnd, _| {
             sleep(Duration::from_secs(30));
             let (m, gui) = (memory(), gui_objects());
-            let text = format!(
+            println!(
                 "private {:.1} MB, private working set {:.1} MB, GDI and USER objects {gui:?}",
                 mb(m.private),
                 mb(m.private_ws)
             );
-            std::fs::write(
-                std::env::temp_dir().join("taskcontrol-tray-memory.txt"),
-                text,
-            )
-            .unwrap();
             post(hwnd, WM_CLOSE);
         });
         threads.stop();
