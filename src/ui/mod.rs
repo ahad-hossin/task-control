@@ -1,11 +1,14 @@
 //! Controller window: tray, hotkey, power, clock, Explorer restart, show/hide. T13.
 
+pub mod appicons;
 pub mod fmt;
 pub mod gfx;
 pub mod graph;
 pub mod icons;
+pub mod kit;
 pub mod list;
 pub mod monitor;
+pub mod scroll;
 pub mod theme;
 pub mod timebar;
 pub mod uia;

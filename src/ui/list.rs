@@ -11,9 +11,8 @@
 //! neither come nor go. So a click hits what the user aimed at, and from then on the selection is
 //! the app, wherever its row goes.
 //!
-//! **Threads.** Icons and the search for windows can take long, so they have threads of their own.
-//! They get no reference to the screen and nobody waits for them. An icon thread ends when there
-//! is nothing left to load, the other one with the window.
+//! **Thread.** The search for windows can take long, so it has a thread of its own. It gets no
+//! reference to the screen, nobody waits for it, and it ends with the window.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -34,8 +33,10 @@ use crate::pack;
 use crate::recorder::{lock, Query, Reply, Shared, Unknown};
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::graph::{self, Pt, Scale};
+use crate::ui::kit::{self, edge, font, mix, rect, AppLine};
 use crate::ui::monitor::{Monitor, Part, View, LIST_IDS, LIST_ROWS};
-use crate::ui::theme::{Color, Theme};
+use crate::ui::scroll::Scroll;
+use crate::ui::theme::Theme;
 use crate::ui::timebar::{app_text, app_value, from_ring, Range};
 use crate::ui::widgets::{
     high_contrast_theme, inside, Event, Menu, MenuItem, Role, TextBox, Ui, Widget, SEARCH_ID,
@@ -58,21 +59,12 @@ const SORTS: [SortBy; 3] = [SortBy::Measure, SortBy::Publisher, SortBy::AppType]
 
 /// How long rows keep their place after the list was used.
 const HOLD: Duration = Duration::from_secs(3);
-/// DIPs per notch of the wheel.
-const NOTCH: f32 = 100.0;
 /// Columns of a mini graph.
 const COLUMNS: i64 = 60;
 /// What the live ring has.
 const RING_SECS: i64 = 300;
-/// Side of an app icon in DIPs.
-const ICON: f32 = 16.0;
-/// Most icons kept, 1 KB each at 100% scale.
-const MAX_ICONS: usize = 128;
 /// The database is asked again this long after it gave no answer.
 const RETRY: Duration = Duration::from_secs(10);
-/// Icon threads, when files do not answer. Otherwise there is one.
-const MAX_LOADERS: usize = 4;
-
 /// One list row.
 #[derive(Clone, PartialEq, Debug)]
 pub struct RowVm {
@@ -136,9 +128,7 @@ pub struct State {
     /// When the pointer or a key was last used in the list.
     used: Option<Instant>,
 
-    scroll: f32,
-    /// Distance from the top of the scroll bar's thumb to the pointer that drags it.
-    drag: Option<f32>,
+    scroll: Scroll,
     /// The app whose row had the focus last, and its line.
     selected: Option<u32>,
     at: usize,
@@ -152,23 +142,13 @@ pub struct State {
     /// A frame was drawn since the last tick; none is while the window is minimized.
     drawn: bool,
 
-    icons: HashMap<u32, Icon>,
-    frame: u64,
-    jobs: Arc<Mutex<Jobs>>,
     /// Wakes the thread that looks for windows.
     look: Option<SyncSender<()>>,
+    /// The apps it has found with a window, when that has changed.
+    found: Arc<Mutex<Option<HashSet<u32>>>>,
     /// Apps with a window now, and all that had one since this window was opened.
     windowed: HashSet<u32>,
     had_window: HashSet<u32>,
-}
-
-impl Drop for State {
-    fn drop(&mut self) {
-        let mut jobs = lock(&self.jobs);
-        jobs.closed = true;
-        jobs.want = Vec::new();
-        jobs.done = Vec::new();
-    }
 }
 
 /// Unknown values go last, ties are broken by name. Rows without a publisher go last.
@@ -676,7 +656,7 @@ impl State {
         sort_rows(&mut self.rows, self.by);
         self.relist();
         if let (Some(from), Some(to)) = (before, self.line_of(self.selected)) {
-            self.scroll += (to as f32 - from as f32) * ROW_H;
+            self.scroll.y += (to as f32 - from as f32) * ROW_H;
         }
     }
 
@@ -726,7 +706,7 @@ impl State {
             return false;
         };
         let page = ((list.h / ROW_H) as usize).saturating_sub(1).max(1);
-        let first_seen = (self.scroll / ROW_H).ceil() as usize;
+        let first_seen = (self.scroll.y / ROW_H).ceil() as usize;
         let here = stops.iter().position(|s| Some(s.1) == self.selected);
         // Without a selection a key goes to where the list is, or to where the app was.
         let near = |line: usize| stops.iter().position(|s| s.0 >= line).unwrap_or(last);
@@ -755,7 +735,7 @@ impl State {
     fn searched(&mut self, before: &str) -> bool {
         let changed = self.search.text != before;
         if changed {
-            self.scroll = 0.0;
+            self.scroll.y = 0.0;
             self.follow = false;
             self.relist();
         }
@@ -768,34 +748,14 @@ impl State {
         self.searched(&before)
     }
 
-    fn most(&self, list: Rect) -> f32 {
-        (self.lines.len() as f32 * ROW_H - list.h).max(0.0)
-    }
-
-    /// Track of the scroll bar, and top and height of its thumb. `None` when everything fits.
-    fn bar(&self, list: Rect) -> Option<(Rect, f32, f32)> {
-        let most = self.most(list);
-        if most <= 0.0 || list.h < 40.0 {
-            return None;
-        }
-        // In the margin at the right of the list.
-        let track = rect(list.x + list.w + 3.0, list.y, 12.0, list.h);
-        let h = (list.h * list.h / (most + list.h)).max(24.0);
-        let y = track.y + (track.h - h) * (self.scroll / most).clamp(0.0, 1.0);
-        Some((track, y, h))
+    /// Height of all lines.
+    fn height(&self) -> f32 {
+        self.lines.len() as f32 * ROW_H
     }
 
     /// The mouse is dragging the scroll bar.
     pub fn dragged(&self) -> bool {
-        self.drag.is_some()
-    }
-
-    fn drag_to(&mut self, y: f32, grip: f32, list: Rect) {
-        if let Some((track, _, h)) = self.bar(list) {
-            let part = (y - grip - track.y) / (track.h - h).max(1.0);
-            self.scroll = part.clamp(0.0, 1.0) * self.most(list);
-            self.follow = false;
-        }
+        self.scroll.dragged()
     }
 }
 
@@ -827,7 +787,7 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
                 return false;
             };
             s.by = *by;
-            s.scroll = 0.0;
+            s.scroll.y = 0.0;
             s.follow = false;
             s.changed = true;
             s.resort = true;
@@ -866,12 +826,12 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             s.old |= was;
             was
         }
-        Event::Wheel { x, y, delta } => {
+        Event::Wheel { x, y, .. } => {
             let over = y >= m.layout.search.y && y < list.y + list.h && x >= 0.0;
             if over {
                 s.used = Some(Instant::now());
                 s.follow = false;
-                s.scroll = (s.scroll - delta * NOTCH).clamp(0.0, s.most(list));
+                s.scroll.on_event(ev);
             }
             over
         }
@@ -882,28 +842,17 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             if inside(list, x, y) {
                 s.used = Some(Instant::now());
             }
-            let Some((_, top, h)) = s.bar(list).filter(|b| inside(b.0, x, y)) else {
-                return false;
-            };
-            let grip = if (top..top + h).contains(&y) {
-                y - top
-            } else {
-                h / 2.0
-            };
-            s.drag = Some(grip);
-            s.drag_to(y, grip, list);
-            true
+            s.scroll.on_event(ev)
         }
         Event::MouseMove { x, y } => {
             if inside(list, x, y) {
                 s.used = Some(Instant::now());
             }
-            if let Some(grip) = s.drag {
-                s.drag_to(y, grip, list);
-            }
-            s.drag.is_some()
+            let dragged = s.scroll.on_event(ev);
+            s.follow &= !dragged;
+            dragged
         }
-        Event::MouseUp { .. } | Event::MouseLeave => s.drag.take().is_some(),
+        Event::MouseUp { .. } | Event::MouseLeave => s.scroll.on_event(ev),
     }
 }
 
@@ -980,92 +929,14 @@ impl State {
     }
 }
 
-// --- Threads ---
-
-struct Icon {
-    /// Side in pixels.
-    px: u32,
-    /// `None` for a file without an icon.
-    bgra: Option<Vec<u8>>,
-    /// Number of the last frame that needed it.
-    used: u64,
-}
-
-/// What the screen and its threads pass on to each other.
-#[derive(Default)]
-struct Jobs {
-    /// App, path and side in pixels of the icons to load, the last one first.
-    want: Vec<(u32, String, u32)>,
-    /// Apps whose icon is being loaded.
-    busy: Vec<u32>,
-    /// Icon threads.
-    loaders: usize,
-    done: Vec<(u32, u32, Option<Vec<u8>>)>,
-    /// When a thread last took an icon to load.
-    taken: Option<Instant>,
-    /// Apps with a window, when that has changed.
-    windowed: Option<HashSet<u32>>,
-    /// The screen is gone.
-    closed: bool,
-}
-
-/// Loads icons until none is wanted.
-fn load_icons(jobs: &Mutex<Jobs>, shared: &Shared, load: fn(&str, u32) -> Option<Vec<u8>>) {
-    loop {
-        let (app, path, px) = {
-            let mut jobs = lock(jobs);
-            let Some(job) = jobs.want.pop() else {
-                jobs.loaders -= 1;
-                return;
-            };
-            jobs.busy.push(job.0);
-            jobs.taken = Some(Instant::now());
-            job
-        };
-        let icon = load(&path, px);
-        let mut jobs = lock(jobs);
-        jobs.busy.retain(|b| *b != app);
-        if jobs.closed {
-            continue; // nothing is wanted any more
-        }
-        jobs.done.push((app, px, icon));
-        // Otherwise the screen has been told and has not looked yet.
-        if jobs.done.len() == 1 {
-            shared.post(WM_QUERY_DONE);
-        }
-    }
-}
+// --- Looking for windows ---
 
 impl State {
-    /// Has the icons in `want` loaded instead of the ones asked for before.
-    fn want_icons(&mut self, shared: &Arc<Shared>, want: Vec<(u32, String, u32)>) {
-        let mut jobs = lock(&self.jobs);
-        jobs.want = want;
-        let Jobs {
-            want, busy, done, ..
-        } = &mut *jobs;
-        want.retain(|w| !busy.contains(&w.0) && done.iter().all(|d| (d.0, d.1) != (w.0, w.2)));
-        // One thread is enough unless a file does not answer.
-        let stuck = || (jobs.taken).is_none_or(|t| t.elapsed() > Duration::from_secs(1));
-        let n = jobs.loaders;
-        if jobs.want.is_empty() || n >= MAX_LOADERS || n > 0 && !stuck() {
-            return;
-        }
-        jobs.loaders += 1;
-        drop(jobs);
-        let (jobs, shared) = (self.jobs.clone(), shared.clone());
-        let run = move || load_icons(&jobs, &shared, apps::icon_bgra);
-        let thread = thread::Builder::new().name("icons".into());
-        if thread.spawn(run).is_err() {
-            lock(&self.jobs).loaders -= 1; // the next frame tries again
-        }
-    }
-
     /// Has the thread look which apps have a window. It ends when `look` is dropped.
     fn look_for_windows(&mut self, shared: &Arc<Shared>) {
         if self.look.is_none() {
             let (tx, rx) = sync_channel(1);
-            let (jobs, shared) = (self.jobs.clone(), shared.clone());
+            let (found, shared) = (self.found.clone(), shared.clone());
             let run = move || {
                 let mut last = None;
                 while rx.recv().is_ok() {
@@ -1076,7 +947,7 @@ impl State {
                         with.map(|p| *p.1).collect()
                     };
                     if last.as_ref() != Some(&ids) {
-                        lock(&jobs).windowed = Some(ids.clone());
+                        *lock(&found) = Some(ids.clone());
                         last = Some(ids);
                         shared.post(WM_QUERY_DONE);
                     }
@@ -1090,58 +961,21 @@ impl State {
         }
     }
 
-    /// Takes what the threads have found. True when something is new.
+    /// Takes what the thread has found. True when it is something new.
     fn take_results(&mut self) -> bool {
-        let (done, windowed) = {
-            let mut jobs = lock(&self.jobs);
-            (take(&mut jobs.done), jobs.windowed.take())
+        let Some(ids) = lock(&self.found).take() else {
+            return false;
         };
-        let new = !done.is_empty() || windowed.is_some();
-        for (app, px, bgra) in done {
-            while self.icons.len() >= MAX_ICONS {
-                let oldest = self.icons.iter().min_by_key(|i| i.1.used);
-                let Some(app) = oldest.map(|i| *i.0) else {
-                    break;
-                };
-                self.icons.remove(&app);
-            }
-            let used = self.frame;
-            self.icons.insert(app, Icon { px, bgra, used });
-        }
-        if let Some(ids) = windowed {
-            self.resort |= self.windowed.is_empty(); // the first answer
-            self.had_window.extend(&ids);
-            self.windowed = ids;
-            self.changed = !self.paused;
-            self.old |= self.paused;
-        }
-        new
+        self.resort |= self.windowed.is_empty(); // the first answer
+        self.had_window.extend(&ids);
+        self.windowed = ids;
+        self.changed = !self.paused;
+        self.old |= self.paused;
+        true
     }
 }
 
 // --- Drawing ---
-
-const fn font(size: u8, weight: u16) -> Font {
-    Font { size, weight }
-}
-
-fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
-    Rect { x, y, w, h }
-}
-
-/// Outline that stands in for a fill in high contrast mode.
-fn edge(t: &Theme) -> Option<(Color, f32)> {
-    high_contrast_theme(t).then_some((t.text, 1.0))
-}
-
-/// `a` with `part` of `b` in it.
-fn mix(a: Color, b: Color, part: f32) -> Color {
-    let channel = |shift: u32| {
-        let (a, b) = ((a.0 >> shift & 0xFF) as f32, (b.0 >> shift & 0xFF) as f32);
-        ((a + (b - a) * part).round() as u32) << shift
-    };
-    Color(0xFF00_0000 | channel(16) | channel(8) | channel(0))
-}
 
 fn measure_name(measure: Measure) -> &'static str {
     match measure {
@@ -1172,7 +1006,6 @@ fn group_name(kind: AppKind) -> &'static str {
 }
 
 const TEXT: Font = font(14, 400);
-const NAME: Font = font(14, 500);
 const COUNT: Font = font(12, 500);
 /// Between the left edge of the list and the icons, and the right edge and the values.
 const PAD: f32 = 8.0;
@@ -1199,11 +1032,11 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
             // With the heading, if it is the first row.
             let first = s.stops().next().is_some_and(|f| f.0 == at);
             let top = if first { 0.0 } else { at as f32 * ROW_H };
-            let low = (at + 1) as f32 * ROW_H - r.h;
-            s.scroll = s.scroll.max(low).min(top);
+            s.scroll.set(r, s.height());
+            s.scroll.reveal(top, (at + 1) as f32 * ROW_H);
         }
     }
-    s.scroll = s.scroll.clamp(0.0, s.most(r));
+    s.scroll.set(r, s.height());
     if s.lines.is_empty() {
         let text = if !s.rows.is_empty() {
             format!("No app matches \u{201C}{}\u{201D}", s.search.text.trim())
@@ -1224,11 +1057,8 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         }
         return;
     }
-    let wanted = s.draw_rows(g, ui, r, view.measure, t);
-    s.draw_bar(g, ui, r, t);
-    if !wanted.is_empty() {
-        s.want_icons(&m.shared, wanted);
-    }
+    s.draw_rows(g, ui, r, view.measure, t);
+    s.scroll.draw(g, ui, BAR, t);
 }
 
 /// Where the things at the right of a row go.
@@ -1324,16 +1154,8 @@ impl State {
         }
     }
 
-    /// Draws the lines in view and returns the icons that are missing for them.
-    fn draw_rows(
-        &mut self,
-        g: &mut Gfx,
-        ui: &mut Ui,
-        r: Rect,
-        measure: Measure,
-        t: &Theme,
-    ) -> Vec<(u32, String, u32)> {
-        self.frame += 1;
+    /// Draws the lines in view.
+    fn draw_rows(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, measure: Measure, t: &Theme) {
         // The widest value that is common: the graphs stay in one column when values change.
         let room = match measure {
             Measure::Cpu | Measure::Gpu | Measure::Temp => "88.8%",
@@ -1353,17 +1175,15 @@ impl State {
             graph: rect(right - room - gap - w, 0.0, w, 23.0),
             right,
         };
-        let px = (ICON * g.scale()).round() as u32;
-        let mut wanted = Vec::new();
         // Pale, so that the names and values stand out.
         let mut pale = t.clone();
         if !high_contrast_theme(t) {
             pale.accent = mix(t.bg_bottom, t.accent, 0.6);
         }
         g.push_clip(r);
-        for at in visible_rows(self.scroll, r.h, self.lines.len()) {
+        for at in visible_rows(self.scroll.y, r.h, self.lines.len()) {
             // On whole pixels, or icons and thin lines get soft.
-            let y = r.y + at as f32 * ROW_H - self.scroll;
+            let y = r.y + at as f32 * ROW_H - self.scroll.y;
             let y = (y * g.scale()).round() / g.scale();
             let all = rect(r.x, y, r.w, ROW_H);
             let top = y.max(r.y);
@@ -1380,13 +1200,6 @@ impl State {
                 }
                 Line::Row(i) => {
                     let row = &self.rows[i];
-                    let icon = self.icons.get_mut(&row.app).map(|icon| {
-                        icon.used = self.frame;
-                        &*icon
-                    });
-                    if icon.is_none_or(|i| i.px != px) {
-                        wanted.push((row.app, row.path.clone(), px));
-                    }
                     let id = LIST_ROWS.start + row.app;
                     if ui.focus == Some(id) {
                         let fill = rect(all.x, y + 1.0, all.w, ROW_H - 2.0);
@@ -1398,7 +1211,7 @@ impl State {
                     } else {
                         self.minis.points(row.app)
                     };
-                    draw_row(g, all, &columns, row, measure, icon, (&points, &pale), t);
+                    draw_row(g, ui, all, &columns, row, measure, (&points, &pale), t);
                     ui.add(Widget {
                         value: spoken(row, measure),
                         selected: self.selected == Some(row.app),
@@ -1408,32 +1221,6 @@ impl State {
             }
         }
         g.pop_clip();
-        wanted.reverse(); // the last one is loaded first
-        wanted
-    }
-
-    fn draw_bar(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
-        let Some((track, y, h)) = self.bar(r) else {
-            return;
-        };
-        let hot = self.drag.is_some() || ui.hot == Some(BAR);
-        let (w, color) = if hot {
-            (6.0, t.text_secondary)
-        } else {
-            (4.0, mix(t.bg_bottom, t.text_secondary, 0.5))
-        };
-        let thumb = rect(track.x + (track.w - w) / 2.0, y, w, h);
-        let color = if high_contrast_theme(t) {
-            t.text
-        } else {
-            color
-        };
-        g.rrect(thumb, w / 2.0, Some(color), None);
-        let part = (self.scroll / self.most(r) * 100.0).round();
-        ui.add(Widget {
-            value: format!("{part}%"),
-            ..Widget::new(BAR, Role::Text, track, "Scroll position")
-        });
     }
 }
 
@@ -1457,28 +1244,15 @@ fn spoken(row: &RowVm, measure: Measure) -> String {
 #[allow(clippy::too_many_arguments)]
 fn draw_row(
     g: &mut Gfx,
+    ui: &mut Ui,
     r: Rect,
     columns: &Columns,
     row: &RowVm,
     measure: Measure,
-    icon: Option<&Icon>,
     (points, pale): (&[Pt], &Theme),
     t: &Theme,
 ) {
-    let snap = |v: f32| (v * g.scale()).round() / g.scale();
     let mid = r.y + r.h / 2.0;
-    let at = rect(snap(r.x + PAD), snap(mid - ICON / 2.0), ICON, ICON);
-    match icon.and_then(|i| Some((i.px, i.bgra.as_ref()?))) {
-        Some((px, bgra)) => g.bitmap(row.app, bgra, px, at),
-        None => {
-            // A plain window.
-            let gray = t.text_secondary;
-            let frame = rect(at.x + 1.5, at.y + 2.5, 13.0, 11.0);
-            g.rrect(frame, 2.0, None, Some((gray, 1.0)));
-            let y = at.y + 5.5;
-            g.line((at.x + 2.0, y), (at.x + 14.0, y), gray, 1.0, false);
-        }
-    }
 
     // Value.
     let level = row.value.map_or(0, |v| heat(measure, v));
@@ -1515,49 +1289,16 @@ fn draw_row(
         graph::draw(g, area, points, &Scale { top, mid: None }, kind, 1, pale);
     }
 
-    // Name, triangle, processes, publisher.
-    let x = r.x + 32.0;
-    let room = (area.x - 16.0 - x).max(0.0);
-    let count = (row.procs > 1).then(|| format!("\u{D7}{}", row.procs));
-    let count_w = count
-        .as_ref()
-        .map_or(0.0, |c| g.text_width(c, COUNT).ceil() + 1.0);
-    let extra =
-        if row.running { 14.0 } else { 0.0 } + if count_w > 0.0 { count_w + 6.0 } else { 0.0 };
-    let publisher_w = if row.publisher.is_empty() {
-        0.0
-    } else {
-        g.text_width(&row.publisher, TEXT).ceil() + 13.0
+    let x = r.x + PAD;
+    let app = AppLine {
+        app: row.app,
+        name: &row.name,
+        path: &row.path,
+        by: &row.publisher,
+        procs: row.procs,
+        running: row.running,
     };
-    // The publisher gives way first, but a long name leaves it a part.
-    let most = (room - extra - publisher_w)
-        .max((room - extra) * 0.65)
-        .max(0.0);
-    let name_w = (g.text_width(&row.name, NAME).ceil() + 1.0).min(most);
-    g.text(
-        &row.name,
-        rect(x, r.y, name_w, r.h),
-        NAME,
-        t.text,
-        Align::Left,
-    );
-    let mut x = x + name_w;
-    if row.running {
-        let left = x + 8.0;
-        let shape = [(left, mid - 3.5), (left + 5.5, mid), (left, mid + 3.5)];
-        g.gradient_fill(&shape, t.accent, t.accent);
-        x += 14.0;
-    }
-    if let Some(count) = count {
-        let at = rect(x + 6.0, r.y, count_w, r.h);
-        g.text(&count, at, COUNT, t.text_secondary, Align::Left);
-        x += 6.0 + count_w;
-    }
-    let left = area.x - 16.0 - x - 12.0;
-    if left >= 24.0 {
-        let at = rect(x + 12.0, r.y, left, r.h);
-        g.text(&row.publisher, at, TEXT, t.text_secondary, Align::Left);
-    }
+    kit::app_name(g, ui, rect(x, r.y, area.x - 16.0 - x, r.h), &app, t);
 }
 
 #[cfg(test)]
@@ -1569,7 +1310,7 @@ mod tests {
     use super::*;
     use crate::recorder::WriterMsg;
     use crate::ui::gfx::testutil::*;
-    use crate::ui::theme::{resolve, Accent, Mode};
+    use crate::ui::theme::{resolve, Accent, Color, Mode};
 
     const T0: i64 = 1_800_000_000; // a full minute
     const LIST: Rect = Rect {
@@ -1913,7 +1654,7 @@ mod tests {
         tick(&mut m, T0 + 1, &cpu(&values));
         assert_eq!((m.list.selected, m.list.at), (Some(2), 99));
         // The view goes with it: a screen reader's focus stays on a row that is there.
-        assert_eq!(m.list.scroll, 98.0 * ROW_H);
+        assert_eq!(m.list.scroll.y, 98.0 * ROW_H);
         // By mouse the list stays where it is.
         m.on_event(&Event::Focus(Some(LIST_ROWS.start + 5)));
         m.on_event(&Event::MouseDown { x: 100.0, y: 510.0 });
@@ -1922,7 +1663,7 @@ mod tests {
         settle(&mut m);
         tick(&mut m, T0 + 2, &cpu(&values));
         assert_eq!((m.list.selected, m.list.at), (Some(5), 0));
-        assert_eq!(m.list.scroll, 98.0 * ROW_H);
+        assert_eq!(m.list.scroll.y, 98.0 * ROW_H);
     }
 
     #[test]
@@ -1974,10 +1715,10 @@ mod tests {
         let shared = shared(100);
         second(&shared, T0, true, &cpu(&[5; 100]));
         let mut m = screen(&shared);
-        m.list.scroll = 700.0;
+        m.list.scroll.y = 700.0;
         typed(&mut m, "app 09");
         assert_eq!(order(&m), (90..=99).collect::<Vec<_>>());
-        assert_eq!(m.list.scroll, 0.0);
+        assert_eq!(m.list.scroll.y, 0.0);
         typed(&mut m, "x");
         assert!(order(&m).is_empty());
         assert!(!key(&mut m, VK_DOWN), "there is no row to go to");
@@ -2277,7 +2018,7 @@ mod tests {
         let mut m = screen(&shared);
         m.on_event(&Event::Action(SORT_BY + 2));
         let see = |m: &mut Monitor, ids: &[u32]| {
-            lock(&m.list.jobs).windowed = Some(ids.iter().copied().collect());
+            *lock(&m.list.found) = Some(ids.iter().copied().collect());
             assert!(m.on_event(&Event::QueryDone));
             assert!(!m.on_event(&Event::QueryDone));
             update(m);
@@ -2305,64 +2046,20 @@ mod tests {
     }
 
     #[test]
-    fn icons_are_loaded_apart_and_dropped_with_the_screen() {
-        let shared = shared(1);
-        let jobs = Mutex::new(Jobs {
-            want: vec![(1, "a".into(), 2), (2, "none".into(), 2)],
-            loaders: 1,
-            ..Jobs::default()
-        });
-        fn load(path: &str, px: u32) -> Option<Vec<u8>> {
-            (path != "none").then(|| vec![7; (px * px * 4) as usize])
-        }
-        load_icons(&jobs, &shared, load);
-        let mut m = screen(&shared);
-        m.list.jobs = Arc::new(jobs);
-        assert!(m.on_event(&Event::QueryDone));
-        assert_eq!(m.list.icons[&1].bgra.as_ref().unwrap().len(), 16);
-        assert!(m.list.icons[&2].bgra.is_none());
-        assert_eq!(lock(&m.list.jobs).loaders, 0);
-        // There are never more than a fixed number, and the oldest go first.
-        m.list.frame = 1;
-        lock(&m.list.jobs).done = (10..10 + MAX_ICONS as u32).map(|i| (i, 2, None)).collect();
-        m.on_event(&Event::QueryDone);
-        assert_eq!(m.list.icons.len(), MAX_ICONS);
-        assert!(!m.list.icons.contains_key(&1));
-        // A thread that comes back after the screen is gone keeps nothing.
-        let jobs = m.list.jobs.clone();
-        *lock(&jobs) = Jobs {
-            want: vec![(1, "a".into(), 2)],
-            busy: vec![3],
-            loaders: MAX_LOADERS,
-            ..Jobs::default()
-        };
-        m.list
-            .want_icons(&shared, vec![(3, "c".into(), 2), (4, "d".into(), 2)]);
-        assert_eq!(
-            lock(&jobs).want,
-            [(4, "d".to_string(), 2)],
-            "3 is on its way"
-        );
-        drop(m);
-        load_icons(&jobs, &shared, load);
-        let jobs = Arc::into_inner(jobs).unwrap().into_inner().unwrap();
-        assert!(jobs.want.is_empty() && jobs.done.is_empty() && jobs.closed);
-    }
-
-    #[test]
     fn the_scroll_bar_can_be_dragged() {
         let shared = shared(100);
         second(&shared, T0, true, &cpu(&[5; 100]));
         let mut m = screen(&shared);
-        let (track, top, h) = m.list.bar(LIST).unwrap();
+        m.list.scroll.set(LIST, 100.0 * ROW_H);
+        let (track, top, h) = m.list.scroll.bar().unwrap();
         assert_eq!((top, h), (500.0, 40.0));
         let x = track.x + 5.0;
         assert!(m.on_event(&Event::MouseDown { x, y: 510.0 }));
-        assert_eq!(m.list.scroll, 0.0);
+        assert_eq!(m.list.scroll.y, 0.0);
         assert!(m.on_event(&Event::MouseMove { x: 0.0, y: 690.0 }));
-        assert_eq!(m.list.scroll, 1800.0);
+        assert_eq!(m.list.scroll.y, 1800.0);
         m.on_event(&Event::MouseMove { x, y: 9000.0 });
-        assert_eq!(m.list.scroll, 3600.0);
+        assert_eq!(m.list.scroll.y, 3600.0);
         m.on_event(&Event::MouseUp { x, y: 9000.0 });
         assert!(!m.on_event(&Event::MouseMove { x, y: 510.0 }));
         // The wheel stops at both ends.
@@ -2372,9 +2069,9 @@ mod tests {
             delta,
         };
         m.on_event(&wheel(-3.0));
-        assert_eq!(m.list.scroll, 3600.0);
+        assert_eq!(m.list.scroll.y, 3600.0);
         m.on_event(&wheel(1.0));
-        assert_eq!(m.list.scroll, 3500.0);
+        assert_eq!(m.list.scroll.y, 3500.0);
         assert!(!m.on_event(&Event::Wheel {
             x: 100.0,
             y: 100.0,
@@ -2480,7 +2177,7 @@ mod tests {
                 let color = [id * 90 % 199, id * 50 % 191, id * 140 % 211, 255].map(|c| c as u8);
                 let made = || color.repeat((px * px) as usize);
                 let bgra = real.or((name.len() % 3 != 0).then(made));
-                let icon = Icon { px, bgra, used: 0 };
+                let icon = (px, bgra);
                 // Those for 150% are taken by the pictures at that scale.
                 SCALED.with(|s| s.borrow_mut().insert((id, scale), icon));
             }
@@ -2489,7 +2186,7 @@ mod tests {
     }
 
     thread_local! {
-        static SCALED: std::cell::RefCell<HashMap<(u32, u32), Icon>> = Default::default();
+        static SCALED: std::cell::RefCell<HashMap<(u32, u32), (u32, Option<Vec<u8>>)>> = Default::default();
     }
 
     fn contrast() -> Theme {
@@ -2525,8 +2222,7 @@ mod tests {
         let mut ui = Ui::default();
         SCALED.with(|all| {
             for (k, i) in all.borrow().iter().filter(|(k, _)| k.1 == zoom) {
-                let (px, bgra, used) = (i.px, i.bgra.clone(), 0);
-                m.list.icons.insert(k.0, Icon { px, bgra, used });
+                ui.icons.put(k.0, i.0, i.1.clone());
             }
         });
         let r = rect(0.0, 44.0, w, h - 116.0);
@@ -2620,7 +2316,7 @@ mod tests {
         show(&mut m, |v| v.measure = Measure::Net);
         picture("light-unknown-net", &mut m, DEFAULT, 100, &light);
         show(&mut m, |v| v.measure = Measure::Gpu);
-        m.list.scroll = 9999.0;
+        m.list.scroll.y = 9999.0;
         picture("light-unknown-gpu-end", &mut m, DEFAULT, 100, &light);
 
         let mut m = busy(130);
@@ -2667,7 +2363,7 @@ mod tests {
         picture("light-focus-end", &mut m, DEFAULT, 100, &light);
         picture("dark-focus-end-150", &mut m, DEFAULT, 150, &dark);
         picture("contrast-focus", &mut m, DEFAULT, 100, &contrast());
-        m.list.scroll = 0.0;
+        m.list.scroll.y = 0.0;
         picture("contrast-top", &mut m, SMALLEST, 100, &contrast());
 
         picture(

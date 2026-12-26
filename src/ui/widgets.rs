@@ -8,6 +8,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_A, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_RIGHT, VK_UP, VK_V,
 };
 
+use crate::ui::appicons::AppIcons;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::theme::{Color, Theme};
 
@@ -131,6 +132,8 @@ pub struct Ui {
     pub keyboard: bool,
     /// The open menu. Set it with `open_menu`.
     pub menu: Option<Menu>,
+    /// The icons of apps, for all screens.
+    pub icons: AppIcons,
     /// Widgets before this one are behind a menu or card and take no input.
     modal: usize,
     /// Outline of that menu or card.
@@ -141,6 +144,7 @@ impl Ui {
     /// Starts a new frame. Focus and the open menu stay.
     pub fn begin(&mut self) {
         self.widgets.clear();
+        self.icons.begin();
         self.modal = 0;
     }
 

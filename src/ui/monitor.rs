@@ -49,11 +49,10 @@ use crate::pack;
 use crate::recorder::{lock, Details, Notice, Query, Reply, Shared, WriterMsg, DEV_DISK, DEV_GPU};
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::graph::{self, Pt, Scale};
+use crate::ui::kit::{edge, faded, font, rect};
 use crate::ui::theme::{Color, Theme};
 use crate::ui::timebar::Range;
-use crate::ui::widgets::{
-    high_contrast_theme, Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID, WINDOW_IDS,
-};
+use crate::ui::widgets::{Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID, WINDOW_IDS};
 use crate::ui::{fmt, list, timebar};
 
 /// Widget IDs and action numbers of this file, of `timebar.rs` and of `list.rs`.
@@ -1225,24 +1224,6 @@ impl Tab {
 fn row_width(tabs: &[Tab]) -> f32 {
     let gaps: f32 = tabs.iter().skip(1).map(|t| t.gap).sum();
     tabs.iter().map(Tab::width).sum::<f32>() + gaps
-}
-
-const fn font(size: u8, weight: u16) -> Font {
-    Font { size, weight }
-}
-
-fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
-    Rect { x, y, w, h }
-}
-
-fn faded(c: Color, part: f32) -> Color {
-    let alpha = (part.clamp(0.0, 1.0) * 255.0) as u32;
-    Color(c.0 & 0x00FF_FFFF | alpha << 24)
-}
-
-/// Outline that stands in for a fill in high contrast mode.
-fn edge(t: &Theme) -> Option<(Color, f32)> {
-    high_contrast_theme(t).then_some((t.text, 1.0))
 }
 
 /// Where the seconds that `p` stands for end.

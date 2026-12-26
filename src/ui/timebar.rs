@@ -38,6 +38,7 @@ use crate::recorder::{lock, Query, Reply};
 use crate::rollup::reconstruct;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::graph::{self, Pt};
+use crate::ui::kit::{edge, faded, font, pill, rect};
 use crate::ui::monitor::{value, value_text, Monitor, Part, View, GRAPH, LIVE, TIMEBAR_IDS};
 use crate::ui::theme::{Color, Theme};
 use crate::ui::widgets::{
@@ -1253,18 +1254,6 @@ const SMALL: Font = font(12, 500);
 const BUTTON_W: f32 = 113.0;
 const BOX_W: f32 = 136.0;
 
-const fn font(size: u8, weight: u16) -> Font {
-    Font { size, weight }
-}
-
-fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
-    Rect { x, y, w, h }
-}
-
-fn faded(c: Color, part: f32) -> Color {
-    Color(c.0 & 0x00FF_FFFF | ((part * 255.0) as u32) << 24)
-}
-
 /// `part` of `a` and the rest of `b`.
 fn mixed(a: Color, b: Color, part: f32) -> Color {
     let of = |shift: u32| {
@@ -1272,18 +1261,6 @@ fn mixed(a: Color, b: Color, part: f32) -> Color {
         ((a * part + b * (1.0 - part)) as u32) << shift
     };
     Color(0xFF00_0000 | of(16) | of(8) | of(0))
-}
-
-/// Outline that stands in for a fill in high contrast mode.
-fn edge(t: &Theme) -> Option<(Color, f32)> {
-    high_contrast_theme(t).then_some((t.text, 1.0))
-}
-
-/// The shape of a button.
-fn pill(g: &mut Gfx, ui: &mut Ui, id: u32, r: Rect, t: &Theme) {
-    let hot = ui.hot == Some(id);
-    let fill = if hot { t.nav_pill } else { t.period_button };
-    g.rrect(r, r.h / 2.0, Some(fill), edge(t));
 }
 
 /// The controls, in `r`. `Monitor::layout` has the other rectangles of the screen.

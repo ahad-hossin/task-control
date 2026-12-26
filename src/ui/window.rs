@@ -27,7 +27,8 @@ use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETAUTOHIDEBAREX, APPBARDAT
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::recorder::{lock, Query, Reply, Shared, WriterMsg};
-use crate::ui::gfx::{Align, Font, Gfx, Rect};
+use crate::ui::gfx::{Align, Gfx, Rect};
+use crate::ui::kit::{edge, font, rect};
 use crate::ui::monitor::Monitor;
 use crate::ui::theme::{self, Accent, Color, Mode, Theme};
 use crate::ui::widgets::{
@@ -721,6 +722,7 @@ impl Window {
         } else {
             self.lost = 0;
             self.gfx = Some(gfx);
+            self.ui.icons.load(&self.shared);
         }
         self.tell_focus();
     }
@@ -1138,14 +1140,6 @@ fn is_edit(w: &Widget) -> bool {
     w.role == Role::Edit
 }
 
-fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
-    Rect { x, y, w, h }
-}
-
-fn font(size: u8, weight: u16) -> Font {
-    Font { size, weight }
-}
-
 /// Client coordinates, or screen coordinates, packed in a mouse message.
 fn point_of(lp: LPARAM) -> POINT {
     POINT {
@@ -1198,11 +1192,6 @@ fn title_glyph(g: &mut Gfx, id: u32, mid: (f32, f32), zoomed: bool, scale: f32, 
             g.line(at(-5.0, 5.0), at(5.0, -5.0), color, width, false);
         }
     }
-}
-
-/// Outline that stands in for the fill of a pill in high contrast mode.
-fn edge(t: &Theme) -> Option<(Color, f32)> {
-    high_contrast_theme(t).then_some((t.text, 1.0))
 }
 
 /// 2 px outline around the focused widget, kept inside the window. In a menu row it goes inside.
@@ -1757,7 +1746,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 && win.opened.elapsed() < LATE
                 && win.placed.is_some()
                 && win.placed == place_of(hwnd);
-            let used = win.screen.on_event(&Event::QueryDone);
+            let used = win.ui.icons.take() | win.screen.on_event(&Event::QueryDone);
             let redraw = win.dirty || used;
             let dpi_override = win.dpi_override;
             drop(win);
