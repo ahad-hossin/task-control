@@ -983,7 +983,7 @@ pub(crate) mod tests {
         static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
         let _one = ONE_AT_A_TIME.lock().unwrap();
         let exe = std::env::current_exe().unwrap().into_os_string();
-        let rest = ["--exact", test, "--ignored"].map(OsString::from);
+        let rest = ["--exact", test, "--ignored", "--nocapture"].map(OsString::from);
         let mut line = join_args(std::iter::once(exe).chain(rest));
         unsafe {
             let token = own_token(

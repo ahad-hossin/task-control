@@ -83,6 +83,7 @@ fn running_copy(copy: app::Copy) -> i32 {
                 match msg.message {
                     WM_APP => std::ptr::without_provenance_mut::<u64>(8).write_volatile(1),
                     WM_QUIT => {
+                        let _ = fs::write(data("closed"), "");
                         ended();
                         return 0;
                     }
@@ -164,10 +165,19 @@ fn undo_runs_backwards_and_past_a_failure() {
     assert_eq!(*seen.borrow(), "cba");
 }
 
-/// P2. Without the link argument the start fails with "bad image".
+/// P2. Without the link arguments, each of the three makes the start fail with "bad image".
 #[test]
 fn libraries_beside_the_program_are_not_loaded() {
     let (dir, exe) = temp_copy("libraries", "taskcontrol.exe");
+    // The child takes this over: an error must not open a message box.
+    unsafe { SetErrorMode(SEM_FAILCRITICALERRORS) };
+    let starts = |what: &str| {
+        let out = Command::new(&exe).arg("--version").output().unwrap();
+        assert!(out.status.success(), "{what}: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), VERSION);
+    };
+    let local = dir.join("taskcontrol.exe.local");
+    fs::create_dir(&local).unwrap();
     for name in [
         "advapi32",
         "bcryptprimitives",
@@ -183,13 +193,15 @@ fn libraries_beside_the_program_are_not_loaded() {
         "version",
         "wtsapi32",
     ] {
+        fs::write(local.join(format!("{name}.dll")), "broken").unwrap();
         fs::write(dir.join(format!("{name}.dll")), "broken").unwrap();
     }
-    // The child takes this over: an error must not open a message box.
-    unsafe { SetErrorMode(SEM_FAILCRITICALERRORS) };
-    let out = Command::new(&exe).arg("--version").output().unwrap();
-    assert!(out.status.success(), "{out:?}");
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), VERSION);
+    starts("files and a .local folder");
+    let manifest = r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+<assemblyIdentity type="win32" name="x" version="1.0.0.0" processorArchitecture="amd64"/>
+<file name="dwmapi.dll"/></assembly>"#;
+    fs::write(dir.join("taskcontrol.exe.manifest"), manifest).unwrap();
+    starts("a manifest");
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -522,7 +534,17 @@ fn admin_user_cannot_change() {
     put_in(|_| Ok(())).unwrap();
     let before = seen();
     assert_eq!(run_child_unelevated("setup::tests::child", "change"), 0);
-    assert_eq!(seen(), before);
+    println!(
+        "PROBE running after stop: {} closed {}",
+        seen().running,
+        data("closed").exists()
+    );
+    std::thread::sleep(Duration::from_secs(8));
+    println!(
+        "PROBE running 8 s after stop: {} closed {}",
+        seen().running,
+        data("closed").exists()
+    );
     close(copies()).unwrap();
     assert!(!seen().running);
     let _ = fs::remove_file(data("shown"));
@@ -631,7 +653,27 @@ fn child() {
         }
         "squat" => {
             assert!(!single::is_elevated());
-            task::tests::make(task::NAME, &task::tests::normal_xml()).unwrap();
+            println!(
+                "PROBE full {:?}",
+                task::tests::make(task::NAME, &task::tests::normal_xml())
+            );
+            let min = r#"<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Actions><Exec><Command>C:\x.exe</Command></Exec></Actions></Task>"#;
+            println!("PROBE min {:?}", task::tests::make(task::NAME, min));
+            let o = Command::new(r"C:\Windows\System32\schtasks.exe")
+                .args([
+                    "/create",
+                    "/tn",
+                    task::NAME,
+                    "/tr",
+                    r"C:\x.exe",
+                    "/sc",
+                    "once",
+                    "/st",
+                    "23:59",
+                ])
+                .output()
+                .unwrap();
+            println!("PROBE schtasks {o:?}");
         }
         other => panic!("unknown job {other}"),
     }

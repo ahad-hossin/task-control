@@ -1,5 +1,13 @@
 # The C runtime goes into the program. Otherwise it needs Microsoft's Visual C++ package installed.
-# 0x800 (LOAD_LIBRARY_SEARCH_SYSTEM32): its own libraries come only from System32, never from the
-# folder it is in. It asks for administrator rights, and others may write to a download folder.
+#
+# The program asks for administrator rights, and others may write to a download folder. So nothing
+# beside it may become part of it:
+# - 0x800 (LOAD_LIBRARY_SEARCH_SYSTEM32): its own libraries come only from System32.
+# - A manifest inside: without one, Windows takes a `.manifest` file or a `.local` folder beside the
+#   program, and both can send it to other libraries all the same.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "link-arg=/DEPENDENTLOADFLAG:0x800",
+    "-C", "link-arg=/MANIFEST:EMBED",
+]
