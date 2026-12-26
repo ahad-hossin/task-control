@@ -16,7 +16,7 @@ Budgets, measured on the owner's PC (Ryzen 9 9900X, RTX 5080, about 345 processe
 | Private memory, tray only | under 15 MB | not measured |
 | Private memory, window open | under 40 MB | about 328 MB |
 | CPU, whole processor | under 0.5% | about 2.3% |
-| Installed size | about 5 MB, not counting the carried driver files (about 3.4 MB, section 4) | 78 MB |
+| Installed size | about 5 MB, including the carried driver files (about 150 KB, section 4) | 78 MB |
 
 Each build phase ends by measuring these. A missed budget is reported and fixed before the next phase.
 
@@ -47,7 +47,8 @@ separate download, no second installer. We write no driver, but the program carr
   normal-privilege programs may set but that carries no data, so it cannot be used to issue commands.
 - Nothing is recorded before logon or after logoff.
 
-**Threads:** UI, sampler (once per second), ETW consumer, database writer.
+**Threads:** UI, sampler (once per second), ETW consumer, database writer, sensors, event watcher, app
+control, disk health.
 
 **Dependencies:** `windows` and `rusqlite` with bundled SQLite. Anything more needs a reason in the plan.
 
@@ -56,9 +57,11 @@ separate download, no second installer. We write no driver, but the program carr
 | `sample` | One system and per-process snapshot per second |
 | `etw` | Process starts and stops, network bytes per process |
 | `sensors` | Temperatures, watts, disk health |
-| `apps` | Turns processes into apps: name, icon, publisher, signature, hash |
+| `apps` | Turns processes into apps: name, icon, publisher |
+| `facts` | Signature, hash, version details |
 | `db` | Storage, rollup, range queries |
-| `rules` | Disable, block network, priority |
+| `control` | Protected list, kill, suspend, priority |
+| `block` | Disable, block network |
 | `events` | Detectors that write events |
 | `system` | Startup apps, services, file locks |
 | `ui` | Window, drawing, input, screens |
@@ -94,10 +97,13 @@ A missing source hides its tab or value. It never shows zero in place of "unknow
 
 **CPU temperature driver.** Windows gives no usable CPU temperature to normal programs; it takes a kernel
 driver. 64-bit Windows only loads drivers signed by Microsoft, which a private project cannot get for its own
-driver. So Task Control carries the official, unmodified, signed PawnIO files.
+driver. So Task Control carries the official, unmodified, signed PawnIO files: the driver is three files of
+about 150 KB together, and the AMD module is a few KB.
 
-- **Setup:** Task Control sets the driver up itself the first time CPU temperature is turned on, after one
-  question that says a driver will be installed.
+- **Setup:** Task Control sets the driver up itself, without PawnIO's own installer, the first time CPU
+  temperature is turned on, after one question that says a driver will be installed. Only if that cannot be
+  done without a window is PawnIO's installer (3.4 MB) carried instead and run silently; it then does not
+  count in the program size.
 - **Removal:** removing Task Control removes the driver too, if Task Control installed it and no other program
   needs it. A copy that was there before is used and left alone.
 - **Refused or blocked:** if the user says no, or the driver is blocked, CPU temperature is unavailable,
@@ -114,12 +120,15 @@ file's version info and its digital signature. Signature results are cached by p
 - **CPU and GPU:** measured.
 - **RAM, disks, motherboard and fans:** estimated from part type and activity, shown with "~".
 - **Power supply loss:** estimated from an efficiency setting, 90% by default.
-- **Total:** all of the above. The monitor and other devices are not included.
+- **Total:** all of the above. The monitor and other devices are not included. Without NVML, GPU watts are
+  unknown: the Power tab shows the percent of the power limit, and the total says "without GPU".
 - **Calibration:** the user may enter one wall meter reading. The difference goes into the motherboard and
   fans estimate, which cannot go below zero.
-- **Per app:** CPU watts above idle are split by CPU time, and GPU watts above idle by GPU time. The rest is
-  listed as "Idle and system". Always labelled as an estimate.
-- **Cost:** kWh times the user's price, per day, month and app. No price set means only kWh is shown.
+- **Per app:** CPU watts above idle are split by CPU time, and GPU watts above idle by GPU time. Idle watts
+  are the lowest minute average of this week and last week. The rest (idle, estimated parts, power supply
+  loss) is listed as "Idle and system". Always labelled as an estimate.
+- **Cost:** kWh times the user's price, per day, month and app. Cost per app covers at most 31 days. Today's
+  price is used for all history. No price set means only kWh is shown.
 
 The graph stacks CPU, GPU, estimated parts and power supply loss, with the usual history controls.
 
@@ -143,6 +152,9 @@ SQLite in WAL mode. The writer commits every 10 seconds, so a crash loses at mos
   measured on synthetic data (130 apps, 24 active each second), not on real use: rows a tenth larger take
   about 310 MB per year, because one fewer fits on a page. The phase 1 soak replaces them with a
   measurement of real use. Settings shows the size.
+- Phase 4 (temperatures and energy) adds about 30 MB once and 8 MB per year, measured on made-up rows.
+- Phases 2 to 5 use schema version 2. Before the upgrade, a full copy of the history file is made. It is
+  deleted after 30 days. If the copy fails, the file is not changed and only the live view works.
 - Range picks the level: up to 3 hours uses seconds, up to 30 days uses minutes, longer uses 5 minutes. If
   the preferred level no longer covers the range, the next one is used.
 - The time menu has 5 minutes, 3 hours, 1 day, 3 days, 30 days, 1 year, all time and custom.
@@ -156,7 +168,8 @@ Layout, sizes and behavior follow `ui-notes.md`. The name, logo, icons and defau
 
 **Monitor.** Tabs: CPU, Memory, Disk, GPU, Net, Processes, Temp, Power. Memory-style used/total bar on GPU
 for VRAM. Event badges above the graph. Hover popup, click for a past moment, drag to zoom, range slider.
-App list with search, sort (current measure, publisher, app type, CPU priority) and Ctrl to pause.
+App list with search, sort (current measure, publisher, app type, CPU priority) and Ctrl to pause. Clicking
+an app row opens its details.
 Disk and GPU tabs total all devices, with a selector when there are several.
 
 **Apps.** Publisher cards with unsigned apps first, search, and filters for activity, disabled, network
@@ -169,8 +182,10 @@ free space history), and file locks (choose a file, see what holds it).
 
 **Side panel.** App details, event details and settings. "About" shows the file's own description.
 
-**Settings.** Run at startup, replace Task Manager, theme, accent, visible tabs, shortcuts, °C/°F, critical
-temperatures, electricity price, power supply efficiency, wall reading, history size and clear, pause.
+**Settings.** Run at startup, replace Task Manager, theme, accent, visible tabs, shortcuts (show the window,
+pause), CPU temperature on/off, °C/°F, critical temperatures, electricity price, power supply efficiency,
+wall reading, history size and clear, pause, "Open Windows Task Manager". Clearing the history keeps events
+and disk health.
 
 **Look.** Roboto, embedded. Icons are Solar Linear by 480 Design (CC BY 4.0), taken
 from icons-d2 commit `8ba284d`. Only the icons in use are copied into `assets/icons`, and About credits the
@@ -193,11 +208,20 @@ If the graphics driver resets or the display changes, drawing resources are rebu
 | Action | How | Notes |
 |---|---|---|
 | Kill | End every process of the app, or one | Confirmation with "Don't ask again" |
-| Suspend, resume | `NtSuspendProcess`, `NtResumeProcess` | Shows a paused state |
+| Suspend, resume | Process state change object (`NtCreateProcessStateChange`) | Shows a paused state |
 | Disable | Windows "Image File Execution Options" rule filtered by full path, then kill | Blocks before start, stays after restart |
 | Block network | Windows Firewall rules, in and out, by path, in a "Task Control" group | Warn if Windows Firewall is off |
 | CPU priority | Saved, set at start, checked every second | Low to High. No Realtime |
 
+- **Suspended apps** run again when Task Control ends, also after a crash. This is still to be proven; if it
+  does not hold, `NtSuspendProcess` is used.
+- **Disable rule:** a subkey of our own under the file name's key, with the full path as filter and Windows'
+  `systray.exe` as `Debugger`, so a start runs that instead and it ends at once. Other programs' entries are
+  not changed, and if one is in the way the app is not disabled and the reason is shown.
+- **Rule keys** get fixed rights, so that normal programs cannot change them.
+- **Removed rules:** a disable or network rule that another program removed is shown and not put back.
+- **Parts of Windows** outside the protected list (files under the Windows folder) can be disabled or blocked,
+  but it always asks first.
 - **Moved apps:** some apps change folder with each update. If a new path has the same file name and the same
   valid publisher as a disabled or blocked app, the rule is extended to it.
 - **Store apps:** if the rule does not stop one from starting, it is killed on launch. Phase 2 tests this.
@@ -226,30 +250,41 @@ If the graphics driver resets or the display changes, drawing resources are rebu
 GPU load is not a slowdown trigger, because games are expected to fill it. Critical temperature and disk
 health also show a normal Windows notification. Events are kept until cleared.
 
+A repeat of the same thing shortly after the last one does not make a new event: the stored one gets a later
+end and a count, and is unread again. One event takes repeats for at most 24 hours. New or updated files of
+Windows are one event per day.
+
+GPU and disks have critical temperatures from the start. The CPU has none until the user sets one, because
+modern Ryzen processors reach about 95 °C by design under full load.
+
 On first run, existing apps, startup items, services and extensions are recorded silently as a baseline.
 
 ## 10. Task Manager replacement
 
 - The switch adds a `Debugger` value for `taskmgr.exe` under Image File Execution Options, pointing to Task
   Control. This is a redirect that Windows supports, not an official "default task manager" setting.
-- It is offered, ticked, at the end of installation and can be changed in Settings.
+- It is offered, ticked, in the window that opens after installation and can be changed in Settings.
+- The redirect exists only while Task Control runs, or after a crash. It is set at each start and removed at
+  each orderly end (exit, logoff, shutdown, update, uninstall), and Windows drops it at a restart. After Exit,
+  Ctrl+Shift+Esc opens the original Task Manager.
 - When triggered, Task Control shows its running window. If none answers, it starts the scheduled task. If
   that fails too, it opens the original Task Manager.
-- The cog menu has "Open Windows Task Manager".
-- At each start it checks that the redirect still exists, since Windows updates may remove it. If it was
-  removed, it tells the user and does not silently put it back.
+- Settings and the tray menu have "Open Windows Task Manager".
+- If something else removes the redirect while Task Control runs, the switch goes off, the user is told, and
+  it is not put back.
 - `restore-task-manager.reg` is installed beside the program, in case it is ever broken.
 
 ## 11. Install and uninstall
 
 `taskcontrol.exe --install` copies itself, creates the data folder and scheduled task, and registers an entry
-in Installed apps. `--uninstall` removes the redirect first, then disable rules, firewall rules, the task, the
-CPU temperature driver (under the conditions in section 4) and the program. It asks whether to keep the
-history. Both work without an installer framework.
+in Installed apps. `--uninstall` removes the redirect first, closes running copies, then removes disable
+rules, firewall rules, the CPU temperature driver (under the conditions in section 4), the task and the
+program. It asks whether to keep the history. Both work without an installer framework.
 
 ## 12. Pause
 
-Pause stops sampling, ETW and event detection until the window is opened again. Disable and network rules
+Pause stops sampling, ETW and event detection until the window is opened again, or the program or the PC
+restarts. Disable and network rules
 keep working because Windows enforces them. The user chooses whether priority rules and the handling of
 moved and Store apps also stay active, which needs light process monitoring.
 
@@ -286,8 +321,13 @@ moved and Store apps also stay active, which needs light process monitoring.
 
 ## 15. Phases
 
-Each phase leaves a usable program. Until phase 5 adds installation, it is started by hand with an admin
-prompt and stops at logoff.
+Each phase leaves a usable program. Until installation is added, it is started by hand with an admin prompt
+and stops at logoff. Installation and start at logon, part of phase 5, are built first.
+
+Phases 2 to 5 share one base and are built side by side. Plans:
+[phase 2](../plans/2026-12-26-phase-2-apps.md),
+[phases 3 and 4](../plans/2026-12-26-phase-3-4-events-and-power.md),
+[phase 5](../plans/2026-12-26-phase-5-system-and-setup.md).
 
 1. **Recorder and Monitor:** sampling, database, CPU, Memory, Disk, GPU, VRAM, Net and Processes tabs, themes, tray, Win+Ctrl+A.
 2. **Apps:** Apps screen, details panel, kill, suspend, disable, block network, priority.
@@ -315,16 +355,28 @@ memory is similar, but it commits less than a third as much and does not depend 
 
 ## 17. To prove early
 
-Each is tested at the start of its phase, before other work depends on it.
+Each is tested before other work depends on it. All questions are in the "To prove" sections of the plans:
+[phase 2](../plans/2026-12-26-phase-2-apps.md) section 5,
+[phases 3 and 4](../plans/2026-12-26-phase-3-4-events-and-power.md) section 7,
+[phase 5](../plans/2026-12-26-phase-5-system-and-setup.md) section 6. These can only be answered on the
+owner's PC:
 
-| Phase | Question | If it fails |
+| Plan | Question | If it fails |
 |---|---|---|
-| 2 | Does the disable rule stop Store apps? | Kill on launch |
-| 2 | Does a firewall rule cut connections that are already open? | Say so, and offer to restart the app |
-| 4 | Does PawnIO's module read this CPU's temperature? | Temp tab shows GPU and disks only |
-| 4 | Can the carried PawnIO files be set up without PawnIO's own installer window? | Run its installer silently from inside Task Control |
-| 5 | Can the original Task Manager be opened while the redirect is on? | Remove the redirect briefly, open it, then restore it |
-| 5 | Does the redirect cover every way of opening Task Manager? | List the ones it does not cover |
+| R2 | Does the disable rule stop Store apps? | End them at launch, and say so |
+| R3 | Does a new firewall rule cut connections that are already open? | Say so, and offer to restart the app |
+| Q2 | Are sleep and wake logged with the expected event IDs? | Read other event IDs |
+| Q3 | Does PawnIO's module read this CPU's temperature? | Temp tab shows GPU and disks only |
+| Q4 | Do other monitoring programs share the lock used to read it? | Drop sudden jumps |
+| Q8 | Does the energy meter device give a running CPU total? | Use the Windows performance counter |
+| Q9 | Does the NVIDIA driver report GPU temperature and power limit share to Windows? | Temperature from NVML |
+| Q10 | Does NVML give GPU energy with little memory use? | Power times time, or power limit times share |
+| Q11 | Do the SATA drives report temperature without being woken? | Only NVMe, others while awake |
+| Q12 | Are the power estimates near a wall meter? | Correct the constants |
+| P6 | Is the redirect gone after a restart? | Permanent key, removed at exit, and a cleanup task at logon |
+| P7 | Which ways of opening Task Manager does the redirect cover? | List the others in Settings |
+| P9 | Do the SATA drives report wear? | "Not reported" |
+| P11 | Does Defender accept the redirect and the unsigned program? | Tell the user what was blocked |
 
 ## 18. Advanced features
 

@@ -3,3 +3,5 @@
 *.png binary
 *.ico binary
 *.ttf binary
+# Signed files: any change, also of line ends, breaks the signature
+assets/pawnio/** -text

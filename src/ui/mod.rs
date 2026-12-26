@@ -1167,6 +1167,23 @@ mod tests {
         assert!(lock(&shared.replies).is_empty());
     }
 
+    /// Fails after a change of the version in `Cargo.toml`: run `tools\app-res.ps1`.
+    #[test]
+    fn program_file_shows_this_version() {
+        let version = env!("CARGO_PKG_VERSION");
+        let numbers = format!("{},0", version.replace('.', ","));
+        let rc = include_str!("../../assets/app.rc");
+        assert!(rc.contains(&format!("#define VERSION_NUMBERS {numbers}")));
+        assert!(rc.contains(&format!("#define VERSION_TEXT \"{version}\"")));
+        // The compiled file is what the program gets.
+        let text: Vec<u8> = format!("ProductVersion\0{version}\0")
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let res = include_bytes!("../../assets/app.res");
+        assert!(res.windows(text.len()).any(|w| w == text));
+    }
+
     #[test]
     fn icon_is_a_white_line_on_an_accent_square() {
         let pulse = icons::ICONS.iter().find(|i| i.0 == "pulse").unwrap();
