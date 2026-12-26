@@ -152,6 +152,9 @@ pub struct Monitor {
     pts: Vec<Pt>,
     /// Seconds per database row of `pts`.
     step: i64,
+    /// Points, step and measure from before the view changed. They stay on the graph for as long
+    /// as the time bar waits for the new ones.
+    held: Option<(Vec<Pt>, i64, Measure)>,
     /// `t` of the newest row taken from the ring.
     seen: Option<i64>,
     dev_gen: Option<u32>,
@@ -192,6 +195,7 @@ impl Monitor {
             now: clock.map_or(0, |d| d.as_secs() as i64),
             pts: Vec::new(),
             step: 1,
+            held: None,
             seen: None,
             dev_gen: None,
             dev: None,
@@ -231,9 +235,13 @@ impl Monitor {
         }
         self.want_cores(true);
         if (view.measure, view.range, view.device) != (old.measure, old.range, old.device) {
+            if self.held.is_none() || !self.timebar.waiting() {
+                self.held = Some((take(&mut self.pts), self.step, old.measure));
+            }
             self.reload();
         }
         timebar::view_changed(self, &old);
+        self.let_go();
         list::view_changed(self, &old);
         true
     }
@@ -246,17 +254,34 @@ impl Monitor {
         }
     }
 
-    /// The points on the graph, in its unit: 0.01% also for memory. One with `n` 0 only marks an
-    /// end of the range.
-    pub fn points(&self) -> &[Pt] {
-        &self.pts
+    /// Where the newest row ends.
+    pub fn now(&self) -> i64 {
+        self.now
     }
 
-    /// Shows points that came from the database for the current view, as `Db::graph` gives them,
-    /// in place of what the live ring has. `step` is `Level::secs`.
-    ///
-    /// Rows the database does not have yet are added from the ring, now and at each tick.
-    pub fn set_points(&mut self, mut pts: Vec<Pt>, step: i64) {
+    /// The points on the graph, in its unit: 0.01% also for memory. One with `n` 0 only marks an
+    /// end of the range. They are those of the view before while the time bar waits for an answer.
+    pub fn points(&self) -> &[Pt] {
+        self.picture().0
+    }
+
+    /// What is on the graph: points, seconds per database row, and what they measure.
+    fn picture(&self) -> (&[Pt], i64, Measure) {
+        match &self.held {
+            Some((pts, step, measure)) if self.timebar.waiting() => (pts, *step, *measure),
+            _ => (&self.pts, self.step, self.view.measure),
+        }
+    }
+
+    /// Forgets the picture before once nothing is on its way that would replace it.
+    fn let_go(&mut self) {
+        if !self.timebar.waiting() {
+            self.held = None;
+        }
+    }
+
+    /// Points as `Db::graph` gives them for the current measure, in the unit of the graph.
+    pub fn in_unit(&self, mut pts: Vec<Pt>) -> Vec<Pt> {
         if self.view.measure == Measure::Mem {
             // shortcut: the share is of the memory there is now; store the total per point if
             // history from before a memory upgrade has to be right.
@@ -270,6 +295,16 @@ impl Monitor {
                 None => pts.clear(),
             }
         }
+        pts
+    }
+
+    /// Shows points that came from the database for the current view, as `Db::graph` gives them,
+    /// in place of what the live ring has. `step` is `Level::secs`.
+    ///
+    /// Rows the database does not have yet are added from the ring, now and at each tick.
+    pub fn set_points(&mut self, pts: Vec<Pt>, step: i64) {
+        let pts = self.in_unit(pts);
+        self.held = None;
         let have = pts.last().map_or(i64::MIN, end_of);
         self.pts = pts;
         self.step = step.max(1);
@@ -313,7 +348,8 @@ impl Monitor {
 
     /// First and last time of the plot, as the graph works them out from the points.
     fn span(&self) -> (i64, i64) {
-        graph::time_range(&self.pts, self.step).unwrap_or(self.visible())
+        let (pts, step, _) = self.picture();
+        graph::time_range(pts, step).unwrap_or(self.visible())
     }
 
     /// Reads the whole ring again, after the view has changed.
@@ -617,6 +653,7 @@ impl Monitor {
                 };
             }
         }
+        self.let_go();
         redraw
     }
 
@@ -706,19 +743,24 @@ impl Monitor {
     }
 
     fn draw_graph(&self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
-        let (r, measure) = (self.layout.graph, self.view.measure);
-        let scale = graph::scale(&self.pts, measure);
-        graph::draw(g, r, &self.pts, &scale, measure, self.step, t);
+        let r = self.layout.graph;
+        let (pts, step, measure) = self.picture();
+        let scale = graph::scale(pts, measure);
+        graph::draw(g, r, pts, &scale, measure, step, t);
         let plot = graph::plot_rect(r);
         let (from, to) = self.span();
         // A dot where the line is now.
-        let last = self.pts.iter().rev().find(|p| p.n > 0);
+        let last = pts.iter().rev().find(|p| p.n > 0);
         if let (Some(p), Range::Live(_)) = (last.filter(|p| end_of(p) >= to), self.view.range) {
             let y = plot.y + plot.h - scale.y(p.avg) * plot.h;
             let dot = rect(plot.x + plot.w - 2.5, y - 2.5, 5.0, 5.0);
             g.rrect(dot, 2.5, Some(t.accent), None);
         }
-        ui.add(Widget::new(GRAPH, Role::Image, r, self.graph_name()));
+        ui.add(Widget {
+            action: timebar::PIN,
+            value: timebar::spoken(self),
+            ..Widget::new(GRAPH, Role::Image, r, self.graph_name())
+        });
 
         let labels = self.layout.time_labels;
         let per_sec = plot.w / to.saturating_sub(from).max(1) as f32;
@@ -1189,7 +1231,7 @@ fn of_device(measure: Measure, e: &Entry) -> u64 {
 }
 
 /// What `row` adds to the graph of `view`.
-fn value(view: &View, row: &Row) -> Option<f64> {
+pub fn value(view: &View, row: &Row) -> Option<f64> {
     let v = match view.device {
         None => total(view.measure, &row.sys)?,
         Some(id) => {
@@ -1200,7 +1242,7 @@ fn value(view: &View, row: &Row) -> Option<f64> {
     Some(v as f64)
 }
 
-fn value_text(measure: Measure, v: u64) -> String {
+pub fn value_text(measure: Measure, v: u64) -> String {
     match measure {
         Measure::Cpu | Measure::Mem | Measure::Gpu => fmt::pct(v),
         Measure::Disk | Measure::Net => fmt::rate(v),
