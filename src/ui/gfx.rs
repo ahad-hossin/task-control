@@ -41,6 +41,8 @@ const FONTS: [(&[u8], PCWSTR); 3] = [
 const MAX_TEXT_CHARS: usize = 512;
 /// Largest bitmap side `Gfx::bitmap` accepts.
 const MAX_BITMAP_PX: u32 = 1024;
+/// Most bitmaps kept, more than are in view at once.
+const MAX_BITMAPS: usize = 128;
 /// Coordinates are clamped to this, far outside any window.
 const MAX_COORD: f32 = 1.0e6;
 
@@ -591,6 +593,9 @@ impl Gfx {
             let Ok(bitmap) = made else {
                 return;
             };
+            if self.bitmaps.len() >= MAX_BITMAPS {
+                self.bitmaps.clear(); // those in use are made again at their next draw
+            }
             self.bitmaps.insert(key, (bitmap, px));
         }
         if let Some((bitmap, _)) = self.bitmaps.get(&key) {
