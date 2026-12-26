@@ -83,7 +83,6 @@ fn running_copy(copy: app::Copy) -> i32 {
                 match msg.message {
                     WM_APP => std::ptr::without_provenance_mut::<u64>(8).write_volatile(1),
                     WM_QUIT => {
-                        let _ = fs::write(data("closed"), "");
                         ended();
                         return 0;
                     }
@@ -128,6 +127,7 @@ fn names_are_the_test_ones() {
         NEW,
         OLD,
         RESTORE,
+        STATE_KEY,
         LINK,
         ENTRY,
         CLASS,
@@ -532,19 +532,9 @@ fn admin_user_cannot_change() {
     let Some(_clean) = Clean::start() else { return };
     let _com = Com::new();
     put_in(|_| Ok(())).unwrap();
-    let _before = seen();
+    let before = seen();
     assert_eq!(run_child_unelevated("setup::tests::child", "change"), 0);
-    println!(
-        "PROBE running after stop: {} closed {}",
-        seen().running,
-        data("closed").exists()
-    );
-    std::thread::sleep(Duration::from_secs(8));
-    println!(
-        "PROBE running 8 s after stop: {} closed {}",
-        seen().running,
-        data("closed").exists()
-    );
+    assert_eq!(seen(), before);
     close(copies()).unwrap();
     assert!(!seen().running);
     let _ = fs::remove_file(data("shown"));
@@ -559,7 +549,7 @@ fn admin_user_cannot_change() {
 fn admin_foreign_task_refused() {
     let Some(_clean) = Clean::start() else { return };
     let _com = Com::new();
-    assert_eq!(run_child_unelevated("setup::tests::child", "squat"), 0);
+    task::tests::make(task::NAME, &task::tests::normal_xml()).unwrap();
     let (code, text) = put_in(|_| Ok(())).unwrap_err();
     println!("{text}");
     assert!(code == 2 && text.contains("was not made by Task Control"));
@@ -650,30 +640,6 @@ fn child() {
         "run" => {
             task::run().unwrap();
             assert!(show_window(10));
-        }
-        "squat" => {
-            assert!(!single::is_elevated());
-            println!(
-                "PROBE full {:?}",
-                task::tests::make(task::NAME, &task::tests::normal_xml())
-            );
-            let min = r#"<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Actions><Exec><Command>C:\x.exe</Command></Exec></Actions></Task>"#;
-            println!("PROBE min {:?}", task::tests::make(task::NAME, min));
-            let o = Command::new(r"C:\Windows\System32\schtasks.exe")
-                .args([
-                    "/create",
-                    "/tn",
-                    task::NAME,
-                    "/tr",
-                    r"C:\x.exe",
-                    "/sc",
-                    "once",
-                    "/st",
-                    "23:59",
-                ])
-                .output()
-                .unwrap();
-            println!("PROBE schtasks {o:?}");
         }
         other => panic!("unknown job {other}"),
     }

@@ -70,6 +70,9 @@ pub(crate) use name;
 
 pub const DIR: &str = name!(r"C:\Program Files\Task Control", "");
 pub const EXE: &str = name!(r"C:\Program Files\Task Control", r"\taskcontrol.exe");
+/// Key under `HKEY_LOCAL_MACHINE` for what must survive a lost history file. Made by whoever first
+/// needs it, with `reg::create`.
+pub const STATE_KEY: &str = name!(r"SOFTWARE\Task Control", "");
 /// Window class of the controller window, by which running copies are found.
 pub(crate) const CLASS: &str = name!("TaskControl.Controller", "");
 const NEW: &str = name!(r"C:\Program Files\Task Control", r"\taskcontrol.new.exe");
