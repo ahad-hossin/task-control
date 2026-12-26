@@ -11,6 +11,7 @@ pub mod facts;
 pub mod model;
 pub mod pack;
 pub mod recorder;
+pub mod reg;
 pub mod rollup;
 pub mod sample;
 pub mod sensors;

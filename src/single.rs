@@ -462,7 +462,7 @@ fn join_args(args: impl IntoIterator<Item = OsString>) -> Vec<u16> {
     out
 }
 
-fn is_elevated() -> bool {
+pub(crate) fn is_elevated() -> bool {
     let Ok(token) = own_token(TOKEN_QUERY) else {
         return false;
     };
@@ -489,15 +489,15 @@ fn own_token(access: TOKEN_ACCESS_MASK) -> Result<Owned<HANDLE>> {
     }
 }
 
-fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+pub(crate) fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(Some(0)).collect()
 }
 
 /// A security descriptor allocated by Windows.
-struct Sd(PSECURITY_DESCRIPTOR);
+pub(crate) struct Sd(PSECURITY_DESCRIPTOR);
 
 impl Sd {
-    fn parse(sddl: &str) -> Option<Sd> {
+    pub fn parse(sddl: &str) -> Option<Sd> {
         let text = wide(sddl);
         let mut sd = PSECURITY_DESCRIPTOR::default();
         unsafe {
@@ -513,7 +513,7 @@ impl Sd {
     }
 
     /// Valid only while `self` lives.
-    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+    pub fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: self.0 .0,
