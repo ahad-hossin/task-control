@@ -14,21 +14,26 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::model::{
-    Entry, Kind, Row, SysVals, A_CPU, A_CPU_PK, A_DISK_PK, A_DISK_R, A_DISK_W, A_GPU, A_GPU_PK,
-    A_MEM, A_MEM_PK, A_NET_PK, A_NET_RX, A_NET_TX, A_PROCS, A_VRAM, A_VRAM_PK, D_DISK_ACT_PK,
-    D_DISK_PK, D_DISK_R, D_DISK_W, D_GPU_PK, D_VRAM_PK, NF, NS, SYS_KIND, S_DISK_PK, S_DISK_R,
-    S_DISK_W, S_NET_PK, S_NET_RX, S_NET_TX,
+    Entry, Kind, Row, SysVals, A_CPU, A_CPU_PK, A_DISK_PK, A_DISK_R, A_DISK_W, A_ENERGY, A_GPU,
+    A_GPU_PK, A_MEM, A_MEM_PK, A_NET_PK, A_NET_RX, A_NET_TX, A_PROCS, A_VRAM, A_VRAM_PK,
+    D_DISK_ACT_PK, D_DISK_PK, D_DISK_R, D_DISK_W, D_GPU_PK, D_TEMP, D_TEMP_PK, D_VRAM_PK, NF, NS,
+    SYS_KIND, S_DISK_PK, S_DISK_R, S_DISK_W, S_E_CPU, S_E_EST, S_E_GPU, S_E_LOSS, S_NET_PK,
+    S_NET_RX, S_NET_TX, S_POWER_PK,
 };
 use crate::pack;
 
 /// Fields a level S1 list leaves out while they are unchanged.
 const CARRY: [usize; 3] = [A_MEM, A_VRAM, A_PROCS];
 const CARRY_MASK: u32 = 1 << A_MEM | 1 << A_VRAM | 1 << A_PROCS;
-const ACTIVE_MASK: u32 =
-    1 << A_CPU | 1 << A_DISK_R | 1 << A_DISK_W | 1 << A_GPU | 1 << A_NET_RX | 1 << A_NET_TX;
+const ACTIVE_MASK: u32 = 1 << A_CPU
+    | 1 << A_DISK_R
+    | 1 << A_DISK_W
+    | 1 << A_GPU
+    | 1 << A_NET_RX
+    | 1 << A_NET_TX
+    | 1 << A_ENERGY;
 
-/// How each app field rolls up. A `Peak` field is fed by its `Avg` field or by `APP_RATE`;
-/// bit 15 is not used yet, so nothing feeds it and it is dropped.
+/// How each app field rolls up. A `Peak` field is fed by its `Avg` field or by `APP_RATE`.
 const APP_KIND: [Kind; NF] = [
     Kind::Avg(Some(A_CPU_PK)),  // cpu
     Kind::Avg(Some(A_MEM_PK)),  // mem
@@ -45,7 +50,7 @@ const APP_KIND: [Kind; NF] = [
     Kind::Peak,
     Kind::Peak,
     Kind::Peak,
-    Kind::Peak,
+    Kind::Sum, // energy
 ];
 const DEV_KIND: [Kind; NF] = [
     Kind::Sum,                      // disk_r
@@ -58,7 +63,7 @@ const DEV_KIND: [Kind; NF] = [
     Kind::Peak,
     Kind::Max, // vram_total
     Kind::Peak,
-    Kind::Peak,
+    Kind::Avg(Some(D_TEMP_PK)), // temperature
     Kind::Peak,
     Kind::Peak,
     Kind::Peak,
@@ -71,9 +76,11 @@ const APP_RATE: [(usize, usize, usize); 2] = [
     (A_NET_PK, A_NET_RX, A_NET_TX),
 ];
 const DEV_RATE: [(usize, usize, usize); 1] = [(D_DISK_PK, D_DISK_R, D_DISK_W)];
-const SYS_RATE: [(usize, usize, usize); 2] = [
-    (S_DISK_PK, S_DISK_R, S_DISK_W),
-    (S_NET_PK, S_NET_RX, S_NET_TX),
+/// The same for the system values: the peak and the columns that are added up.
+const SYS_RATE: [(usize, &[usize]); 3] = [
+    (S_DISK_PK, &[S_DISK_R, S_DISK_W]),
+    (S_NET_PK, &[S_NET_RX, S_NET_TX]),
+    (S_POWER_PK, &[S_E_CPU, S_E_GPU, S_E_EST, S_E_LOSS]),
 ];
 
 fn has(e: &Entry, i: usize) -> bool {
@@ -145,10 +152,15 @@ pub fn reconstruct(rows: &[Row], carry: bool) -> Vec<Vec<Entry>> {
 struct Acc {
     sum: [u128; NF],
     max: [u64; NF],
+    /// Seconds with a known `D_TEMP`.
+    temp_n: u64,
 }
 
 impl Acc {
     fn add(&mut self, e: &Entry, n: u64, kinds: &[Kind; NF], rates: &[(usize, usize, usize)]) {
+        if is_temp(D_TEMP, kinds) && has(e, D_TEMP) {
+            self.temp_n += n;
+        }
         for (i, kind) in kinds.iter().enumerate() {
             let v = val(e, i);
             match *kind {
@@ -169,6 +181,8 @@ impl Acc {
     }
 
     /// Averages are over `n_total`, the whole bucket, so an app present for half of it has half the average.
+    /// A temperature is the exception: it is over the seconds it is known for, since a missing one is unknown
+    /// and not zero.
     /// A peak that a reader would work out anyway is left out (see the module text).
     fn finish(
         &self,
@@ -183,6 +197,7 @@ impl Acc {
         };
         for (i, kind) in kinds.iter().enumerate() {
             let v = match kind {
+                Kind::Avg(_) if is_temp(i, kinds) => round_div(self.sum[i], self.temp_n),
                 Kind::Avg(_) => round_div(self.sum[i], n_total),
                 Kind::Sum => u64::try_from(self.sum[i]).unwrap_or(u64::MAX),
                 Kind::Max | Kind::Peak => self.max[i],
@@ -204,6 +219,11 @@ impl Acc {
         }
         e
     }
+}
+
+/// `D_TEMP`, the one averaged field where missing means unknown. App fields have no such field.
+fn is_temp(i: usize, kinds: &[Kind; NF]) -> bool {
+    i == D_TEMP && kinds[i] == Kind::Avg(Some(D_TEMP_PK))
 }
 
 /// The one reader of peak fields: the stored peak, or what a missing one stands for.
@@ -310,15 +330,13 @@ fn roll_sys(rows: &[Row]) -> [Option<u64>; NS] {
             Kind::Peak => {}
         }
     }
-    for (pk, a, b) in SYS_RATE {
+    for (pk, parts) in SYS_RATE {
         out[pk] = rows
             .iter()
             .filter_map(|r| {
                 r.sys.v[pk].or_else(|| {
-                    let sum = match (r.sys.v[a], r.sys.v[b]) {
-                        (None, None) => return None,
-                        (x, y) => x.unwrap_or(0).saturating_add(y.unwrap_or(0)),
-                    };
+                    let known = parts.iter().filter_map(|&i| r.sys.v[i]);
+                    let sum = known.reduce(u64::saturating_add)?;
                     Some(sum / u64::from(r.sys.n.max(1)))
                 })
             })

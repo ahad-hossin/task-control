@@ -75,7 +75,7 @@ fn text_at(bytes: &[u8], off: u32) -> String {
 }
 
 /// Key and name from a `STORAGE_DEVICE_DESCRIPTOR` in `bytes`.
-fn identity(bytes: &[u8], index: u32) -> (String, String) {
+pub(crate) fn identity(bytes: &[u8], index: u32) -> (String, String) {
     let field = |off: usize| {
         let at = bytes
             .get(off..off + 4)
@@ -100,10 +100,15 @@ fn identity(bytes: &[u8], index: u32) -> (String, String) {
     (key, name)
 }
 
-/// `key`, with the drive number added if another drive has it: some USB cases and virtual drives all
-/// report the same serial number.
-fn unique(key: String, index: u32, drives: &[Drive]) -> String {
-    if drives.iter().any(|d| d.key == key) {
+/// `key`, with the drive number added if it is one of `taken`: some USB cases and virtual drives all
+/// report the same serial number. Whoever goes through the drives on its own must do the same, in the
+/// order of the drive numbers, to get the keys of the device list.
+pub(crate) fn unique<'a>(
+    key: String,
+    index: u32,
+    mut taken: impl Iterator<Item = &'a str>,
+) -> String {
+    if taken.any(|k| k == key) {
         format!("{key}|#{index}")
     } else {
         key
@@ -187,7 +192,7 @@ impl Disks {
                 &[]
             };
             let (key, name) = identity(known, index);
-            let key = unique(key, index, &self.drives);
+            let key = unique(key, index, self.drives.iter().map(|d| d.key.as_str()));
             self.drives.push(Drive {
                 index,
                 handle,
@@ -379,9 +384,12 @@ mod tests {
 
     #[test]
     fn drives_with_the_same_serial_number() {
+        fn keys(drives: &[Drive]) -> impl Iterator<Item = &str> {
+            drives.iter().map(|d| d.key.as_str())
+        }
         let mut drives = Vec::new();
         for index in 0..3 {
-            let key = unique("USB|0123".into(), index, &drives);
+            let key = unique("USB|0123".into(), index, keys(&drives));
             drives.push(Drive {
                 index,
                 handle: Default::default(),
@@ -390,9 +398,9 @@ mod tests {
                 prev: None,
             });
         }
-        let keys: Vec<&str> = drives.iter().map(|d| d.key.as_str()).collect();
-        assert_eq!(keys, ["USB|0123", "USB|0123|#1", "USB|0123|#2"]);
-        assert_eq!(unique("USB|9".into(), 3, &drives), "USB|9");
+        let all: Vec<&str> = keys(&drives).collect();
+        assert_eq!(all, ["USB|0123", "USB|0123|#1", "USB|0123|#2"]);
+        assert_eq!(unique("USB|9".into(), 3, keys(&drives)), "USB|9");
     }
 
     #[test]

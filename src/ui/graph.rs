@@ -24,6 +24,8 @@ const RED_DARK: Color = Color(0xFFFF_6B6B);
 /// A longer list is merged before drawing, so a paint stays short whatever the caller sends.
 const MAX_POINTS: usize = 4096;
 const CORNER: f32 = 3.0;
+/// 60, 80, 100 and 120 °C.
+const TEMP_TOPS: [f64; 4] = [600.0, 800.0, 1000.0, 1200.0];
 const PCT_TOPS: [f64; 7] = [1000.0, 2000.0, 3000.0, 5000.0, 6500.0, 8000.0, 10000.0];
 
 /// One graph point. `avg` and `peak` are in the column's unit; `n` is the seconds of recording covered.
@@ -155,7 +157,8 @@ fn nice_bytes(v: f64) -> f64 {
 /// Scale for the visible points.
 ///
 /// CPU, memory and GPU are in 0.01% and get the smallest of 10, 20, 30, 50, 65, 80 and 100%
-/// that holds the highest value. Processes get the next 1-2-5 step. Disk and network get the
+/// that holds the highest value, and a temperature the smallest of 60, 80, 100 and 120 °C.
+/// Processes and watts get the next 1-2-5 step. Disk and network get the
 /// next 1-2-5 step too, and two halves when that is more than 4 times the 95th percentile
 /// of the values above zero, so one spike does not flatten the rest.
 pub fn scale(pts: &[Pt], measure: Measure) -> Scale {
@@ -175,7 +178,14 @@ pub fn scale(pts: &[Pt], measure: Measure) -> Scale {
                 .unwrap_or(10000.0),
             mid: None,
         },
-        Measure::Procs => Scale {
+        Measure::Temp => Scale {
+            top: TEMP_TOPS
+                .into_iter()
+                .find(|top| *top >= peak)
+                .unwrap_or(1200.0),
+            mid: None,
+        },
+        Measure::Procs | Measure::Power => Scale {
             top: nice(peak, 10.0, 10.0, &[1.0, 2.0, 5.0]),
             mid: None,
         },
@@ -365,6 +375,8 @@ fn label(measure: Measure, v: f64) -> String {
         // Every top is a whole percent, so no decimal as `fmt::pct` would add.
         Measure::Cpu | Measure::Mem | Measure::Gpu => format!("{}%", whole / 100),
         Measure::Disk | Measure::Net if whole > 0 => fmt::rate(whole),
+        Measure::Temp => fmt::temp(whole),
+        Measure::Power => fmt::watts(whole),
         _ => whole.to_string(),
     }
 }
@@ -638,6 +650,11 @@ mod tests {
         assert_eq!(scale(&[], Measure::Net).top, KB);
         assert_eq!(scale(&[pt(0, 37.0)], Measure::Procs).top, 50.0);
         assert_eq!(scale(&[pt(0, 500.0 * KB + 1.0)], Measure::Disk).top, MB);
+        // 0.1 °C and 0.1 W.
+        assert_eq!(scale(&[], Measure::Temp).top, 600.0);
+        assert_eq!(scale(&[pt(0, 601.0)], Measure::Temp).top, 800.0);
+        assert_eq!(scale(&[pt(0, 1300.0)], Measure::Temp).top, 1200.0);
+        assert_eq!(scale(&[pt(0, 1850.0)], Measure::Power).top, 2000.0);
         // Mostly idle with one spike: the idle seconds do not set the middle line.
         let mut pts: Vec<Pt> = (0..300).map(|i| pt(i, 0.0)).collect();
         pts[7] = pt(7, 3.0 * KB);

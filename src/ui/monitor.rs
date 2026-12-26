@@ -82,13 +82,15 @@ const CORE: u32 = 0x8000;
 pub const LIVE: Range = Range::Live(300);
 
 /// In tab order.
-const TABS: [(Measure, &str); 6] = [
+const TABS: [(Measure, &str); 8] = [
     (Measure::Cpu, "CPU"),
     (Measure::Mem, "Memory"),
     (Measure::Disk, "Disk"),
     (Measure::Gpu, "GPU"),
     (Measure::Net, "Net"),
     (Measure::Procs, "Processes"),
+    (Measure::Temp, "Temp"),
+    (Measure::Power, "Power"),
 ];
 
 /// Seconds shown per processor.
@@ -99,7 +101,7 @@ const GONE: u8 = 5;
 thread_local! {
     /// The measures that have had a value in this run, by `Measure as usize`. Kept past the
     /// window, so a source that fails for a while does not lose its tab when it is reopened.
-    static SEEN: Cell<[bool; 6]> = const { Cell::new([false; 6]) };
+    static SEEN: Cell<[bool; 8]> = const { Cell::new([false; 8]) };
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -167,6 +169,8 @@ pub struct Monitor {
     dev: Option<Entry>,
     /// Devices in use, and how many rows in a row each has been missing from.
     present: Vec<(u32, u8)>,
+    /// Those with a temperature in the newest row.
+    warm: Vec<u32>,
     device_menu: bool,
     cores_on: bool,
     cores: VecDeque<(i64, Vec<u16>)>,
@@ -207,6 +211,7 @@ impl Monitor {
             dev_gen: None,
             dev: None,
             present: Vec::new(),
+            warm: Vec::new(),
             device_menu: false,
             cores_on: false,
             cores: VecDeque::new(),
@@ -393,6 +398,7 @@ impl Monitor {
             if i + usize::from(GONE) >= ring.len() {
                 let devs = pack::decode(&row.dev).map_or(Vec::new(), |d| d.1);
                 self.note_devices(&devs);
+                seen[Measure::Temp as usize] |= !self.warm.is_empty();
                 let mine = |e: &&Entry| Some(e.id) == self.view.device;
                 self.dev = devs.iter().find(mine).copied();
             }
@@ -410,6 +416,7 @@ impl Monitor {
         to.mem_reserved_kb = from.mem_reserved_kb;
         to.mem_cached_kb = from.mem_cached_kb;
         to.disk_response_us = from.disk_response_us;
+        to.gpu_power_pct = from.gpu_power_pct;
         for (to, from) in [
             (&mut to.gpu_name, &from.gpu_name),
             (&mut to.gpu_driver, &from.gpu_driver),
@@ -497,16 +504,20 @@ impl Monitor {
             }
         }
         self.present.retain(|p| p.1 < GONE);
+        self.warm.clear();
+        let warm = devs.iter().filter(|e| e.mask >> D_TEMP & 1 == 1);
+        self.warm.extend(warm.map(|e| e.id));
     }
 
     /// IDs and names of the devices of the current tab.
     fn devices(&self) -> Vec<(u32, &str)> {
-        let kind = match self.view.measure {
-            Measure::Disk => DEV_DISK,
-            Measure::Gpu => DEV_GPU,
-            _ => return Vec::new(),
-        };
-        let devs = self.details.devices.iter().filter(|d| d.kind == kind);
+        let devs = self.details.devices.iter();
+        let devs = devs.filter(|d| match self.view.measure {
+            Measure::Disk => d.kind == DEV_DISK,
+            Measure::Gpu => d.kind == DEV_GPU,
+            Measure::Temp => self.warm.contains(&d.id),
+            _ => false,
+        });
         devs.filter(|d| self.present.iter().any(|p| p.0 == d.id))
             .map(|d| (d.id, d.name.as_str()))
             .collect()
@@ -515,7 +526,7 @@ impl Monitor {
     /// Value of the newest row for what the graph shows.
     fn current(&self) -> Option<u64> {
         match self.view.device {
-            Some(_) => self.dev.map(|e| of_device(self.view.measure, &e)),
+            Some(_) => self.dev.and_then(|e| of_device(self.view.measure, &e)),
             None => total(self.view.measure, &self.sys),
         }
     }
@@ -820,6 +831,8 @@ impl Monitor {
             Measure::Gpu => "GPU use",
             Measure::Net => "Network use",
             Measure::Procs => "Processes",
+            Measure::Temp => "Temperature",
+            Measure::Power => "Power use",
         };
         let value = self.current().map(|v| value_text(measure, v));
         let value = value.unwrap_or("unknown".into());
@@ -980,7 +993,9 @@ impl Monitor {
             .iter()
             .map(|i| format!("{} {}", i.label, i.value).trim().to_string())
             .collect();
-        ui.add(Widget::new(DETAILS, Role::Text, line, all.join(", ")));
+        if !all.is_empty() {
+            ui.add(Widget::new(DETAILS, Role::Text, line, all.join(", ")));
+        }
     }
 
     /// The button at the left of the details line, if the tab has one. Returns where the rest
@@ -994,11 +1009,13 @@ impl Monitor {
                 ("Per core", "Show each logical processor")
             };
             (CORES, text.to_string(), name.to_string(), false)
-        } else if devices.len() > 1 || self.view.device.is_some() {
-            let all = if self.view.measure == Measure::Disk {
-                "All disks"
-            } else {
-                "All GPUs"
+        } else if devices.len() > usize::from(self.view.measure != Measure::Temp)
+            || self.view.device.is_some()
+        {
+            let all = match self.view.measure {
+                Measure::Disk => "All disks",
+                Measure::Temp => "CPU",
+                _ => "All GPUs",
             };
             let text = self.device_name().unwrap_or(all).to_string();
             let name = format!("Device: {text}");
@@ -1027,7 +1044,11 @@ impl Monitor {
             let one = |&(id, name): &(u32, &str)| {
                 MenuItem::new(name, DEVICE_ALL + id).checked(self.view.device == Some(id))
             };
-            let all = MenuItem::new("All", DEVICE_ALL).checked(self.view.device.is_none());
+            let all = match self.view.measure {
+                Measure::Temp => "CPU",
+                _ => "All",
+            };
+            let all = MenuItem::new(all, DEVICE_ALL).checked(self.view.device.is_none());
             Menu {
                 owner: DEVICE,
                 anchor: pill,
@@ -1125,6 +1146,7 @@ impl Monitor {
                 put("Threads", count(S_THREADS), "8888");
                 put("Handles", count(S_HANDLES), "88888");
             }
+            Measure::Temp | Measure::Power => {} // P6
         }
         out
     }
@@ -1177,6 +1199,8 @@ impl Tab {
             _ if percent && compact => "88%",
             _ if percent => PCT,
             Measure::Procs => "888",
+            Measure::Temp => "88 \u{b0}C",
+            Measure::Power => "88.8 W",
             _ => RATE,
         };
         let name_font = font(if compact { 13 } else { 14 }, 700);
@@ -1249,14 +1273,20 @@ fn total(measure: Measure, sys: &SysVals) -> Option<u64> {
         Measure::Gpu => v(S_GPU),
         Measure::Net => Some(v(S_NET_RX)?.saturating_add(v(S_NET_TX)?)),
         Measure::Procs => v(S_PROCS),
+        Measure::Temp => v(S_CPU_TEMP),
+        Measure::Power => {
+            let known = [S_E_GPU, S_E_EST, S_E_LOSS].into_iter().filter_map(v);
+            Some(known.fold(v(S_E_CPU)?, u64::saturating_add))
+        }
     }
 }
 
 /// The same for one device of the packed `dev` list.
-fn of_device(measure: Measure, e: &Entry) -> u64 {
+fn of_device(measure: Measure, e: &Entry) -> Option<u64> {
     match measure {
-        Measure::Disk => e.v[D_DISK_R].saturating_add(e.v[D_DISK_W]),
-        _ => e.v[D_GPU],
+        Measure::Disk => Some(e.v[D_DISK_R].saturating_add(e.v[D_DISK_W])),
+        Measure::Temp => (e.mask >> D_TEMP & 1 == 1).then_some(e.v[D_TEMP]),
+        _ => Some(e.v[D_GPU]),
     }
 }
 
@@ -1266,7 +1296,7 @@ pub fn value(view: &View, row: &Row) -> Option<f64> {
         None => total(view.measure, &row.sys)?,
         Some(id) => {
             let (_, devs) = pack::decode(&row.dev).ok()?;
-            of_device(view.measure, devs.iter().find(|e| e.id == id)?)
+            of_device(view.measure, devs.iter().find(|e| e.id == id)?)?
         }
     };
     Some(v as f64)
@@ -1277,6 +1307,8 @@ pub fn value_text(measure: Measure, v: u64) -> String {
         Measure::Cpu | Measure::Mem | Measure::Gpu => fmt::pct(v),
         Measure::Disk | Measure::Net => fmt::rate(v),
         Measure::Procs => v.to_string(),
+        Measure::Temp => fmt::temp(v),
+        Measure::Power => fmt::watts(v),
     }
 }
 
@@ -1313,6 +1345,7 @@ fn kind(n: &Notice) -> u32 {
         Notice::SourceOff("net") => 7,
         Notice::SourceOff(_) => 8,
         Notice::HotkeyTaken => 9,
+        Notice::Say { .. } => 10,
     }
 }
 
@@ -1335,7 +1368,7 @@ fn banner_text(n: &Notice) -> Option<String> {
         Notice::DbOff => "History is off: its file could not be opened",
         Notice::RowsDropped => "Some history is lost: its file could not be written",
         Notice::DiskLow => "History is paused: the disk is almost full",
-        Notice::DiskOk => return None,
+        Notice::DiskOk | Notice::Say { .. } => return None,
         Notice::SourceOff("net") => "Network use per app is missing: Windows does not give it now",
         Notice::SourceOff(_) => "Some values are missing: Windows does not give them now",
         Notice::HotkeyTaken => "Win+Ctrl+A does not work: another program uses it",
@@ -1651,7 +1684,7 @@ mod tests {
 
     /// The state behind a screen, with devices and these rows. Nothing has been seen yet.
     fn shared(rows: impl IntoIterator<Item = Row>) -> Arc<Shared> {
-        SEEN.set([false; 6]);
+        SEEN.set([false; 8]);
         let shared = Shared::new(None);
         lock(&shared.live).details = Details {
             uptime_s: Some(3 * 86_400 + 4 * 3600 + 5),
@@ -1661,6 +1694,7 @@ mod tests {
             disk_response_us: Some(420),
             gpu_name: Some("NVIDIA GeForce RTX 4090".into()),
             gpu_driver: Some("32.0.15.6094".into()),
+            gpu_power_pct: None,
             devices: vec![
                 device(1, DEV_DISK, "Samsung SSD 990 PRO 2TB"),
                 device(2, DEV_DISK, "WDC WD80EFAX"),
@@ -1752,11 +1786,21 @@ mod tests {
     #[test]
     fn tab_values() {
         let sys = row(0, 1234).sys;
-        let texts = TABS.map(|(m, _)| tab_value(m, &sys).unwrap());
+        let texts = TABS.map(|(m, _)| tab_value(m, &sys).unwrap_or_default());
         assert_eq!(
             texts,
-            ["12.3%", "50.0%", "3.9 KB/s", "25.0%", "36 KB/s", "312"]
+            ["12.3%", "50.0%", "3.9 KB/s", "25.0%", "36 KB/s", "312", "", ""]
         );
+        // The CPU alone makes the power known; the parts that are not are left out.
+        let mut sys = SysVals::default();
+        (sys.v[S_CPU_TEMP], sys.v[S_E_GPU]) = (Some(452), Some(2000));
+        assert_eq!(
+            tab_value(Measure::Temp, &sys).as_deref(),
+            Some("45 \u{b0}C")
+        );
+        assert_eq!(tab_value(Measure::Power, &sys), None);
+        sys.v[S_E_CPU] = Some(84);
+        assert_eq!(tab_value(Measure::Power, &sys).as_deref(), Some("208 W"));
         for (m, _) in TABS {
             assert_eq!(tab_value(m, &SysVals::default()), None);
         }
@@ -1773,19 +1817,20 @@ mod tests {
         let shared = shared([unknown(T0)]);
         let mut m = Monitor::new(shared.clone());
         let tabs = || TABS.map(|(m, _)| shown(m));
-        assert_eq!(tabs(), [true, false, false, false, false, false]);
+        assert_eq!(tabs()[..2], [true, false]);
+        assert!(!tabs()[2..].contains(&true));
         assert!(!m.set_view(View {
             measure: Measure::Gpu,
             ..m.view
         }));
         assert_eq!(m.view.measure, Measure::Cpu, "nothing to show there");
         tick(&mut m, row(T0 + 1, 100));
-        assert_eq!(tabs(), [true; 6]);
+        assert_eq!(tabs()[..6], [true; 6]);
         open(&mut m, Measure::Gpu);
         for i in 2..400 {
             tick(&mut m, unknown(T0 + i));
         }
-        assert_eq!(tabs(), [true; 6]);
+        assert_eq!(tabs()[..6], [true; 6]);
         assert_eq!(m.view.measure, Measure::Gpu);
         assert_eq!(m.graph_name(), "GPU use: unknown");
         // Also after the window was closed and opened again.
@@ -1793,7 +1838,7 @@ mod tests {
         let mut m = Monitor::new(shared.clone());
         open(&mut m, Measure::Gpu);
         // A tab that is gone gives way to CPU at the next row.
-        SEEN.set([false; 6]);
+        SEEN.set([false; 8]);
         tick(&mut m, unknown(T0 + 400));
         assert_eq!(m.view.measure, Measure::Cpu);
     }
@@ -2116,6 +2161,38 @@ mod tests {
         assert!(kinds.iter().all(|k| *k < BANNER_CLOSE - BANNER));
         let kept = banner_text(&every_notice()[0]).unwrap();
         assert!(kept.ends_with("history.damaged-1766700000.db"));
+        let say = Notice::Say {
+            title: "A".into(),
+            text: "B".into(),
+            warning: true,
+        };
+        assert_eq!(banner_text(&say), None);
+    }
+
+    #[test]
+    fn temperature_tab_offers_what_has_one() {
+        let mut warm = row(T0, 100);
+        warm.sys.v[S_CPU_TEMP] = Some(520);
+        let (_, mut devs) = pack::decode(&warm.dev).unwrap();
+        devs[1].v[D_TEMP] = 385;
+        devs[1].mask |= 1 << D_TEMP;
+        warm.dev = pack::encode(&devs, true);
+        let mut m = Monitor::new(shared([warm.clone()]));
+        open(&mut m, Measure::Temp);
+        assert_eq!(m.graph_name(), "Temperature: 52 \u{b0}C");
+        assert_eq!(m.devices(), [(2, "WDC WD80EFAX")]);
+        m.set_view(View {
+            device: Some(2),
+            ..m.view
+        });
+        assert_eq!(m.current(), Some(385));
+        assert_eq!(times(&m), [T0]);
+        // Not known for this second: no point, and not zero.
+        let mut cold = row(T0 + 1, 100);
+        cold.sys.v[S_CPU_TEMP] = Some(520);
+        tick(&mut m, cold);
+        assert_eq!(m.current(), None);
+        assert_eq!(times(&m), [T0]);
     }
 
     #[test]
@@ -2239,6 +2316,8 @@ mod tests {
                 let write = 40_000_000.0 * noise() * noise();
                 (v[S_DISK_R], v[S_DISK_W]) = (Some(1 << 20), Some(write as u64));
                 v[S_PROCS] = Some(300 + (12.0 * noise()) as u64);
+                v[S_CPU_TEMP] = Some(420 + cpu as u64 / 25);
+                v[S_E_CPU] = Some(300 + cpu as u64 / 8);
                 r
             })
             .collect()
@@ -2458,7 +2537,7 @@ mod tests {
         .unwrap();
 
         println!("CPU tab: {:?} of UI thread CPU in 30 s", live_for(30));
-        for (m, name) in TABS {
+        for (m, name) in TABS.into_iter().filter(|t| shown(t.0)) {
             press(hwnd, TAB + m as u32);
             live_for(2);
             shot(name);
@@ -2572,6 +2651,8 @@ mod tests {
             (S_PROCS, 12_345),
             (S_THREADS, 123_456),
             (S_HANDLES, 12_345_678),
+            (S_CPU_TEMP, 1150),
+            (S_E_CPU, 12_000),
         ] {
             long.sys.v[i] = Some(v);
         }

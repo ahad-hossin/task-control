@@ -110,6 +110,7 @@ mod tests {
             write: disk.map(|d| d.1),
             threads: 1,
             handles: 1,
+            base_priority: 8,
         }
     }
 

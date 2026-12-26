@@ -20,6 +20,8 @@ pub struct ProcRaw {
     pub write: Option<u64>,
     pub threads: u32,
     pub handles: u32,
+    /// 4, 6, 8, 10, 13 or 24 for the priority classes from Low to Realtime.
+    pub base_priority: i32,
 }
 
 /// `SYSTEM_PROCESS_INFORMATION` on x64, without its thread array.
@@ -168,6 +170,7 @@ fn parse(bytes: &[u8], out: &mut Vec<ProcRaw>) -> Result<()> {
                     write: None,
                     threads: 0,
                     handles: 0,
+                    base_priority: 0,
                 });
             }
             let slot = &mut out[n];
@@ -186,6 +189,7 @@ fn parse(bytes: &[u8], out: &mut Vec<ProcRaw>) -> Result<()> {
             slot.write = disk.map(|d| d.bytes_written);
             slot.threads = p.threads;
             slot.handles = p.handles;
+            slot.base_priority = p.base_priority;
             n += 1;
         }
         if next == 0 {
@@ -333,6 +337,7 @@ mod tests {
             }
             p.pid = r.pid;
             p.handles = 7;
+            p.base_priority = 8;
             p.read_bytes = 111;
             p.write_bytes = 222;
             unsafe {
@@ -391,6 +396,7 @@ mod tests {
         assert_eq!(offset_of!(Spi, user_time), 40);
         assert_eq!(offset_of!(Spi, kernel_time), 48);
         assert_eq!(offset_of!(Spi, image_name), 56);
+        assert_eq!(offset_of!(Spi, base_priority), 72);
         assert_eq!(offset_of!(Spi, pid), 80);
         assert_eq!(offset_of!(Spi, handles), 96);
         assert_eq!(offset_of!(Spi, read_bytes), 232);
@@ -416,6 +422,7 @@ mod tests {
                 start: 20
             }
         );
+        assert_eq!((out[1].handles, out[1].base_priority), (7, 8));
         assert_eq!(out[1].image, "a.exe");
         assert_eq!(out[2].image, "b\u{e9}.exe");
         assert_eq!(out[1].cpu_100ns, 130);

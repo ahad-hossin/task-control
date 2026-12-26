@@ -28,16 +28,19 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, THREAD_PRIORITY_HIGHEST,
 };
 
+use crate::control;
 use crate::etw::NetTrace;
+use crate::events::slow::Slow;
 use crate::model::{
     Entry, ProcKey, Row, SysVals, A_CPU, A_DISK_R, A_DISK_W, A_GPU, A_MEM, A_NET_RX, A_NET_TX,
-    A_PROCS, A_VRAM, D_DISK_ACT, D_DISK_R, D_DISK_W, D_GPU, D_VRAM, D_VRAM_TOTAL, NF, S_COMMIT_KB,
-    S_CPU, S_DISK_ACT, S_DISK_R, S_DISK_W, S_GPU, S_HANDLES, S_MEM, S_MEM_TOTAL, S_NET_RX,
-    S_NET_TX, S_PROCS, S_THREADS, S_VRAM, S_VRAM_TOTAL,
+    A_PROCS, A_VRAM, D_DISK_ACT, D_DISK_R, D_DISK_W, D_GPU, D_TEMP, D_VRAM, D_VRAM_TOTAL, NF,
+    S_COMMIT_KB, S_CPU, S_DISK_ACT, S_DISK_R, S_DISK_W, S_E_CPU, S_E_GPU, S_GPU, S_HANDLES, S_MEM,
+    S_MEM_TOTAL, S_NET_RX, S_NET_TX, S_PROCS, S_THREADS, S_VRAM, S_VRAM_TOTAL,
 };
 use crate::pack;
 use crate::recorder::{lock, Notice, Shared, WriterMsg, DEV_DISK, DEV_GPU};
 use crate::rollup::sparse;
+use crate::sensors::{self, split::Power, Sensors};
 use crate::ui::WM_TICK;
 
 use delta::{clamp_cpu, diff, ProcState};
@@ -64,6 +67,11 @@ pub enum SamplerCmd {
     Suspend,
     Resume,
     ClockChanged,
+    /// The user pauses recording. `watch`: rules for apps stay active.
+    Pause {
+        watch: bool,
+    },
+    Unpause,
     Stop,
 }
 
@@ -477,6 +485,7 @@ pub(crate) struct Input<'a> {
     pub probe: Option<&'a ProbeOut>,
     /// (process ID, received, sent).
     pub net: Option<&'a [(u32, u64, u64)]>,
+    pub sensors: Option<&'a sensors::Out>,
 }
 
 /// Turns the readings of each tick into a row. Holds every counter of the previous tick and makes
@@ -497,6 +506,7 @@ pub(crate) struct Engine {
     pub cur: Vec<Entry>,
     slot: HashMap<u32, usize>,
     dev: Vec<Entry>,
+    power: Power,
     pub sys: SysVals,
     /// (kind, key, ID) of every device that has an ID.
     pub devs: Vec<(u8, String, u32)>,
@@ -576,12 +586,14 @@ impl Engine {
         s.v[S_COMMIT_KB] = i.sys.commit_kb;
         s.v[S_NET_RX] = i.sys.net_rx;
         s.v[S_NET_TX] = i.sys.net_tx;
-        let dev = self.devices(i.probe);
+        let dev = self.devices(i.probe, i.sensors);
 
         let (Some(deltas), Some((procs, _))) = (deltas, i.snap) else {
             // The apps of this second are unknown. A list that cannot be read says so; an empty
             // one would say that nothing ran.
             self.full = true;
+            self.power
+                .apply(i.sensors, &mut self.sys, &self.dev, &mut []);
             return Some(Row {
                 t: t - 1,
                 sys: self.sys.clone(),
@@ -637,8 +649,10 @@ impl Engine {
         let whole = (u128::from(elapsed) * u128::from(self.cores)).max(1);
         for e in &mut self.cur {
             e.v[A_CPU] = ((u128::from(e.v[A_CPU]) * 10_000 / whole) as u64).min(10_000);
-            mask(e);
         }
+        self.power
+            .apply(i.sensors, &mut self.sys, &self.dev, &mut self.cur);
+        self.cur.iter_mut().for_each(mask);
         self.listed = true;
 
         let full = std::mem::take(&mut self.full) || (t - 1) % 60 == 0;
@@ -653,7 +667,7 @@ impl Engine {
 
     /// Fills the disk and GPU totals and returns the device list, which holds every device in
     /// every row: rollup takes a device that is missing from a row as idle in it.
-    fn devices(&mut self, probe: Option<&ProbeOut>) -> Vec<u8> {
+    fn devices(&mut self, probe: Option<&ProbeOut>, sensors: Option<&sensors::Out>) -> Vec<u8> {
         self.dev.clear();
         let Some(p) = probe else {
             return pack::encode(&[], true);
@@ -662,6 +676,11 @@ impl Engine {
         let id = |kind: u8, key: &str| {
             let known = self.devs.iter().find(|d| d.0 == kind && d.1 == key);
             known.map(|d| d.2)
+        };
+        // 0 leaves the field out, which is "unknown".
+        let temp = |kind: u8, key: &str| {
+            let known = sensors.and_then(|s| s.temp(kind, key));
+            known.map_or(0, u64::from)
         };
         if !p.disks.is_empty() {
             s[S_DISK_R] = Some(p.disks.iter().map(|d| d.read).sum());
@@ -679,6 +698,7 @@ impl Engine {
             e.v[D_DISK_R] = d.read;
             e.v[D_DISK_W] = d.write;
             e.v[D_DISK_ACT] = d.active.unwrap_or(0);
+            e.v[D_TEMP] = temp(DEV_DISK, &d.key);
             mask(&mut e);
             self.dev.push(e);
         }
@@ -703,6 +723,7 @@ impl Engine {
             e.v[D_GPU] = g.gpu.unwrap_or(0);
             e.v[D_VRAM] = g.vram_kb.unwrap_or(0);
             e.v[D_VRAM_TOTAL] = g.vram_total_kb.unwrap_or(0);
+            e.v[D_TEMP] = temp(DEV_GPU, &g.key);
             mask(&mut e);
             self.dev.push(e);
         }
@@ -735,9 +756,13 @@ struct Sampler {
     dirty: bool,
     probe: Probe,
     out: ProbeOut,
+    sensors: Sensors,
     net: Net,
-    /// Processes first seen in this tick, with their paths.
+    watch: control::Watch,
+    slow: Slow,
+    /// Processes first seen in this tick, with their paths, and then with their apps.
     fresh: Vec<(ProcKey, String)>,
+    started: Vec<(ProcKey, u32)>,
     /// Apps that had a process at the last change, and scratch space for the next such set.
     running: HashSet<u32>,
     seen: HashSet<u32>,
@@ -765,8 +790,12 @@ impl Sampler {
             dirty: false,
             probe: Probe::start(shared.clone()),
             out: ProbeOut::default(),
+            sensors: sensors::start(&shared),
             net: Net::new(),
+            watch: control::Watch::default(),
+            slow: Slow::default(),
             fresh: Vec::new(),
+            started: Vec::new(),
             running: HashSet::new(),
             seen: HashSet::new(),
             blind: HashSet::new(),
@@ -800,6 +829,7 @@ impl Sampler {
                     (suspended, reset, next) = (false, true, Instant::now());
                 }
                 Some(SamplerCmd::ClockChanged) => reset = true,
+                Some(SamplerCmd::Pause { .. } | SamplerCmd::Unpause) => {} // S10
                 None => {
                     self.tick(std::mem::take(&mut reset));
                     _ticks += 1;
@@ -810,6 +840,11 @@ impl Sampler {
         // Stop order: the trace session ends here, before the writer is told to stop.
         drop(self.net.trace.take());
         self.probe.stop();
+        self.sensors.stop();
+        // What runs now was seen until now.
+        if let (Some(w), false) = (&self.writer, self.running.is_empty()) {
+            let _ = w.send(WriterMsg::Ended(self.running.drain().collect()));
+        }
         #[cfg(test)]
         self.shared.hooks.report("sampler", _ticks);
     }
@@ -827,6 +862,7 @@ impl Sampler {
         let procs = self.snap.take().ok();
 
         let mut changed = false;
+        self.started.clear();
         if let Some(procs) = procs {
             for p in procs {
                 if !self.engine.procs.contains_key(&p.key) {
@@ -841,7 +877,9 @@ impl Sampler {
                 changed = true;
                 let mut apps = lock(&self.shared.apps);
                 for (key, path) in self.fresh.drain(..) {
-                    self.engine.procs.insert(key, apps.intern(&path));
+                    let app = apps.intern(&path);
+                    self.engine.procs.insert(key, app);
+                    self.started.push((key, app));
                 }
                 // `announce` names every app that starts, new or not.
                 apps.take_new();
@@ -853,10 +891,12 @@ impl Sampler {
             all.collect::<HandleList>()
         });
         self.probe.request(list);
+        self.sensors.request();
 
         let sys = self.sys.read();
         let net = self.net.drain(&self.shared);
         let probe_ok = self.probe.take(&mut self.out);
+        let sensed = self.sensors.take();
         let gen = self.shared.dev_gen.load(Relaxed);
         if gen != self.dev_seen {
             self.dev_seen = gen;
@@ -872,7 +912,22 @@ impl Sampler {
             sys: &sys,
             probe: probe_ok.then_some(&self.out),
             net: net.as_deref(),
+            sensors: sensed.as_ref(),
         });
+        // Without it these are the values of another second.
+        let cur = if self.engine.listed {
+            &self.engine.cur[..]
+        } else {
+            &[]
+        };
+        if let Some(procs) = procs {
+            let apps = &self.engine.procs;
+            self.watch
+                .tick(&self.shared, procs, apps, cur, &self.started);
+        }
+        if let Some(row) = &row {
+            self.slow.tick(&self.shared, row.t, &row.sys, &row.dev, cur);
+        }
 
         if self.engine.exited {
             changed = true;
@@ -916,11 +971,15 @@ impl Sampler {
             }
             live.unknown.net = net.is_none();
             live.unknown.gpu = !(probe_ok && self.out.procs_known);
+            live.unknown.energy = self.engine.sys.v[S_E_CPU].is_none();
             let d = &mut live.details;
             d.uptime_s = sys.uptime_s;
             d.cpu_mhz = self.mhz;
             d.mem_reserved_kb = sys.mem_reserved_kb;
             d.mem_cached_kb = sys.mem_cached_kb;
+            let watts = self.engine.sys.v[S_E_GPU].is_some();
+            let share = sensed.as_ref().and_then(|s| s.gpu_pct);
+            d.gpu_power_pct = share.filter(|_| !watts);
             if probe_ok {
                 d.disk_response_us = self.out.disks.iter().filter_map(|x| x.response_us).max();
                 let gpu = self.out.gpus.first();
@@ -941,7 +1000,8 @@ impl Sampler {
     }
 
     /// Tells the writer which apps have their first process, so it can look at the file again:
-    /// a program that updated itself in place keeps its path. Called when processes came or went.
+    /// a program that updated itself in place keeps its path. Also tells it which apps have none
+    /// any more. Called when processes came or went.
     fn announce(&mut self) {
         self.seen.clear();
         self.seen.extend(self.engine.procs.values().copied());
@@ -953,6 +1013,10 @@ impl Sampler {
                     started.push((*id, m.path.clone()));
                 }
             }
+        }
+        let ended: Vec<u32> = self.running.difference(&self.seen).copied().collect();
+        if !ended.is_empty() {
+            self.send(WriterMsg::Ended(ended));
         }
         std::mem::swap(&mut self.running, &mut self.seen);
         for (id, path) in started {
@@ -1005,6 +1069,7 @@ mod tests {
             write: Some(0),
             threads: 2,
             handles: 5,
+            base_priority: 8,
         }
     }
 
@@ -1068,6 +1133,7 @@ mod tests {
                 },
                 probe: None,
                 net,
+                sensors: None,
             })
         }
     }
@@ -1252,16 +1318,23 @@ mod tests {
             ..ProbeOut::default()
         };
         r.e.sys = SysVals::default();
-        let dev = r.e.devices(Some(&out));
+        let sensed = sensors::Out {
+            temps: vec![(DEV_DISK, "d2".into(), 385), (DEV_GPU, "d1".into(), 600)],
+            ..Default::default()
+        };
+        let dev = r.e.devices(Some(&out), Some(&sensed));
         let (full, list) = pack::decode(&dev).unwrap();
         // The idle disk is listed too. The one without an ID waits for the writer's answer.
         assert!(full);
         assert_eq!(list.iter().map(|e| e.id).collect::<Vec<_>>(), [3, 4]);
+        // The temperature of another device is not taken for this one's.
+        assert_eq!(list[0].mask >> D_TEMP & 1, 0);
+        assert_eq!(list[1].v[D_TEMP], 385);
         assert_eq!(r.e.sys.v[S_DISK_R], Some(4097));
         assert_eq!(r.e.sys.v[S_GPU], None);
 
         r.e.sys = SysVals::default();
-        let (_, list) = pack::decode(&r.e.devices(None)).unwrap();
+        let (_, list) = pack::decode(&r.e.devices(None, None)).unwrap();
         assert!(list.is_empty());
         assert_eq!(r.e.sys.v[S_DISK_R], None);
     }

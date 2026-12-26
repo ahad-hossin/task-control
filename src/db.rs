@@ -6,7 +6,10 @@
 //!   passes a mark that is committed.
 //! - A rollup row is never replaced by one that covers less recording.
 //! - A damaged file is renamed and kept. It is never deleted, overwritten or written to.
+//! - A file of an older version is copied to `history.v<N>.bak` before it is changed, and changed in one
+//!   transaction: whenever the program ends, the file is of the old version or of the new one.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,10 +17,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rusqlite::config::DbConfig;
 use rusqlite::types::ValueRef;
 use rusqlite::{ffi, Connection, ErrorCode, OptionalExtension, Result};
+use windows::core::HSTRING;
+use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
+use crate::control::Rule;
+use crate::facts::{Facts, Sign};
 use crate::model::{
-    Entry, Level, Measure, Row, SysVals, D_DISK_PK, D_DISK_R, D_DISK_W, D_GPU, D_GPU_PK, NS,
-    SYS_COLS,
+    Entry, Level, Measure, Row, SysVals, D_DISK_PK, D_DISK_R, D_DISK_W, D_GPU, D_GPU_PK, D_TEMP,
+    D_TEMP_PK, NS, SYS_COLS,
 };
 use crate::pack;
 use crate::rollup::{dev_peak, reconstruct, rollup};
@@ -25,9 +32,61 @@ use crate::ui::graph::Pt;
 
 const FILE: &str = "history.db";
 const APP_ID: i64 = 0x5443_4C31;
-const VERSION: i64 = 1;
-/// Tables and indexes a file of ours must have.
-const OBJECTS: i64 = 8;
+const VERSION: i64 = 2;
+/// Tables and indexes that version 1 made and version 2 added. A file of ours must have those of its version.
+const OBJECTS: [&[&str]; VERSION as usize] = [
+    &[
+        "meta", "app", "device", "s1", "m1", "m5", "m1_sys", "m5_sys",
+    ],
+    &[
+        "activity",
+        "rule",
+        "event",
+        "event_t",
+        "event_key",
+        "event_unread",
+        "baseline",
+        "disk_health",
+        "space",
+    ],
+];
+/// System columns of version 1, and those that version 2 added. `SYS_COLS` is what there is now.
+const COLS_1: [&str; 23] = [
+    "cpu",
+    "cpu_pk",
+    "mem",
+    "mem_pk",
+    "mem_total",
+    "commit_kb",
+    "disk_r",
+    "disk_w",
+    "disk_pk",
+    "disk_act",
+    "disk_act_pk",
+    "gpu",
+    "gpu_pk",
+    "vram",
+    "vram_pk",
+    "vram_total",
+    "net_rx",
+    "net_tx",
+    "net_pk",
+    "procs",
+    "procs_pk",
+    "threads",
+    "handles",
+];
+const COLS_2: [&str; 7] = [
+    "cpu_temp",
+    "cpu_temp_pk",
+    "e_cpu",
+    "e_gpu",
+    "e_est",
+    "e_loss",
+    "power_pk",
+];
+/// Seconds the copy from before an upgrade is kept.
+const KEEP_BACKUP: u64 = 30 * 86_400;
 /// Page size of a new file. Measured by `bench_page_size` on rolled-up rows of about 2 KB: with 4 KB pages a
 /// year takes 237 to 453 MB depending on whether two rows still fit a page, with 8 KB 237 to 309 MB, with
 /// 16 KB 237 to 268 MB; an hour of recording writes 8, 11 and 16 MB. 8 KB avoids the cliff of 4 KB without
@@ -50,7 +109,13 @@ const MAX_BUCKETS: i128 = 4096;
 const MAX_S1_ROWS: i64 = 10_800;
 const GIB: u64 = 1 << 30;
 /// `meta` keys that are not settings.
-const RESERVED: [&str; 4] = ["clean", "m1_done", "m5_done", "recovered_from"];
+pub(crate) const RESERVED: [&str; 5] = [
+    "clean",
+    "m1_done",
+    "m5_done",
+    "recovered_from",
+    "events_from",
+];
 
 pub struct Db {
     conn: Connection,
@@ -103,8 +168,7 @@ fn open_paged(dir: &Path, page: u32) -> Result<(Option<Db>, OpenOutcome)> {
 /// Sets the damaged file at `path` aside and starts a new one there. Returns it with the kept file's path.
 /// No connection to the file may be open. On an error the damaged file is where it was, untouched.
 fn start_over(path: &Path, page: u32) -> Result<(Db, PathBuf)> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    let kept = set_aside(path, &stamp(now.map_or(0, |d| d.as_secs())))?;
+    let kept = set_aside(path, &stamp(unix_now()))?;
     let Checked::Ready(db, _) = open_file(path, page)? else {
         return Err(io_err("the new history file is not usable"));
     };
@@ -122,13 +186,17 @@ fn open_file(path: &Path, page: u32) -> Result<Checked> {
     // Nothing is written until the file is known to be ours and of a version we know.
     let app_id: i64 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let expected = OBJECTS[..version.clamp(0, VERSION) as usize].concat();
     let (objects, ours): (i64, Option<i64>) = conn.query_row(
-        "SELECT count(*), sum(name IN ('meta','app','device','s1','m1','m5','m1_sys','m5_sys'))
-         FROM sqlite_master",
+        &format!(
+            "SELECT count(*), sum(name IN ('{}')) FROM sqlite_master",
+            expected.join("','")
+        ),
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let created = app_id == 0 && version == 0 && objects == 0;
+    let mut clean = false;
     if !created {
         if app_id != APP_ID {
             return Ok(Checked::Damaged);
@@ -136,11 +204,12 @@ fn open_file(path: &Path, page: u32) -> Result<Checked> {
         if version > VERSION {
             return Ok(Checked::TooNew(u32::try_from(version).unwrap_or(u32::MAX)));
         }
-        if version < 1 || ours != Some(OBJECTS) {
+        if version < 1 || ours != Some(expected.len() as i64) {
             return Ok(Checked::Damaged);
         }
         // The whole file is read only after an unclean stop (plan Q17).
-        if meta_int(&conn, "clean")? != Some(1) {
+        clean = meta_int(&conn, "clean")? == Some(1);
+        if !clean {
             let res: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
             if res != "ok" {
                 return Ok(Checked::Damaged);
@@ -151,8 +220,10 @@ fn open_file(path: &Path, page: u32) -> Result<Checked> {
         // Only an empty file takes a page size, and only before it switches to the log.
         conn.execute_batch(&format!("PRAGMA page_size={page}"))?;
     }
+    // Without `temp_store`, what SQLite sorts would go to the user's temp folder, which every program can read.
     conn.execute_batch(
-        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-512;",
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-512;
+         PRAGMA temp_store=MEMORY;",
     )?;
     // The checkpoint limit counts pages, so it follows the page size the file really has.
     let page: u32 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
@@ -160,53 +231,175 @@ fn open_file(path: &Path, page: u32) -> Result<Checked> {
         "PRAGMA wal_autocheckpoint={}",
         CHECKPOINT_BYTES / page.max(512)
     ))?;
+    if !created && version < VERSION {
+        backup(&conn, path, version)?;
+    }
     migrate(&conn, version)?;
+    if clean && version == VERSION {
+        drop_old_backups(path);
+    }
     set_meta(&conn, "clean", 0)?;
     let path = path.to_path_buf();
     Ok(Checked::Ready(Db { conn, path }, created))
 }
 
-/// Brings the schema from version `from` to `VERSION`. Version 0 is a new, empty file.
-/// The first real migration must copy the file to `history.v<N>.bak` before it alters anything (plan T3 step 7).
-fn migrate(conn: &Connection, from: i64) -> Result<()> {
-    match from {
-        0 => conn.execute_batch(&schema()),
+/// Path of the copy of a version `version` file, finished (`bak`) or being written (`tmp`).
+fn backup_path(path: &Path, version: i64, ext: &str) -> PathBuf {
+    path.with_file_name(format!("history.v{version}.{ext}"))
+}
+
+fn remove_if_there(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
 }
 
-fn schema() -> String {
+/// Copies the file, with what is still in its log, to `history.v<N>.bak`. That name only ever holds a
+/// complete copy. The file itself is not changed, whatever goes wrong.
+fn backup(conn: &Connection, path: &Path, version: i64) -> Result<()> {
+    let (tmp, bak) = (
+        backup_path(path, version, "tmp"),
+        backup_path(path, version, "bak"),
+    );
+    remove_if_there(&tmp).map_err(io_err)?;
+    let need = file_size(path) + GIB;
+    if path
+        .parent()
+        .and_then(free_bytes)
+        .is_some_and(|free| free < need)
+    {
+        let why = "not enough disk space to copy the history before changing it".to_owned();
+        let full = ffi::Error::new(ffi::SQLITE_FULL);
+        return Err(rusqlite::Error::SqliteFailure(full, Some(why)));
+    }
+    let copy = || {
+        let name = tmp.to_str().ok_or_else(|| io_err("unusable folder name"))?;
+        conn.execute("VACUUM INTO ?1", [name])?;
+        let written = fs::OpenOptions::new().write(true).open(&tmp);
+        written.and_then(|f| f.sync_all()).map_err(io_err)?;
+        fs::rename(&tmp, &bak).map_err(io_err)
+    };
+    copy().inspect_err(|_| {
+        let _ = remove_if_there(&tmp);
+    })
+}
+
+/// Deletes the copies from before an upgrade: old ones, and those that were never finished.
+fn drop_old_backups(path: &Path) {
+    for version in 1..VERSION {
+        let _ = remove_if_there(&backup_path(path, version, "tmp"));
+        let bak = backup_path(path, version, "bak");
+        let made = fs::metadata(&bak).and_then(|m| m.modified());
+        // A time in the future gives an error here, and the copy stays.
+        let age = made.ok().and_then(|t| t.elapsed().ok());
+        if age.is_some_and(|a| a.as_secs() > KEEP_BACKUP) {
+            let _ = fs::remove_file(bak);
+        }
+    }
+}
+
+/// Brings the schema from version `from` to `VERSION`, all in one transaction. Version 0 is a new, empty file.
+/// It goes through every version, so a new file and an upgraded one are the same.
+fn migrate(conn: &Connection, from: i64) -> Result<()> {
+    if from >= VERSION {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    if from < 1 {
+        tx.execute_batch(&version_1())?;
+    }
+    if from < 2 {
+        tx.execute_batch(&version_2())?;
+        // Apps first seen before this are not news: neither those of an old file nor those that run when a
+        // new one is made.
+        set_meta(&tx, "events_from", unix_now() as i64 + 60)?;
+    }
+    tx.execute_batch(&format!("PRAGMA user_version={VERSION}"))?;
+    tx.commit()
+}
+
+/// Everything a graph reads, without the app lists: a year of 5-minute rows is a few MB here and
+/// hundreds of MB in the table. S1 is only ever read a few hours at a time and has none.
+fn sys_index(table: &str, cols: &[&str]) -> String {
+    format!(
+        "CREATE INDEX {table}_sys ON {table}(t,n,{},dev);",
+        cols.join(",")
+    )
+}
+
+/// From an empty file to version 1. Files with it are out there, so this never changes.
+fn version_1() -> String {
     let level = |t: &str| {
         format!(
             "CREATE TABLE {t}(t INTEGER PRIMARY KEY, n INTEGER NOT NULL, {} INTEGER,
              dev BLOB NOT NULL, apps BLOB NOT NULL);",
-            SYS_COLS.join(" INTEGER, ")
-        )
-    };
-    // Everything a graph reads, without the app lists: a year of 5-minute rows is a few MB here and
-    // hundreds of MB in the table. S1 is only ever read a few hours at a time and has none.
-    let index = |t: &str| {
-        format!(
-            "CREATE INDEX {t}_sys ON {t}(t,n,{},dev);",
-            SYS_COLS.join(",")
+            COLS_1.join(" INTEGER, ")
         )
     };
     format!(
-        "BEGIN;
-         CREATE TABLE meta(key TEXT PRIMARY KEY, value) WITHOUT ROWID;
+        "CREATE TABLE meta(key TEXT PRIMARY KEY, value) WITHOUT ROWID;
          CREATE TABLE app(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT,
                           publisher TEXT, file_size INTEGER, file_mtime INTEGER, first_seen INTEGER NOT NULL);
          CREATE TABLE device(id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, key TEXT NOT NULL, name TEXT,
                              UNIQUE(kind,key));
          {} {} {} {} {}
-         PRAGMA application_id={APP_ID}; PRAGMA user_version={VERSION};
-         COMMIT;",
+         PRAGMA application_id={APP_ID};",
         level("s1"),
         level("m1"),
         level("m5"),
-        index("m1"),
-        index("m5")
+        sys_index("m1", &COLS_1),
+        sys_index("m5", &COLS_1)
     )
+}
+
+/// From version 1 to 2. A column that is new in an old row is NULL, which is "unknown".
+fn version_2() -> String {
+    let mut sql = String::from(
+        "ALTER TABLE app ADD COLUMN sign INTEGER;       -- facts::Sign; NULL = not checked yet
+         ALTER TABLE app ADD COLUMN signer TEXT;        -- name in the certificate, only when sign = 1
+         ALTER TABLE app ADD COLUMN country TEXT;
+         ALTER TABLE app ADD COLUMN package TEXT;       -- Store package family name
+         ALTER TABLE app ADD COLUMN sha256 BLOB;
+         ALTER TABLE app ADD COLUMN version TEXT;
+         ALTER TABLE app ADD COLUMN last_seen INTEGER;  -- when the first process started or the last one ended
+         CREATE TABLE activity(app INTEGER NOT NULL, kind INTEGER NOT NULL, last INTEGER NOT NULL,
+                               PRIMARY KEY(app,kind)) WITHOUT ROWID;
+         CREATE TABLE rule(id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, path TEXT NOT NULL COLLATE NOCASE,
+                           value INTEGER NOT NULL DEFAULT 0, -- priority: control::Prio
+                           undo INTEGER,                     -- priority: the class before
+                           origin INTEGER,                   -- rule it was extended from (moved app)
+                           made INTEGER NOT NULL, UNIQUE(kind,path));
+         -- kind: events::Kind. app: app.id or NULL. key: what makes two events the same thing (merging).
+         -- until: end, or = t. detail: lines 'Label: value'. n: how many were merged.
+         CREATE TABLE event(id INTEGER PRIMARY KEY, t INTEGER NOT NULL, until INTEGER NOT NULL,
+                            kind INTEGER NOT NULL, app INTEGER, key TEXT NOT NULL, subject TEXT NOT NULL,
+                            detail TEXT NOT NULL, n INTEGER NOT NULL, read INTEGER NOT NULL);
+         CREATE INDEX event_t ON event(t);
+         CREATE INDEX event_key ON event(kind,key,t);
+         CREATE INDEX event_unread ON event(id) WHERE read=0;
+         -- What the detectors saw last. The row (src,'') says that src has had its silent first run.
+         CREATE TABLE baseline(src TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+                               PRIMARY KEY(src,key)) WITHOUT ROWID;
+         -- One row per drive and day, and one more whenever state or errors change. NULL: the drive does not say.
+         CREATE TABLE disk_health(dev INTEGER NOT NULL, t INTEGER NOT NULL, state INTEGER NOT NULL,
+                                  temp_c INTEGER, wear INTEGER, spare INTEGER, hours INTEGER, written INTEGER,
+                                  errors INTEGER, PRIMARY KEY(dev,t)) WITHOUT ROWID;
+         -- Hourly, kept forever. dev is a device row of kind 2 (recorder::DEV_VOLUME).
+         CREATE TABLE space(dev INTEGER NOT NULL, t INTEGER NOT NULL, free INTEGER NOT NULL,
+                            total INTEGER NOT NULL, PRIMARY KEY(dev,t)) WITHOUT ROWID;
+        ",
+    );
+    for table in ["s1", "m1", "m5"] {
+        for col in COLS_2 {
+            sql += &format!("ALTER TABLE {table} ADD COLUMN {col} INTEGER;");
+        }
+    }
+    let cols = [&COLS_1[..], &COLS_2].concat();
+    for table in ["m1", "m5"] {
+        sql += &format!("DROP INDEX {table}_sys; {}", sys_index(table, &cols));
+    }
+    sql
 }
 
 /// Moves a damaged database and its `-wal` and `-shm` files to a name that is not in use and returns the new
@@ -273,6 +466,32 @@ fn io_err(e: impl ToString) -> rusqlite::Error {
     rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_CANTOPEN), Some(e.to_string()))
 }
 
+fn unix_now() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |d| d.as_secs())
+}
+
+/// Size of a database file plus its write-ahead log.
+fn file_size(path: &Path) -> u64 {
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    let size = |p: &Path| fs::metadata(p).map_or(0, |m| m.len());
+    size(path) + size(Path::new(&wal))
+}
+
+/// Free space of the disk that holds `dir`, for this user. `None` if Windows does not say.
+pub fn free_bytes(dir: &Path) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(n) = tests::FREE.get() {
+        return Some(n);
+    }
+    let dir = HSTRING::from(dir.as_os_str());
+    let mut free = 0u64;
+    // SAFETY: `free` outlives the call.
+    unsafe { GetDiskFreeSpaceExW(&dir, Some(&mut free), None, None) }.ok()?;
+    Some(free)
+}
+
 /// Start of the `step`-second bucket that holds `t`.
 fn floor(t: i64, step: i64) -> i64 {
     t.saturating_sub(t.rem_euclid(step))
@@ -302,6 +521,16 @@ fn blob(r: &rusqlite::Row, i: usize) -> Vec<u8> {
 
 fn row_n(r: &rusqlite::Row, i: usize) -> u32 {
     int(r, i).and_then(|n| u32::try_from(n).ok()).unwrap_or(0)
+}
+
+/// Text of a `meta` value. Settings are stored as text, the database's own values as numbers.
+fn text(v: ValueRef) -> Option<String> {
+    match v {
+        ValueRef::Text(s) => Some(String::from_utf8_lossy(s).into_owned()),
+        ValueRef::Integer(i) => Some(i.to_string()),
+        ValueRef::Real(f) => Some(f.to_string()),
+        _ => None,
+    }
 }
 
 /// `meta` value if it is an integer. Anything else reads as missing, which is always the safe side.
@@ -450,7 +679,52 @@ fn roll_level(conn: &Connection, src: Level, dst: Level, limit: i64) -> Result<i
 /// One stored app: id, path, name, publisher.
 pub type AppRow = (u32, String, Option<String>, Option<String>);
 
+/// What else is stored about an app.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct StoredFacts {
+    pub id: u32,
+    pub sign: Sign,
+    pub signer: String,
+    pub package: String,
+    pub first_seen: i64,
+    /// 0 when it is not known.
+    pub last_seen: i64,
+    /// Size and modified time of the file the facts are from.
+    pub stamp: Option<(u64, i64)>,
+}
+
+/// ID of the device, added if it is new. The stored name follows the latest one given.
+pub fn device_id(c: &Connection, kind: u8, key: &str, name: &str) -> Result<u32> {
+    c.query_row(
+        "INSERT INTO device(kind,key,name) VALUES(?1,?2,?3)
+         ON CONFLICT(kind,key) DO UPDATE SET name=excluded.name RETURNING id",
+        (kind, key, name),
+        |r| r.get(0),
+    )
+}
+
+/// Deletes the rows of every level and of `space`, and the copies from before an upgrade, and makes the file
+/// smaller. Apps, devices, events, disk health, rules and settings stay. Not inside a transaction.
+pub fn clear_history(c: &Connection) -> Result<()> {
+    let tx = c.unchecked_transaction()?;
+    tx.execute_batch("DELETE FROM s1; DELETE FROM m1; DELETE FROM m5; DELETE FROM space;")?;
+    tx.commit()?;
+    if let Some(path) = c.path().map(Path::new) {
+        for version in 1..VERSION {
+            for ext in ["tmp", "bak"] {
+                remove_if_there(&backup_path(path, version, ext)).map_err(io_err)?;
+            }
+        }
+    }
+    c.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
+}
+
 impl Db {
+    /// The connection, for the SQL of other modules: see `recorder::DbJob`.
+    pub fn conn(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
     pub fn load_apps(&self) -> Result<Vec<AppRow>> {
         let mut stmt = self
             .conn
@@ -471,36 +745,74 @@ impl Db {
         Ok(())
     }
 
-    pub fn set_app_info(
-        &self,
-        id: u32,
-        name: &str,
-        publisher: &str,
-        size: u64,
-        mtime: i64,
-    ) -> Result<()> {
+    /// Everything that was read from the app's file, in one step, so it all belongs to the same content.
+    pub fn set_facts(&self, id: u32, f: &Facts) -> Result<()> {
+        let some = |s: &str| (!s.is_empty()).then(|| s.to_owned());
         self.conn
             .prepare_cached(
-                "UPDATE app SET name=?2, publisher=?3, file_size=?4, file_mtime=?5 WHERE id=?1",
+                "UPDATE app SET name=?2, publisher=?3, file_size=?4, file_mtime=?5, sign=?6, signer=?7,
+                 country=?8, package=?9, sha256=?10, version=?11 WHERE id=?1",
             )?
             .execute((
                 id,
-                name,
-                publisher,
-                i64::try_from(size).unwrap_or(i64::MAX),
-                mtime,
+                &f.name,
+                &f.company,
+                i64::try_from(f.size).unwrap_or(i64::MAX),
+                f.mtime,
+                f.sign.stored(),
+                some(&f.signer),
+                some(&f.country),
+                some(&f.package),
+                f.sha256,
+                some(&f.version),
             ))?;
         Ok(())
     }
 
-    /// ID of the device, added if it is new. The stored name follows the latest one given.
+    pub fn load_facts(&self) -> Result<Vec<StoredFacts>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id,sign,signer,package,first_seen,last_seen,file_size,file_mtime FROM app",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let words = |i| r.get_ref(i).ok().and_then(text).unwrap_or_default();
+            let size = int(r, 6).and_then(|v| u64::try_from(v).ok());
+            Ok(StoredFacts {
+                id: r.get(0)?,
+                sign: Sign::from_stored(int(r, 1)),
+                signer: words(2),
+                package: words(3),
+                first_seen: int(r, 4).unwrap_or(0),
+                last_seen: int(r, 5).unwrap_or(0),
+                stamp: size.zip(int(r, 7)),
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Sets `last_seen` of these apps, in one transaction.
+    pub fn set_last_seen(&mut self, seen: &HashMap<u32, i64>) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached("UPDATE app SET last_seen=?2 WHERE id=?1")?;
+            for row in seen {
+                stmt.execute(row)?;
+            }
+        }
+        tx.commit()
+    }
+
+    /// Stores a rule under the ID it has, as after a recovery.
+    pub fn insert_rule(&self, r: &Rule, now: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO rule(id,kind,path,value,undo,origin,made) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            (r.id, r.kind as i64, &r.path, r.value, r.undo, r.origin, now),
+        )?;
+        Ok(())
+    }
+
+    /// `device_id` on this connection.
     pub fn device_id(&self, kind: u8, key: &str, name: &str) -> Result<u32> {
-        self.conn.query_row(
-            "INSERT INTO device(kind,key,name) VALUES(?1,?2,?3)
-             ON CONFLICT(kind,key) DO UPDATE SET name=excluded.name RETURNING id",
-            (kind, key, name),
-            |r| r.get(0),
-        )
+        device_id(&self.conn, kind, key, name)
     }
 
     /// One transaction, INSERT OR REPLACE.
@@ -589,7 +901,8 @@ impl Db {
         Ok(out)
     }
 
-    /// Disk and Net plot read plus write and received plus sent. `device` reads one entry of the packed `dev` list.
+    /// Disk and Net plot read plus write and received plus sent, Temp the CPU, Power everything together in
+    /// 0.1 W. `device` reads one entry of the packed `dev` list; it counts for Disk, GPU and Temp.
     ///
     /// One point per bucket that has data, at most 4096. `avg` is the average weighted by seconds (for Disk
     /// and Net the bytes per second), `peak` the highest stored peak, `n` the seconds of recording with a
@@ -612,7 +925,7 @@ impl Db {
         let buckets = i128::from(buckets)
             .min((span + secs - 1) / secs)
             .min(MAX_BUCKETS);
-        if let (Some(id), Measure::Disk | Measure::Gpu) = (device, measure) {
+        if let (Some(id), Measure::Disk | Measure::Gpu | Measure::Temp) = (device, measure) {
             return self.graph_device(level, from, to, (span, buckets), measure, id);
         }
         // (value, value weighted for the average, peak)
@@ -630,6 +943,17 @@ impl Db {
                 "net_rx+net_tx",
                 "net_rx+net_tx",
                 "coalesce(net_pk,(net_rx+net_tx)*1.0/n)",
+            ),
+            Measure::Temp => (
+                "cpu_temp",
+                "cpu_temp*n",
+                "coalesce(cpu_temp_pk,cpu_temp)",
+            ),
+            // Only the CPU has to be known: a part that is not is left out of the sum.
+            Measure::Power => (
+                "e_cpu",
+                "e_cpu+coalesce(e_gpu,0)+coalesce(e_est,0)+coalesce(e_loss,0)",
+                "coalesce(power_pk,(e_cpu+coalesce(e_gpu,0)+coalesce(e_est,0)+coalesce(e_loss,0))*1.0/n)",
             ),
         };
         // One aggregate per bucket: the rows are read in key order inside SQLite, with no sort and no
@@ -699,12 +1023,21 @@ impl Db {
             if n == 0 {
                 continue;
             }
-            let (weighted, peak) = if measure == Measure::Disk {
-                let v = (e.v[D_DISK_R] + e.v[D_DISK_W]) as f64;
-                (v, dev_peak(e, D_DISK_PK, n) as f64)
-            } else {
-                let v = e.v[D_GPU] as f64;
-                (v * f64::from(n), dev_peak(e, D_GPU_PK, n) as f64)
+            let (weighted, peak) = match measure {
+                Measure::Disk => {
+                    let v = (e.v[D_DISK_R] + e.v[D_DISK_W]) as f64;
+                    (v, dev_peak(e, D_DISK_PK, n) as f64)
+                }
+                // Missing is unknown here, not zero.
+                Measure::Temp if e.mask >> D_TEMP & 1 == 0 => continue,
+                Measure::Temp => {
+                    let v = e.v[D_TEMP] as f64;
+                    (v * f64::from(n), dev_peak(e, D_TEMP_PK, n) as f64)
+                }
+                _ => {
+                    let v = e.v[D_GPU] as f64;
+                    (v * f64::from(n), dev_peak(e, D_GPU_PK, n) as f64)
+                }
             };
             let b = (i128::from(t) - i128::from(from)) * buckets / span;
             if b != cur {
@@ -776,19 +1109,22 @@ impl Db {
         let v = self
             .conn
             .query_row("SELECT value FROM meta WHERE key=?1", [key], |r| {
-                Ok(match r.get_ref(0)? {
-                    ValueRef::Text(s) => Some(String::from_utf8_lossy(s).into_owned()),
-                    ValueRef::Integer(i) => Some(i.to_string()),
-                    ValueRef::Real(f) => Some(f.to_string()),
-                    _ => None,
-                })
+                Ok(text(r.get_ref(0)?))
             })
             .optional()?;
         Ok(v.flatten())
     }
 
-    /// The keys the database keeps for itself (`clean`, `m1_done`, `m5_done`, `recovered_from`) are refused:
-    /// a wrong rollup mark would let history be deleted before it is rolled up.
+    /// Everything in `meta`, the keys the database keeps for itself included.
+    pub fn all_settings(&self) -> Result<HashMap<String, String>> {
+        let mut stmt = self.conn.prepare("SELECT key,value FROM meta")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, text(r.get_ref(1)?))))?;
+        rows.filter_map(|r| r.map(|(k, v)| Some((k, v?))).transpose())
+            .collect()
+    }
+
+    /// The keys the database keeps for itself (`RESERVED`) are refused: a wrong rollup mark would let history
+    /// be deleted before it is rolled up.
     pub fn set_setting(&self, key: &str, v: &str) -> Result<()> {
         if RESERVED.contains(&key) {
             return Err(rusqlite::Error::InvalidParameterName(key.to_owned()));
@@ -798,13 +1134,7 @@ impl Db {
 
     /// Size of the database file plus its write-ahead log.
     pub fn size_bytes(&self) -> u64 {
-        let mut wal = self.path.clone().into_os_string();
-        wal.push("-wal");
-        [self.path.as_path(), Path::new(&wal)]
-            .iter()
-            .filter_map(|p| fs::metadata(p).ok())
-            .map(|m| m.len())
-            .sum()
+        file_size(&self.path)
     }
 
     /// Marks the stop as clean, so the next start does not have to read the whole file to check it.
@@ -868,19 +1198,28 @@ pub fn disk_ok(free_bytes: u64, was_ok: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::collections::BTreeSet;
-    use std::io::Write;
+    use std::io::{Seek, SeekFrom, Write};
     use std::os::windows::fs::OpenOptionsExt;
     use std::time::Instant;
 
+    use rusqlite::OpenFlags;
+
     use super::*;
     use crate::model::{
-        A_CPU, A_CPU_PK, A_DISK_R, A_DISK_W, A_GPU, A_MEM, A_MEM_PK, A_NET_RX, A_NET_TX, A_PROCS,
-        A_VRAM, S_CPU, S_CPU_PK, S_DISK_R, S_DISK_W, S_MEM,
+        A_CPU, A_CPU_PK, A_DISK_R, A_DISK_W, A_ENERGY, A_GPU, A_MEM, A_MEM_PK, A_NET_RX, A_NET_TX,
+        A_PROCS, A_VRAM, S_CPU, S_CPU_PK, S_CPU_TEMP, S_DISK_R, S_DISK_W, S_E_CPU, S_E_GPU,
+        S_E_LOSS, S_MEM, S_POWER_PK,
     };
 
     /// A folder under the system temp folder, removed when dropped.
     struct Temp(PathBuf);
+
+    thread_local! {
+        /// Free disk space to report on this thread in place of the real figure.
+        pub(super) static FREE: Cell<Option<u64>> = const { Cell::new(None) };
+    }
 
     impl Temp {
         fn new(name: &str) -> Temp {
@@ -1432,12 +1771,12 @@ mod tests {
         tmp.open().0.close_clean();
         Connection::open(tmp.file())
             .unwrap()
-            .execute_batch("PRAGMA user_version=2")
+            .execute_batch("PRAGMA user_version=99")
             .unwrap();
         let before = fs::read(tmp.file()).unwrap();
         let (db, outcome) = open(&tmp.0).unwrap();
         assert!(db.is_none());
-        assert_eq!(outcome, OpenOutcome::TooNew(2));
+        assert_eq!(outcome, OpenOutcome::TooNew(99));
         assert_eq!(fs::read(tmp.file()).unwrap(), before);
     }
 
@@ -1685,7 +2024,7 @@ mod tests {
     #[test]
     fn apps_and_settings() {
         let tmp = Temp::new("apps");
-        let (db, _) = tmp.open();
+        let (mut db, _) = tmp.open();
         db.insert_app(1, r"C:\a.exe", 10).unwrap();
         db.insert_app(2, r"C:\b.exe", 11).unwrap();
         // The same app again, as after a recovery, changes nothing.
@@ -1698,7 +2037,35 @@ mod tests {
         // An ID or a path stored with a different partner is refused.
         assert!(db.insert_app(1, r"C:\other.exe", 12).is_err());
         assert!(db.insert_app(3, r"c:\A.EXE", 12).is_err());
-        db.set_app_info(2, "B", "B Corp", 1234, 77).unwrap();
+        let facts = Facts {
+            name: "B".into(),
+            company: "B Corp".into(),
+            size: 1234,
+            mtime: 77,
+            sign: Sign::Valid,
+            signer: "B GmbH".into(),
+            sha256: Some([7; 32]),
+            ..Facts::default()
+        };
+        db.set_facts(2, &facts).unwrap();
+        db.set_last_seen(&HashMap::from([(2, 90)])).unwrap();
+        let stored = db.load_facts().unwrap();
+        assert_eq!((stored[0].first_seen, stored[0].stamp), (10, None));
+        assert_eq!(
+            stored[1],
+            StoredFacts {
+                id: 2,
+                sign: Sign::Valid,
+                signer: "B GmbH".into(),
+                package: String::new(),
+                first_seen: 11,
+                last_seen: 90,
+                stamp: Some((1234, 77)),
+            }
+        );
+        // What is not known is stored as that, and not as an empty text or a zero.
+        let null = "SELECT count(*) FROM app WHERE id=2 AND country IS NULL AND length(sha256)=32";
+        assert_eq!(one::<i64>(&db, null), 1);
         assert_eq!(
             db.load_apps().unwrap(),
             [
@@ -1814,6 +2181,647 @@ mod tests {
         db.conn.execute_batch("DROP INDEX m5_sys").unwrap();
         db.close_clean();
         assert!(matches!(tmp.open().1, OpenOutcome::Recovered { .. }));
+    }
+
+    // ---- Version 1 files and their upgrade ----------------------------------------------------------------
+
+    /// The schema as the program of version 1 wrote it, but for the line breaks. Never change it.
+    const SCHEMA_1: &str = "
+        CREATE TABLE meta(key TEXT PRIMARY KEY, value) WITHOUT ROWID;
+        CREATE TABLE app(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT,
+            publisher TEXT, file_size INTEGER, file_mtime INTEGER, first_seen INTEGER NOT NULL);
+        CREATE TABLE device(id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, key TEXT NOT NULL, name TEXT,
+            UNIQUE(kind,key));
+        CREATE TABLE s1(t INTEGER PRIMARY KEY, n INTEGER NOT NULL, cpu INTEGER, cpu_pk INTEGER, mem INTEGER,
+            mem_pk INTEGER, mem_total INTEGER, commit_kb INTEGER, disk_r INTEGER, disk_w INTEGER,
+            disk_pk INTEGER, disk_act INTEGER, disk_act_pk INTEGER, gpu INTEGER, gpu_pk INTEGER, vram INTEGER,
+            vram_pk INTEGER, vram_total INTEGER, net_rx INTEGER, net_tx INTEGER, net_pk INTEGER,
+            procs INTEGER, procs_pk INTEGER, threads INTEGER, handles INTEGER,
+            dev BLOB NOT NULL, apps BLOB NOT NULL);
+        CREATE TABLE m1(t INTEGER PRIMARY KEY, n INTEGER NOT NULL, cpu INTEGER, cpu_pk INTEGER, mem INTEGER,
+            mem_pk INTEGER, mem_total INTEGER, commit_kb INTEGER, disk_r INTEGER, disk_w INTEGER,
+            disk_pk INTEGER, disk_act INTEGER, disk_act_pk INTEGER, gpu INTEGER, gpu_pk INTEGER, vram INTEGER,
+            vram_pk INTEGER, vram_total INTEGER, net_rx INTEGER, net_tx INTEGER, net_pk INTEGER,
+            procs INTEGER, procs_pk INTEGER, threads INTEGER, handles INTEGER,
+            dev BLOB NOT NULL, apps BLOB NOT NULL);
+        CREATE TABLE m5(t INTEGER PRIMARY KEY, n INTEGER NOT NULL, cpu INTEGER, cpu_pk INTEGER, mem INTEGER,
+            mem_pk INTEGER, mem_total INTEGER, commit_kb INTEGER, disk_r INTEGER, disk_w INTEGER,
+            disk_pk INTEGER, disk_act INTEGER, disk_act_pk INTEGER, gpu INTEGER, gpu_pk INTEGER, vram INTEGER,
+            vram_pk INTEGER, vram_total INTEGER, net_rx INTEGER, net_tx INTEGER, net_pk INTEGER,
+            procs INTEGER, procs_pk INTEGER, threads INTEGER, handles INTEGER,
+            dev BLOB NOT NULL, apps BLOB NOT NULL);
+        CREATE INDEX m1_sys ON m1(t,n,cpu,cpu_pk,mem,mem_pk,mem_total,commit_kb,disk_r,disk_w,disk_pk,
+            disk_act,disk_act_pk,gpu,gpu_pk,vram,vram_pk,vram_total,net_rx,net_tx,net_pk,procs,procs_pk,
+            threads,handles,dev);
+        CREATE INDEX m5_sys ON m5(t,n,cpu,cpu_pk,mem,mem_pk,mem_total,commit_kb,disk_r,disk_w,disk_pk,
+            disk_act,disk_act_pk,gpu,gpu_pk,vram,vram_pk,vram_total,net_rx,net_tx,net_pk,procs,procs_pk,
+            threads,handles,dev);
+        PRAGMA application_id=1413696561; PRAGMA user_version=1;";
+
+    /// Where the newest row of `version_1` files ends.
+    const END: i64 = T0 + 600;
+
+    /// Writes a version 1 file with rows of every level, apps, a device and a setting into `tmp`. With `clean`
+    /// off it looks as after a crash: the rows are only in the log.
+    fn version_1(tmp: &Temp, clean: bool) {
+        let conn = Connection::open(tmp.file()).unwrap();
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .unwrap();
+        conn.execute_batch("PRAGMA page_size=8192; PRAGMA journal_mode=WAL")
+            .unwrap();
+        conn.execute_batch(&format!("BEGIN; {SCHEMA_1} COMMIT"))
+            .unwrap();
+        let mut g = Lcg(7);
+        for (level, rows) in [(Level::S1, 600), (Level::M1, 400), (Level::M5, 500)] {
+            let sql = format!(
+                "INSERT INTO {}(t,n,{},dev,apps) VALUES({})",
+                level.table(),
+                COLS_1.join(","),
+                vec!["?"; COLS_1.len() + 4].join(",")
+            );
+            let mut stmt = conn.prepare(&sql).unwrap();
+            for t in (1..=rows).map(|i| END - i * level.secs()) {
+                let row = match level {
+                    Level::S1 => bench_second(&mut g, t),
+                    _ => bench_coarse(&mut g, t, level.secs() as u32, true),
+                };
+                stmt.raw_bind_parameter(1, t).unwrap();
+                stmt.raw_bind_parameter(2, row.sys.n).unwrap();
+                for i in 0..COLS_1.len() {
+                    // Some values are unknown.
+                    let v = row.sys.v[i].filter(|_| g.next(9) > 0);
+                    stmt.raw_bind_parameter(3 + i, v.map(|v| v as i64)).unwrap();
+                }
+                stmt.raw_bind_parameter(3 + COLS_1.len(), &row.dev).unwrap();
+                stmt.raw_bind_parameter(4 + COLS_1.len(), &row.apps)
+                    .unwrap();
+                stmt.raw_execute().unwrap();
+            }
+        }
+        conn.execute_batch(&format!(
+            r"INSERT INTO app VALUES(1,'C:\A\a.exe','A','A Corp',100,200,5),(7,'C:\B\b.exe',NULL,NULL,NULL,NULL,6);
+             INSERT INTO device VALUES(3,0,'k1','Disk 1');
+             INSERT INTO meta VALUES('theme','dark'),('m1_done',{0}),('m5_done',{0}),('clean',{1});",
+            END - 600,
+            u8::from(clean)
+        ))
+        .unwrap();
+        if clean {
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+                .unwrap();
+        }
+    }
+
+    fn version_of(path: &Path) -> i64 {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let v = conn.query_row("PRAGMA user_version", [], |r| r.get(0));
+        v.unwrap()
+    }
+
+    /// Everything a version 1 file holds, one text per row, read from a file of any version.
+    fn contents(path: &Path) -> Vec<String> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let id: i64 = conn
+            .query_row("PRAGMA application_id", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(id, APP_ID);
+        let level = format!("t,n,{},dev,apps", COLS_1.join(","));
+        let mut out = Vec::new();
+        for (table, cols, only) in [
+            ("s1", level.as_str(), ""),
+            ("m1", &level, ""),
+            ("m5", &level, ""),
+            (
+                "app",
+                "id,path,name,publisher,file_size,file_mtime,first_seen",
+                "",
+            ),
+            ("device", "id,kind,key,name", ""),
+            (
+                "meta",
+                "key,value",
+                "WHERE key NOT IN ('clean','events_from')",
+            ),
+        ] {
+            let quoted: Vec<String> = cols.split(',').map(|c| format!("quote({c})")).collect();
+            let sql = format!(
+                "SELECT {} FROM {table} NOT INDEXED {only} ORDER BY 1",
+                quoted.join("||' '||")
+            );
+            let mut stmt = conn.prepare(&sql).unwrap();
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+            out.extend(rows.map(|r| format!("{table} {}", r.unwrap())));
+        }
+        let ok: String = conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ok, "ok");
+        out
+    }
+
+    /// Every table and index with its SQL on one line, sorted.
+    fn objects(db: &Db) -> Vec<(String, Option<String>)> {
+        let mut stmt = db
+            .conn
+            .prepare("SELECT name, sql FROM sqlite_master ORDER BY name")
+            .unwrap();
+        let rows = stmt.query_map([], |r| {
+            let sql: Option<String> = r.get(1)?;
+            let words = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
+            Ok((r.get(0)?, sql.map(words)))
+        });
+        rows.unwrap().map(Result::unwrap).collect()
+    }
+
+    impl Temp {
+        fn bak(&self) -> PathBuf {
+            self.0.join("history.v1.bak")
+        }
+
+        fn tmp(&self) -> PathBuf {
+            self.0.join("history.v1.tmp")
+        }
+
+        /// The file opens as version 2 with all of `before` in it, and the copy is of version 1.
+        fn assert_upgraded(&self, before: &[String]) {
+            let (db, outcome) = self.open();
+            assert_eq!(outcome, OpenOutcome::Opened);
+            assert_eq!(one::<i64>(&db, "PRAGMA user_version"), VERSION);
+            drop(db);
+            assert!(contents(&self.file()) == before, "rows have changed");
+            assert_eq!(version_of(&self.bak()), 1);
+            assert!(contents(&self.bak()) == before, "the copy is different");
+            assert!(!self.tmp().exists() && self.damaged().is_empty());
+        }
+
+        /// Opening fails and leaves the version 1 file with all of `before` in it.
+        fn assert_refused(&self, before: &[String]) -> rusqlite::Error {
+            let err = open(&self.0).err().expect("an error");
+            assert!(!Db::is_corruption(&err));
+            assert_eq!(version_of(&self.file()), 1);
+            assert!(contents(&self.file()) == before, "rows have changed");
+            assert!(self.damaged().is_empty());
+            err
+        }
+    }
+
+    #[test]
+    fn column_lists_agree() {
+        assert_eq!([&COLS_1[..], &COLS_2].concat(), SYS_COLS);
+    }
+
+    #[test]
+    fn version_1_is_upgraded_and_backed_up() {
+        for clean in [true, false] {
+            let tmp = Temp::new(&format!("upgrade-{clean}"));
+            version_1(&tmp, clean);
+            let before = contents(&tmp.file());
+            assert_eq!(before.len(), 600 + 400 + 500 + 2 + 1 + 3);
+            tmp.assert_upgraded(&before);
+
+            // The same tables, columns and indexes as in a new file.
+            let (db, _) = tmp.open();
+            let new = Temp::new(&format!("upgrade-new-{clean}"));
+            let (fresh, outcome) = new.open();
+            assert_eq!(outcome, OpenOutcome::Created);
+            assert_eq!(objects(&db), objects(&fresh));
+            for db in [&db, &fresh] {
+                let from = meta_int(&db.conn, "events_from").unwrap().unwrap();
+                assert!((from - unix_now() as i64 - 60).abs() < 30, "{from}");
+                assert!(db.set_setting("events_from", "1").is_err());
+            }
+            // Only an upgrade makes a copy.
+            assert!(!new.bak().exists());
+            assert_eq!(db.get_setting("theme").unwrap().as_deref(), Some("dark"));
+            assert_eq!(db.load_facts().unwrap()[0].sign, Sign::Unknown);
+            assert_eq!(
+                one::<i64>(&db, "SELECT count(cpu_temp)+count(e_cpu) FROM m5"),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn upgrade_that_cannot_make_a_copy_changes_nothing() {
+        let tmp = Temp::new("no-copy");
+        version_1(&tmp, true);
+        let before = contents(&tmp.file());
+        // A folder where the copy goes.
+        fs::create_dir(tmp.bak()).unwrap();
+        tmp.assert_refused(&before);
+        assert!(!tmp.tmp().exists() && tmp.bak().is_dir());
+        fs::remove_dir(tmp.bak()).unwrap();
+        // One where it is written first.
+        fs::create_dir(tmp.tmp()).unwrap();
+        tmp.assert_refused(&before);
+        fs::remove_dir(tmp.tmp()).unwrap();
+        // A file there that another program holds.
+        fs::write(tmp.tmp(), b"x").unwrap();
+        let hold = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(tmp.tmp())
+            .unwrap();
+        tmp.assert_refused(&before);
+        drop(hold);
+        // Room for the copy, but not for 1 GiB more.
+        FREE.set(Some(GIB + 1000));
+        let err = tmp.assert_refused(&before);
+        FREE.set(None);
+        assert_eq!(err.sqlite_error_code(), Some(ErrorCode::DiskFull));
+        assert!(!tmp.bak().exists());
+        // Nothing in the way any more.
+        tmp.assert_upgraded(&before);
+    }
+
+    /// The disk fills up in the middle of the upgrade itself.
+    #[test]
+    fn upgrade_on_a_full_disk_is_taken_back() {
+        let tmp = Temp::new("full");
+        version_1(&tmp, true);
+        let before = contents(&tmp.file());
+        let conn = Connection::open(tmp.file()).unwrap();
+        let pages: i64 = conn
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .unwrap();
+        for more in [0, 1, 3, 6] {
+            conn.query_row(
+                &format!("PRAGMA max_page_count={}", pages + more),
+                [],
+                |_| Ok(()),
+            )
+            .unwrap();
+            let err = migrate(&conn, 1).unwrap_err();
+            assert_eq!(err.sqlite_error_code(), Some(ErrorCode::DiskFull));
+            assert!(conn.is_autocommit());
+        }
+        drop(conn);
+        assert_eq!(version_of(&tmp.file()), 1);
+        assert!(contents(&tmp.file()) == before);
+        tmp.assert_upgraded(&before);
+    }
+
+    /// Everything a kill can leave behind, one after the other.
+    #[test]
+    fn killed_at_any_step_of_the_upgrade() {
+        let tmp = Temp::new("killed");
+        version_1(&tmp, false);
+        let before = contents(&tmp.file());
+
+        // While the copy is written: a part of a file, which can even look like a database.
+        let a = tmp.crash("killed-a");
+        fs::write(a.tmp(), [0x53u8; 100_000]).unwrap();
+        a.assert_upgraded(&before);
+
+        // After the copy has its name, before the upgrade. It is made again, from the file as it is now.
+        let b = tmp.crash("killed-b");
+        fs::write(b.bak(), b"an older copy").unwrap();
+        b.assert_upgraded(&before);
+
+        // In the upgrade, with a part of it in the log already.
+        let conn = Connection::open(tmp.file()).unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA cache_size=1; BEGIN")
+            .unwrap();
+        conn.execute_batch(&version_2()).unwrap();
+        conn.execute_batch("PRAGMA user_version=2").unwrap();
+        let c = tmp.crash("killed-c");
+        let log = fs::metadata(c.0.join("history.db-wal")).unwrap().len();
+        assert!(log > 100_000, "nothing of it was written");
+        assert_eq!(version_of(&c.file()), 1);
+        c.assert_upgraded(&before);
+
+        // After it is complete, with all of it in the log and nothing in the file.
+        conn.execute_batch("INSERT INTO meta VALUES('events_from',5); COMMIT")
+            .unwrap();
+        let d = tmp.crash("killed-d");
+        let (db, outcome) = d.open();
+        assert_eq!(outcome, OpenOutcome::Opened);
+        drop(db);
+        assert_eq!(version_of(&d.file()), 2);
+        assert!(contents(&d.file()) == before);
+    }
+
+    #[test]
+    fn damaged_version_1_file_is_kept_and_not_upgraded() {
+        // With the clean mark the damage is only found while copying.
+        for clean in [true, false] {
+            let tmp = Temp::new(&format!("damaged-v1-{clean}"));
+            version_1(&tmp, true);
+            let conn = Connection::open(tmp.file()).unwrap();
+            let root: u32 = conn
+                .query_row(
+                    "SELECT rootpage FROM sqlite_master WHERE name='m1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            conn.execute("UPDATE meta SET value=?1 WHERE key='clean'", [clean])
+                .unwrap();
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+                .unwrap();
+            drop(conn);
+            let mut file = fs::OpenOptions::new().write(true).open(tmp.file()).unwrap();
+            file.seek(SeekFrom::Start(u64::from(root - 1) * 8192))
+                .unwrap();
+            file.write_all(&[0xA5; 8192]).unwrap();
+            drop(file);
+            let damaged = fs::read(tmp.file()).unwrap();
+
+            let (db, outcome) = tmp.open();
+            let OpenOutcome::Recovered { kept } = outcome else {
+                panic!("{outcome:?}");
+            };
+            assert!(fs::read(kept).unwrap() == damaged, "the file was changed");
+            assert_eq!(one::<i64>(&db, "PRAGMA user_version"), VERSION);
+            assert!(!tmp.bak().exists() && !tmp.tmp().exists());
+        }
+    }
+
+    #[test]
+    fn copy_goes_after_a_month_and_with_the_history() {
+        let tmp = Temp::new("old-copy");
+        version_1(&tmp, true);
+        tmp.open().0.close_clean();
+        let age = |days: u64| {
+            let file = fs::OpenOptions::new().write(true).open(tmp.bak()).unwrap();
+            let time = SystemTime::now() - Duration::from_secs(days * 86_400);
+            file.set_modified(time).unwrap();
+        };
+        fs::write(tmp.tmp(), b"never finished").unwrap();
+        age(29);
+        let (db, _) = tmp.open();
+        assert!(tmp.bak().exists() && !tmp.tmp().exists());
+        // Not after an unclean stop: it may be needed.
+        age(31);
+        drop(db);
+        tmp.open().0.close_clean();
+        assert!(tmp.bak().exists());
+        tmp.open().0.close_clean();
+        assert!(!tmp.bak().exists());
+
+        fs::write(tmp.bak(), b"history").unwrap();
+        let (mut db, _) = tmp.open();
+        clear_history(db.conn()).unwrap();
+        assert!(!tmp.bak().exists());
+    }
+
+    #[test]
+    fn clear_history_keeps_the_rest() {
+        let tmp = Temp::new("clear");
+        let (mut db, _) = tmp.open();
+        let dev = db.device_id(0, "k", "Disk").unwrap();
+        db.insert_app(1, r"C:\a.exe", 10).unwrap();
+        db.set_setting("theme", "dark").unwrap();
+        let rows: Vec<Row> = (0..100_000).map(|i| s1(T0 + i, 5)).collect();
+        db.write_rows(Level::S1, &rows).unwrap();
+        db.write_rows(Level::M1, &rows[..10]).unwrap();
+        db.write_rows(Level::M5, &rows[..10]).unwrap();
+        db.conn()
+            .execute_batch(&format!(
+                "INSERT INTO space VALUES({dev},1,2,3);
+                 INSERT INTO disk_health(dev,t,state) VALUES({dev},1,0);
+                 INSERT INTO rule(kind,path,made) VALUES(1,'x',1);
+                 INSERT INTO event(t,until,kind,key,subject,detail,n,read) VALUES(1,1,1,'','','',1,0);"
+            ))
+            .unwrap();
+        let before = settled(&db);
+        clear_history(db.conn()).unwrap();
+        assert!(db.size_bytes() < 300_000 && before > 1.0, "{before} MB");
+        for (table, n) in [
+            ("s1", 0),
+            ("m1", 0),
+            ("m5", 0),
+            ("space", 0),
+            ("disk_health", 1),
+            ("rule", 1),
+            ("event", 1),
+            ("app", 1),
+            ("device", 1),
+        ] {
+            assert_eq!(one::<i64>(&db, &format!("SELECT count(*) FROM {table}")), n);
+        }
+        assert_eq!(db.get_setting("theme").unwrap().as_deref(), Some("dark"));
+        db.write_rows(Level::S1, &[s1(T0 + 200_000, 5)]).unwrap();
+        db.roll_and_prune(T0 + 200_100).unwrap();
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 1);
+        db.close_clean();
+        assert_eq!(tmp.open().1, OpenOutcome::Opened);
+    }
+
+    /// Rows from before the upgrade say nothing about temperature and energy, and stay that way next to
+    /// new ones that do.
+    #[test]
+    fn old_and_new_rows_roll_up_and_plot_together() {
+        let tmp = Temp::new("mixed");
+        version_1(&tmp, true);
+        let (mut db, _) = tmp.open();
+        // The last 600 seconds are of version 1. The next 600 are new, the first of them within an old minute.
+        db.conn()
+            .execute(&format!("DELETE FROM s1 WHERE t>={}", END - 30), [])
+            .unwrap();
+        let new: Vec<Row> = (END - 30..END + 600)
+            .map(|t| {
+                let mut r = s1(t, 100);
+                r.sys.v[S_CPU_TEMP] = Some(500);
+                r.sys.v[S_E_CPU] = Some(400);
+                r.sys.v[S_E_LOSS] = Some(50);
+                let app = [(A_CPU, 9), (A_ENERGY, 30), (A_MEM, 5), (A_PROCS, 1)];
+                r.apps = pack::encode(&[entry(1, &app)], true);
+                r.dev = pack::encode(&[entry(3, &[(D_DISK_R, 1), (D_TEMP, 380)])], true);
+                r
+            })
+            .collect();
+        db.write_rows(Level::S1, &new).unwrap();
+        db.conn()
+            .execute_batch(
+                "DELETE FROM m1; DELETE FROM m5; UPDATE meta SET value=0 WHERE key LIKE 'm%_done'",
+            )
+            .unwrap();
+        db.roll_and_prune(END + 700).unwrap();
+
+        let (old, _) = db.moment(Level::M1, END - 120).unwrap().unwrap();
+        assert!(old.sys.v[S_CPU].is_some());
+        assert_eq!(old.sys.v[S_CPU_TEMP..], [None; 7]);
+        // Half of this minute is known: it has the temperature of that half, not half of it.
+        let (half, apps) = db.moment(Level::M1, END - 60).unwrap().unwrap();
+        assert_eq!((half.sys.n, half.sys.v[S_CPU_TEMP]), (60, Some(500)));
+        assert_eq!(half.sys.v[S_E_CPU], Some(30 * 400));
+        assert_eq!(
+            (half.sys.v[S_E_GPU], half.sys.v[S_POWER_PK]),
+            (None, Some(450))
+        );
+        let app = apps.iter().find(|a| a.id == 1).unwrap();
+        assert_eq!(app.v[A_ENERGY], 30 * 30);
+        let (_, devs) = pack::decode(&half.dev).unwrap();
+        let disk = devs.iter().find(|d| d.id == 3).unwrap();
+        assert_eq!((disk.v[D_TEMP], dev_peak(disk, D_TEMP_PK, 60)), (380, 380));
+        assert_eq!(disk.mask >> D_TEMP_PK & 1, 0, "a flat peak is not stored");
+
+        for (level, first) in [
+            (Level::S1, END - 30),
+            (Level::M1, END - 60),
+            (Level::M5, END - 300),
+        ] {
+            let step = level.secs();
+            let ask = |measure, dev| {
+                db.graph(level, END - 600, END + 600, 1200, measure, dev)
+                    .unwrap()
+            };
+            for (pts, avg) in [
+                (ask(Measure::Temp, None), 500.0),
+                (ask(Measure::Temp, Some(3)), 380.0),
+            ] {
+                assert_eq!(pts[0].t, first, "{level:?}");
+                assert_eq!(pts.len() as i64, (END + 600 - first) / step);
+                assert!(pts.iter().all(|p| (p.avg, p.peak) == (avg, avg)), "{pts:?}");
+            }
+            let pts = ask(Measure::Power, None);
+            assert_eq!(pts[0].t, first);
+            assert_eq!((pts.last().unwrap().avg, pts[0].peak), (450.0, 450.0));
+            assert!(pts.iter().all(|p| p.avg > 0.0));
+            // Old and new rows both have the CPU.
+            assert_eq!(ask(Measure::Cpu, None)[0].t, END - 600);
+        }
+    }
+
+    /// A number for all that a version 1 file holds, for files too big for `contents`.
+    fn digest(path: &Path) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let conn = Connection::open(path).unwrap();
+        let mut hash = DefaultHasher::new();
+        let level = format!("t,n,{},dev,apps", COLS_1.join(","));
+        for (table, cols) in [
+            ("s1", level.as_str()),
+            ("m1", &level),
+            ("m5", &level),
+            (
+                "app",
+                "id,path,name,publisher,file_size,file_mtime,first_seen",
+            ),
+            ("device", "id,kind,key,name"),
+        ] {
+            let sql = format!("SELECT {cols} FROM {table} NOT INDEXED ORDER BY 1");
+            let mut stmt = conn.prepare(&sql).unwrap();
+            let n = stmt.column_count();
+            let mut rows = stmt.query([]).unwrap();
+            while let Some(r) = rows.next().unwrap() {
+                for i in 0..n {
+                    let v = r.get_ref(i).unwrap();
+                    v.data_type().to_string().hash(&mut hash);
+                    match v {
+                        ValueRef::Integer(i) => i.hash(&mut hash),
+                        ValueRef::Text(b) | ValueRef::Blob(b) => b.hash(&mut hash),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        hash.finish()
+    }
+
+    /// The version 1 file for the measurements: `history.db` in the folder `TC_V1`, made by a program of
+    /// version 1. It is only copied.
+    fn big_version_1(tmp: &Temp) {
+        let dir = std::env::var_os("TC_V1").expect("TC_V1: a folder with a version 1 history.db");
+        fs::copy(Path::new(&dir).join("history.db"), tmp.file()).unwrap();
+    }
+
+    #[test]
+    #[ignore = "measurement on the file in TC_V1; run in a release build"]
+    fn measure_upgrade() {
+        use windows::Win32::System::ProcessStatus::{
+            K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        };
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        let peak = || {
+            let mut c = PROCESS_MEMORY_COUNTERS::default();
+            let size = size_of_val(&c) as u32;
+            // SAFETY: `c` outlives the call.
+            unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, size) }.unwrap();
+            c.PeakPagefileUsage as f64 / 1e6
+        };
+        let tmp = Temp::new("measure-upgrade");
+        big_version_1(&tmp);
+        let size = |p: &Path| fs::metadata(p).map_or(0, |m| m.len());
+        let before = size(&tmp.file());
+        let first = digest(&tmp.file());
+        let _ = fs::remove_file(tmp.0.join("history.db-wal"));
+        let (memory, dir) = (peak(), tmp.0.clone());
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let theirs = done.clone();
+        let most = std::thread::spawn(move || {
+            let mut most = 0;
+            while !theirs.load(std::sync::atomic::Ordering::Relaxed) {
+                let files = fs::read_dir(&dir).unwrap().flatten();
+                let now: u64 = files.map(|f| size(&f.path())).sum();
+                most = most.max(now);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            most
+        });
+        let begun = Instant::now();
+        let (db, outcome) = tmp.open();
+        let took = begun.elapsed();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(outcome, OpenOutcome::Opened);
+        let mb = |n: u64| n as f64 / 1e6;
+        println!("opened in {took:?}, the copy included");
+        println!(
+            "file {:.1} MB, now {:.1} MB, copy {:.1} MB, most in the folder {:.1} MB",
+            mb(before),
+            mb(db.size_bytes()),
+            mb(size(&tmp.bak())),
+            mb(most.join().unwrap())
+        );
+        println!("peak memory {memory:.1} MB before, {:.1} MB after", peak());
+        db.close_clean();
+        println!("file {:.1} MB after a clean stop", mb(size(&tmp.file())));
+        let begun = Instant::now();
+        drop(tmp.open());
+        println!("opened again in {:?}", begun.elapsed());
+        assert_eq!((digest(&tmp.file()), digest(&tmp.bak())), (first, first));
+    }
+
+    /// The process that `killed_for_real` kills.
+    #[test]
+    #[ignore = "started by another test"]
+    fn upgrade_child() {
+        if let Some(dir) = std::env::var_os("TC_CHILD") {
+            let _ = open(Path::new(&dir)).unwrap();
+        }
+    }
+
+    /// Ends a program in the middle of the upgrade, at `TC_KILL_MS` (a list of times).
+    #[test]
+    #[ignore = "uses the file in TC_V1; run in a release build"]
+    fn killed_for_real() {
+        let times = std::env::var("TC_KILL_MS").unwrap_or("100,300,600".into());
+        let mut first = None;
+        for ms in times.split(',') {
+            let tmp = Temp::new("killed-for-real");
+            big_version_1(&tmp);
+            let first = *first.get_or_insert_with(|| digest(&tmp.file()));
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "db::tests::upgrade_child", "--ignored"])
+                .env("TC_CHILD", &tmp.0)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(ms.trim().parse().unwrap()));
+            let ended = child.try_wait().unwrap().is_some();
+            let _ = child.kill();
+            child.wait().unwrap();
+            let state = (tmp.tmp().exists(), tmp.bak().exists());
+            let version = version_of(&tmp.file());
+            println!("{ms} ms: ended {ended}, (tmp, bak) {state:?}, version {version}");
+            assert!(version == 1 || (version == 2 && state == (false, true)));
+            let (db, outcome) = tmp.open();
+            assert_eq!(outcome, OpenOutcome::Opened);
+            assert_eq!(one::<i64>(&db, "PRAGMA user_version"), 2);
+            drop(db);
+            assert_eq!((digest(&tmp.file()), digest(&tmp.bak())), (first, first));
+            assert!(!tmp.tmp().exists() && tmp.damaged().is_empty());
+        }
     }
 
     // ---- Speed and size on a database of realistic size -------------------------------------------------

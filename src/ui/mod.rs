@@ -57,13 +57,16 @@ pub const WM_TICK: u32 = WM_APP + 1;
 /// Posted when `Shared::notices` has a new entry.
 ///
 /// The controller shows each entry once as a tray notification and leaves in the list what still
-/// holds: `DiskOk` goes away together with the `DiskLow` it ends, and an entry that is there
-/// already is not kept twice. So the banners of the Monitor screen are the entries of
-/// `Shared::notices`, read at every draw. Only the controller may remove entries, because it
-/// counts how many it has shown; a banner the user closes has to be remembered by the screen.
+/// holds: `DiskOk` goes away together with the `DiskLow` it ends, `Say` is over once it is shown,
+/// and an entry that is there already is not kept twice. So the banners of the Monitor screen are
+/// the entries of `Shared::notices`, read at every draw. Only the controller may remove entries,
+/// because it counts how many it has shown; a banner the user closes has to be remembered by the
+/// screen.
 pub const WM_NOTICE: u32 = WM_APP + 2;
 /// Posted by the writer when `Shared::replies` has a new entry. Passed on to the main window.
 pub const WM_QUERY_DONE: u32 = WM_APP + 3;
+/// Posted when `Shared::settings` has changed. Passed on to the main window.
+pub const WM_SETTINGS: u32 = WM_APP + 5;
 /// From Explorer: something was done with the tray icon.
 const WM_TRAY: u32 = WM_APP + 4;
 
@@ -275,7 +278,7 @@ impl Controller {
             return None;
         }
         match msg {
-            WM_TICK => self.pass_on(msg, w, l),
+            WM_TICK | WM_SETTINGS => self.pass_on(msg, w, l),
             WM_QUERY_DONE => {
                 // Drops what nobody will take: our own late answer, or every answer if the window
                 // that asked is gone.
@@ -510,7 +513,12 @@ impl Controller {
             let next = lock(&self.shared.notices).get(self.seen.get()).cloned();
             let Some(notice) = next else { break };
             let (title, text) = notice_text(&notice);
-            if !self.balloon(title, &text, notice != Notice::DiskOk) {
+            let warning = match notice {
+                Notice::DiskOk => false,
+                Notice::Say { warning, .. } => warning,
+                _ => true,
+            };
+            if !self.balloon(title, &text, warning) {
                 break;
             }
             self.seen.set(self.seen.get() + 1);
@@ -583,8 +591,9 @@ fn repeated(last: Option<u32>, now: u32, limit: u32) -> bool {
 }
 
 /// Title and text of the tray notification.
-fn notice_text(notice: &Notice) -> (&'static str, String) {
+fn notice_text(notice: &Notice) -> (&str, String) {
     let (title, text) = match notice {
+        Notice::Say { title, text, .. } => return (title, text.clone()),
         Notice::DbRecovered(kept) => {
             let name = kept.file_name().unwrap_or_default().to_string_lossy();
             return (
@@ -646,6 +655,8 @@ fn settle(list: &mut Vec<Notice>) {
     for notice in std::mem::take(list) {
         if notice == Notice::DiskOk {
             list.retain(|n| *n != Notice::DiskLow);
+        } else if matches!(notice, Notice::Say { .. }) {
+            // Said once, and over with that.
         } else if !list.contains(&notice) {
             list.push(notice);
         }
@@ -1014,6 +1025,11 @@ mod tests {
             Notice::SourceOff("net"),
             Notice::SourceOff("gpu"),
             Notice::HotkeyTaken,
+            Notice::Say {
+                title: "A disk needs care".into(),
+                text: "Its error count has gone up.".into(),
+                warning: true,
+            },
         ]
     }
 
@@ -1041,7 +1057,7 @@ mod tests {
         let mut list = every_notice();
         settle(&mut list);
         let mut expect = every_notice();
-        expect.retain(|n| !matches!(n, Notice::DiskLow | Notice::DiskOk));
+        expect.retain(|n| !matches!(n, Notice::DiskLow | Notice::DiskOk | Notice::Say { .. }));
         assert_eq!(list, expect);
 
         let (low, ok, off) = (Notice::DiskLow, Notice::DiskOk, Notice::SourceOff("net"));

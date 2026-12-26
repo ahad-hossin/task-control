@@ -220,13 +220,14 @@ struct Snap {
 
 /// True for what a row holds as the sum of its seconds.
 fn is_sum(measure: Measure) -> bool {
-    matches!(measure, Measure::Disk | Measure::Net)
+    matches!(measure, Measure::Disk | Measure::Net | Measure::Power)
 }
 
 fn value_of(measure: Measure, e: &Entry, snap: &Snap) -> Option<u64> {
     let known = match measure {
         Measure::Net => !snap.unknown.net,
         Measure::Gpu => !snap.unknown.gpu && !snap.unknown.gpu_apps.contains(&e.id),
+        Measure::Power => !snap.unknown.energy,
         _ => true,
     };
     known.then(|| app_value(e, measure, snap.secs))
@@ -235,10 +236,11 @@ fn value_of(measure: Measure, e: &Entry, snap: &Snap) -> Option<u64> {
 /// 0 for an everyday value, 1 for a high and 2 for a very high one.
 fn heat(measure: Measure, v: u64) -> usize {
     let (high, very) = match measure {
-        Measure::Cpu | Measure::Gpu => (500, 2000),
+        Measure::Cpu | Measure::Gpu | Measure::Temp => (500, 2000),
         Measure::Mem => (300 << 10, 1 << 20),
         Measure::Disk | Measure::Net => (1 << 20, 10 << 20),
         Measure::Procs => (10, 50),
+        Measure::Power => (50, 200), // 5 and 20 W
     };
     usize::from(v >= high) + usize::from(v >= very)
 }
@@ -251,6 +253,7 @@ struct Second {
     /// Seconds covered.
     n: u32,
     gpu_known: bool,
+    energy_known: bool,
     apps: Vec<u8>,
 }
 
@@ -260,6 +263,7 @@ impl From<&Row> for Second {
             t: row.t,
             n: row.sys.n,
             gpu_known: row.sys.v[S_GPU].is_some(),
+            energy_known: row.sys.v[S_E_CPU].is_some(),
             apps: row.apps.clone(),
         }
     }
@@ -333,7 +337,12 @@ impl Minis {
                 }
             }
             let none = list.iter().all(|e| app_value(e, measure, 1) == 0);
-            if row.t < from || measure == Measure::Gpu && !row.gpu_known || off && none {
+            let known = match measure {
+                Measure::Gpu => row.gpu_known,
+                Measure::Power => row.energy_known,
+                _ => true,
+            };
+            if row.t < from || !known || off && none {
                 continue;
             }
             let column = row.t.div_euclid(self.width.max(1));
@@ -430,6 +439,7 @@ fn is_off(measure: Measure, unknown: &Unknown) -> bool {
     match measure {
         Measure::Net => unknown.net,
         Measure::Gpu => unknown.gpu,
+        Measure::Power => unknown.energy,
         _ => false,
     }
 }
@@ -526,6 +536,7 @@ fn take_second(m: &mut Monitor) {
             s.snap.secs = 1;
             s.snap.unknown.net = live.unknown.net;
             s.snap.unknown.gpu = live.unknown.gpu;
+            s.snap.unknown.energy = live.unknown.energy;
             let blind = &mut s.snap.unknown.gpu_apps;
             blind.clone_from(&live.unknown.gpu_apps);
         } else {
@@ -601,6 +612,7 @@ impl State {
         self.snap.secs = sys.n;
         self.snap.unknown = Unknown {
             gpu: sys.v[S_GPU].is_none(),
+            energy: sys.v[S_E_CPU].is_none(),
             ..Unknown::default()
         };
         self.changed = true;
@@ -1133,12 +1145,13 @@ fn mix(a: Color, b: Color, part: f32) -> Color {
 
 fn measure_name(measure: Measure) -> &'static str {
     match measure {
-        Measure::Cpu => "CPU",
+        Measure::Cpu | Measure::Temp => "CPU", // see `app_value`
         Measure::Mem => "Memory",
         Measure::Disk => "Disk",
         Measure::Gpu => "GPU",
         Measure::Net => "Net",
         Measure::Procs => "Processes",
+        Measure::Power => "Power",
     }
 }
 
@@ -1323,10 +1336,11 @@ impl State {
         self.frame += 1;
         // The widest value that is common: the graphs stay in one column when values change.
         let room = match measure {
-            Measure::Cpu | Measure::Gpu => "88.8%",
+            Measure::Cpu | Measure::Gpu | Measure::Temp => "88.8%",
             Measure::Mem => "888 MB",
             Measure::Disk | Measure::Net => "888 MB/s",
             Measure::Procs => "888",
+            Measure::Power => "88.8 W",
         };
         let (gap, w) = if r.w < 700.0 {
             (12.0, 48.0)
@@ -1487,13 +1501,15 @@ fn draw_row(
         let high = points.iter().map(|p| p.avg).fold(0.0, f64::max);
         // Small values stay small, and memory that does not change is no full block.
         let top = match measure {
-            Measure::Cpu | Measure::Gpu => (high * 1.1).clamp(300.0, 10_000.0),
+            Measure::Cpu | Measure::Gpu | Measure::Temp => (high * 1.1).clamp(300.0, 10_000.0),
             Measure::Disk | Measure::Net => (high * 1.1).max(65_536.0),
             Measure::Mem | Measure::Procs => (high * 1.5).max(1.0),
+            Measure::Power => (high * 1.1).max(50.0),
         };
         // Memory is in KiB here: with its own measure the graph would take it for a percentage.
         let kind = match measure {
             Measure::Mem => Measure::Procs,
+            Measure::Temp => Measure::Cpu,
             other => other,
         };
         graph::draw(g, area, points, &Scale { top, mid: None }, kind, 1, pale);
