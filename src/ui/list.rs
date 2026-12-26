@@ -431,7 +431,8 @@ impl Minis {
     }
 }
 
-/// Seconds and rows for the mini graphs of a range. One in ten minutes is read by the second.
+/// Where the mini graphs of a range come from. Seconds only for ten minutes: `Db::rows` gives all
+/// of them, while a longer range at a coarser level is never more than `max_rows`.
 fn level_for(span: i64) -> Level {
     match span {
         ..=600 => Level::S1,
@@ -1553,6 +1554,8 @@ fn draw_row(
 mod tests {
     use std::sync::mpsc::{channel, Receiver};
 
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_RIGHT;
+
     use super::*;
     use crate::recorder::WriterMsg;
     use crate::ui::gfx::testutil::*;
@@ -1838,11 +1841,9 @@ mod tests {
         assert_eq!(order(&m), [1, 3, 2]);
         // A release that went elsewhere is noticed at the next key.
         key(&mut m, VK_CONTROL);
-        key(&mut m, VK_RIGHT_ARROW);
+        key(&mut m, VK_RIGHT);
         assert!(!m.list.paused);
     }
-
-    const VK_RIGHT_ARROW: VIRTUAL_KEY = VIRTUAL_KEY(0x27);
 
     #[test]
     fn rows_keep_their_place_while_the_pointer_is_at_work() {
@@ -2670,6 +2671,109 @@ mod tests {
                 "{n} apps at {size:?}: tick {:.0} \u{B5}s, list {:.0} \u{B5}s of {:.0} \u{B5}s per frame, key {:.0} \u{B5}s",
                 median(ticks), median(frames), median(whole), median(keys)
             );
+        }
+    }
+
+    /// The way from the messages of a real window to the list and back.
+    #[test]
+    #[ignore = "opens a window"]
+    fn list_in_a_window() {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SendMessageW, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+        };
+
+        use crate::ui::window::{scale_of, with_ui, Window, WM_WIDGET};
+        use crate::ui::WM_TICK;
+
+        let shared = shared(100);
+        let values: Vec<u64> = (1..=100).map(|i| 1000 - i).collect();
+        second(&shared, T0, true, &cpu(&values));
+        let hwnd: HWND = Window::open(shared.clone(), None).unwrap();
+        shared.ui_hwnd.store(hwnd.0 as isize, Relaxed);
+        let send = |msg: u32, w: usize, l: isize| {
+            // SAFETY: plain call to a window of this thread.
+            unsafe { SendMessageW(hwnd, msg, Some(WPARAM(w)), Some(LPARAM(l))) };
+            pump();
+        };
+        let rows = || {
+            with_ui(hwnd, |ui| {
+                let rows = ui.widgets.iter().filter(|w| w.role == Role::ListItem);
+                rows.map(|w| w.id - LIST_ROWS.start).collect::<Vec<_>>()
+            })
+            .unwrap()
+        };
+        let focus = || with_ui(hwnd, |ui| ui.focused().map(|w| (w.id, w.rect))).unwrap();
+        pump();
+        assert_eq!(rows()[..3], [1, 2, 3]);
+        for i in 1..=60 {
+            send(WM_KEYDOWN, VK_DOWN.0.into(), 0);
+            assert_eq!(
+                focus().unwrap().0,
+                LIST_ROWS.start + i,
+                "drawn, with the focus"
+            );
+        }
+        send(WM_KEYDOWN, VK_HOME.0.into(), 0);
+        assert_eq!(focus().unwrap().0, LIST_ROWS.start + 1);
+
+        // Ctrl down: a new second changes nothing.
+        let mut other = values.clone();
+        other.reverse();
+        send(WM_KEYDOWN, VK_CONTROL.0.into(), 0);
+        second(&shared, T0 + 1, true, &cpu(&other));
+        std::thread::sleep(HOLD);
+        send(WM_TICK, 0, 0);
+        assert_eq!(rows()[..3], [1, 2, 3]);
+        send(WM_KEYUP, VK_CONTROL.0.into(), 0);
+        // The row with the focus went to the end, and the view with it.
+        assert_eq!(rows().last(), Some(&1));
+        assert_eq!(focus().unwrap().0, LIST_ROWS.start + 1);
+        send(WM_KEYDOWN, VK_HOME.0.into(), 0);
+        assert_eq!(rows()[..3], [100, 99, 98]);
+
+        // A click picks the app that is drawn there, and keeps it.
+        let at = with_ui(hwnd, |ui| ui.get(LIST_ROWS.start + 98).map(|w| w.rect));
+        let (at, scale) = (at.unwrap().unwrap(), scale_of(hwnd).unwrap());
+        let px = |v: f32| (v * scale) as isize;
+        let point = px(at.y + 20.0) << 16 | px(at.x + 100.0);
+        send(WM_LBUTTONDOWN, 1, point);
+        send(WM_LBUTTONUP, 0, point);
+        assert_eq!(focus().unwrap(), (LIST_ROWS.start + 98, at));
+
+        // Typing in the search box, and the sort menu.
+        send(WM_WIDGET, SEARCH_ID as usize, 1);
+        for c in "APP 07".bytes() {
+            send(WM_CHAR, c.into(), 0);
+        }
+        assert_eq!(rows()[0], 79);
+        send(WM_KEYDOWN, VK_ESCAPE.0.into(), 0);
+        assert_eq!(rows()[0], 100);
+        send(WM_WIDGET, SORT as usize, 0);
+        let menu = with_ui(hwnd, |ui| {
+            let items = ui
+                .active()
+                .iter()
+                .map(|w| (w.id, w.name.clone(), w.selected));
+            items.collect::<Vec<_>>()
+        })
+        .unwrap();
+        assert_eq!(
+            (menu.len(), menu[0].1.as_str(), menu[0].2),
+            (4, "CPU", true)
+        );
+        send(WM_WIDGET, menu[2].0 as usize, 0);
+        assert_eq!(rows()[0], 1, "by type and name");
+        shared.ui_hwnd.store(0, Relaxed);
+        Window::close(hwnd);
+        pump();
+        // Nothing holds on to the state behind the window once its threads are done.
+        let begun = Instant::now();
+        while Arc::strong_count(&shared) > 1 {
+            assert!(begun.elapsed() < Duration::from_secs(5), "a thread stays");
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 }
