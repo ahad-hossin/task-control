@@ -531,11 +531,12 @@ impl Monitor {
             }
             Event::Key { .. } | Event::Char(_) => {
                 let list_has = |id| id == SEARCH_ID || LIST_IDS.contains(&id);
-                let used = if self.focus.is_some_and(list_has) {
-                    list::on_event(self, ev) || timebar::on_event(self, ev)
-                } else {
-                    timebar::on_event(self, ev) || list::on_event(self, ev)
-                };
+                let mut parts: [fn(&mut Monitor, &Event) -> bool; 2] =
+                    [timebar::on_event, list::on_event];
+                if self.focus.is_some_and(list_has) {
+                    parts.reverse();
+                }
+                let used = parts.into_iter().any(|on_event| on_event(self, ev));
                 if let Event::Key { vk, ctrl, shift } = *ev {
                     let along = [VK_LEFT, VK_RIGHT, VK_HOME, VK_END].contains(&VIRTUAL_KEY(vk));
                     self.arrow =
@@ -757,9 +758,14 @@ impl Monitor {
             ui.add(Widget::new(CORE, Role::Text, r, text));
             return;
         };
-        let note = format!("Use of each logical processor, last {CORE_SECS} seconds");
-        g.text(&note, labels, SMALL, t.text_secondary, Align::Center);
         let (cols, gap, (w, h)) = grid(latest.len(), r.w, r.h);
+        let graphs = w >= 64.0 && h >= 36.0;
+        let note = if graphs {
+            format!("Use of each logical processor, last {CORE_SECS} seconds")
+        } else {
+            "Use of each logical processor in percent, from processor 0".into()
+        };
+        g.text(&note, labels, SMALL, t.text_secondary, Align::Center);
         let full = Scale {
             top: 10_000.0,
             mid: None,
@@ -772,7 +778,7 @@ impl Monitor {
             let cell = rect(x, y, w, h);
             let whole = (u32::from(v) + 50) / 100;
             g.rrect(cell, 6.0, Some(t.card), edge(t));
-            if w >= 64.0 && h >= 36.0 {
+            if graphs {
                 let head = rect(x + 6.0, y + 2.0, w - 12.0, 16.0);
                 g.text(&i.to_string(), head, SMALL, t.text_secondary, Align::Left);
                 let text = format!("{whole}%");
@@ -789,8 +795,12 @@ impl Monitor {
                     })
                 }));
                 pts.push(mark(self.now));
-                // Under this height it is drawn without a scale of its own.
-                let tall = (h - 24.0).min(47.0);
+                // Without a scale of its own unless there is plenty of room: see `graph::draw`.
+                let tall = if w < 160.0 || h >= 110.0 {
+                    h - 21.0
+                } else {
+                    (h - 21.0).min(47.0)
+                };
                 let at = rect(x + 4.0, y + h - 3.0 - tall, w - 8.0, tall);
                 graph::draw(g, at, &pts, &full, Measure::Cpu, 1, t);
             } else {
@@ -822,7 +832,7 @@ impl Monitor {
         let r = rect(left, r.y, r.x + r.w - left, r.h);
         let mut line = r;
         if let Some((used, total)) = self.used_total() {
-            let row = rect(r.x, r.y, r.w, 22.0);
+            let row = rect(r.x, r.y, r.w, 20.0);
             line = rect(r.x, r.y + 20.0, r.w, 20.0);
             let size = |kb: Option<u64>| {
                 let kb = kb.map(|kb| kb.saturating_mul(1024));
@@ -838,7 +848,7 @@ impl Monitor {
             g.text(&used_text, at, font(12, 700), t.text, Align::Right);
             // Room for `888 GB / 888 GB`, so the bar keeps its length.
             let texts = (of_w + used_w).max(100.0);
-            let track = rect(r.x, row.y + 9.0, (r.w - texts - 12.0).max(0.0), 4.0);
+            let track = rect(r.x, row.y + 8.0, (r.w - texts - 12.0).max(0.0), 4.0);
             g.rrect(track, 2.0, Some(t.tile), edge(t));
             if let (Some(used), Some(total @ 1..)) = (used, total) {
                 let w = track.w * (used as f64 / total as f64).min(1.0) as f32;
@@ -1447,14 +1457,25 @@ fn ticks(from: i64, to: i64, w: f32, ahead: i64) -> Vec<(i64, String)> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
+    use std::sync::atomic::AtomicBool;
     use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, GetThreadTimes};
+    use windows::Win32::UI::HiDpi::{
+        SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::*;
 
     use super::*;
     use crate::recorder::DeviceInfo;
     use crate::ui::gfx::testutil::*;
     use crate::ui::theme::{resolve, Accent, Mode};
-    use crate::ui::widgets::inside;
+    use crate::ui::window;
 
     const T0: i64 = 1_800_000_000;
     const GB: u64 = 1024 * 1024; // in KiB
@@ -2164,6 +2185,213 @@ mod tests {
     const SMALLEST: (f32, f32) = (640.0, 600.0);
     const LARGE: (f32, f32) = (1920.0, 1040.0);
 
+    /// Refuses to let a window of this thread become the active one.
+    unsafe extern "system" fn stay_behind(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if code == HCBT_ACTIVATE as i32 {
+            return LRESULT(1);
+        }
+        // SAFETY: passes on what the system gave.
+        unsafe { CallNextHookEx(None, code, w, l) }
+    }
+
+    /// Copies what the window shows into a BMP file. True when it is not all of one color.
+    fn screenshot(hwnd: HWND, path: &std::path::Path) -> bool {
+        // SAFETY: plain GDI calls with pointers to locals; every handle is freed.
+        let (px, w, h) = unsafe {
+            let mut r = RECT::default();
+            GetClientRect(hwnd, &mut r).unwrap();
+            let from = GetDC(Some(hwnd));
+            let to = CreateCompatibleDC(Some(from));
+            let map = CreateCompatibleBitmap(from, r.right, r.bottom);
+            let old = SelectObject(to, map.into());
+            BitBlt(to, 0, 0, r.right, r.bottom, Some(from), 0, 0, SRCCOPY).unwrap();
+            SelectObject(to, old);
+            let mut info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: r.right,
+                    biHeight: r.bottom,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut px = vec![0u8; (r.right * r.bottom * 4) as usize];
+            let out = Some(px.as_mut_ptr().cast());
+            GetDIBits(to, map, 0, r.bottom as u32, out, &mut info, DIB_RGB_COLORS);
+            let _ = DeleteObject(map.into());
+            let _ = DeleteDC(to);
+            ReleaseDC(Some(hwnd), from);
+            (px, r.right, r.bottom)
+        };
+        let mut bmp = b"BM".to_vec();
+        bmp.extend((54 + px.len() as u32).to_le_bytes());
+        bmp.extend(
+            [0, 54, 40, w as u32, h as u32]
+                .iter()
+                .flat_map(|v| u32::to_le_bytes(*v)),
+        );
+        bmp.extend([1, 0, 32, 0]);
+        bmp.resize(54, 0);
+        bmp.extend(&px);
+        std::fs::write(path, bmp).unwrap();
+        px.chunks(4).any(|p| p[..3] != px[..3])
+    }
+
+    /// Handles messages for `secs` seconds. Returns the CPU time this thread took for it.
+    fn live_for(secs: u64) -> Duration {
+        let used = || {
+            let mut t = [FILETIME::default(); 4];
+            let [a, b, kernel, user] = &mut t;
+            // SAFETY: the pointers are to locals.
+            unsafe { GetThreadTimes(GetCurrentThread(), a, b, kernel, user) }.unwrap();
+            let ticks =
+                |f: FILETIME| u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime);
+            Duration::from_nanos((ticks(t[2]) + ticks(t[3])) * 100)
+        };
+        let (start, before) = (Instant::now(), used());
+        while start.elapsed() < Duration::from_secs(secs) {
+            // SAFETY: plain call.
+            unsafe { MsgWaitForMultipleObjectsEx(None, 200, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+            pump();
+        }
+        used() - before
+    }
+
+    /// The recorder threads with a real window: what it shows, beside what Windows reports, and
+    /// what it costs. Run it in a release build.
+    #[test]
+    #[ignore = "opens a window for four minutes and measures"]
+    fn monitor_live() {
+        const ASK: &str = "$c = Get-Counter '\\Processor Information(_Total)\\% Processor Time',\
+            '\\Processor Information(_Total)\\% Processor Utility' -SampleInterval 1 -MaxSamples 10; \
+            0..1 | % { $i = $_; ($c | % { $_.CounterSamples[$i].CookedValue } | \
+            measure -Average).Average }; $o = Get-CimInstance Win32_OperatingSystem; \
+            $o.TotalVisibleMemorySize - $o.FreePhysicalMemory; $o.TotalVisibleMemorySize; \
+            (Get-CimInstance Win32_Process).Count";
+        // SAFETY: plain calls for this thread; the hook ends with it.
+        unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            SetWindowsHookExW(WH_CBT, Some(stay_behind), None, GetCurrentThreadId()).unwrap();
+        }
+        let dir = std::env::temp_dir().join(format!("taskcontrol-live-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = Shared::new(Some(dir.clone()));
+        let threads = crate::recorder::start(shared.clone());
+        let report = |what: &str| {
+            let (m, objects) = (memory(), gui_objects());
+            println!(
+                "{what}: {:.1} MB private bytes, {:.1} MB private working set, GDI and USER {objects:?}",
+                mb(m.private),
+                mb(m.private_ws)
+            );
+        };
+        live_for(15);
+        report("recorder alone");
+        let open = || {
+            let hwnd = window::Window::open(shared.clone(), None).expect("window");
+            // As the controller passes them on.
+            shared.ui_hwnd.store(hwnd.0 as isize, Relaxed);
+            hwnd
+        };
+        let close = |hwnd| {
+            shared.ui_hwnd.store(0, Relaxed);
+            window::Window::close(hwnd);
+            live_for(5);
+            assert!(!shared.want_cores.load(Relaxed));
+        };
+        let press = |hwnd: HWND, id: u32| {
+            let (w, l) = (WPARAM(id as usize), LPARAM(0));
+            // SAFETY: plain call to a window of this thread.
+            unsafe { SendMessageW(hwnd, window::WM_WIDGET, Some(w), Some(l)) };
+        };
+        // Memory first: pictures would add to it.
+        for round in 1..=4 {
+            let hwnd = open();
+            live_for(5);
+            report(&format!("{round}: window open 5 s, CPU tab"));
+            for id in (TAB..TAB + 6).chain([TAB, CORES]) {
+                press(hwnd, id);
+                live_for(2);
+            }
+            report(&format!("{round}: after every tab and the per-core view"));
+            close(hwnd);
+            report(&format!("{round}: 5 s after closing"));
+        }
+        let hwnd = open();
+        live_for(40);
+        let shot = |name: &str| {
+            let path = out_dir().join(format!("monitor-real-{name}.bmp"));
+            println!("{}: {}", path.display(), screenshot(hwnd, &path));
+        };
+        shot("CPU");
+
+        // One busy thread, while Windows is asked for 10 seconds.
+        let stop = Arc::new(AtomicBool::new(false));
+        let (busy, asked) = (stop.clone(), Instant::now());
+        let burn = std::thread::spawn(move || while !busy.load(Relaxed) {});
+        let ask = std::thread::spawn(|| {
+            std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", ASK])
+                .creation_flags(0x0800_0000) // no console window
+                .output()
+                .unwrap()
+        });
+        while !ask.is_finished() {
+            live_for(1);
+        }
+        let took = asked.elapsed().as_secs() as usize;
+        stop.store(true, Relaxed);
+        burn.join().unwrap();
+        let out = ask.join().unwrap();
+        let windows: Vec<f64> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.trim().replace(',', ".").parse().ok())
+            .collect();
+        println!("Windows: CPU time %, utility %, KiB in use, KiB total, processes: {windows:?}");
+        let cpu: Vec<u64> = {
+            let live = lock(&shared.live);
+            let rows = live.ring.iter().rev().take(took);
+            rows.filter_map(|r| r.sys.v[S_CPU]).collect()
+        };
+        let mean = cpu.iter().sum::<u64>() as f64 / cpu.len() as f64 / 100.0;
+        println!("ours: CPU {mean:.2}% on average over the same {took} s");
+        window::with_ui(hwnd, |ui| {
+            for w in &ui.widgets {
+                println!("  {:?} {:?} {:?}", w.role, w.name, w.value);
+            }
+        })
+        .unwrap();
+
+        println!("CPU tab: {:?} of UI thread CPU in 30 s", live_for(30));
+        for (m, name) in TABS {
+            press(hwnd, TAB + m as u32);
+            live_for(2);
+            shot(name);
+        }
+        press(hwnd, TAB);
+        press(hwnd, CORES);
+        live_for(5);
+        assert!(shared.want_cores.load(Relaxed));
+        println!("per-core view: {:?} of UI thread CPU in 20 s", live_for(20));
+        shot("cores");
+        // The same data off-screen, in case nothing can be copied from the window.
+        let mut m = Monitor::new(shared.clone());
+        picture(
+            "real-data",
+            &mut m,
+            DEFAULT,
+            100,
+            &resolve(Mode::Light, Accent::Teal),
+        );
+        drop(m);
+        close(hwnd);
+        println!("notices: {:?}", lock(&shared.notices));
+        threads.stop();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Draws the screen as the window does, without title and navigation bar, and checks that
     /// no two widgets overlap.
     fn picture(name: &str, m: &mut Monitor, size: (f32, f32), zoom: u32, t: &Theme) {
@@ -2324,7 +2552,5 @@ mod tests {
             m.set_points(pts.filter(|p| p.t < to - 20).collect(), step);
             picture(&format!("live-{name}"), &mut m, DEFAULT, 100, &light);
         }
-        let r = rect(0.0, 0.0, 1.0, 1.0);
-        assert!(inside(r, 0.5, 0.5) && out_dir().is_dir());
     }
 }
