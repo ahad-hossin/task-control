@@ -16,8 +16,9 @@ const PAD: f32 = 8.0;
 /// A graph smaller than this in either direction is drawn as a mini graph.
 const MINI_W: f32 = 160.0;
 const MINI_H: f32 = 48.0;
-/// Fixed-range measures turn red above 80%.
-const RED_FROM: f64 = 8000.0;
+/// Fixed-range measures keep the accent up to 60% and blend into red from there to 100%.
+const BLEND_FROM: f64 = 6000.0;
+const BLEND_TO: f64 = 10000.0;
 const RED_LIGHT: Color = Color(0xFFD9_3A3F);
 const RED_DARK: Color = Color(0xFFFF_6B6B);
 /// A longer list is merged before drawing, so a paint stays short whatever the caller sends.
@@ -262,10 +263,11 @@ fn clean(pts: &[Pt]) -> Vec<Pt> {
     out
 }
 
-/// A stretch of recording with no gap in it, as a stepped line.
+/// A stretch of recording with no gap in it, as stepped lines.
 #[derive(Default, Debug)]
 struct Run {
     avg: Vec<(f32, f32)>,
+    peak: Vec<(f32, f32)>,
 }
 
 #[derive(Default, Debug)]
@@ -273,13 +275,8 @@ struct Layout {
     runs: Vec<Run>,
     /// Left and right edge of each stretch with no recording.
     gaps: Vec<(f32, f32)>,
-    /// Left edge, right edge and height of each stretch where the peak is above the average.
-    /// Kept as separate marks: joined into a stepped line they hide the average under risers.
-    peaks: Vec<(f32, f32, f32)>,
     /// Some point covers more than one row, so the peaks say something.
     merged: bool,
-    /// Highest value.
-    max: f64,
 }
 
 /// Where everything goes inside `plot`. Every coordinate is finite and inside `plot`.
@@ -317,18 +314,10 @@ fn layout(plot: Rect, pts: &[Pt], scale: &Scale, step: i64) -> Layout {
         let (xa, xb) = (x(p.t), x(seg_end));
         if let Some(run) = out.runs.last_mut() {
             run.avg.extend([(xa, y(p.avg)), (xb, y(p.avg))]);
-        }
-        let peak_y = y(p.peak);
-        if peak_y < y(p.avg) - 1.0 {
-            match out.peaks.last_mut() {
-                // The same height as the mark before it: one longer mark.
-                Some(last) if last.1 == xa && (last.2 - peak_y).abs() < 0.25 => last.1 = xb,
-                _ => out.peaks.push((xa, xb, peak_y)),
-            }
+            run.peak.extend([(xa, y(p.peak)), (xb, y(p.peak))]);
         }
         covered = covered.max(seg_end);
         out.merged |= i64::from(p.n) > step;
-        out.max = out.max.max(p.peak);
     }
     if out.runs.is_empty() || t1.saturating_sub(covered) > step {
         out.gaps.push((x(covered), right));
@@ -456,47 +445,89 @@ pub fn draw(
         }
     }
 
-    // One outline for the fill: up and along each run, and along the bottom between runs.
-    let lines: Vec<Vec<(f32, f32)>> = lay
-        .runs
-        .iter()
-        .map(|run| round_corners(&run.avg, CORNER))
-        .collect();
-    let mut outline = Vec::new();
-    for line in &lines {
-        if let (Some(first), Some(last)) = (line.first(), line.last()) {
-            outline.push((first.0, base));
-            outline.extend_from_slice(line);
-            outline.push((last.0, base));
+    // The line is a whole number of pixels wide and sits on the pixel grid, so its
+    // level and upright parts are sharp at every scale.
+    let px = g.scale();
+    let width_px = px.round().max(1.0);
+    let snap = |v: f32| {
+        if width_px as i32 % 2 == 1 {
+            ((v * px).floor() + 0.5) / px
+        } else {
+            (v * px).round() / px
         }
-    }
-    let fixed_range = matches!(measure, Measure::Cpu | Measure::Mem | Measure::Gpu);
-    let red_y = (fixed_range && lay.max > RED_FROM).then(|| base - scale.y(RED_FROM) * plot.h);
-    let red = if theme.dark { RED_DARK } else { RED_LIGHT };
-    let bottom = r.y + r.h;
-    // The same shapes twice when part is red: accent below the 80% line, red above it.
-    let passes = match red_y {
-        None => [Some((r.y, bottom, theme.accent)), None],
-        Some(split) => [Some((split, bottom, theme.accent)), Some((r.y, split, red))],
     };
-    for (top, bottom, color) in passes.into_iter().flatten() {
-        g.push_clip(Rect {
-            y: top,
-            h: bottom - top,
-            ..r
-        });
-        g.gradient_fill(&outline, with_alpha(color, 0x70), with_alpha(color, 0x08));
-        if lay.merged && !mini {
-            for &(xa, xb, y) in &lay.peaks {
-                g.line((xa, y), (xb, y), with_alpha(color, 0xA0), 1.0, false);
+    let base = snap(base);
+    let shape = |line: &[(f32, f32)]| {
+        let snapped: Vec<(f32, f32)> = line.iter().map(|p| (snap(p.0), snap(p.1))).collect();
+        round_corners(&snapped, CORNER)
+    };
+    // One outline for a fill: up and along each run, and along the bottom between runs.
+    let outline = |lines: &[Vec<(f32, f32)>]| {
+        let mut out = Vec::new();
+        for line in lines {
+            if let (Some(first), Some(last)) = (line.first(), line.last()) {
+                out.push((first.0, base));
+                out.extend_from_slice(line);
+                out.push((last.0, base));
             }
         }
-        for line in &lines {
-            g.polyline(line, color, if mini { 1.0 } else { 1.5 });
+        out
+    };
+    let lines: Vec<Vec<(f32, f32)>> = lay.runs.iter().map(|run| shape(&run.avg)).collect();
+    let fixed_range = matches!(measure, Measure::Cpu | Measure::Mem | Measure::Gpu);
+    let red = if theme.dark { RED_DARK } else { RED_LIGHT };
+    let hues = hues(scale, fixed_range, theme.accent, red);
+    let paint = |top: u32, bottom: u32| -> Vec<(f32, Color)> {
+        hues.iter()
+            .map(|&(at, color)| {
+                let alpha = top as f32 + (bottom as f32 - top as f32) * at;
+                (at, with_alpha(color, alpha.round() as u32))
+            })
+            .collect()
+    };
+    let (y0, y1) = (plot.y, plot.y + plot.h);
+    if lay.merged && !mini {
+        // How high it reached within each merged point: a soft band from the average up
+        // to the peak. It stops at the average, so the fill below still fades out.
+        let soft = paint(0x30, 0x30);
+        for (run, line) in lay.runs.iter().zip(&lines) {
+            let mut band = shape(&run.peak);
+            band.extend(line.iter().rev());
+            g.gradient_fill_between(&band, &soft, y0, y1);
         }
-        g.pop_clip();
+    }
+    g.gradient_fill_between(&outline(&lines), &paint(0x80, 0x10), y0, y1);
+    let solid = paint(0xFF, 0xFF);
+    for line in &lines {
+        g.gradient_line(line, &solid, y0, y1, width_px / px);
     }
     g.pop_clip();
+}
+
+/// The colors of the plot from its top (position 0) to its bottom (position 1).
+///
+/// The color belongs to the value, not to the shape drawn: a fixed-range measure is the
+/// accent up to 60% and blends into `red` from there to 100%, wherever the scale's top is.
+fn hues(scale: &Scale, fixed_range: bool, accent: Color, red: Color) -> Vec<(f32, Color)> {
+    let top = if scale.top.is_finite() {
+        scale.top
+    } else {
+        BLEND_TO
+    };
+    if !fixed_range || top <= BLEND_FROM {
+        return vec![(0.0, accent), (1.0, accent)];
+    }
+    let redness = ((top - BLEND_FROM) / (BLEND_TO - BLEND_FROM)).clamp(0.0, 1.0);
+    let channel = |shift: u32| {
+        let (a, b) = ((accent.0 >> shift) & 0xFF, (red.0 >> shift) & 0xFF);
+        ((a as f64 + (b as f64 - a as f64) * redness).round() as u32) << shift
+    };
+    let at_top = Color(0xFF00_0000 | channel(16) | channel(8) | channel(0));
+    vec![
+        (0.0, at_top),
+        (1.0 - scale.y(BLEND_FROM), accent),
+        (1.0, accent),
+    ]
 }
 
 #[cfg(test)]
@@ -703,12 +734,7 @@ mod tests {
     /// Every coordinate of a layout, checked to be finite and inside the plot.
     fn check(lay: &Layout) {
         let xs = lay.gaps.iter().flat_map(|g| [g.0, g.1]);
-        let marks = lay.peaks.iter().flat_map(|p| [(p.0, p.2), (p.1, p.2)]);
-        let pts = lay
-            .runs
-            .iter()
-            .flat_map(|r| r.avg.iter().copied())
-            .chain(marks);
+        let pts = lay.runs.iter().flat_map(|r| r.avg.iter().chain(&r.peak));
         for x in xs.chain(pts.clone().map(|p| p.0)) {
             assert!(
                 x.is_finite() && (PLOT.x..=PLOT.x + PLOT.w).contains(&x),
@@ -903,22 +929,50 @@ mod tests {
     }
 
     #[test]
-    fn peaks_above_the_average_are_marks() {
+    fn peaks_are_a_second_stepped_line() {
         let row = |t, peak| Pt {
             t,
             avg: 1000.0,
             peak,
             n: 10,
         };
-        // Two buckets with the same peak join; the third has no peak of its own.
         let pts = [row(0, 5000.0), row(10, 5000.0), row(20, 1000.0)];
         let lay = layout(PLOT, &pts, &PCT, 1);
         assert!(lay.merged);
-        assert_eq!(lay.peaks.len(), 1);
-        let (xa, xb, y) = lay.peaks[0];
-        assert_eq!((xa, y), (20.0, 110.0));
-        assert!((xb - 553.33).abs() < 0.01, "{xb}");
-        assert_eq!(lay.max, 5000.0);
+        let run = &lay.runs[0];
+        assert_eq!(run.peak.len(), run.avg.len());
+        assert_eq!(run.peak[0], (20.0, 110.0));
+        assert_eq!(run.peak[5].1, run.avg[5].1);
+        assert!(run.avg.iter().all(|p| p.1 == 190.0));
+    }
+
+    #[test]
+    fn color_follows_the_value_not_the_shape() {
+        let (accent, red) = (Color(0xFF00_8080), Color(0xFFFF_0000));
+        let full = hues(&PCT, true, accent, red);
+        assert_eq!(full[0], (0.0, red));
+        assert!((full[1].0 - 0.4).abs() < 1e-6 && full[1].1 == accent);
+        assert_eq!(full[2], (1.0, accent));
+        // A scale that tops out at 80% reaches half way to red at its top, at 60% as before.
+        let s80 = Scale {
+            top: 8000.0,
+            mid: None,
+        };
+        let part = hues(&s80, true, accent, red);
+        assert_eq!(part[0], (0.0, Color(0xFF80_4040)));
+        assert!((part[1].0 - 0.25).abs() < 1e-6);
+        // Below 60% there is no red, and never for measures without a fixed range.
+        let s50 = Scale {
+            top: 5000.0,
+            mid: None,
+        };
+        assert!(hues(&s50, true, accent, red).iter().all(|s| s.1 == accent));
+        assert!(hues(&PCT, false, accent, red).iter().all(|s| s.1 == accent));
+        for top in [f64::NAN, f64::INFINITY, -1.0, 0.0] {
+            let odd = hues(&Scale { top, mid: None }, true, accent, red);
+            assert!(odd.iter().all(|s| (0.0..=1.0).contains(&s.0)), "{top}");
+            assert!(odd.windows(2).all(|w| w[0].0 <= w[1].0), "{top}");
+        }
     }
 
     #[test]
@@ -1133,7 +1187,7 @@ mod tests {
                 };
                 shot(
                     "cpu",
-                    "CPU, live 5 minutes, 300 points, red above 80%",
+                    "CPU, live 5 minutes, 300 points, blending to red above 60%",
                     &|g| {
                         draw(
                             g,
@@ -1178,7 +1232,7 @@ mod tests {
                 );
                 shot(
                     "month",
-                    "CPU, 30 days of 5-minute rows merged to 745 points, with peak marks",
+                    "CPU, 30 days of 5-minute rows merged to 745 points, with a peak area",
                     &|g| {
                         draw(
                             g,
@@ -1353,15 +1407,23 @@ mod tests {
         };
         let month = month_points();
         let lists = [
-            ("300 points, live CPU with a red part", cpu_points(300), 1),
-            ("1200 points, live CPU with a red part", cpu_points(1200), 1),
             (
-                "300 points, merged with peak marks",
+                "300 points, live CPU reaching the red part",
+                cpu_points(300),
+                1,
+            ),
+            (
+                "1200 points, live CPU reaching the red part",
+                cpu_points(1200),
+                1,
+            ),
+            (
+                "300 points, merged with a peak area",
                 downsample(&month, 300),
                 300,
             ),
             (
-                "1200 points, merged with peak marks",
+                "1200 points, merged with a peak area",
                 downsample(&month, 1200),
                 300,
             ),
