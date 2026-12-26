@@ -100,6 +100,16 @@ pub(crate) fn identity(bytes: &[u8], index: u32) -> (String, String) {
     (key, name)
 }
 
+/// `key`, with the drive number added if another drive has it: some USB cases and virtual drives all
+/// report the same serial number.
+fn unique(key: String, index: u32, drives: &[Drive]) -> String {
+    if drives.iter().any(|d| d.key == key) {
+        format!("{key}|#{index}")
+    } else {
+        key
+    }
+}
+
 fn between(prev: &DISK_PERFORMANCE, cur: &DISK_PERFORMANCE, key: &str, name: &str) -> DiskRaw {
     let grew = |p: i64, c: i64| (c as u64).checked_sub(p as u64);
     let ops = cur.ReadCount.wrapping_sub(prev.ReadCount) as u64
@@ -177,6 +187,7 @@ impl Disks {
                 &[]
             };
             let (key, name) = identity(known, index);
+            let key = unique(key, index, &self.drives);
             self.drives.push(Drive {
                 index,
                 handle,
@@ -364,6 +375,24 @@ mod tests {
         assert_eq!(identity(&d, 3).1, "Disk 3");
         assert_eq!(text_at(b"abc", 3), "");
         assert_eq!(text_at(b"abc", 4), "");
+    }
+
+    #[test]
+    fn drives_with_the_same_serial_number() {
+        let mut drives = Vec::new();
+        for index in 0..3 {
+            let key = unique("USB|0123".into(), index, &drives);
+            drives.push(Drive {
+                index,
+                handle: Default::default(),
+                key,
+                name: "USB".into(),
+                prev: None,
+            });
+        }
+        let keys: Vec<&str> = drives.iter().map(|d| d.key.as_str()).collect();
+        assert_eq!(keys, ["USB|0123", "USB|0123|#1", "USB|0123|#2"]);
+        assert_eq!(unique("USB|9".into(), 3, &drives), "USB|9");
     }
 
     #[test]
