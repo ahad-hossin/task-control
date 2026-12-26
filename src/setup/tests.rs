@@ -213,8 +213,7 @@ fn command_line_refuses_what_it_cannot_do() {
         (out.status.code(), String::from_utf8(out.stderr).unwrap())
     };
     for args in [
-        &["--restore"][..],
-        &["--taskmgr", r"C:\Windows\System32\Taskmgr.exe", "--install"],
+        &["--taskmgr", r"C:\Windows\System32\Taskmgr.exe", "--install"][..],
         &["--pick", "file"],
     ] {
         let text = format!("{} is not available in this version.\n", args[0]);
@@ -223,6 +222,7 @@ fn command_line_refuses_what_it_cannot_do() {
     for args in [
         &["--install", "--data", r"C:\x"][..],
         &["--uninstall", "--data", r"C:\x"],
+        &["--restore", "--data", r"C:\x"],
         &["--quiet"],
         &["--install", "now"],
         &["--after-crash"],
@@ -312,6 +312,7 @@ impl Clean {
         let _ = close(copies());
         let _ = task::tests::delete_any(task::NAME);
         let _ = reg::delete_key(Root::Machine, ENTRY);
+        let _ = reg::delete_key(Root::Machine, STATE_KEY);
         let _ = remove(programs_dir().unwrap().join(LINK));
         let _ = fs::remove_dir(DIR); // a link: only the link
         let _ = fs::remove_dir_all(DIR);
@@ -448,6 +449,8 @@ fn admin_command_line_installs_and_removes() {
         println!("{what}: {}", String::from_utf8_lossy(&out.stderr));
         out.status.code()
     };
+    assert_eq!(run(&exe, "--restore"), Some(0));
+    assert!(take_restored() && !take_restored());
     assert_eq!(run(&exe, "--install"), Some(0));
     assert!(seen().running);
     assert_eq!(run(Path::new(EXE), "--install"), Some(2));

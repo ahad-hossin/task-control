@@ -4,19 +4,20 @@ use std::ffi::c_void;
 
 use windows::core::{Owned, Result, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
-    E_INVALIDARG, WIN32_ERROR,
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA, ERROR_MORE_DATA,
+    ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, E_INVALIDARG, HANDLE, WIN32_ERROR,
 };
+use windows::Win32::Security::Authorization::SE_REGISTRY_KEY;
 use windows::Win32::System::Registry::{
     RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegGetValueW,
-    RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
-    KEY_WOW64_64KEY, KEY_WRITE, REG_BINARY, REG_CREATED_NEW_KEY, REG_DWORD,
+    RegOpenKeyExW, RegRenameKey, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+    KEY_READ, KEY_WOW64_64KEY, KEY_WRITE, REG_BINARY, REG_CREATED_NEW_KEY, REG_DWORD,
     REG_OPTION_NON_VOLATILE, REG_OPTION_VOLATILE, REG_ROUTINE_FLAGS, REG_SAM_FLAGS, REG_SZ,
     REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
     RRF_RT_REG_SZ,
 };
 
-use crate::single::{wide, Sd};
+use crate::single::{describe_handle, wide, Sd};
 
 /// Administrators and SYSTEM change it, users read it. Nothing comes from the key above: some of
 /// those give full rights to whoever makes a key there.
@@ -34,6 +35,33 @@ impl Root {
             Root::Machine => HKEY_LOCAL_MACHINE,
             Root::User => HKEY_CURRENT_USER,
         }
+    }
+}
+
+pub fn exists(r: Root, key: &str) -> Result<bool> {
+    Ok(open(r, key, KEY_READ)?.is_some())
+}
+
+/// The key under `Machine` has exactly the owner and the rights that `create` gives.
+pub fn is_protected(key: &str) -> Result<bool> {
+    let want = Sd::parse(KEY_SDDL).and_then(|sd| sd.describe());
+    let key = open(Root::Machine, key, KEY_READ)?;
+    let is = key.and_then(|k| describe_handle(HANDLE(k.0), SE_REGISTRY_KEY));
+    Ok(is.is_some() && is == want)
+}
+
+/// Gives the key another name in the same place, with everything in it and in one step. False: that
+/// name is taken, and nothing was changed.
+pub fn rename(r: Root, key: &str, new: &str) -> Result<bool> {
+    let place = key.rsplit_once('\\').ok_or(E_INVALIDARG)?.0;
+    let there = format!(r"{place}\{new}");
+    let (key, new) = (wide(key), wide(new));
+    // SAFETY: both names end with NUL.
+    match unsafe { RegRenameKey(r.key(), PCWSTR(key.as_ptr()), PCWSTR(new.as_ptr())) } {
+        ERROR_SUCCESS => Ok(true),
+        // Windows says "access denied" when the name is taken.
+        ERROR_ACCESS_DENIED if exists(r, &there)? => Ok(false),
+        e => Err(e.into()),
     }
 }
 
@@ -234,10 +262,12 @@ mod tests {
         let key = format!(r"{top}\a");
         let u = Root::User;
         assert_eq!(text(u, &key, "t").unwrap(), None);
+        assert!(!exists(u, &key).unwrap());
         assert!(values(u, &key).unwrap().is_empty());
         assert!(set_text(u, &key, "t", "x").is_err());
         assert!(create(u, &key, true).unwrap());
         assert!(!create(u, &key, true).unwrap());
+        assert!(exists(u, &key).unwrap());
 
         let long = "long ".repeat(500);
         for v in ["", "%windir% ünï", &long] {
@@ -260,6 +290,15 @@ mod tests {
         for bad in ["", r"\", r"Software\"] {
             assert!(delete_key(u, bad).is_err(), "{bad}");
         }
+        let other = format!(r"{top}\b?");
+        assert!(rename(u, &key, "b?").unwrap());
+        assert!(!exists(u, &key).unwrap());
+        assert_eq!(bytes(u, &other, "b").unwrap(), Some(vec![3, 0, 0]));
+        create(u, &key, true).unwrap();
+        assert!(!rename(u, &other, "A").unwrap() && exists(u, &other).unwrap());
+        assert!(values(u, &key).unwrap().is_empty());
+        assert!(rename(u, &format!(r"{top}\none"), "c").is_err());
+
         delete_key(u, &top).unwrap();
         delete_key(u, &top).unwrap();
         assert!(subkeys(u, &top).unwrap().is_empty());
