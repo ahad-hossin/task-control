@@ -1052,7 +1052,7 @@ fn spoken(row: &RowVm, marks: &[String], used: &[Used; 4]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::Instant;
 
     use super::*;
@@ -1430,7 +1430,7 @@ mod tests {
 
     // --- Pictures ---
 
-    pub fn contrast() -> Theme {
+    pub(in crate::ui) fn contrast() -> Theme {
         let (black, white) = (Color(0xFF00_0000), Color(0xFFFF_FFFF));
         let mut t = resolve(Mode::Dark, Accent::Teal);
         for c in [
