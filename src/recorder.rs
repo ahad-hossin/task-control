@@ -26,7 +26,7 @@ use crate::control;
 use crate::db::{self, AppRow, Db, OpenOutcome};
 use crate::events;
 use crate::facts::{self, Facts};
-use crate::model::{Entry, Level, Measure, ProcKey, Row, SysVals};
+use crate::model::{Entry, Level, Measure, ProcKey, ProcNow, Row, SysVals};
 use crate::sample::{self, SamplerCmd};
 use crate::sensors;
 use crate::system;
@@ -112,6 +112,8 @@ pub struct Live {
     pub details: Details,
     /// Running process to app ID.
     pub procs: HashMap<ProcKey, u32>,
+    /// The same processes with their parent and load.
+    pub proc_now: Vec<ProcNow>,
     pub unknown: Unknown,
 }
 
