@@ -1,19 +1,100 @@
 //! Acting on processes: identity, protection, kill, suspend, priority, and the worker thread. A4.
 //!
-//! Stub: there is no worker, nothing can be acted on, and every app counts as protected.
+//! This process runs elevated and every program of the user is treated as hostile. It could try to
+//! have another process ended in its place, or to look like one that is protected. So there is one
+//! way to a process, `target::Target::open`, which checks the very handle that is used afterwards,
+//! and nothing outside of `target` can act on a process.
+//!
+//! One worker thread does everything in turn, so two actions cannot cross.
+//!
+//! Known limits: hostile code inside a real `svchost.exe` looks protected, and so does a program
+//! that an administrator has marked as critical. While our own file lies where other programs can
+//! write, one put in its place counts as Task Control in `guard_of`, but not in `Target::open`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::mpsc::Receiver;
-use std::sync::Arc;
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::Ordering::{Acquire, Release};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::apps::AppMeta;
-use crate::block;
-use crate::facts;
-use crate::model::{Entry, ProcKey};
-use crate::recorder::Shared;
-use crate::sample::nt::ProcRaw;
+use rusqlite::Connection;
+use windows::core::{GUID, PCWSTR};
+use windows::Win32::Storage::FileSystem::GetLongPathNameW;
+use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
+use windows::Win32::System::Threading::{
+    PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
+    PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE,
+};
+use windows::Win32::UI::Shell::{
+    FOLDERID_ProgramData, FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
+};
+
+use crate::apps::{fold, is_file_path, under, wide, windows_dir, AppMeta};
+use crate::block::{self, Firewall};
+use crate::db::Db;
+use crate::facts::{self, Sign};
+use crate::model::{Entry, ProcKey, A_NET_RX, A_NET_TX};
+use crate::recorder::{lock, Notice, Reply, Shared};
+use crate::sample::nt::{ProcRaw, Snapshot};
+use target::{Frozen, No, Target};
+
+/// How long the processes of one round get to end.
+const END_WAIT: Duration = Duration::from_secs(2);
+/// Some programs start themselves again, so an app is looked for again after this pause.
+const AGAIN: Duration = Duration::from_millis(200);
+const ROUNDS: usize = 3;
+/// How long the worker waits for the database to store a rule.
+const SAVE_WAIT: Duration = Duration::from_secs(3);
+/// The worker's wake-up while an app is paused, and otherwise.
+const NAP_PAUSED: Duration = Duration::from_secs(1);
+const NAP: Duration = Duration::from_secs(60);
+/// How often the last network use of the apps is stored.
+const KEEP_NET: Duration = Duration::from_secs(15 * 60);
+/// An app uses the network until it has been quiet for this many seconds.
+const NET_QUIET: i64 = 5;
+
+/// Windows does not run without these, in the Windows folder or in System32.
+const CORE: [&str; 17] = [
+    "smss",
+    "csrss",
+    "wininit",
+    "winlogon",
+    "services",
+    "lsass",
+    "lsaiso",
+    "svchost",
+    "dwm",
+    "fontdrvhost",
+    "logonui",
+    "sihost",
+    "userinit",
+    "explorer",
+    "consent",
+    "wudfhost",
+    "securityhealthservice",
+];
+/// These may be ended, but a lasting rule for one breaks Windows or the way to repair it.
+const NO_RULE: [&str; 14] = [
+    "conhost",
+    "dllhost",
+    "rundll32",
+    "taskhostw",
+    "runtimebroker",
+    "ctfmon",
+    "spoolsv",
+    "taskmgr",
+    "systray",
+    "cmd",
+    "powershell",
+    "reg",
+    "regedit",
+    "mmc",
+];
 
 /// Base priority 4, 6, 8, 10 and 13.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -23,6 +104,26 @@ pub enum Prio {
     Normal,
     AboveNormal,
     High,
+}
+
+impl Prio {
+    const ALL: [Prio; 5] = [
+        Prio::Low,
+        Prio::BelowNormal,
+        Prio::Normal,
+        Prio::AboveNormal,
+        Prio::High,
+    ];
+
+    /// From `Rule::value` or `Rule::undo`.
+    pub fn from_stored(n: i64) -> Option<Prio> {
+        Prio::ALL.get(usize::try_from(n).ok()?).copied()
+    }
+
+    /// As in `ProcRaw::base_priority`.
+    fn base(self) -> i32 {
+        [4, 6, 8, 10, 13][self as usize]
+    }
 }
 
 /// Index in `Shared::activity` and `kind` in the table `activity`.
@@ -57,6 +158,13 @@ pub struct Rule {
     pub holds: bool,
 }
 
+impl RuleKind {
+    fn from_stored(n: i64) -> Option<RuleKind> {
+        let all = [RuleKind::Disable, RuleKind::Network, RuleKind::Priority];
+        all.into_iter().find(|k| *k as i64 == n)
+    }
+}
+
 /// What is in force for one app.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct State {
@@ -65,6 +173,7 @@ pub struct State {
     pub blocked: Option<bool>,
     pub prio: Option<Prio>,
     pub paused: bool,
+    /// What only a look at its processes can tell. `guard_of` tells the rest.
     pub guard: Option<Guard>,
 }
 
@@ -101,10 +210,103 @@ impl fmt::Display for Guard {
     }
 }
 
+/// Our own file, as Windows names it.
+fn own_path() -> &'static str {
+    static PATH: OnceLock<String> = OnceLock::new();
+    PATH.get_or_init(|| target::own_path().unwrap_or_default())
+}
+
+/// The folders of Defender. Only Windows and administrators can write to them.
+fn defender() -> &'static [String] {
+    static DIRS: OnceLock<Vec<String>> = OnceLock::new();
+    DIRS.get_or_init(|| {
+        let places = [
+            (&FOLDERID_ProgramFiles, "Windows Defender"),
+            (
+                &FOLDERID_ProgramFiles,
+                "Windows Defender Advanced Threat Protection",
+            ),
+            (&FOLDERID_ProgramData, r"Microsoft\Windows Defender"),
+        ];
+        let dir = |(id, name): (&GUID, &str)| {
+            // Not from the environment, which can come from any program. Both are per PC.
+            // SAFETY: Windows allocates the text, which is freed once it is copied.
+            unsafe {
+                let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+                let text = p.to_string().ok();
+                CoTaskMemFree(Some(p.0.cast()));
+                Some(format!(r"{}\{name}", text?))
+            }
+        };
+        places.into_iter().filter_map(dir).collect()
+    })
+}
+
+/// Whether two paths are the same to Windows.
+fn same(a: &str, b: &str) -> bool {
+    fold(a) == fold(b)
+}
+
 /// From the path and facts only, no system call. `lasting` is for disable and block, which
 /// refuse more.
-pub fn guard_of(_meta: &AppMeta, _lasting: bool) -> Option<Guard> {
-    Some(Guard::Refused)
+///
+/// A name alone never protects: a program can have any name, but only Windows can put a file into
+/// the folders named here.
+pub fn guard_of(meta: &AppMeta, lasting: bool) -> Option<Guard> {
+    let path = &meta.path;
+    if same(path, own_path()) {
+        return Some(Guard::Own);
+    }
+    let Some((dir, file)) = path.rsplit_once('\\') else {
+        // The parts of Windows without a file have no extension. A program whose file could not
+        // be named is not one of them, and must not look protected. No rule can be made for it.
+        return (lasting || !file_like(path)).then_some(Guard::NoPath);
+    };
+    let win = windows_dir();
+    if win.is_empty() {
+        return Some(Guard::Refused);
+    }
+    let at = |below: &str| same(dir, &format!("{win}{below}"));
+    let stem = file
+        .len()
+        .checked_sub(4)
+        .and_then(|n| file.split_at_checked(n));
+    let stem = stem.filter(|s| s.1.eq_ignore_ascii_case(".exe"));
+    let is = |names: &[&str]| stem.is_some_and(|s| names.iter().any(|n| same(n, s.0)));
+    if is(&CORE) && (at("") || at(r"\System32")) {
+        return Some(Guard::Core);
+    }
+    if meta.sign == Sign::Valid
+        && meta.signer.starts_with("Microsoft ")
+        && defender().iter().any(|d| under(path, d))
+    {
+        return Some(Guard::Core);
+    }
+    if !lasting {
+        return None;
+    }
+    let shell = r"WindowsPowerShell\v1.0";
+    let windows = [
+        String::new(),
+        r"\System32".into(),
+        r"\SysWOW64".into(),
+        format!(r"\System32\{shell}"),
+        format!(r"\SysWOW64\{shell}"),
+    ];
+    if (is(&CORE) || is(&NO_RULE)) && windows.iter().any(|d| at(d)) {
+        return Some(Guard::Core);
+    }
+    // Another way to write a path could be one of the above. Windows never reports such a path.
+    let odd = path.split(['\\', '/']).any(|p| p == "." || p == "..")
+        || path.starts_with(r"\\?\")
+        || path.starts_with(r"\\.\")
+        || !is_file_path(path);
+    odd.then_some(Guard::Refused)
+}
+
+/// Whether a name without a folder is that of a file.
+fn file_like(name: &str) -> bool {
+    name.contains('.')
 }
 
 /// Work for the control thread.
@@ -115,6 +317,8 @@ pub enum Job {
         app: u32,
         only: Option<ProcKey>,
     },
+    /// What the app starts later, or the user starts of it, runs. Everything runs again when Task
+    /// Control ends.
     Suspend(u32),
     Resume(u32),
     Disable(u32, bool),
@@ -132,8 +336,14 @@ pub enum Job {
     Known(u32),
     /// Made by `ask`: a job and the request ID its answer goes to, with `Shared::reply`.
     Asked(u64, Box<Job>),
+    /// From the writer, once the history file is open: the stored rules, and when apps last used
+    /// the network. `None`: there is no history, so rules hold for this run only.
+    #[doc(hidden)]
+    Loaded(Option<Stored>),
     Stop,
 }
+
+type Stored = (Vec<Rule>, Vec<(u32, i64)>);
 
 /// Sends `job` to the control thread and returns its request ID. The answer is `Reply::Action`,
 /// or `Reply::App` for a `Look`. `None` when there is no such thread.
@@ -150,9 +360,20 @@ pub struct Report {
     pub app: u32,
     /// Processes it worked for.
     pub done: u32,
-    /// Process ID and reason.
+    /// Process ID and reason. ID 0: the action as a whole, not one process.
     pub failed: Vec<(u32, String)>,
+    /// Something to know although it worked.
     pub note: Option<String>,
+}
+
+impl Report {
+    fn failed(app: u32, why: impl ToString) -> Report {
+        Report {
+            app,
+            failed: vec![(0, why.to_string())],
+            ..Report::default()
+        }
+    }
 }
 
 /// What the details panel shows and nothing stores.
@@ -160,22 +381,904 @@ pub struct Report {
 pub struct Look {
     pub guard: Option<Guard>,
     pub more: facts::More,
-    /// Running processes with the name of their user.
+    /// Running processes with the name of their user, empty when it is not known.
     pub procs: Vec<(ProcKey, String)>,
 }
 
-/// Starts the control thread. It ends on `Job::Stop`. Here it ends at once, and with it the
-/// receiver, so nothing piles up that nobody reads.
-pub fn spawn(_shared: Arc<Shared>, jobs: Receiver<Job>, _block: block::Api) -> JoinHandle<()> {
+/// Starts the control thread. It ends on `Job::Stop`. When it ends, and when the whole program
+/// ends in any way, everything that is suspended runs again.
+pub fn spawn(shared: Arc<Shared>, jobs: Receiver<Job>, block: block::Api) -> JoinHandle<()> {
+    let run = move || {
+        // For `block`. SAFETY: plain call; the thread ends with the program.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        Worker::new(shared, block).run(&jobs)
+    };
     std::thread::Builder::new()
         .name("control".into())
-        .spawn(move || drop(jobs))
+        .spawn(run)
         .expect("the control thread could not be started")
+}
+
+fn unix_now() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |d| d.as_secs() as i64)
+}
+
+/// The path without short names like `PROGRA~1`. May block on a network drive.
+fn long_path(path: &str) -> Option<String> {
+    let w = wide(path)?;
+    let mut buf = vec![0u16; 32768];
+    // SAFETY: `w` is NUL-terminated, and the length of the buffer is passed with it.
+    let n = unsafe { GetLongPathNameW(PCWSTR(w.as_ptr()), Some(&mut buf)) } as usize;
+    (n > 0).then(|| buf.get(..n).map(String::from_utf16_lossy))?
+}
+
+/// Opens these processes of the app. One that has ended is left out, one that cannot be opened or
+/// may not be acted on goes into the report. `seen` as in `Target::open`.
+fn open_all(
+    meta: &AppMeta,
+    keys: &[ProcKey],
+    seen: bool,
+    right: PROCESS_ACCESS_RIGHTS,
+    r: &mut Report,
+) -> Vec<Target> {
+    let mut out = Vec::new();
+    for &key in keys {
+        match Target::open(key, meta, seen, right) {
+            Ok(t) => out.push(t),
+            Err(No::Gone) => {}
+            Err(e) => r.failed.push((key.pid, e.to_string())),
+        }
+    }
+    out
+}
+
+/// Processes of the app that are not in `tried`, from Windows and not from the last tick.
+fn others(meta: &AppMeta, tried: &HashSet<ProcKey>) -> Vec<ProcKey> {
+    let mut snap = Snapshot::default();
+    let Ok(procs) = snap.take() else {
+        return Vec::new();
+    };
+    let file = fold(meta.path.rsplit('\\').next().unwrap_or(&meta.path));
+    let mut keys: Vec<_> = procs
+        .iter()
+        .filter(|p| !tried.contains(&p.key) && fold(&p.image) == file)
+        .map(|p| p.key)
+        .collect();
+    let right = PROCESS_QUERY_LIMITED_INFORMATION;
+    keys.retain(|&k| Target::open(k, meta, false, right).is_ok());
+    keys
+}
+
+/// Does `work` with these processes of the app, and then with those that have started meanwhile.
+fn rounds(
+    meta: &AppMeta,
+    mut keys: Vec<ProcKey>,
+    mut tried: HashSet<ProcKey>,
+    right: PROCESS_ACCESS_RIGHTS,
+    r: &mut Report,
+    mut work: impl FnMut(Vec<Target>, &mut Report),
+) {
+    for round in 0..ROUNDS {
+        keys.retain(|k| tried.insert(*k));
+        let targets = open_all(meta, &keys, round == 0, right, r);
+        work(targets, r);
+        #[cfg(test)]
+        tests::between_rounds();
+        std::thread::sleep(AGAIN);
+        keys = others(meta, &tried);
+        if keys.is_empty() {
+            return;
+        }
+    }
+    let left = keys.iter().map(|k| (k.pid, "It started again".to_string()));
+    r.failed.extend(left);
+}
+
+/// Ends these processes and waits until they are gone.
+fn end(targets: Vec<Target>, r: &mut Report) {
+    let mut ending = Vec::new();
+    // All at once: programs that watch each other start again what has ended.
+    for t in targets {
+        match t.end() {
+            Ok(()) => ending.push(t),
+            Err(No::Gone) => {}
+            Err(e) => r.failed.push((t.pid(), e.to_string())),
+        }
+    }
+    let until = Instant::now() + END_WAIT;
+    for t in ending {
+        if t.ended(until.saturating_duration_since(Instant::now())) {
+            r.done += 1;
+        } else {
+            let why = "It has not ended yet".to_string();
+            r.failed.push((t.pid(), why));
+        }
+    }
+}
+
+/// What the processes themselves say about being protected.
+fn live_guard(meta: &AppMeta, keys: &[ProcKey]) -> Option<Guard> {
+    keys.iter().find_map(|&key| {
+        match Target::open(key, meta, true, PROCESS_QUERY_LIMITED_INFORMATION) {
+            Err(No::Guarded(g)) => Some(g),
+            Err(No::Windows(_)) => Some(Guard::Refused),
+            Ok(_) | Err(No::Gone | No::Other | No::Said(_)) => None,
+        }
+    })
+}
+
+/// Opens Explorer at this file.
+fn reveal(path: &str) -> Result<(), String> {
+    // A quotation mark would end the argument early. No file name has one.
+    if !is_file_path(path) || path.contains('"') {
+        return Err("This has no file".into());
+    }
+    if !Path::new(path).exists() {
+        return Err("The file is not there any more".into());
+    }
+    // No test opens a window.
+    if cfg!(test) {
+        return Ok(());
+    }
+    Command::new(format!(r"{}\explorer.exe", windows_dir()))
+        .raw_arg(format!("/select,\"{path}\""))
+        .spawn()
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
+/// `Job::Loaded` is sent when this is dropped, also if the database never ran the job.
+struct Load(Sender<Job>, Option<Stored>);
+
+impl Load {
+    fn give(&mut self, stored: Stored) {
+        self.1 = Some(stored);
+    }
+}
+
+impl Drop for Load {
+    fn drop(&mut self) {
+        let _ = self.0.send(Job::Loaded(self.1.take()));
+    }
+}
+
+fn stored(conn: &Connection) -> rusqlite::Result<Stored> {
+    let mut stmt = conn.prepare("SELECT id,kind,path,value,undo,origin FROM rule ORDER BY id")?;
+    let rows = stmt.query_map([], |r| {
+        let kind = RuleKind::from_stored(r.get(1)?);
+        let rule = kind.map(|kind| -> rusqlite::Result<Rule> {
+            Ok(Rule {
+                id: r.get(0)?,
+                kind,
+                path: r.get(2)?,
+                value: r.get(3)?,
+                undo: r.get(4)?,
+                origin: r.get(5)?,
+                holds: true,
+            })
+        });
+        rule.transpose()
+    })?;
+    let rules: rusqlite::Result<Vec<_>> = rows.collect();
+    let mut stmt = conn.prepare("SELECT app,last FROM activity WHERE kind=?1")?;
+    let net = stmt.query_map([Activity::Net as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    // Kinds that only a newer version knows are left alone.
+    Ok((
+        rules?.into_iter().flatten().collect(),
+        net.collect::<rusqlite::Result<_>>()?,
+    ))
+}
+
+struct Worker {
+    shared: Arc<Shared>,
+    block: block::Api,
+    /// Every rule with its app.
+    rules: Vec<(u32, Rule)>,
+    guards: HashMap<u32, Guard>,
+    /// What is suspended, by app. Dropping a `Frozen` lets its process run.
+    frozen: HashMap<u32, Vec<(Target, Frozen)>>,
+    /// Jobs that need the rules, until those have been read.
+    waiting: Option<Vec<Job>>,
+    /// Since when Windows has not said which rules it has.
+    unsure: Option<Instant>,
+    /// When the network use was stored last: on the clock, and for the timer.
+    kept: (i64, Instant),
+}
+
+impl Worker {
+    fn new(shared: Arc<Shared>, block: block::Api) -> Worker {
+        Worker {
+            shared,
+            block,
+            rules: Vec::new(),
+            guards: HashMap::new(),
+            frozen: HashMap::new(),
+            waiting: Some(Vec::new()),
+            unsure: None,
+            kept: (0, Instant::now()),
+        }
+    }
+
+    fn run(mut self, jobs: &Receiver<Job>) {
+        self.load();
+        loop {
+            let nap = if self.frozen.is_empty() {
+                NAP
+            } else {
+                NAP_PAUSED
+            };
+            match jobs.recv_timeout(nap) {
+                Ok(Job::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(job) => self.take(job),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            self.idle();
+        }
+        self.keep_net();
+        let waiting = self.waiting.take().unwrap_or_default();
+        for job in waiting.into_iter().chain(jobs.try_iter()) {
+            if let Job::Asked(id, _) = job {
+                self.shared.reply(id, Reply::Failed);
+            }
+        }
+    }
+
+    /// Asks for the stored rules. `Job::Loaded` is the answer, also when there are none.
+    fn load(&mut self) {
+        let Some(tx) = self.shared.control.get() else {
+            return self.take(Job::Loaded(None));
+        };
+        let mut load = Load(tx.clone(), None);
+        self.shared.write_db(Box::new(move |db| {
+            load.give(stored(db.conn())?);
+            Ok(Reply::Done)
+        }));
+    }
+
+    fn take(&mut self, job: Job) {
+        let what = match &job {
+            Job::Asked(_, inner) => inner,
+            job => job,
+        };
+        let ruled = matches!(
+            what,
+            Job::Disable(..)
+                | Job::Network(..)
+                | Job::Priority(..)
+                | Job::Started(_)
+                | Job::Drifted(_)
+                | Job::Known(_)
+        );
+        if let (true, Some(waiting)) = (ruled, &mut self.waiting) {
+            return waiting.push(job);
+        }
+        let (id, job) = match job {
+            Job::Asked(id, job) => (id, *job),
+            job => (0, job),
+        };
+        let report = match job {
+            Job::Kill { app, only } => self.kill(app, only),
+            Job::Suspend(app) => self.suspend(app),
+            Job::Resume(app) => self.resume(app),
+            Job::Disable(app, on) => self.lasting(app, RuleKind::Disable, on),
+            Job::Network(app, on) => self.lasting(app, RuleKind::Network, on),
+            Job::Priority(app, prio) => self.priority(app, prio),
+            Job::Look(app) => return self.look(id, app),
+            Job::Reveal(app) => return self.reveal(id, app),
+            job => {
+                match job {
+                    Job::Started(procs) => self.started(&procs),
+                    Job::Drifted(procs) => procs.iter().for_each(|&(k, a)| self.hold(k, a)),
+                    Job::Known(app) => self.known(app),
+                    Job::Loaded(stored) => self.loaded(stored),
+                    _ => {}
+                }
+                self.publish();
+                return self.answer(id, Reply::Done);
+            }
+        };
+        // The new state is there when the answer comes.
+        self.publish();
+        self.answer(id, Reply::Action(report));
+    }
+
+    fn answer(&self, id: u64, reply: Reply) {
+        if id != 0 {
+            self.shared.reply(id, reply);
+        }
+    }
+
+    /// Shows the others what is in force now.
+    fn publish(&self) {
+        let mut new = Rules::default();
+        for (app, rule) in &self.rules {
+            let state = new.apps.entry(*app).or_default();
+            match rule.kind {
+                RuleKind::Disable => state.disabled = Some(rule.holds),
+                RuleKind::Network => state.blocked = Some(rule.holds),
+                RuleKind::Priority => state.prio = Prio::from_stored(rule.value),
+            }
+            new.list.push(rule.clone());
+        }
+        for app in self.frozen.keys() {
+            new.apps.entry(*app).or_default().paused = true;
+        }
+        for (app, guard) in &self.guards {
+            new.apps.entry(*app).or_default().guard = Some(*guard);
+        }
+        let mut rules = lock(&self.shared.rules);
+        if *rules != new {
+            *rules = new;
+            drop(rules);
+            self.shared.rules_gen.fetch_add(1, Release);
+        }
+    }
+
+    /// What comes round without a job.
+    fn idle(&mut self) {
+        if !self.frozen.is_empty() {
+            self.frozen.retain(|_, list| {
+                list.retain(|(t, _)| !t.ended(Duration::ZERO));
+                !list.is_empty()
+            });
+            self.publish();
+        }
+        if self.unsure.is_some_and(|t| t.elapsed() >= NAP) {
+            self.compare();
+            self.publish();
+        }
+        if self.kept.1.elapsed() >= KEEP_NET {
+            self.keep_net();
+        }
+    }
+
+    /// Stores when apps last used the network, if that is newer than what is stored.
+    fn keep_net(&mut self) {
+        let now = unix_now();
+        let since = std::mem::replace(&mut self.kept, (now, Instant::now())).0;
+        let rows: Vec<(u32, i64)> = lock(&self.shared.activity)
+            .iter()
+            .map(|(&app, last)| (app, last[Activity::Net as usize].min(now)))
+            .filter(|&(_, last)| last > 0 && last >= since)
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        self.shared.write_db(Box::new(move |db| {
+            let tx = db.conn().transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT INTO activity(app,kind,last) VALUES(?1,?2,?3)
+                     ON CONFLICT DO UPDATE SET last=max(last,excluded.last)",
+                )?;
+                for (app, last) in rows {
+                    stmt.execute((app, Activity::Net as i64, last))?;
+                }
+            }
+            tx.commit()?;
+            Ok(Reply::Done)
+        }));
+    }
+
+    /// Runs `job` on the history file. `None` if it could not be done, or not in time.
+    fn db<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Db) -> rusqlite::Result<T> + Send + 'static,
+    ) -> Option<T> {
+        let (tx, rx) = channel();
+        self.shared.write_db(Box::new(move |db| {
+            let _ = tx.send(job(db)?);
+            Ok(Reply::Done)
+        }));
+        rx.recv_timeout(SAVE_WAIT).ok()
+    }
+
+    fn meta(&self, app: u32) -> Option<AppMeta> {
+        lock(&self.shared.apps).meta(app).cloned()
+    }
+
+    fn app_of(&self, path: &str) -> u32 {
+        lock(&self.shared.apps).intern(path)
+    }
+
+    fn running(&self, app: u32) -> Vec<ProcKey> {
+        let live = lock(&self.shared.live);
+        let mine = live.procs.iter().filter(|p| *p.1 == app);
+        mine.map(|p| *p.0).collect()
+    }
+
+    fn rule(&self, app: u32, kind: RuleKind) -> Option<&Rule> {
+        let mut all = self.rules.iter();
+        all.find(|(a, r)| *a == app && r.kind == kind)
+            .map(|(_, r)| r)
+    }
+
+    fn kill(&self, app: u32, only: Option<ProcKey>) -> Report {
+        let Some(meta) = self.meta(app) else {
+            return Report::failed(app, No::Gone);
+        };
+        let mut r = Report {
+            app,
+            ..Report::default()
+        };
+        if let Some(key) = only {
+            let mine = lock(&self.shared.live).procs.get(&key) == Some(&app);
+            let target = if mine {
+                Target::open(key, &meta, true, PROCESS_TERMINATE)
+            } else {
+                Err(No::Gone)
+            };
+            match target {
+                Ok(t) => end(vec![t], &mut r),
+                Err(e) => r.failed.push((key.pid, e.to_string())),
+            }
+        } else {
+            let keys = self.running(app);
+            rounds(&meta, keys, HashSet::new(), PROCESS_TERMINATE, &mut r, end);
+        }
+        if r.done == 0 && r.failed.is_empty() {
+            r.note = Some("It was not running any more".into());
+        }
+        r
+    }
+
+    fn suspend(&mut self, app: u32) -> Report {
+        let Some(meta) = self.meta(app) else {
+            return Report::failed(app, No::Gone);
+        };
+        let mut r = Report {
+            app,
+            ..Report::default()
+        };
+        let held = self.frozen.remove(&app).unwrap_or_default();
+        let tried: HashSet<_> = held.iter().map(|(t, _)| t.key()).collect();
+        let mut list = held;
+        let right = PROCESS_SUSPEND_RESUME | PROCESS_SET_INFORMATION;
+        let keys = self.running(app);
+        rounds(&meta, keys, tried, right, &mut r, |targets, r| {
+            for t in targets {
+                match t.freeze() {
+                    Ok(f) => {
+                        r.done += 1;
+                        list.push((t, f));
+                    }
+                    Err(No::Gone) => {}
+                    Err(e) => r.failed.push((t.pid(), e.to_string())),
+                }
+            }
+        });
+        if r.done == 0 && r.failed.is_empty() {
+            let why = if list.is_empty() {
+                "It is not running"
+            } else {
+                "It is paused already"
+            };
+            r.note = Some(why.into());
+        }
+        if !list.is_empty() {
+            self.frozen.insert(app, list);
+        }
+        r
+    }
+
+    fn resume(&mut self, app: u32) -> Report {
+        let list = self.frozen.remove(&app).unwrap_or_default();
+        let done = list
+            .iter()
+            .filter(|(t, _)| !t.ended(Duration::ZERO))
+            .count() as u32;
+        Report {
+            app,
+            done,
+            failed: Vec::new(),
+            note: (done == 0).then(|| "It was not paused".into()),
+        }
+    }
+
+    /// Makes a rule in Windows. The text says when it has no effect now.
+    fn make(&self, kind: RuleKind, meta: &AppMeta) -> Result<Option<String>, String> {
+        if kind == RuleKind::Disable {
+            return (self.block.disable)(&meta.path).map(|()| None);
+        }
+        let note = match (self.block.cut)(&meta.path, &meta.name)? {
+            Firewall::On => return Ok(None),
+            Firewall::Off => "Windows Firewall is off. The network is blocked once you turn it on.",
+            Firewall::Managed => {
+                "Windows Firewall is managed by your organization, so this may have no effect."
+            }
+        };
+        Ok(Some(note.into()))
+    }
+
+    fn unmake(&self, kind: RuleKind, path: &str) -> Result<(), String> {
+        match kind {
+            RuleKind::Disable => (self.block.enable)(path),
+            RuleKind::Network => (self.block.uncut)(path),
+            RuleKind::Priority => Ok(()),
+        }
+    }
+
+    /// Takes a new rule into the list and the database. False if it could not be stored.
+    fn add(&mut self, app: u32, mut rule: Rule) -> bool {
+        rule.id = self.rules.iter().map(|(_, r)| r.id).max().unwrap_or(0) + 1;
+        self.rules.push((app, rule.clone()));
+        let save = move |db: &mut Db| {
+            let now = unix_now();
+            // An app that is known only from its rule in Windows.
+            db.insert_app(app, &rule.path, now)?;
+            db.insert_rule(&rule, now)
+        };
+        self.db(save).is_some()
+    }
+
+    /// Disable and block, on and off.
+    fn lasting(&mut self, app: u32, kind: RuleKind, on: bool) -> Report {
+        if !on {
+            return self.lift(app, kind);
+        }
+        let Some(meta) = self.meta(app) else {
+            return Report::failed(app, No::Gone);
+        };
+        let guard = guard_of(&meta, true).or_else(|| live_guard(&meta, &self.running(app)));
+        if let Some(guard) = guard {
+            return Report::failed(app, guard);
+        }
+        // Windows first. Also when there is a rule: another program may have removed it.
+        let mut note = match self.make(kind, &meta) {
+            Ok(note) => note,
+            Err(e) => return Report::failed(app, e),
+        };
+        let old = self
+            .rules
+            .iter_mut()
+            .find(|(a, r)| *a == app && r.kind == kind);
+        let saved = match old {
+            Some((_, rule)) => {
+                rule.holds = true;
+                true
+            }
+            None => self.add(app, new_rule(kind, &meta.path)),
+        };
+        if !saved {
+            unsaved(&mut note);
+        }
+        let mut r = Report {
+            app,
+            ..Report::default()
+        };
+        if kind == RuleKind::Disable {
+            r = self.kill(app, None);
+        }
+        r.note = note;
+        r
+    }
+
+    /// Takes a rule away, and with it those that were made from the same one: the next start of
+    /// the app would bring it back.
+    fn lift(&mut self, app: u32, kind: RuleKind) -> Report {
+        let mut r = Report {
+            app,
+            ..Report::default()
+        };
+        let Some(rule) = self.rule(app, kind) else {
+            r.note = Some("There was nothing to turn off".into());
+            return r;
+        };
+        let root = rule.origin.unwrap_or(rule.id);
+        let group = |r: &Rule| r.kind == kind && (r.id == root || r.origin == Some(root));
+        let (mine, rest): (Vec<_>, _) = std::mem::take(&mut self.rules)
+            .into_iter()
+            .partition(|(_, r)| group(r));
+        self.rules = rest;
+        let mut gone = Vec::new();
+        for (app, rule) in mine {
+            match self.unmake(kind, &rule.path) {
+                Ok(()) => gone.push(rule.id),
+                Err(e) => {
+                    r.failed.push((0, format!("{}: {e}", rule.path)));
+                    self.rules.push((app, rule));
+                }
+            }
+        }
+        if !self.forget(gone) {
+            unsaved(&mut r.note);
+        }
+        r
+    }
+
+    /// Deletes rules from the database.
+    fn forget(&self, ids: Vec<i64>) -> bool {
+        let delete = move |db: &mut Db| {
+            for id in ids {
+                db.conn().execute("DELETE FROM rule WHERE id=?1", [id])?;
+            }
+            Ok(())
+        };
+        self.db(delete).is_some()
+    }
+
+    fn priority(&mut self, app: u32, want: Option<Prio>) -> Report {
+        let Some(meta) = self.meta(app) else {
+            return Report::failed(app, No::Gone);
+        };
+        let mut r = Report {
+            app,
+            ..Report::default()
+        };
+        let old = self.rule(app, RuleKind::Priority).cloned();
+        let class = match (want, &old) {
+            (Some(p), _) => {
+                // A rule is for a path, and a bare name is none.
+                let bare = (!is_file_path(&meta.path)).then_some(Guard::NoPath);
+                if let Some(guard) = guard_of(&meta, false).or(bare) {
+                    return Report::failed(app, guard);
+                }
+                p
+            }
+            (None, Some(rule)) => rule
+                .undo
+                .and_then(Prio::from_stored)
+                .unwrap_or(Prio::Normal),
+            (None, None) => {
+                r.note = Some("There was nothing to turn off".into());
+                return r;
+            }
+        };
+        let keys = self.running(app);
+        let targets = open_all(&meta, &keys, true, PROCESS_SET_INFORMATION, &mut r);
+        let before = targets.first().and_then(Target::class);
+        for t in &targets {
+            match t.set_class(class) {
+                Ok(()) => r.done += 1,
+                Err(No::Gone) => {}
+                Err(e) => r.failed.push((t.pid(), e.to_string())),
+            }
+        }
+        let saved = match (want, old) {
+            // Windows took it for none of them: then it is not the state either.
+            (Some(_), _) if r.done == 0 && !r.failed.is_empty() => return r,
+            (Some(p), Some(rule)) => {
+                let id = rule.id;
+                for (_, r) in self.rules.iter_mut().filter(|(_, r)| r.id == id) {
+                    r.value = p as i64;
+                }
+                let set = move |db: &mut Db| {
+                    let sql = "UPDATE rule SET value=?2 WHERE id=?1";
+                    db.conn().execute(sql, (id, p as i64))
+                };
+                self.db(set).is_some()
+            }
+            (Some(p), None) => {
+                let mut rule = new_rule(RuleKind::Priority, &meta.path);
+                rule.value = p as i64;
+                rule.undo = before.map(|b| b as i64);
+                self.add(app, rule)
+            }
+            (None, Some(rule)) => {
+                self.rules.retain(|(_, r)| r.id != rule.id);
+                self.forget(vec![rule.id])
+            }
+            (None, None) => true,
+        };
+        if !saved {
+            unsaved(&mut r.note);
+        }
+        r
+    }
+
+    /// Gives one process the priority its app has a rule for.
+    fn hold(&self, key: ProcKey, app: u32) {
+        let rule = self.rule(app, RuleKind::Priority);
+        let prio = rule.and_then(|r| Prio::from_stored(r.value));
+        if let (Some(prio), Some(meta)) = (prio, self.meta(app)) {
+            // What does not work shows up as the next drift, and `Watch` counts those.
+            let target = Target::open(key, &meta, true, PROCESS_SET_INFORMATION);
+            let _ = target.and_then(|t| t.set_class(prio));
+        }
+    }
+
+    fn started(&mut self, procs: &[(ProcKey, u32)]) {
+        let mut stop: HashMap<u32, Vec<ProcKey>> = HashMap::new();
+        for &(key, app) in procs {
+            let Some(meta) = self.meta(app) else {
+                continue;
+            };
+            if guard_of(&meta, false).is_none() {
+                let mut guard = live_guard(&meta, &[key]);
+                if guard.is_none() && self.guards.contains_key(&app) {
+                    guard = live_guard(&meta, &self.running(app));
+                }
+                match guard {
+                    Some(g) => self.guards.insert(app, g),
+                    None => self.guards.remove(&app),
+                };
+            }
+            self.hold(key, app);
+            if self.is_disabled(app, &meta) {
+                stop.entry(app).or_default().push(key);
+            }
+        }
+        // The second net: Windows does not stop every way to start a program.
+        for (app, mut keys) in stop {
+            if let Some(meta) = self.meta(app) {
+                keys.extend(self.running(app));
+                let mut r = Report::default();
+                rounds(&meta, keys, HashSet::new(), PROCESS_TERMINATE, &mut r, end);
+            }
+        }
+    }
+
+    /// Whether the app has a disable rule that holds. A program started by its short name is
+    /// another app here, but the same file.
+    fn is_disabled(&self, app: u32, meta: &AppMeta) -> bool {
+        let mut rules = self.rules.iter();
+        let mut any = |path: &str, app: Option<u32>| {
+            rules.any(|(a, r)| {
+                r.kind == RuleKind::Disable && r.holds && (Some(*a) == app || same(&r.path, path))
+            })
+        };
+        if !meta.path.contains('~') {
+            return any(&meta.path, Some(app));
+        }
+        let long = long_path(&meta.path);
+        any(long.as_deref().unwrap_or(&meta.path), Some(app))
+    }
+
+    /// An app whose rule was for another folder: some change it with each update.
+    fn known(&mut self, app: u32) {
+        let lasting = |r: &Rule| r.kind != RuleKind::Priority;
+        let rules: Vec<Rule> = self.rules.iter().map(|(_, r)| r.clone()).collect();
+        let Some(meta) = self.meta(app).filter(|_| rules.iter().any(lasting)) else {
+            return;
+        };
+        let old = |path: &str| self.meta(self.app_of(path));
+        for rule in block::moved(&rules, old, &meta) {
+            self.extend(app, &meta, rule);
+        }
+    }
+
+    fn extend(&mut self, app: u32, meta: &AppMeta, rule: Rule) {
+        let kind = rule.kind;
+        if self.rule(app, kind).is_some() || guard_of(meta, true).is_some() {
+            return;
+        }
+        let made = self.make(kind, meta);
+        let warning = made.is_err();
+        let text = match (made, kind) {
+            (Err(e), _) => format!("{} was updated and runs again: {e}", meta.name),
+            (Ok(_), RuleKind::Disable) => format!("{} was updated. It stays disabled.", meta.name),
+            (Ok(_), _) => format!("{} was updated. Its network stays blocked.", meta.name),
+        };
+        if !warning {
+            let mut new = new_rule(kind, &meta.path);
+            new.origin = rule.origin;
+            self.add(app, new);
+            if kind == RuleKind::Disable {
+                self.kill(app, None);
+            }
+        }
+        self.shared.notify(Notice::Say {
+            title: "App moved".into(),
+            text,
+            warning,
+        });
+    }
+
+    fn loaded(&mut self, stored: Option<Stored>) {
+        if let Some((rules, net)) = stored {
+            let rules = rules.into_iter().map(|r| (self.app_of(&r.path), r));
+            self.rules = rules.collect();
+            let mut activity = lock(&self.shared.activity);
+            for (app, last) in net {
+                let slot = &mut activity.entry(app).or_default()[Activity::Net as usize];
+                *slot = last.max(*slot);
+            }
+        }
+        self.compare();
+        for job in self.waiting.take().into_iter().flatten() {
+            self.take(job);
+        }
+    }
+
+    /// Compares our rules with those that Windows has.
+    fn compare(&mut self) {
+        let Ok(found) = (self.block.found)() else {
+            // Not known is not "gone": the rules stay as they are, and it is asked again.
+            self.unsure = Some(Instant::now());
+            return;
+        };
+        self.unsure = None;
+        for (kind, path) in &found.halves {
+            let _ = self.unmake(*kind, path);
+        }
+        let has = |kind, path: &str| found.whole.iter().any(|(k, p)| *k == kind && same(p, path));
+        for (_, rule) in &mut self.rules {
+            rule.holds = rule.kind == RuleKind::Priority || has(rule.kind, &rule.path);
+        }
+        for (kind, path) in &found.whole {
+            // We were ended before it was stored, or the history was lost. The user has to see it.
+            let app = self.app_of(path);
+            if self.rule(app, *kind).is_none() {
+                self.add(app, new_rule(*kind, path));
+            }
+        }
+    }
+
+    fn look(&self, id: u64, app: u32) {
+        let Some(meta) = self.meta(app) else {
+            return self.answer(id, Reply::Failed);
+        };
+        let keys = self.running(app);
+        // Reading the file and the names of users can take long.
+        self.shared.work(id, move || {
+            let guard = guard_of(&meta, false).or_else(|| live_guard(&meta, &keys));
+            let user = |key: &ProcKey| {
+                let open = Target::open(*key, &meta, true, PROCESS_QUERY_LIMITED_INFORMATION);
+                match open {
+                    Ok(t) => Some(t.user().unwrap_or_default()),
+                    Err(No::Gone) => None,
+                    Err(_) => Some(String::new()),
+                }
+            };
+            let procs = keys.iter().filter_map(|k| Some((*k, user(k)?)));
+            Reply::App(Box::new(Look {
+                guard,
+                procs: procs.collect(),
+                more: facts::more(&meta.path),
+            }))
+        });
+    }
+
+    fn reveal(&self, id: u64, app: u32) {
+        let path = self.meta(app).map(|m| m.path).unwrap_or_default();
+        self.shared.work(id, move || {
+            Reply::Action(match reveal(&path) {
+                Ok(()) => Report {
+                    app,
+                    ..Report::default()
+                },
+                Err(e) => Report::failed(app, e),
+            })
+        });
+    }
+}
+
+fn new_rule(kind: RuleKind, path: &str) -> Rule {
+    Rule {
+        id: 0,
+        kind,
+        path: path.into(),
+        value: 0,
+        undo: None,
+        origin: None,
+        holds: true,
+    }
+}
+
+fn unsaved(note: &mut Option<String>) {
+    let text = note.get_or_insert_default();
+    if !text.is_empty() {
+        text.push(' ');
+    }
+    text.push_str("This could not be saved, so it may be different after a restart.");
 }
 
 /// The sampler's part: finds what the control thread has to look at. At most 20 us a tick.
 #[derive(Default)]
-pub struct Watch {}
+pub struct Watch {
+    /// `rules_gen` at the last tick.
+    gen: Option<u32>,
+    /// Base priority by app, from the priority rules.
+    want: HashMap<u32, i32>,
+    /// The same by process, for the processes of those apps.
+    procs: HashMap<ProcKey, i32>,
+    /// For how many ticks in a row a process has not had its priority.
+    drift: HashMap<ProcKey, u32>,
+    drifted: Vec<(ProcKey, u32)>,
+    /// Apps that use the network now, and when they last did.
+    net: HashMap<u32, i64>,
+}
 
 impl Watch {
     /// Called once a second when there is a process list. `apps` is the app of each process,
@@ -183,11 +1286,1794 @@ impl Watch {
     /// `started` the processes first seen in this tick.
     pub fn tick(
         &mut self,
-        _shared: &Arc<Shared>,
-        _procs: &[ProcRaw],
-        _apps: &HashMap<ProcKey, u32>,
-        _cur: &[Entry],
-        _started: &[(ProcKey, u32)],
+        shared: &Arc<Shared>,
+        procs: &[ProcRaw],
+        apps: &HashMap<ProcKey, u32>,
+        cur: &[Entry],
+        started: &[(ProcKey, u32)],
     ) {
+        let send = |job| {
+            if let Some(control) = shared.control.get() {
+                let _ = control.send(job);
+            }
+        };
+        if !started.is_empty() {
+            send(Job::Started(started.to_vec()));
+        }
+        let gen = shared.rules_gen.load(Acquire);
+        let new = self.gen != Some(gen);
+        if new {
+            self.gen = Some(gen);
+            let rules = lock(&shared.rules);
+            let want = rules.apps.iter();
+            self.want = want
+                .filter_map(|(&app, s)| Some((app, s.prio?.base())))
+                .collect();
+        }
+        if !self.want.is_empty() {
+            let mine = started.iter();
+            let mine = mine.filter_map(|(k, app)| Some((*k, *self.want.get(app)?)));
+            self.procs.extend(mine);
+        }
+        // Also when it holds more than there is, from processes that have ended.
+        if new || self.procs.len() > apps.len() {
+            self.procs.clear();
+            self.drift.retain(|k, _| apps.contains_key(k));
+            if !self.want.is_empty() {
+                let mine = apps
+                    .iter()
+                    .filter_map(|(k, app)| Some((*k, *self.want.get(app)?)));
+                self.procs.extend(mine);
+            }
+        }
+        if !self.procs.is_empty() {
+            self.compare(procs, apps);
+            if !self.drifted.is_empty() {
+                send(Job::Drifted(std::mem::take(&mut self.drifted)));
+            }
+        }
+        self.net(shared, cur, unix_now());
+    }
+
+    fn compare(&mut self, procs: &[ProcRaw], apps: &HashMap<ProcKey, u32>) {
+        for p in procs {
+            let Some(&want) = self.procs.get(&p.key) else {
+                continue;
+            };
+            if p.base_priority == want {
+                if !self.drift.is_empty() {
+                    self.drift.remove(&p.key);
+                }
+                continue;
+            }
+            let n = self.drift.entry(p.key).or_default();
+            *n += 1;
+            // A program that keeps changing it back is left alone after three times, and tried
+            // again once a minute: the worker may have been busy.
+            if *n <= 3 || n.is_multiple_of(60) {
+                if let Some(&app) = apps.get(&p.key) {
+                    self.drifted.push((p.key, app));
+                }
+            }
+        }
+    }
+
+    fn net(&mut self, shared: &Shared, cur: &[Entry], now: i64) {
+        const ANY: u32 = 1 << A_NET_RX | 1 << A_NET_TX;
+        let set = |app: u32, to: i64| {
+            lock(&shared.activity).entry(app).or_default()[Activity::Net as usize] = to;
+        };
+        for e in cur.iter().filter(|e| e.mask & ANY != 0) {
+            if self.net.insert(e.id, now).is_none() {
+                set(e.id, i64::MAX);
+            }
+        }
+        self.net.retain(|&app, last| {
+            // `abs`: the clock may have been set back.
+            let on = (now - *last).abs() < NET_QUIET;
+            if !on {
+                set(app, *last);
+            }
+            on
+        });
+    }
+}
+
+/// The only code that acts on a process.
+mod target {
+    use std::ffi::c_void;
+    use std::fmt;
+    use std::time::Duration;
+
+    use windows::core::{Error, Owned, BOOL, HSTRING, PWSTR};
+    use windows::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, NTSTATUS, WAIT_OBJECT_0,
+    };
+    use windows::Win32::Security::{
+        GetTokenInformation, LookupAccountSidW, TokenUser, SID_NAME_USE, TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
+    use windows::Win32::System::Threading::*;
+
+    use super::{file_like, guard_of, same, AppMeta, Guard, Prio, ProcKey};
+
+    windows::core::link!("ntdll.dll" "system" fn NtCreateProcessStateChange(change: *mut HANDLE,
+        access: u32, attributes: *const c_void, process: HANDLE, reserved: u64) -> NTSTATUS);
+    windows::core::link!("ntdll.dll" "system" fn NtChangeProcessState(change: HANDLE,
+        process: HANDLE, what: u32, info: *const c_void, len: usize, reserved: u64) -> NTSTATUS);
+
+    const PROCESS_STATE_CHANGE_STATE: u32 = 1;
+    const PROCESS_STATE_CHANGE_SUSPEND: u32 = 0;
+
+    /// Why nothing was done.
+    #[derive(Debug)]
+    pub enum No {
+        /// It has ended, or its ID belongs to another process by now.
+        Gone,
+        /// It is not a process of this app.
+        Other,
+        Guarded(Guard),
+        Windows(Error),
+        Said(&'static str),
+    }
+
+    impl From<Error> for No {
+        fn from(e: Error) -> No {
+            No::Windows(e)
+        }
+    }
+
+    impl fmt::Display for No {
+        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            match self {
+                No::Gone => f.write_str("It is not running any more"),
+                No::Other => f.write_str("This belongs to another app"),
+                No::Guarded(guard) => guard.fmt(f),
+                No::Windows(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => {
+                    Guard::Refused.fmt(f)
+                }
+                No::Windows(e) => f.write_str(e.message().trim_end()),
+                No::Said(text) => f.write_str(text),
+            }
+        }
+    }
+
+    /// A process that was checked and may be acted on. While it lives, Windows cannot give its
+    /// ID to another process.
+    pub struct Target {
+        key: ProcKey,
+        h: Owned<HANDLE>,
+    }
+
+    /// Keeps a process suspended until it is dropped. The kernel drops it too, however we end.
+    pub struct Frozen(#[allow(dead_code)] Owned<HANDLE>);
+
+    /// Path of a process, as it is now (`PROCESS_NAME_WIN32`) or as it was when the process
+    /// started (`PROCESS_NAME_NATIVE`). The first follows a file that is renamed while it runs.
+    fn path(h: HANDLE, format: PROCESS_NAME_FORMAT) -> Option<String> {
+        let mut buf = vec![0u16; 32768];
+        let mut len = buf.len() as u32;
+        // SAFETY: the length of the buffer is passed with it.
+        unsafe { QueryFullProcessImageNameW(h, format, PWSTR(buf.as_mut_ptr()), &mut len) }.ok()?;
+        let text = String::from_utf16_lossy(buf.get(..len as usize)?);
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Our own file, wherever it is now.
+    pub fn own_path() -> Option<String> {
+        // SAFETY: plain call; the result needs no closing.
+        path(unsafe { GetCurrentProcess() }, PROCESS_NAME_WIN32)
+    }
+
+    #[cfg(test)]
+    pub fn test_path(h: HANDLE) -> Option<String> {
+        path(h, PROCESS_NAME_WIN32)
+    }
+
+    /// The usual form of a path like `\Device\HarddiskVolume3\App\a.exe`. `None` for a volume
+    /// without a letter.
+    fn dos_path(native: &str) -> Option<String> {
+        if let Some(share) = native.strip_prefix(r"\Device\Mup\") {
+            // A mapped drive adds parts like `;LanmanRedirector`.
+            let parts = share.split('\\').skip_while(|p| p.starts_with(';'));
+            return Some(format!(r"\\{}", parts.collect::<Vec<_>>().join("\\")));
+        }
+        ('A'..='Z').find_map(|c| {
+            let mut buf = [0u16; 512];
+            // SAFETY: the length of the buffer is passed with it.
+            unsafe { QueryDosDeviceW(&HSTRING::from(format!("{c}:")), Some(&mut buf)) };
+            let len = buf.iter().position(|&u| u == 0).filter(|&n| n > 0)?;
+            let rest = native.strip_prefix(&String::from_utf16_lossy(&buf[..len]))?;
+            rest.starts_with('\\').then(|| format!("{c}:{rest}"))
+        })
+    }
+
+    impl Target {
+        /// The only way to a process. Opens it with `right` and checks on that handle that it is
+        /// the process of `key`, that it belongs to `app`, and that it may be acted on.
+        ///
+        /// `seen`: `key` and `app` come together from the sampler, which looked at the process
+        /// when it was new. Without that only the file it was started from counts, because a
+        /// program can put the file of another one that runs in the place of its own, and the
+        /// path of the running process follows.
+        pub fn open(
+            key: ProcKey,
+            app: &AppMeta,
+            seen: bool,
+            right: PROCESS_ACCESS_RIGHTS,
+        ) -> Result<Target, No> {
+            if key.pid == std::process::id() {
+                return Err(No::Guarded(Guard::Own));
+            }
+            let right = right | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+            // SAFETY: plain call; the handle is closed by `Owned`.
+            let h = match unsafe { OpenProcess(right, false, key.pid) } {
+                Ok(h) => unsafe { Owned::new(h) },
+                Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => {
+                    return Err(No::Gone);
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let t = Target { key, h };
+            let mut times = [FILETIME::default(); 4];
+            let [created, exited, kernel, user] = &mut times;
+            // SAFETY: every pointer is to a local.
+            unsafe { GetProcessTimes(*t.h, created, exited, kernel, user) }?;
+            let start =
+                (i64::from(times[0].dwHighDateTime) << 32) | i64::from(times[0].dwLowDateTime);
+            // A process that has ended stays while somebody has it open, as the sampler does.
+            if start != key.start || t.ended(Duration::ZERO) {
+                return Err(No::Gone);
+            }
+            let Some(native) = path(*t.h, PROCESS_NAME_NATIVE) else {
+                return Err(No::Guarded(Guard::NoPath));
+            };
+            let from = dos_path(&native);
+            let now = path(*t.h, PROCESS_NAME_WIN32);
+            let is = |p: &Option<String>| p.as_deref().is_some_and(|p| same(p, &app.path));
+            let file = native.rsplit('\\').next().unwrap_or_default();
+            let same_opt = |a: &Option<String>, b: &Option<String>| matches!((a, b), (Some(a), Some(b)) if same(a, b));
+            // Once the file was moved, its paths say nothing, and what the sampler saw decides:
+            // or a program could not be ended after renaming its file twice.
+            let moved = !same_opt(&from, &now);
+            let bare = file_like(&app.path) && same(file, &app.path);
+            let mine =
+                is(&from) || (is(&now) && from.is_none()) || (seen && (is(&now) || moved || bare));
+            if !mine {
+                return Err(No::Other);
+            }
+            match t.guard(app, from, now) {
+                Some(guard) => Err(No::Guarded(guard)),
+                None => Ok(t),
+            }
+        }
+
+        /// A check that fails counts as guarded.
+        fn guard(&self, app: &AppMeta, from: Option<String>, now: Option<String>) -> Option<Guard> {
+            // Both paths of now: our file may have been renamed and another put in its place.
+            if now
+                .zip(own_path())
+                .is_some_and(|(now, ours)| same(&now, &ours))
+            {
+                return Some(Guard::Own);
+            }
+            let mut critical = BOOL::default();
+            // SAFETY: the pointer is to a local.
+            match unsafe { IsProcessCritical(*self.h, &mut critical) } {
+                Ok(()) if !critical.as_bool() => {}
+                Ok(()) => return Some(Guard::Critical),
+                Err(_) => return Some(Guard::Refused),
+            }
+            let mut level = PROCESS_PROTECTION_LEVEL_INFORMATION::default();
+            // SAFETY: the pointer is to a local of the size that is passed.
+            let read = unsafe {
+                GetProcessInformation(
+                    *self.h,
+                    ProcessProtectionLevelInfo,
+                    (&raw mut level).cast(),
+                    size_of_val(&level) as u32,
+                )
+            };
+            match (read, level.ProtectionLevel) {
+                (Err(_), _) => return Some(Guard::Refused),
+                (_, PROTECTION_LEVEL_NONE | PROTECTION_LEVEL_PPL_APP) => {}
+                _ => return Some(Guard::Security),
+            }
+            let by_path = |app: &AppMeta| guard_of(app, false).filter(|g| *g != Guard::Own);
+            by_path(app).or_else(|| {
+                by_path(&AppMeta {
+                    path: from?,
+                    ..app.clone()
+                })
+            })
+        }
+
+        pub fn key(&self) -> ProcKey {
+            self.key
+        }
+
+        pub fn pid(&self) -> u32 {
+            self.key.pid
+        }
+
+        /// The handle to act with.
+        fn act(&self) -> Result<HANDLE, No> {
+            // No test, also not one that fails, acts on anything but the programs it has made.
+            #[cfg(test)]
+            {
+                let from = path(*self.h, PROCESS_NAME_NATIVE).and_then(|p| dos_path(&p));
+                if !super::tests::made(from.as_deref()) {
+                    return Err(No::Said("not a test program"));
+                }
+            }
+            Ok(*self.h)
+        }
+
+        /// Whether it has ended, after at most this time.
+        pub fn ended(&self, at_most: Duration) -> bool {
+            let ms = at_most.as_millis() as u32;
+            // SAFETY: the handle is open and may be waited for.
+            unsafe { WaitForSingleObject(*self.h, ms) == WAIT_OBJECT_0 }
+        }
+
+        /// Ends the process. It is gone a moment later: see `ended`.
+        pub fn end(&self) -> Result<(), No> {
+            // SAFETY: the handle is open.
+            match unsafe { TerminateProcess(self.act()?, 1) } {
+                Err(_) if self.ended(Duration::ZERO) => Err(No::Gone),
+                res => Ok(res?),
+            }
+        }
+
+        pub fn freeze(&self) -> Result<Frozen, No> {
+            let process = self.act()?;
+            let mut h = HANDLE::default();
+            // SAFETY: the new handle is a local, closed by `Owned`, and no child inherits it.
+            unsafe {
+                let made = NtCreateProcessStateChange(
+                    &mut h,
+                    PROCESS_STATE_CHANGE_STATE,
+                    std::ptr::null(),
+                    process,
+                    0,
+                );
+                made.ok()?;
+                let frozen = Frozen(Owned::new(h));
+                let what = PROCESS_STATE_CHANGE_SUSPEND;
+                NtChangeProcessState(h, process, what, std::ptr::null(), 0, 0).ok()?;
+                Ok(frozen)
+            }
+        }
+
+        /// `None` for Realtime, which is not offered.
+        pub fn class(&self) -> Option<Prio> {
+            // SAFETY: the handle is open.
+            let class = unsafe { GetPriorityClass(*self.h) };
+            Prio::ALL.into_iter().find(|p| flag(*p).0 == class)
+        }
+
+        pub fn set_class(&self, prio: Prio) -> Result<(), No> {
+            // SAFETY: the handle is open.
+            match unsafe { SetPriorityClass(self.act()?, flag(prio)) } {
+                Err(_) if self.ended(Duration::ZERO) => return Err(No::Gone),
+                res => res?,
+            }
+            // A job the process is in can keep it lower, and Windows does not call that an error.
+            match self.class() {
+                Some(now) if now == prio => Ok(()),
+                _ => Err(No::Said("Windows did not take the new priority")),
+            }
+        }
+
+        /// Name of the user it runs as. May ask another PC, which can take long.
+        pub fn user(&self) -> Option<String> {
+            let mut token = HANDLE::default();
+            let mut buf = [0u64; 32];
+            let mut len = size_of_val(&buf) as u32;
+            let (mut name, mut domain) = ([0u16; 257], [0u16; 257]);
+            let (mut name_len, mut domain_len) = (name.len() as u32, domain.len() as u32);
+            let mut kind = SID_NAME_USE::default();
+            // SAFETY: every buffer is a local of the length passed with it, and aligned.
+            unsafe {
+                OpenProcessToken(*self.h, TOKEN_QUERY, &mut token).ok()?;
+                let token = Owned::new(token);
+                let at = buf.as_mut_ptr().cast::<c_void>();
+                GetTokenInformation(*token, TokenUser, Some(at), len, &mut len).ok()?;
+                let user = &*at.cast::<TOKEN_USER>();
+                LookupAccountSidW(
+                    None,
+                    user.User.Sid,
+                    Some(PWSTR(name.as_mut_ptr())),
+                    &mut name_len,
+                    Some(PWSTR(domain.as_mut_ptr())),
+                    &mut domain_len,
+                    &mut kind,
+                )
+                .ok()?;
+            }
+            Some(String::from_utf16_lossy(name.get(..name_len as usize)?))
+        }
+    }
+
+    fn flag(prio: Prio) -> PROCESS_CREATION_FLAGS {
+        match prio {
+            Prio::Low => IDLE_PRIORITY_CLASS,
+            Prio::BelowNormal => BELOW_NORMAL_PRIORITY_CLASS,
+            Prio::Normal => NORMAL_PRIORITY_CLASS,
+            Prio::AboveNormal => ABOVE_NORMAL_PRIORITY_CLASS,
+            Prio::High => HIGH_PRIORITY_CLASS,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::block::Found;
+    use crate::recorder::{spawn_writer, test_dir, WriterMsg};
+    use std::os::windows::fs::FileExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::PathBuf;
+    use std::process::{Child, Stdio};
+    use std::sync::Mutex;
+    use std::thread::sleep;
+    use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, FILETIME, HANDLE};
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, IsProcessCritical, OpenProcess, CREATE_NO_WINDOW, PROCESS_ALL_ACCESS,
+    };
+
+    const CHILD_VAR: &str = "TASKCONTROL_CONTROL_CHILD";
+    /// Paths of the programs the tests have made. `Target::act` refuses every other process.
+    static MADE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    pub fn made(path: Option<&str>) -> bool {
+        // One is started by its short name.
+        let long = path.and_then(|p| long_path(p).or(Some(p.into())));
+        long.is_some_and(|p| lock(&MADE).iter().any(|m| same(m, &p)))
+    }
+
+    thread_local! {
+        /// What a program does while its processes are looked for again.
+        static BETWEEN: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub fn between_rounds() {
+        BETWEEN.with_borrow_mut(|f| f.iter_mut().for_each(|f| f()));
+    }
+
+    /// A copy of this test program under a name of its own, and everything started from it. It
+    /// ends with this value, and at the latest after a minute.
+    struct Program {
+        dir: PathBuf,
+        path: String,
+        kids: Vec<Child>,
+    }
+
+    impl Program {
+        fn new(name: &str) -> Program {
+            let dir = test_dir(&format!("control-{name}"));
+            // The temp folder can have a short name. Windows reports what it was started with.
+            let dir = PathBuf::from(long_path(dir.to_str().unwrap()).unwrap());
+            let mut p = Program {
+                path: String::new(),
+                kids: Vec::new(),
+                dir,
+            };
+            p.path = p.copy(&format!("tc test {name}.exe"));
+            p
+        }
+
+        /// Another copy below the same folder.
+        fn copy(&self, name: &str) -> String {
+            let to = self.dir.join(name);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(std::env::current_exe().unwrap(), &to).unwrap();
+            let to = to.to_str().unwrap().to_string();
+            lock(&MADE).push(to.clone());
+            to
+        }
+
+        fn run(&mut self, exe: &str, mode: &str) -> ProcKey {
+            let child = Command::new(exe)
+                .args(["--exact", "control::tests::child", "--ignored"])
+                .env(CHILD_VAR, format!("{mode}|{}", self.dir.display()))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW.0)
+                .spawn()
+                .unwrap();
+            let key = key_of(&child);
+            self.kids.push(child);
+            key
+        }
+
+        fn start(&mut self) -> ProcKey {
+            self.run(&self.path.clone(), "count")
+        }
+
+        fn kid(&mut self, key: ProcKey) -> &mut Child {
+            self.kids.iter_mut().find(|c| c.id() == key.pid).unwrap()
+        }
+
+        fn lives(&mut self, key: ProcKey) -> bool {
+            self.kid(key).try_wait().unwrap().is_none()
+        }
+
+        fn count(&self, key: ProcKey) -> u64 {
+            let read = std::fs::read(self.dir.join(key.pid.to_string()));
+            let bytes = read.ok().and_then(|b| b.try_into().ok());
+            bytes.map_or(0, u64::from_le_bytes)
+        }
+
+        /// It counts on, within a few seconds.
+        fn runs(&self, key: ProcKey) -> bool {
+            let (from, begun) = (self.count(key), Instant::now());
+            while begun.elapsed() < Duration::from_secs(10) {
+                if self.count(key) > from {
+                    return true;
+                }
+                sleep(Duration::from_millis(5));
+            }
+            false
+        }
+
+        fn stands_still(&self, key: ProcKey) -> bool {
+            sleep(Duration::from_millis(50));
+            let from = self.count(key);
+            sleep(Duration::from_millis(300));
+            from > 0 && self.count(key) == from
+        }
+    }
+
+    impl Drop for Program {
+        fn drop(&mut self) {
+            for kid in &mut self.kids {
+                let _ = kid.kill();
+                let _ = kid.wait();
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn key_of(child: &Child) -> ProcKey {
+        let mut t = [FILETIME::default(); 4];
+        let [c, e, k, u] = &mut t;
+        unsafe { GetProcessTimes(HANDLE(child.as_raw_handle()), c, e, k, u) }.unwrap();
+        ProcKey {
+            pid: child.id(),
+            start: (i64::from(t[0].dwHighDateTime) << 32) | i64::from(t[0].dwLowDateTime),
+        }
+    }
+
+    /// Not a test of its own: what a `Program` does. Does nothing when run directly.
+    #[test]
+    #[ignore = "helper run by the other tests in a child process"]
+    fn child() {
+        let Ok(job) = std::env::var(CHILD_VAR) else {
+            return;
+        };
+        std::thread::spawn(|| {
+            sleep(Duration::from_secs(60));
+            std::process::exit(0);
+        });
+        let (mode, dir) = job.split_once('|').unwrap();
+        let dir = Path::new(dir);
+        if let Some(what) = mode.strip_prefix("freeze ") {
+            // Suspends another test program and waits to be ended.
+            let mut parts = what.splitn(3, ' ');
+            let mut number = || parts.next().unwrap().parse::<i64>().unwrap();
+            let key = ProcKey {
+                pid: number() as u32,
+                start: number(),
+            };
+            let path = parts.next().unwrap();
+            lock(&MADE).push(path.into());
+            let right = PROCESS_SUSPEND_RESUME | PROCESS_SET_INFORMATION;
+            let _frozen = Target::open(key, &app(path), false, right)
+                .unwrap()
+                .freeze()
+                .unwrap();
+            std::fs::write(dir.join("frozen"), b"").unwrap();
+            loop {
+                sleep(Duration::from_secs(1));
+            }
+        }
+        let file = dir.join(std::process::id().to_string());
+        let file = std::fs::File::create(file).unwrap();
+        for n in 1u64.. {
+            file.seek_write(&n.to_le_bytes(), 0).unwrap();
+            sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn app(path: &str) -> AppMeta {
+        AppMeta {
+            path: path.into(),
+            name: "Test".into(),
+            ..AppMeta::default()
+        }
+    }
+
+    /// `block` without Windows: notes the calls, and fails when told to.
+    #[derive(Clone, Default)]
+    struct Fake {
+        calls: Arc<Mutex<Vec<String>>>,
+        fail: Arc<Mutex<Option<String>>>,
+        found: Arc<Mutex<Option<Found>>>,
+        firewall: Arc<Mutex<Option<Firewall>>>,
+    }
+
+    type Act = Box<dyn Fn(&str) -> Result<(), String> + Send>;
+
+    impl Fake {
+        fn act(&self, what: &'static str) -> Act {
+            let me = self.clone();
+            Box::new(move |path| {
+                lock(&me.calls).push(format!("{what} {path}"));
+                match &*lock(&me.fail) {
+                    Some(part) if path.contains(part.as_str()) => Err("no".into()),
+                    _ => Ok(()),
+                }
+            })
+        }
+
+        fn api(&self) -> block::Api {
+            let (cut, me) = (self.act("cut"), self.clone());
+            let found = self.found.clone();
+            block::Api {
+                disable: self.act("disable"),
+                enable: self.act("enable"),
+                cut: Box::new(move |path, _| {
+                    cut(path)?;
+                    Ok(lock(&me.firewall).unwrap_or(Firewall::On))
+                }),
+                uncut: self.act("uncut"),
+                found: Box::new(move || lock(&found).clone().ok_or_else(|| "unknown".into())),
+            }
+        }
+
+        fn calls(&self) -> Vec<String> {
+            std::mem::take(&mut *lock(&self.calls))
+        }
+    }
+
+    /// A worker without a history file, whose jobs the test runs itself.
+    fn worker(fake: &Fake) -> Worker {
+        let mut w = Worker::new(Shared::new(None), fake.api());
+        w.load();
+        assert!(w.waiting.is_none());
+        w
+    }
+
+    /// Does what the sampler does when it first sees these processes.
+    fn see(shared: &Shared, path: &str, keys: &[ProcKey]) -> u32 {
+        let app = lock(&shared.apps).intern(path);
+        let mut live = lock(&shared.live);
+        live.procs.extend(keys.iter().map(|k| (*k, app)));
+        app
+    }
+
+    fn do_job(w: &mut Worker, job: Job) -> Report {
+        w.take(Job::Asked(7, Box::new(job)));
+        match lock(&w.shared.replies).pop() {
+            Some((7, Reply::Action(r))) => r,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn state(shared: &Shared, app: u32) -> State {
+        lock(&shared.rules)
+            .apps
+            .get(&app)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn base(key: ProcKey) -> i32 {
+        let mut snap = Snapshot::default();
+        let procs = snap.take().unwrap();
+        procs.iter().find(|p| p.key == key).unwrap().base_priority
+    }
+
+    fn denied(r: Result<Target, No>) -> String {
+        r.err().expect("it was opened").to_string()
+    }
+
+    const ACT: [PROCESS_ACCESS_RIGHTS; 4] = [
+        PROCESS_TERMINATE,
+        PROCESS_SUSPEND_RESUME,
+        PROCESS_SET_INFORMATION,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    ];
+
+    // ---- one way to a process
+
+    #[test]
+    fn only_one_place_can_act_on_a_process() {
+        let source = include_str!("control.rs");
+        let (code, _) = source.split_once("\nmod tests {").unwrap();
+        let (outside, inside) = code.split_once("\nmod target {").unwrap();
+        for call in [
+            "OpenProcess(",
+            "TerminateProcess(",
+            "SetPriorityClass(",
+            "NtChangeProcessState(",
+        ] {
+            assert!(!outside.contains(call), "{call}");
+            assert_eq!(
+                inside.matches(call).count(),
+                if call.starts_with("Nt") { 2 } else { 1 }
+            );
+        }
+        // Each act takes its handle from `act`, which knows the test programs.
+        assert_eq!(inside.matches("self.act()?").count(), 3);
+        assert_eq!(inside.matches("fn act(").count(), 1);
+    }
+
+    #[test]
+    fn tests_cannot_act_on_anything_else() {
+        let mut p = Program::new("gate");
+        let key = p.start();
+        // Not what it starts with: a child inherits a low class, as on the machines of GitHub.
+        println!("base priority at the start: {}", base(key));
+        let t = Target::open(key, &app(&p.path), true, PROCESS_SET_INFORMATION).unwrap();
+        t.set_class(Prio::High).unwrap();
+        lock(&MADE).retain(|m| !same(m, &p.path));
+        let right = PROCESS_TERMINATE | PROCESS_SUSPEND_RESUME | PROCESS_SET_INFORMATION;
+        let t = Target::open(key, &app(&p.path), true, right).unwrap();
+        for res in [
+            t.end().map_err(|e| e.to_string()),
+            t.freeze().map(drop).map_err(|e| e.to_string()),
+            t.set_class(Prio::Low).map_err(|e| e.to_string()),
+        ] {
+            assert_eq!(res, Err("not a test program".into()));
+        }
+        assert_eq!(base(key), 13);
+        assert!(p.lives(key));
+        assert!(p.runs(key));
+    }
+
+    #[test]
+    fn a_process_must_be_the_one_that_was_meant() {
+        let mut p = Program::new("identity");
+        let key = p.start();
+        let meta = app(&p.path);
+        for right in ACT {
+            for seen in [true, false] {
+                assert!(Target::open(key, &meta, seen, right).is_ok());
+                // Its ID was given to another process.
+                for off in [-1, 1, -key.start] {
+                    let old = ProcKey {
+                        start: key.start + off,
+                        ..key
+                    };
+                    let why = denied(Target::open(old, &meta, seen, right));
+                    assert_eq!(why, "It is not running any more");
+                }
+                let other = app(&p.path.replace("tc test", "other"));
+                let why = denied(Target::open(key, &other, seen, right));
+                assert_eq!(why, "This belongs to another app");
+                // The same file name does not make it the same app.
+                let twin = app(&format!(r"C:\{}", p.path.rsplit('\\').next().unwrap()));
+                assert!(matches!(
+                    Target::open(key, &twin, seen, right),
+                    Err(No::Other)
+                ));
+            }
+        }
+        let upper = app(&p.path.to_uppercase());
+        assert!(Target::open(key, &upper, false, PROCESS_TERMINATE).is_ok());
+        assert!(p.runs(key));
+
+        // Ended, but still open here, so its ID and its start time are still found.
+        p.kid(key).kill().unwrap();
+        p.kid(key).wait().unwrap();
+        for right in ACT {
+            assert!(matches!(
+                Target::open(key, &meta, true, right),
+                Err(No::Gone)
+            ));
+        }
+    }
+
+    #[test]
+    fn our_own_process_and_file_are_refused() {
+        let path = own_path();
+        assert!(!path.is_empty());
+        let mut snap = Snapshot::default();
+        let pid = std::process::id();
+        let procs = snap.take().unwrap();
+        let key = procs.iter().find(|p| p.key.pid == pid).unwrap().key;
+        for right in ACT.into_iter().chain([PROCESS_ALL_ACCESS]) {
+            for (seen, key) in [
+                (true, key),
+                (false, key),
+                (true, ProcKey { start: 1, ..key }),
+            ] {
+                let got = Target::open(key, &app(path), seen, right);
+                assert!(matches!(got, Err(No::Guarded(Guard::Own))));
+            }
+        }
+        // A second process of our file, as at a second start.
+        let mut p = Program::new("own");
+        let twin = p.run(path, "count");
+        let got = Target::open(twin, &app(path), true, PROCESS_TERMINATE);
+        assert!(matches!(got, Err(No::Guarded(Guard::Own))));
+        for path in [path.to_string(), path.to_uppercase()] {
+            assert_eq!(guard_of(&app(&path), false), Some(Guard::Own));
+        }
+    }
+
+    /// A hostile program puts the file of another running one in the place of its own, so that
+    /// ending the hostile one would end the other.
+    #[test]
+    fn a_moved_file_does_not_get_another_program_ended() {
+        let mut p = Program::new("swap");
+        let (victim, evil) = (p.copy(r"victim\app.exe"), p.copy(r"evil\app.exe"));
+        let key = p.run(&victim, "count");
+        assert!(p.runs(key));
+        std::fs::remove_file(&evil).unwrap();
+        std::fs::rename(&victim, &evil).unwrap();
+
+        assert!(others(&app(&evil), &HashSet::new()).is_empty());
+        let mut w = worker(&Fake::default());
+        let bad = see(&w.shared, &evil, &[]);
+        let good = see(&w.shared, &victim, &[key]);
+        let r = do_job(
+            &mut w,
+            Job::Kill {
+                app: bad,
+                only: None,
+            },
+        );
+        assert_eq!((r.done, r.failed.len()), (0, 0));
+        // Also not when it is named: the sampler knows whose it is.
+        let only = Some(key);
+        let r = do_job(&mut w, Job::Kill { app: bad, only });
+        assert_eq!((r.done, r.failed.len()), (0, 1));
+        assert!(p.runs(key));
+
+        // And a program does not get away by renaming its file while it runs, also not one that
+        // did so before the sampler saw it and again after.
+        let (second, third) = (p.dir.join("second.exe"), p.dir.join("third.exe"));
+        let twice = p.copy("first.exe");
+        let hiding = p.run(&twice, "count");
+        std::fs::rename(&twice, &second).unwrap();
+        let hidden = see(&w.shared, second.to_str().unwrap(), &[hiding]);
+        std::fs::rename(&second, &third).unwrap();
+        let r = do_job(
+            &mut w,
+            Job::Kill {
+                app: hidden,
+                only: None,
+            },
+        );
+        assert_eq!((r.done, r.failed.len()), (1, 0), "{r:?}");
+        let r = do_job(
+            &mut w,
+            Job::Kill {
+                app: good,
+                only: None,
+            },
+        );
+        assert_eq!((r.done, r.failed.len()), (1, 0));
+        assert!(!p.lives(key));
+    }
+
+    #[test]
+    fn a_program_whose_file_has_no_readable_path_is_not_protected() {
+        let mut p = Program::new("bare");
+        let key = p.start();
+        let bare = app("tc test bare.exe");
+        assert_eq!(guard_of(&bare, false), None);
+        // No rule can be made for it.
+        assert_eq!(guard_of(&bare, true), Some(Guard::NoPath));
+        assert!(Target::open(key, &bare, true, PROCESS_TERMINATE).is_ok());
+        // A name alone finds nothing by itself.
+        assert!(matches!(
+            Target::open(key, &bare, false, PROCESS_TERMINATE),
+            Err(No::Other)
+        ));
+        for kernel in ["System", "Registry", "Memory Compression", "Secure System"] {
+            assert_eq!(
+                guard_of(&app(kernel), false),
+                Some(Guard::NoPath),
+                "{kernel}"
+            );
+        }
+    }
+
+    #[test]
+    fn protected_by_place_and_not_by_name() {
+        let win = windows_dir();
+        let of = |path: &str| {
+            let path = path.replace("WIN", win);
+            (guard_of(&app(&path), false), guard_of(&app(&path), true))
+        };
+        let core = Some(Guard::Core);
+        for path in [
+            r"WIN\System32\svchost.exe",
+            r"WIN\SYSTEM32\SVCHOST.EXE",
+            r"WIN\system32\Lsass.Exe",
+            r"WIN\System32\SecurityHealthService.exe",
+            r"WIN\explorer.exe",
+        ] {
+            assert_eq!(of(path), (core, core), "{path}");
+        }
+        for path in [
+            r"WIN\System32\cmd.exe",
+            r"WIN\SysWOW64\rundll32.exe",
+            r"WIN\SysWOW64\explorer.exe",
+            r"WIN\regedit.exe",
+            r"WIN\System32\WindowsPowerShell\v1.0\powershell.exe",
+            r"WIN\System32\Taskmgr.exe",
+        ] {
+            assert_eq!(of(path), (None, core), "{path}");
+        }
+        for path in [
+            r"C:\Temp\svchost.exe",
+            r"C:\Temp\Windows\System32\svchost.exe",
+            r"D:\Windows\System32\svchost.exe",
+            r"\\server\share\Windows\System32\svchost.exe",
+            r"WIN\Temp\svchost.exe",
+            r"WIN\System32\Tasks\svchost.exe",
+            r"WIN\System32\svchost.exe.exe",
+            r"WIN\System32\svchost.com",
+            r"WIN\System32\svchost",
+            r"WIN2\System32\svchost.exe",
+            r"WIN\System32\notepad.exe",
+            r"C:\x\svch\u{2028}ost.exe",
+            r"C:\é.exe",
+        ] {
+            assert_eq!(of(path), (None, None), "{path}");
+        }
+        // Not protected, but no rule for a path that is written in another way than Windows does.
+        for path in [
+            r"WIN\System32\..\Temp\x.exe",
+            r"WIN\System32\..\Temp\svchost.exe",
+            r"WIN\System32\.\cmd.exe",
+            r"\\?\WIN\System32\cmd.exe",
+            r"\Device\HarddiskVolume3\Windows\System32\cmd.exe",
+            r"a\b.exe",
+        ] {
+            assert_eq!(of(path), (None, Some(Guard::Refused)), "{path}");
+        }
+        assert_eq!(of("System").0, Some(Guard::NoPath));
+        assert_eq!(of("").0, Some(Guard::NoPath));
+    }
+
+    #[test]
+    fn defender_needs_its_folder_and_its_signature() {
+        let dirs = defender();
+        assert_eq!(dirs.len(), 3, "{dirs:?}");
+        let of = |path: String, sign, signer: &str| {
+            let meta = AppMeta {
+                sign,
+                signer: signer.into(),
+                publisher: "Microsoft Corporation".into(),
+                ..app(&path)
+            };
+            guard_of(&meta, false)
+        };
+        let ms = "Microsoft Windows Publisher";
+        let exe = format!(r"{}\Platform\4.18\MsMpEng.exe", dirs[2]);
+        assert_eq!(of(exe.clone(), Sign::Valid, ms), Some(Guard::Core));
+        assert_eq!(of(exe.clone(), Sign::Unknown, ms), None);
+        assert_eq!(of(exe.clone(), Sign::Bad, ms), None);
+        assert_eq!(of(exe, Sign::Valid, "Microsofty GmbH"), None);
+        assert_eq!(
+            of(r"C:\Windows Defender\a.exe".into(), Sign::Valid, ms),
+            None
+        );
+        let out = format!(r"{}\..\Evil\a.exe", dirs[0]);
+        assert_eq!(of(out, Sign::Valid, ms), None);
+        let beside = format!(r"{} 2\a.exe", dirs[0]);
+        assert_eq!(of(beside, Sign::Valid, ms), None);
+    }
+
+    // ---- kill
+
+    /// Has a copy of the program started before each of the next looks, up to `times`.
+    fn restart(path: &str, times: usize) -> Arc<Mutex<Program>> {
+        let heads = Arc::new(Mutex::new(Program {
+            dir: test_dir(&format!("control-again-{times}")),
+            path: path.into(),
+            kids: Vec::new(),
+        }));
+        let mine = heads.clone();
+        BETWEEN.set(Some(Box::new(move || {
+            let mut heads = lock(&mine);
+            if heads.kids.len() < times {
+                heads.start();
+            }
+        })));
+        heads
+    }
+
+    #[test]
+    fn kill_ends_all_copies_and_one_that_restarts_itself() {
+        let mut p = Program::new("kill");
+        let keys: Vec<_> = (0..3).map(|_| p.start()).collect();
+        let bystander = p.copy("bystander.exe");
+        let bystander = p.run(&bystander, "count");
+        let mut w = worker(&Fake::default());
+        let a = see(&w.shared, &p.path, &keys);
+        let again = restart(&p.path, 1);
+        let r = do_job(&mut w, Job::Kill { app: a, only: None });
+        assert_eq!((r.app, r.done), (a, 4), "{r:?}");
+        assert_eq!((r.failed, r.note), (vec![], None));
+        assert!(keys.iter().all(|&k| !p.lives(k)));
+        assert!(lock(&again).kids[0].try_wait().unwrap().is_some());
+        assert!(p.runs(bystander));
+
+        // Nothing left: said, and not counted.
+        let r = do_job(&mut w, Job::Kill { app: a, only: None });
+        assert_eq!((r.done, r.failed.len()), (0, 0));
+        assert_eq!(r.note.unwrap(), "It was not running any more");
+    }
+
+    #[test]
+    fn what_keeps_starting_again_is_reported() {
+        let mut p = Program::new("hydra");
+        let key = p.start();
+        let mut w = worker(&Fake::default());
+        let a = see(&w.shared, &p.path, &[key]);
+        let heads = restart(&p.path, ROUNDS);
+        let r = do_job(&mut w, Job::Kill { app: a, only: None });
+        assert_eq!(r.done, ROUNDS as u32, "{r:?}");
+        let last = lock(&heads).kids.last().unwrap().id();
+        assert_eq!(r.failed, [(last, "It started again".into())]);
+        // The one that is left, found although the list of processes does not have it.
+        let r = do_job(&mut w, Job::Kill { app: a, only: None });
+        assert_eq!((r.done, r.failed.len()), (1, 0), "{r:?}");
+    }
+
+    #[test]
+    fn kill_one_ends_only_that_one() {
+        let mut p = Program::new("one");
+        let (one, two) = (p.start(), p.start());
+        let mut w = worker(&Fake::default());
+        let a = see(&w.shared, &p.path, &[one, two]);
+        let wrong = ProcKey {
+            start: one.start + 1,
+            ..one
+        };
+        let only = |k| Job::Kill {
+            app: a,
+            only: Some(k),
+        };
+        let r = do_job(&mut w, only(wrong));
+        assert_eq!(r.failed, [(one.pid, "It is not running any more".into())]);
+        assert!(p.runs(one));
+        let r = do_job(&mut w, only(one));
+        assert_eq!((r.done, r.failed.len()), (1, 0));
+        assert!(!p.lives(one) && p.runs(two));
+        let r = do_job(&mut w, only(one));
+        assert_eq!((r.done, r.failed.len()), (0, 1));
+    }
+
+    // ---- suspend (R1)
+
+    #[test]
+    fn suspend_and_resume_with_every_copy() {
+        let mut p = Program::new("pause");
+        let (one, two) = (p.start(), p.start());
+        assert!(p.runs(one) && p.runs(two));
+        let mut w = worker(&Fake::default());
+        let a = see(&w.shared, &p.path, &[one, two]);
+        let gen = w.shared.rules_gen.load(Acquire);
+        let r = do_job(&mut w, Job::Suspend(a));
+        assert_eq!((r.done, r.failed.len(), r.note), (2, 0, None));
+        assert!(state(&w.shared, a).paused);
+        assert_eq!(w.shared.rules_gen.load(Acquire), gen + 1);
+        assert!(p.stands_still(one) && p.stands_still(two));
+        let r = do_job(&mut w, Job::Suspend(a));
+        assert_eq!(
+            (r.done, r.note.as_deref()),
+            (0, Some("It is paused already"))
+        );
+
+        // One resume is enough, also after two suspends.
+        let r = do_job(&mut w, Job::Resume(a));
+        assert_eq!((r.done, r.note), (2, None));
+        assert!(p.runs(one) && p.runs(two));
+        assert!(!state(&w.shared, a).paused);
+        assert!(do_job(&mut w, Job::Resume(a)).note.is_some());
+
+        // A suspended app can be ended, and is not shown as paused then.
+        do_job(&mut w, Job::Suspend(a));
+        let r = do_job(&mut w, Job::Kill { app: a, only: None });
+        assert_eq!((r.done, r.failed.len()), (2, 0));
+        w.idle();
+        assert!(!state(&w.shared, a).paused);
+        let r = do_job(&mut w, Job::Suspend(a));
+        assert_eq!((r.done, r.note.as_deref()), (0, Some("It is not running")));
+    }
+
+    #[test]
+    fn everything_runs_again_when_the_worker_ends() {
+        let mut p = Program::new("drop");
+        let key = p.start();
+        assert!(p.runs(key));
+        let shared = Shared::new(None);
+        let (tx, rx) = channel();
+        shared.control.set(tx).unwrap();
+        let thread = spawn(shared.clone(), rx, Fake::default().api());
+        let a = see(&shared, &p.path, &[key]);
+        let id = ask(&shared, 1, Job::Suspend(a)).unwrap();
+        let begun = Instant::now();
+        while lock(&shared.replies).is_empty() {
+            assert!(begun.elapsed() < Duration::from_secs(10));
+            sleep(Duration::from_millis(5));
+        }
+        match lock(&shared.replies).pop() {
+            Some((got, Reply::Action(r))) => assert_eq!((got, r.done), (id, 1)),
+            other => panic!("{other:?}"),
+        }
+        assert!(p.stands_still(key));
+        shared.control.get().unwrap().send(Job::Stop).unwrap();
+        thread.join().unwrap();
+        assert!(p.runs(key));
+    }
+
+    /// As when Task Control crashes or is ended by another program.
+    #[test]
+    fn everything_runs_again_when_the_holder_is_terminated() {
+        let mut p = Program::new("terminated");
+        let key = p.start();
+        assert!(p.runs(key));
+        let mode = format!("freeze {} {} {}", key.pid, key.start, p.path);
+        let holder = p.copy("holder.exe");
+        let holder = p.run(&holder, &mode);
+        let begun = Instant::now();
+        while !p.dir.join("frozen").exists() {
+            assert!(p.lives(holder) && begun.elapsed() < Duration::from_secs(20));
+            sleep(Duration::from_millis(5));
+        }
+        assert!(p.stands_still(key));
+        // `Child::kill` is `TerminateProcess`: none of its code runs any more.
+        p.kid(holder).kill().unwrap();
+        p.kid(holder).wait().unwrap();
+        assert!(p.runs(key));
+    }
+
+    // ---- priority (R8)
+
+    #[test]
+    fn base_priority_tells_the_class() {
+        let mut p = Program::new("classes");
+        let key = p.start();
+        let t = Target::open(key, &app(&p.path), true, PROCESS_SET_INFORMATION).unwrap();
+        for (prio, want) in Prio::ALL.into_iter().zip([4, 6, 8, 10, 13]) {
+            t.set_class(prio).unwrap();
+            assert_eq!((base(key), prio.base()), (want, want));
+            assert_eq!(t.class(), Some(prio));
+        }
+    }
+
+    #[test]
+    fn priority_is_set_kept_and_taken_back() {
+        let mut p = Program::new("priority");
+        let key = p.start();
+        let mut w = worker(&Fake::default());
+        let a = see(&w.shared, &p.path, &[key]);
+        let own = Target::open(key, &app(&p.path), true, PROCESS_SET_INFORMATION).unwrap();
+        own.set_class(Prio::BelowNormal).unwrap();
+
+        let r = do_job(&mut w, Job::Priority(a, Some(Prio::High)));
+        assert_eq!((r.done, r.failed.len()), (1, 0));
+        // There is no history file here, and that is said.
+        assert!(r.note.unwrap().contains("could not be saved"));
+        assert_eq!(base(key), 13);
+        assert_eq!(state(&w.shared, a).prio, Some(Prio::High));
+        do_job(&mut w, Job::Priority(a, Some(Prio::AboveNormal)));
+        assert_eq!(base(key), 10);
+
+        // It changes itself: put right.
+        own.set_class(Prio::Low).unwrap();
+        w.take(Job::Drifted(vec![(key, a)]));
+        assert_eq!(base(key), 10);
+        // A new process gets it at its start, before the list of processes has it.
+        let new = p.start();
+        w.take(Job::Started(vec![(new, a)]));
+        assert_eq!(base(new), 10);
+        see(&w.shared, &p.path, &[new]);
+
+        // Back to what it was before the first change.
+        let r = do_job(&mut w, Job::Priority(a, None));
+        assert_eq!((r.done, r.failed.len()), (2, 0));
+        assert_eq!((base(key), base(new)), (6, 6));
+        assert_eq!(state(&w.shared, a), State::default());
+        assert!(do_job(&mut w, Job::Priority(a, None)).note.is_some());
+    }
+
+    #[test]
+    fn protected_apps_are_refused_for_everything() {
+        let fake = Fake::default();
+        let mut w = worker(&fake);
+        let core = format!(r"{}\System32\svchost.exe", windows_dir());
+        // A key that no process has: there is nothing to be hit even if the refusal fails.
+        let nobody = ProcKey { pid: 3, start: 1 };
+        let a = see(&w.shared, &core, &[nobody]);
+        for job in [
+            Job::Disable(a, true),
+            Job::Network(a, true),
+            Job::Priority(a, Some(Prio::Low)),
+        ] {
+            let r = do_job(&mut w, job);
+            assert_eq!(r.failed, [(0, Guard::Core.to_string())]);
+        }
+        let system = see(&w.shared, "System", &[]);
+        let r = do_job(&mut w, Job::Priority(system, Some(Prio::Low)));
+        assert_eq!(r.failed, [(0, Guard::NoPath.to_string())]);
+        assert!(fake.calls().is_empty());
+        assert!(lock(&w.shared.rules).list.is_empty());
+        for job in [
+            Job::Kill {
+                app: 99,
+                only: None,
+            },
+            Job::Suspend(99),
+            Job::Disable(99, true),
+        ] {
+            assert_eq!(do_job(&mut w, job).failed.len(), 1);
+        }
+    }
+
+    // ---- rules
+
+    #[test]
+    fn disable_ends_the_app_and_every_later_start() {
+        let mut p = Program::new("disable");
+        let key = p.start();
+        let fake = Fake::default();
+        let mut w = worker(&fake);
+        let a = see(&w.shared, &p.path, &[key]);
+
+        // Windows refuses: nothing has changed, and it is not ended.
+        *lock(&fake.fail) = Some("disable".into());
+        let r = do_job(&mut w, Job::Disable(a, true));
+        assert_eq!((r.done, r.failed), (0, vec![(0, "no".into())]));
+        assert_eq!(state(&w.shared, a), State::default());
+        assert!(p.runs(key));
+
+        *lock(&fake.fail) = None;
+        let r = do_job(&mut w, Job::Disable(a, true));
+        assert_eq!((r.done, r.failed.len()), (1, 0));
+        assert_eq!(state(&w.shared, a).disabled, Some(true));
+        assert!(!p.lives(key));
+
+        // Started in a way that the rule in Windows does not cover.
+        let new = p.start();
+        w.take(Job::Started(vec![(new, a)]));
+        assert!(!p.lives(new));
+
+        // By its short name, if the volume has those: another app, but the same file.
+        if let Some(short) = short_path(&p.path) {
+            let new = p.run(&short, "count");
+            let b = see(&w.shared, &short, &[]);
+            assert_ne!(a, b);
+            w.take(Job::Started(vec![(new, b)]));
+            assert!(!p.lives(new), "{short}");
+        } else {
+            println!("no short names on this volume: not checked");
+        }
+        // Through a junction: Windows reports the real folder.
+        let link = p.dir.with_extension("link");
+        let made = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&link, &p.dir])
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let file = p.path.rsplit('\\').next().unwrap().to_string();
+        let new = p.run(link.join(file).to_str().unwrap(), "count");
+        std::fs::remove_dir(&link).unwrap();
+        w.take(Job::Started(vec![(new, a)]));
+        assert!(!p.lives(new));
+
+        // A copy in another folder is another app.
+        let copy = p.copy(r"other\tc test disable.exe");
+        let new = p.run(&copy, "count");
+        let c = see(&w.shared, &copy, &[]);
+        w.take(Job::Started(vec![(new, c)]));
+        assert!(p.runs(new));
+
+        fake.calls();
+        let r = do_job(&mut w, Job::Disable(a, false));
+        assert_eq!((r.done, r.failed.len()), (0, 0));
+        assert_eq!(fake.calls(), [format!("enable {}", p.path)]);
+        assert_eq!(state(&w.shared, a), State::default());
+        let new = p.start();
+        w.take(Job::Started(vec![(new, a)]));
+        assert!(p.runs(new));
+    }
+
+    fn short_path(path: &str) -> Option<String> {
+        use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+        let (w, mut buf) = (wide(path)?, [0u16; 600]);
+        let n = unsafe { GetShortPathNameW(PCWSTR(w.as_ptr()), Some(&mut buf)) } as usize;
+        let short = String::from_utf16_lossy(buf.get(..n)?);
+        (short.rsplit('\\').next()?.contains('~')).then_some(short)
+    }
+
+    #[test]
+    fn network_rule_says_when_it_has_no_effect() {
+        let fake = Fake::default();
+        let mut w = worker(&fake);
+        let a = see(&w.shared, r"C:\App\a.exe", &[]);
+        for (firewall, word) in [
+            (Firewall::Off, "Windows Firewall is off"),
+            (Firewall::Managed, "organization"),
+        ] {
+            *lock(&fake.firewall) = Some(firewall);
+            let r = do_job(&mut w, Job::Network(a, true));
+            assert!(r.failed.is_empty());
+            assert!(r.note.unwrap().contains(word));
+            assert_eq!(state(&w.shared, a).blocked, Some(true));
+        }
+        *lock(&fake.fail) = Some("App".into());
+        let r = do_job(&mut w, Job::Network(a, false));
+        assert_eq!(r.failed, [(0, r"C:\App\a.exe: no".into())]);
+        assert_eq!(state(&w.shared, a).blocked, Some(true));
+        assert_eq!(state(&w.shared, a).disabled, None);
+    }
+
+    #[test]
+    fn rules_of_one_origin_go_together_and_what_fails_stays() {
+        let fake = Fake::default();
+        let mut w = worker(&fake);
+        let old = see(&w.shared, r"C:\App\1.0\a.exe", &[]);
+        let new = see(&w.shared, r"C:\App\1.1\a.exe", &[]);
+        let other = see(&w.shared, r"C:\Other\a.exe", &[]);
+        for a in [old, other] {
+            do_job(&mut w, Job::Disable(a, true));
+        }
+        let first = w.rule(old, RuleKind::Disable).unwrap().id;
+        let meta = w.meta(new).unwrap();
+        let mut rule = new_rule(RuleKind::Disable, &meta.path);
+        rule.origin = Some(first);
+        w.extend(new, &meta, rule.clone());
+        w.extend(new, &meta, rule); // the second start of it
+        assert_eq!(w.rules.len(), 3);
+        assert_eq!(lock(&w.shared.notices).len(), 1);
+        fake.calls();
+
+        *lock(&fake.fail) = Some("1.0".into());
+        let r = do_job(&mut w, Job::Disable(new, false));
+        assert_eq!(r.failed.len(), 1);
+        assert_eq!(state(&w.shared, old).disabled, Some(true));
+        assert_eq!(state(&w.shared, new).disabled, None);
+        *lock(&fake.fail) = None;
+        do_job(&mut w, Job::Disable(old, false));
+        assert_eq!(state(&w.shared, old).disabled, None);
+        assert_eq!(state(&w.shared, other).disabled, Some(true));
+    }
+
+    #[test]
+    fn a_failed_extension_is_told() {
+        let fake = Fake::default();
+        let mut w = worker(&fake);
+        let a = see(&w.shared, r"C:\App\1.1\a.exe", &[]);
+        *lock(&fake.fail) = Some("App".into());
+        let meta = w.meta(a).unwrap();
+        w.extend(a, &meta, new_rule(RuleKind::Disable, &meta.path));
+        assert!(w.rules.is_empty());
+        let notices = lock(&w.shared.notices).clone();
+        assert!(matches!(notices[..], [Notice::Say { warning: true, .. }]));
+    }
+
+    /// A worker with a real history file, and what stops its writer.
+    fn with_history(dir: &Path, fake: &Fake) -> (Worker, Receiver<Job>, impl FnOnce()) {
+        let shared = Shared::new(Some(dir.to_path_buf()));
+        let (tx, jobs) = channel();
+        shared.control.set(tx).unwrap();
+        let (tx, thread) = spawn_writer(shared.clone());
+        let mut w = Worker::new(shared, fake.api());
+        w.load();
+        (w, jobs, move || {
+            tx.send(WriterMsg::Stop).unwrap();
+            thread.join().unwrap();
+        })
+    }
+
+    fn until_loaded(w: &mut Worker, jobs: &Receiver<Job>) {
+        while w.waiting.is_some() {
+            w.take(jobs.recv_timeout(Duration::from_secs(20)).unwrap());
+        }
+    }
+
+    #[test]
+    fn rules_are_stored_and_compared_with_windows() {
+        let dir = test_dir("control-rules");
+        let fake = Fake::default();
+        *lock(&fake.found) = Some(Found::default());
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|n| format!(r"C:\App\{n}.exe"));
+        {
+            let (mut w, jobs, stop) = with_history(&dir, &fake);
+            let ids = [&a, &b, &c].map(|p| see(&w.shared, p, &[]));
+            // Before the rules are read: it waits, and is answered then.
+            w.take(Job::Asked(9, Box::new(Job::Disable(ids[0], true))));
+            assert!(fake.calls().is_empty() && lock(&w.shared.replies).is_empty());
+            until_loaded(&mut w, &jobs);
+            match lock(&w.shared.replies).pop() {
+                Some((9, Reply::Action(r))) => assert_eq!((r.failed, r.note), (vec![], None)),
+                other => panic!("{other:?}"),
+            }
+            do_job(&mut w, Job::Network(ids[1], true));
+            let r = do_job(&mut w, Job::Priority(ids[2], Some(Prio::Low)));
+            assert_eq!(
+                r,
+                Report {
+                    app: ids[2],
+                    ..Report::default()
+                }
+            );
+            do_job(&mut w, Job::Priority(ids[2], Some(Prio::High)));
+            do_job(&mut w, Job::Disable(ids[2], true));
+            do_job(&mut w, Job::Disable(ids[2], false));
+            // Used now, a minute ago, and never.
+            let now = unix_now();
+            let mut act = lock(&w.shared.activity);
+            act.insert(ids[0], [i64::MAX, 0, 0, 0]);
+            act.insert(ids[1], [now - 60, 5, 0, 0]);
+            act.insert(ids[2], [0, 5, 0, 0]);
+            drop(act);
+            w.keep_net();
+            stop();
+        }
+        // Another program removed the rule for a; b is there; d was made but not stored; c is
+        // only half made.
+        *lock(&fake.found) = Some(Found {
+            whole: vec![
+                (RuleKind::Network, b.to_uppercase()),
+                (RuleKind::Disable, d.clone()),
+            ],
+            halves: vec![(RuleKind::Disable, c.clone())],
+        });
+        fake.calls();
+        for round in 0..2 {
+            let (mut w, jobs, stop) = with_history(&dir, &fake);
+            until_loaded(&mut w, &jobs);
+            assert_eq!(fake.calls(), [format!("enable {c}")]);
+            let ids = [&a, &b, &c, &d].map(|p| w.app_of(p));
+            let states = ids.map(|i| state(&w.shared, i));
+            assert_eq!(states[0].disabled, Some(false), "{round}");
+            assert_eq!(states[1].blocked, Some(true));
+            assert_eq!(
+                (states[2].prio, states[2].disabled),
+                (Some(Prio::High), None)
+            );
+            assert_eq!(states[3].disabled, Some(true));
+            let list = lock(&w.shared.rules).list.clone();
+            assert_eq!(list.len(), 4);
+            let mut nums: Vec<_> = list.iter().map(|r| r.id).collect();
+            nums.dedup();
+            assert_eq!(nums.len(), 4);
+            let now = unix_now();
+            let act = lock(&w.shared.activity).clone();
+            assert!((now - 60..=now).contains(&act[&ids[0]][0]));
+            assert!((now - 120..=now - 60).contains(&act[&ids[1]][0]));
+            assert!(!act.contains_key(&ids[2]));
+            stop();
+        }
+        // Not known is not "gone".
+        *lock(&fake.found) = None;
+        let (mut w, jobs, stop) = with_history(&dir, &fake);
+        until_loaded(&mut w, &jobs);
+        let a = w.app_of(&a);
+        assert_eq!(state(&w.shared, a).disabled, Some(true));
+        assert!(w.unsure.is_some());
+        // Turned on again.
+        *lock(&fake.found) = Some(Found::default());
+        w.compare();
+        w.publish();
+        assert_eq!(state(&w.shared, a).disabled, Some(false));
+        let r = do_job(&mut w, Job::Disable(a, true));
+        assert!(r.failed.is_empty());
+        assert_eq!(state(&w.shared, a).disabled, Some(true));
+        assert_eq!(w.rules.len(), 4);
+        stop();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn jobs_left_at_the_end_are_answered() {
+        let shared = Shared::new(None);
+        let (tx, rx) = channel();
+        let mut w = Worker::new(shared.clone(), Fake::default().api());
+        // As if the rules were never read: the control thread has no sender to be told with.
+        shared.control.set(tx.clone()).unwrap();
+        w.waiting = Some(vec![Job::Asked(5, Box::new(Job::Disable(1, true)))]);
+        tx.send(Job::Stop).unwrap();
+        tx.send(Job::Asked(6, Box::new(Job::Kill { app: 1, only: None })))
+            .unwrap();
+        w.run(&rx);
+        let replies = lock(&shared.replies).clone();
+        assert_eq!(replies, [(5, Reply::Failed), (6, Reply::Failed)]);
+    }
+
+    // ---- look and reveal
+
+    fn wait_reply(shared: &Shared, id: u64) -> Reply {
+        let begun = Instant::now();
+        loop {
+            let mut replies = lock(&shared.replies);
+            if let Some(at) = replies.iter().position(|r| r.0 == id) {
+                return replies.swap_remove(at).1;
+            }
+            drop(replies);
+            assert!(begun.elapsed() < Duration::from_secs(20));
+            sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn look_names_the_user_of_each_process() {
+        let mut p = Program::new("look");
+        let (one, two) = (p.start(), p.start());
+        let mut w = worker(&Fake::default());
+        let a = see(&w.shared, &p.path, &[one, two]);
+        w.take(Job::Asked(3, Box::new(Job::Look(a))));
+        let Reply::App(look) = wait_reply(&w.shared, 3) else {
+            panic!("no look");
+        };
+        assert_eq!((look.guard, look.procs.len()), (None, 2));
+        let user = std::env::var("USERNAME").unwrap();
+        for (_, name) in &look.procs {
+            assert!(name.eq_ignore_ascii_case(&user), "{name}");
+        }
+        w.take(Job::Asked(4, Box::new(Job::Look(99))));
+        assert_eq!(wait_reply(&w.shared, 4), Reply::Failed);
+    }
+
+    #[test]
+    fn reveal_opens_only_files_that_are_there() {
+        assert!(reveal(own_path()).is_ok());
+        assert!(reveal("System").is_err());
+        assert!(reveal(r"C:\no such folder\a.exe").is_err());
+        assert!(reveal("C:\\a\" /root,\"C:\\b.exe").is_err());
+        assert!(reveal("").is_err());
+    }
+
+    // ---- the sampler's part
+
+    fn proc(pid: u32, base: i32) -> ProcRaw {
+        ProcRaw {
+            key: ProcKey { pid, start: 1 },
+            image: "a.exe".into(),
+            cpu_100ns: 0,
+            mem_kb: 0,
+            read: None,
+            write: None,
+            threads: 1,
+            handles: 1,
+            base_priority: base,
+        }
+    }
+
+    fn rule_for(shared: &Shared, app: u32, prio: Option<Prio>) {
+        let state = State {
+            prio,
+            ..State::default()
+        };
+        lock(&shared.rules).apps.insert(app, state);
+        shared.rules_gen.fetch_add(1, Release);
+    }
+
+    #[test]
+    fn watch_finds_starts_and_drifts() {
+        let shared = Shared::new(None);
+        let (tx, rx) = channel();
+        shared.control.set(tx).unwrap();
+        let mut watch = Watch::default();
+        let mut procs = vec![proc(1, 8), proc(2, 8), proc(3, 8)];
+        let mut apps: HashMap<_, _> = procs
+            .iter()
+            .zip([10, 10, 20])
+            .map(|(p, a)| (p.key, a))
+            .collect();
+        let first: Vec<_> = apps.iter().map(|(k, a)| (*k, *a)).collect();
+        watch.tick(&shared, &procs, &apps, &[], &first);
+        assert_eq!(rx.try_recv(), Ok(Job::Started(first)));
+        watch.tick(&shared, &procs, &apps, &[], &[]);
+        assert!(rx.try_recv().is_err(), "nothing to do, nothing sent");
+
+        rule_for(&shared, 10, Some(Prio::High));
+        procs[0].base_priority = 13;
+        let wrong = Job::Drifted(vec![(procs[1].key, 10)]);
+        for _ in 0..3 {
+            watch.tick(&shared, &procs, &apps, &[], &[]);
+            assert_eq!(rx.try_recv(), Ok(wrong.clone()));
+        }
+        // Left alone after three times in a row, and tried once a minute.
+        let later = (0..60).filter(|_| {
+            watch.tick(&shared, &procs, &apps, &[], &[]);
+            rx.try_recv().is_ok()
+        });
+        assert_eq!(later.count(), 1);
+        // It held once, so it counts from the start again.
+        procs[1].base_priority = 13;
+        watch.tick(&shared, &procs, &apps, &[], &[]);
+        assert!(rx.try_recv().is_err());
+        procs[1].base_priority = 4;
+        watch.tick(&shared, &procs, &apps, &[], &[]);
+        assert_eq!(rx.try_recv(), Ok(wrong));
+
+        // A new process of the app.
+        procs.push(proc(4, 8));
+        apps.insert(procs[3].key, 10);
+        procs[1].base_priority = 13;
+        watch.tick(&shared, &procs, &apps, &[], &[(procs[3].key, 10)]);
+        assert_eq!(rx.try_recv(), Ok(Job::Started(vec![(procs[3].key, 10)])));
+        assert_eq!(rx.try_recv(), Ok(Job::Drifted(vec![(procs[3].key, 10)])));
+        rule_for(&shared, 10, None);
+        watch.tick(&shared, &procs, &apps, &[], &[]);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn network_use_is_now_or_a_time() {
+        let shared = Shared::new(None);
+        let mut watch = Watch::default();
+        let mut e = Entry {
+            id: 5,
+            mask: 1 << A_NET_TX,
+            ..Entry::default()
+        };
+        let quiet = Entry {
+            id: 6,
+            ..Entry::default()
+        };
+        let net = |app| lock(&shared.activity).get(&app).map(|a| a[0]);
+        lock(&shared.activity).insert(5, [1, 2, 3, 4]);
+        watch.net(&shared, &[e, quiet], 1000);
+        assert_eq!((net(5), net(6)), (Some(i64::MAX), None));
+        e.mask = 0;
+        // Short gaps, and seconds in which nothing is known, do not end it.
+        watch.net(&shared, &[e, quiet], 1003);
+        watch.net(&shared, &[], 1004);
+        assert_eq!(net(5), Some(i64::MAX));
+        watch.net(&shared, &[], 1005);
+        assert_eq!(lock(&shared.activity)[&5], [1000, 2, 3, 4]);
+    }
+
+    #[test]
+    #[ignore = "speed"]
+    fn speed_watch_tick() {
+        let shared = Shared::new(None);
+        let (tx, rx) = channel();
+        shared.control.set(tx).unwrap();
+        // 400 processes of 120 apps, a third of them with network use.
+        let procs: Vec<_> = (0..400).map(|i| proc(i * 4 + 4, 8)).collect();
+        let apps: HashMap<_, _> = procs
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.key, i as u32 % 120))
+            .collect();
+        let cur: Vec<_> = (0..120)
+            .map(|id| Entry {
+                id,
+                mask: u32::from(id % 3 == 0) << A_NET_RX,
+                ..Entry::default()
+            })
+            .collect();
+        let mut watch = Watch::default();
+        let mut run = |what: &str| {
+            watch.tick(&shared, &procs, &apps, &cur, &[]);
+            let mut us: Vec<f64> = (0..1000)
+                .map(|_| {
+                    let t = Instant::now();
+                    watch.tick(&shared, &procs, &apps, &cur, &[]);
+                    t.elapsed().as_secs_f64() * 1e6
+                })
+                .collect();
+            us.sort_by(f64::total_cmp);
+            println!("{what}: median {:.1} us, 99% {:.1} us", us[500], us[990]);
+            assert!(us[500] < 20.0);
+        };
+        run("no rules");
+        for app in 0..10 {
+            rule_for(&shared, app, Some(Prio::Normal));
+        }
+        run("10 priority rules, 34 processes");
+        for app in 0..120 {
+            rule_for(&shared, app, Some(Prio::Normal));
+        }
+        run("a rule for every process");
+        for app in 0..120 {
+            rule_for(&shared, app, Some(Prio::High));
+        }
+        run("every process with the wrong priority");
+        drop(rx);
+        for app in 0..120 {
+            rule_for(&shared, app, Some(Prio::Normal));
+        }
+        watch.tick(&shared, &procs, &apps, &cur, &[]);
+        let started: Vec<_> = apps.iter().take(20).map(|(k, a)| (*k, *a)).collect();
+        let t = Instant::now();
+        watch.tick(&shared, &procs, &apps, &cur, &started);
+        println!(
+            "20 starts at once: {:.1} us",
+            t.elapsed().as_secs_f64() * 1e6
+        );
+    }
+
+    /// The first tick reports every process of the PC. They are only asked about.
+    #[test]
+    #[ignore = "speed"]
+    fn speed_first_start() {
+        let mut w = worker(&Fake::default());
+        let mut snap = Snapshot::default();
+        let mut all = Vec::new();
+        for p in snap.take().unwrap() {
+            // SAFETY: the handle only has the right to ask.
+            let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p.key.pid) };
+            let h = h.map(|h| unsafe { windows::core::Owned::new(h) });
+            let path = h.ok().and_then(|h| target::test_path(*h));
+            let path = path.unwrap_or_else(|| p.image.clone());
+            all.push((p.key, see(&w.shared, &path, &[p.key])));
+        }
+        let t = Instant::now();
+        w.started(&all);
+        println!(
+            "{} processes: {:.1} ms",
+            all.len(),
+            t.elapsed().as_secs_f64() * 1e3
+        );
+        println!("guarded by a look at them: {}", w.guards.len());
+    }
+
+    /// Opens processes of Windows only to ask about them. Acting is not possible: `Target::act`.
+    #[test]
+    #[ignore = "needs admin"]
+    fn admin_every_critical_process_is_guarded() {
+        // Fails without administrator rights.
+        if crate::single::enable_debug_privilege().is_err() {
+            return println!("skipped: no administrator rights");
+        }
+        let mut snap = Snapshot::default();
+        let (mut critical, mut security, mut nameless, mut closed) = (0, 0, 0, 0);
+        for p in snap.take().unwrap() {
+            if p.key.pid == std::process::id() {
+                continue;
+            }
+            // SAFETY: the handle only has the right to ask.
+            let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p.key.pid) };
+            if h.as_ref()
+                .is_err_and(|e| e.code() == ERROR_INVALID_PARAMETER.to_hresult())
+            {
+                continue; // it has just ended
+            }
+            let Ok(h) = h else {
+                closed += 1;
+                println!("{} {}: cannot be opened", p.key.pid, p.image);
+                assert!(!file_like(&p.image), "{}", p.image);
+                assert_eq!(guard_of(&app(&p.image), false), Some(Guard::NoPath));
+                continue;
+            };
+            let h = unsafe { windows::core::Owned::new(h) };
+            let mut is = windows::core::BOOL::default();
+            let known = unsafe { IsProcessCritical(*h, &mut is) }.is_ok();
+            // The app as the sampler names it, or by its bare name.
+            let meta = app(&target::test_path(*h).unwrap_or_else(|| p.image.clone()));
+            let got = Target::open(p.key, &meta, true, PROCESS_QUERY_LIMITED_INFORMATION);
+            if known && is.as_bool() {
+                critical += 1;
+                assert!(matches!(got, Err(No::Guarded(_))), "{}", p.image);
+            }
+            match got {
+                Err(No::Guarded(Guard::Security)) => security += 1,
+                Err(No::Guarded(Guard::NoPath)) => {
+                    nameless += 1;
+                    println!("{} {}: no file", p.key.pid, p.image);
+                }
+                _ => {}
+            }
+        }
+        println!("critical {critical}, protected {security}, no file {nameless}, closed {closed}");
+        assert!(critical >= 3);
     }
 }

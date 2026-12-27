@@ -211,6 +211,27 @@ fn to_local(t: i64, zone: Option<&DYNAMIC_TIME_ZONE_INFORMATION>) -> Option<SYST
     Some(local)
 }
 
+/// Start of the local day that holds `t`. The day has 23 or 25 hours when the clocks change.
+pub fn day_start(t: i64) -> Option<i64> {
+    day_start_in(t, None)
+}
+
+fn day_start_in(t: i64, zone: Option<&DYNAMIC_TIME_ZONE_INFORMATION>) -> Option<i64> {
+    let now = to_local(t, zone)?;
+    let hour = |h| {
+        let start = SYSTEMTIME {
+            wHour: h,
+            wMinute: 0,
+            wSecond: 0,
+            wMilliseconds: 0,
+            ..now
+        };
+        from_local(start, zone)
+    };
+    // In some countries the clocks go forward at midnight: that day starts at 1.
+    hour(0).or_else(|| hour(1))
+}
+
 fn from_local(local: SYSTEMTIME, zone: Option<&DYNAMIC_TIME_ZONE_INFORMATION>) -> Option<i64> {
     let mut utc = SYSTEMTIME::default();
     // SAFETY: as in `to_local`.
@@ -366,6 +387,28 @@ mod tests {
             wMinute: mi,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn days_with_a_clock_change() {
+        let hours = |key: &str, noon: SYSTEMTIME| {
+            let zone = zone(key);
+            let t = from_local(noon, Some(&zone)).unwrap();
+            let start = day_start_in(t, Some(&zone)).unwrap();
+            assert_eq!(day_start_in(start, Some(&zone)), Some(start));
+            assert_ne!(day_start_in(start - 1, Some(&zone)), Some(start));
+            // 36 hours after its start is always in the next day.
+            let next = day_start_in(start + 36 * 3600, Some(&zone)).unwrap();
+            assert_eq!(day_start_in(next - 1, Some(&zone)), Some(start));
+            (next - start) / 3600
+        };
+        let west = "W. Europe Standard Time";
+        assert_eq!(hours(west, at(2026, 12, 27, 12, 0)), 24);
+        assert_eq!(hours(west, at(2026, 3, 29, 12, 0)), 23);
+        assert_eq!(hours(west, at(2026, 10, 25, 12, 0)), 25);
+        // The clocks go forward at midnight.
+        assert_eq!(hours("Cuba Standard Time", at(2026, 3, 8, 12, 0)), 23);
+        assert!(day_start(1_798_295_400).is_some());
     }
 
     /// Runs on any PC: the zone is passed in, so the PC's own setting does not matter.

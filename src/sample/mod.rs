@@ -152,7 +152,7 @@ impl Drop for ProcHandle {
 
 /// Puts the current thread ahead of ordinary programs. When they use up every processor, a tick
 /// would otherwise come seconds late, and that is the time a user wants to look at afterwards.
-fn go_first() {
+pub(crate) fn go_first() {
     // SAFETY: plain call on the current thread. Failing leaves the priority as it is.
     let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
 }
@@ -191,9 +191,9 @@ fn open(p: &ProcRaw) -> (String, Option<Arc<ProcHandle>>) {
         {
             return (bare(), None);
         }
-        // shortcut: a path longer than 1024 characters falls back to the image name; raise the
-        // buffer if such apps show up split from their group.
-        let mut buf = [0u16; 1024];
+        // The longest path there is: a program could hide in one that does not fit, because
+        // without its path it would be taken for a part of Windows that has no file.
+        let mut buf = [0u16; 32768];
         let mut len = buf.len() as u32;
         let named =
             QueryFullProcessImageNameW(h.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
