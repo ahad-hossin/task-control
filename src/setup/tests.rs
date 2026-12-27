@@ -165,6 +165,110 @@ fn undo_runs_backwards_and_past_a_failure() {
     assert_eq!(*seen.borrow(), "cba");
 }
 
+/// The table of S11, row by row.
+#[test]
+fn uninstall_goes_on_or_stops_as_planned() {
+    use Step::*;
+    let run = |everything: bool, bad: &[Step]| {
+        let mut seen = Vec::new();
+        let out = run_steps(everything, &mut |step| {
+            seen.push(step);
+            if bad.contains(&step) {
+                return Err(format!("{step:?} failed"));
+            }
+            Ok((step == Driver).then(|| "note".to_string()))
+        });
+        let names: Vec<_> = bad.iter().map(|s| format!("{s:?} failed")).collect();
+        (seen, out.removed, out.failed == names, out.notes.len())
+    };
+    let all = vec![Redirect, Close, Rules, Driver, Entries, History, Program];
+    let without = |gone: &[Step]| -> Vec<Step> {
+        all.iter().copied().filter(|s| !gone.contains(s)).collect()
+    };
+    assert_eq!(run(true, &[]), (all.clone(), true, true, 1));
+    assert_eq!(run(false, &[]), (without(&[History]), true, true, 1));
+    // Nothing else is touched.
+    assert_eq!(run(true, &[Redirect]), (vec![Redirect], false, true, 0));
+    assert_eq!(run(true, &[Close]), (vec![Redirect, Close], false, true, 0));
+    // The rest goes on, and the program stays.
+    assert_eq!(run(true, &[Rules]), (without(&[Program]), false, true, 1));
+    assert_eq!(run(true, &[Driver]), (without(&[Program]), false, true, 0));
+    assert_eq!(run(true, &[Entries]), (without(&[Program]), false, true, 1));
+    let three = [Rules, Driver, Entries];
+    assert_eq!(run(true, &three), (without(&[Program]), false, true, 0));
+    // The history needs no program.
+    assert_eq!(run(true, &[History]), (all.clone(), true, true, 1));
+    assert_eq!(run(true, &[Program]), (all.clone(), false, true, 1));
+}
+
+#[test]
+fn uninstall_says_what_is_left() {
+    let mut out = Outcome {
+        removed: true,
+        ..Default::default()
+    };
+    let text = report(&out, false);
+    assert!(text.starts_with("Task Control was removed.") && text.contains(DATA_DIR));
+    assert!(text.contains("Startup apps") && !report(&out, true).contains(DATA_DIR));
+    out.notes.push("a note".into());
+    out.waiting.push("a locked file".into());
+    out.failed = vec!["first".into(), "second".into()];
+    for removed in [true, false] {
+        out.removed = removed;
+        let text = report(&out, true);
+        for part in ["- first", "- second", "a note", "a locked file", "restarts"] {
+            assert!(text.contains(part), "{text}");
+        }
+        assert_eq!(text.contains("run the uninstall again"), !removed);
+        assert_eq!(text.contains("was not removed"), !removed);
+    }
+}
+
+#[test]
+fn only_a_driver_in_use_keeps_the_program() {
+    assert_eq!(driver_waits(Ok(Removal::Removed)), Ok(false));
+    assert_eq!(driver_waits(Ok(Removal::NotOurs)), Ok(false));
+    assert_eq!(driver_waits(Ok(Removal::AfterRestart)), Ok(true));
+    assert!(driver_waits(Ok(Removal::InUse))
+        .unwrap_err()
+        .contains("Close"));
+    assert!(driver_waits(Err("why".into())).unwrap_err().contains("why"));
+}
+
+/// Shows the real question: only through the launcher for the invisible desktop.
+#[test]
+#[ignore = "opens a window"]
+fn desktop_question_has_its_three_answers() {
+    const TDM_CLICK_BUTTON: u32 = 0x400 + 102;
+    let found = [
+        ("History and settings", 123_456_789),
+        ("Memory dumps", 5_000),
+    ];
+    for (button, answer) in [(KEEP, Some(false)), (EVERYTHING, Some(true)), (2, None)] {
+        let click = std::thread::spawn(move || {
+            let end = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(300));
+                // SAFETY: plain calls.
+                unsafe {
+                    let w = FindWindowExW(None, None, w!("#32770"), w!("Task Control"));
+                    let Ok(w) = w else { continue };
+                    PostMessageW(
+                        Some(w),
+                        TDM_CLICK_BUTTON,
+                        WPARAM(button as usize),
+                        LPARAM(0),
+                    )
+                    .unwrap();
+                    return;
+                }
+            }
+        });
+        assert_eq!(ask(&found), Ok(answer));
+        click.join().unwrap();
+    }
+}
+
 /// P2. Without the link arguments, each of the three makes the start fail with "bad image".
 #[test]
 fn libraries_beside_the_program_are_not_loaded() {
@@ -225,6 +329,10 @@ fn command_line_refuses_what_it_cannot_do() {
         &["--uninstall", "--data", r"C:\x"],
         &["--restore", "--data", r"C:\x"],
         &["--quiet"],
+        &["--all"],
+        &["--uninstall", "--all"],
+        &["--install", "--quiet", "--all"],
+        &["--restore", "--quiet", "--all"],
         &["--install", "now"],
         &["--after-crash"],
     ] {
@@ -431,18 +539,178 @@ fn admin_install_update_remove() {
     let app = data("app.exe").display().to_string();
     block::disable(&app).unwrap();
     block::cut(&app, "app").unwrap();
-    take_out().map(drop).unwrap();
+    let out = take_out(false, &|_| Ok(())).unwrap().1;
+    assert!(out.removed && out.failed.is_empty(), "{out:?}");
     assert_eq!(block::found(), Ok(block::Found::default()));
-    let nothing = Seen {
+    assert_eq!(seen(), nothing());
+    assert!(!Path::new(DIR).exists() && Path::new(DATA_DIR).exists());
+    assert!(take_out(false, &|_| Ok(())).is_err());
+}
+
+fn nothing() -> Seen {
+    Seen {
         files: Vec::new(),
         task: None,
         entry: Vec::new(),
         link: false,
         running: false,
+    }
+}
+
+/// The driver is not touched: without our mark it is not ours, and its row fails by plan.
+#[test]
+#[ignore = "needs admin"]
+fn admin_uninstall_all() {
+    let Some(_clean) = Clean::start() else { return };
+    let _com = Com::new();
+    let app = data("app.exe").display().to_string();
+    let install = || {
+        put_in(|_| Ok(())).unwrap();
+        until("the window", || shown().is_some());
+        block::disable(&app).unwrap();
+        block::cut(&app, "app").unwrap();
     };
-    assert_eq!(seen(), nothing);
-    assert!(!Path::new(DIR).exists() && Path::new(DATA_DIR).exists());
-    assert_eq!(take_out().unwrap_err().0, 2);
+    let go = |everything: bool, bad: Option<Step>| {
+        let planted = |s: Step| {
+            if Some(s) == bad {
+                return Err("planted".to_string());
+            }
+            if s == Step::Close {
+                let _ = fs::remove_file(data("shown")); // not one of our names
+            }
+            Ok(())
+        };
+        let out = take_out(everything, &planted).unwrap().1;
+        println!("everything: {everything}, bad: {bad:?}: {out:?}");
+        out
+    };
+
+    // A step fails: the program and its entry stay, and it can be run again.
+    for step in [
+        Step::Redirect,
+        Step::Close,
+        Step::Rules,
+        Step::Driver,
+        Step::Entries,
+    ] {
+        install();
+        fs::write(data("history.db"), "damaged").unwrap();
+        let out = go(false, Some(step));
+        assert!(!out.removed && out.failed == ["planted"], "{step:?}");
+        assert!(Path::new(EXE).exists() && !seen().entry.is_empty());
+        assert!(data("history.db").exists());
+        let stopped = matches!(step, Step::Redirect | Step::Close);
+        if stopped {
+            until("the program runs", || seen().running);
+        }
+        assert_eq!(block::found().unwrap().whole.is_empty(), !stopped);
+        assert_eq!(seen().task.is_some(), stopped);
+        let out = go(false, None);
+        assert!(out.removed && out.failed.is_empty());
+        assert_eq!(seen(), nothing());
+        assert_eq!(fs::read(data("history.db")).unwrap(), b"damaged");
+    }
+
+    // A program file in use: named, and the entry stays for the next time.
+    install();
+    fs::write(OLD, "old").unwrap();
+    let open = |path: &Path| OpenOptions::new().read(true).share_mode(3).open(path);
+    let held = open(Path::new(OLD)).unwrap();
+    let out = go(false, None);
+    assert!(!out.removed && out.failed.len() == 1 && out.failed[0].contains(OLD));
+    assert!(!seen().entry.is_empty());
+    drop(held);
+    assert!(go(false, None).removed);
+
+    // Everything, with no history, a damaged one and one in use.
+    let report = known_folder(&windows::Win32::UI::Shell::FOLDERID_ProgramData)
+        .unwrap()
+        .join(r"Microsoft\Windows\WER\ReportArchive\AppCrash_taskcontrol.exe_test");
+    for history in ["none", "damaged", "in use"] {
+        install();
+        let _ = fs::remove_file(data("history.db"));
+        fs::create_dir_all(&report).unwrap();
+        let text = format!("AppPath={EXE}\r\n");
+        let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        fs::write(report.join("Report.wer"), bytes).unwrap();
+        fs::create_dir_all(data("dumps")).unwrap();
+        fs::write(data(r"dumps\a.exe-1-20261228-010203.dmp"), "dump").unwrap();
+        let mut held = None;
+        if history != "none" {
+            fs::write(data("history.db"), "damaged").unwrap();
+        }
+        if history == "in use" {
+            held = Some(open(&data("history.db")).unwrap());
+        }
+        let out = go(true, None);
+        assert!(out.removed && out.failed.is_empty() && !report.exists());
+        assert_eq!(seen(), nothing());
+        assert_eq!(block::found(), Ok(block::Found::default()));
+        assert!(!reg::exists(Root::Machine, STATE_KEY).unwrap());
+        assert!(!data("dumps").exists());
+        assert_eq!(Path::new(DATA_DIR).exists(), held.is_some());
+        let history = data("history.db").display().to_string();
+        let waits = [history, DATA_DIR.to_string()];
+        assert_eq!(out.waiting, if held.is_some() { &waits[..] } else { &[] });
+        if held.is_some() {
+            let manager = r"SYSTEM\CurrentControlSet\Control\Session Manager";
+            let out = Command::new("reg")
+                .arg("query")
+                .arg(format!(r"HKLM\{manager}"))
+                .args(["/v", "PendingFileRenameOperations"])
+                .output()
+                .unwrap();
+            assert!(String::from_utf8_lossy(&out.stdout).contains(DATA_DIR));
+        }
+        drop(held);
+    }
+
+    // Later, for the data that an earlier removal kept. A file of somebody else stays.
+    fs::write(data("history.db"), "kept").unwrap();
+    fs::write(data("notes.txt"), "not ours").unwrap();
+    let out = go(true, None);
+    assert!(out.failed.is_empty() && out.notes.iter().any(|n| n.contains(DATA_DIR)));
+    assert!(!data("history.db").exists() && data("notes.txt").exists());
+}
+
+#[test]
+#[ignore = "needs admin"]
+fn admin_restore_from_portable_copy() {
+    let Some(_clean) = Clean::start() else { return };
+    let _com = Com::new();
+    put_in(|_| Ok(())).unwrap();
+    let app = data("app.exe").display().to_string();
+    block::disable(&app).unwrap();
+    block::cut(&app, "app").unwrap();
+    fs::write(data("history.db"), "damaged").unwrap();
+    // The copy switches it on at its start if that is stored.
+    close(copies()).unwrap();
+    reg::create(Root::Machine, STATE_KEY, false).unwrap();
+    reg::set_number(Root::Machine, STATE_KEY, "Redirect", 1).unwrap();
+    task::run().unwrap();
+    until("Task Manager is replaced", || {
+        taskmgr::state() == Redirect::On
+    });
+
+    let (dir, exe) = temp_copy("restore", "taskcontrol.exe");
+    let restore = || {
+        let mut c = Command::new(&exe);
+        let out = c.args(["--restore", "--quiet"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let text = restore();
+    println!("{text}");
+    assert!(text.contains(&app) && text.contains("Windows Task Manager"));
+    assert_ne!(taskmgr::state(), Redirect::On);
+    assert_eq!(block::found(), Ok(block::Found::default()));
+    assert!(copies().is_empty() && take_restored());
+    // Only the rules: the program and the history are as they were.
+    let now = seen();
+    assert!(now.task.is_some() && now.link && !now.entry.is_empty() && !now.files.is_empty());
+    assert_eq!(fs::read(data("history.db")).unwrap(), b"damaged");
+    assert!(restore().contains("nothing to restore"));
+    fs::remove_dir_all(dir).unwrap();
 }
 
 /// The whole way through the command line, and the end of the installed file by its own hand.

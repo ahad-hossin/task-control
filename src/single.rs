@@ -6,7 +6,7 @@
 //! unless the event carries exactly the access rules we create it with.
 
 use std::ffi::{c_void, OsStr, OsString};
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::{addr_of, null_mut};
 use std::time::{Duration, Instant};
@@ -240,6 +240,14 @@ fn local_path(dir: &Path) -> bool {
     matches!(parts.next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
         && parts.next() == Some(Component::RootDir)
         && parts.all(|c| matches!(c, Component::Normal(n) if !n.to_string_lossy().contains(':')))
+}
+
+/// Where the open handle really is, as `\\?\X:\...`, with every link on the way followed.
+pub(crate) fn real_path(h: HANDLE) -> Option<PathBuf> {
+    let mut buf = [0u16; 1024];
+    let len = unsafe { GetFinalPathNameByHandleW(h, &mut buf, VOLUME_NAME_DOS) } as usize;
+    let path = buf.get(..len).filter(|p| !p.is_empty())?;
+    Some(OsString::from_wide(path).into())
 }
 
 /// Where the open handle really is must be `\\?\X:\...` on a fixed drive. This follows any links
