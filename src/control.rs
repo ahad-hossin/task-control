@@ -16,7 +16,8 @@ use std::fmt;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::Ordering::{Acquire, Release};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::{Acquire, Release, SeqCst};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
@@ -38,6 +39,7 @@ use crate::apps::{fold, is_file_path, under, wide, windows_dir, AppMeta};
 use crate::block::{self, Firewall};
 use crate::db::Db;
 use crate::facts::{self, Sign};
+use crate::launch::{self, Rights};
 use crate::model::{Entry, ProcKey, A_NET_RX, A_NET_TX};
 use crate::recorder::{lock, Notice, Reply, Shared};
 use crate::sample::nt::{ProcRaw, Snapshot};
@@ -57,6 +59,10 @@ const NAP: Duration = Duration::from_secs(60);
 const KEEP_NET: Duration = Duration::from_secs(15 * 60);
 /// An app uses the network until it has been quiet for this many seconds.
 const NET_QUIET: i64 = 5;
+/// How long Windows gets to start the shell again by itself, and then a shell we started.
+const SHELL_BACK: Duration = Duration::from_secs(2);
+const SHELL_UP: Duration = Duration::from_secs(10);
+const NO_SHELL: &str = "Explorer did not start. Use Run new task and type explorer";
 
 /// Windows does not run without these, in the Windows folder or in System32.
 const CORE: [&str; 17] = [
@@ -328,6 +334,8 @@ pub enum Job {
     Look(u32),
     /// Shows the file in Explorer.
     Reveal(u32),
+    /// Ends the Explorer that is the taskbar and desktop, and sees that it is back.
+    RestartShell,
     /// From `Watch`: processes first seen, with their apps.
     Started(Vec<(ProcKey, u32)>),
     /// From `Watch`: processes that do not have the priority their rule gives them.
@@ -528,6 +536,65 @@ fn reveal(path: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+fn end_shell(pid: u32) -> Result<(), String> {
+    let end = |t: Target| {
+        t.end()?;
+        if !t.ended(END_WAIT) {
+            return Err(No::Said("It has not ended yet"));
+        }
+        Ok(())
+    };
+    match Target::open_shell(pid).and_then(end) {
+        Ok(()) | Err(No::Gone) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The steps of a shell restart, apart from Windows so that a test can check them. `shell` is the
+/// process of the shell that runs now.
+fn restart_with(
+    shell: impl Fn() -> Option<u32>,
+    end: impl FnOnce(u32) -> Result<(), String>,
+    start: impl FnOnce() -> Result<Rights, String>,
+    [back_wait, up_wait]: [Duration; 2],
+) -> Report {
+    let old = shell();
+    let back = |wait: Duration| {
+        let until = Instant::now() + wait;
+        loop {
+            if shell().is_some_and(|p| Some(p) != old) {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let done = |note: Option<String>| Report {
+        done: 1,
+        note,
+        ..Report::default()
+    };
+    // Without a shell there is nothing to end.
+    if let Some(pid) = old {
+        if let Err(e) = end(pid) {
+            return Report::failed(0, e);
+        }
+        if back(back_wait) {
+            return done(None);
+        }
+    }
+    match start() {
+        Err(e) => Report::failed(0, format!("{NO_SHELL} ({e})")),
+        Ok(_) if !back(up_wait) => Report::failed(0, NO_SHELL),
+        Ok(Rights::Reduced(account)) => {
+            done(Some(format!("Started with reduced rights of {account}")))
+        }
+        Ok(_) => done(None),
+    }
+}
+
 /// `Job::Loaded` is sent when this is dropped, also if the database never ran the job.
 struct Load(Sender<Job>, Option<Stored>);
 
@@ -666,6 +733,7 @@ impl Worker {
             Job::Priority(app, prio) => self.priority(app, prio),
             Job::Look(app) => return self.look(id, app),
             Job::Reveal(app) => return self.reveal(id, app),
+            Job::RestartShell => return self.restart_shell(id),
             job => {
                 match job {
                     Job::Started(procs) => self.started(&procs),
@@ -1250,6 +1318,26 @@ impl Worker {
         });
     }
 
+    fn restart_shell(&self, id: u64) {
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        if BUSY.swap(true, SeqCst) {
+            let why = "Explorer is being restarted already";
+            return self.answer(id, Reply::Action(Report::failed(0, why)));
+        }
+        let win = windows_dir();
+        // `sihost` has the desktop user's rights also when no shell runs.
+        let sihost = self.app_of(&format!(r"{win}\System32\sihost.exe"));
+        let donors: Vec<u32> = self.running(sihost).iter().map(|k| k.pid).collect();
+        let explorer = format!("\"{win}\\explorer.exe\"");
+        self.shared.work(id, move || {
+            let start = || launch::run(&explorer, false, &donors).map(|(_, rights)| rights);
+            let waits = [SHELL_BACK, SHELL_UP];
+            let report = restart_with(launch::shell_pid, end_shell, start, waits);
+            BUSY.store(false, SeqCst);
+            Reply::Action(report)
+        });
+    }
+
     fn reveal(&self, id: u64, app: u32) {
         let path = self.meta(app).map(|m| m.path).unwrap_or_default();
         self.shared.work(id, move || {
@@ -1415,7 +1503,9 @@ mod target {
     use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
     use windows::Win32::System::Threading::*;
 
-    use super::{file_like, guard_of, same, AppMeta, Guard, Prio, ProcKey};
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+
+    use super::{file_like, guard_of, same, windows_dir, AppMeta, Guard, Prio, ProcKey};
 
     windows::core::link!("ntdll.dll" "system" fn NtCreateProcessStateChange(change: *mut HANDLE,
         access: u32, attributes: *const c_void, process: HANDLE, reserved: u64) -> NTSTATUS);
@@ -1526,23 +1616,9 @@ mod target {
                 return Err(No::Guarded(Guard::Own));
             }
             let right = right | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
-            // SAFETY: plain call; the handle is closed by `Owned`.
-            let h = match unsafe { OpenProcess(right, false, key.pid) } {
-                Ok(h) => unsafe { Owned::new(h) },
-                Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => {
-                    return Err(No::Gone);
-                }
-                Err(e) => return Err(e.into()),
-            };
-            let t = Target { key, h };
-            let mut times = [FILETIME::default(); 4];
-            let [created, exited, kernel, user] = &mut times;
-            // SAFETY: every pointer is to a local.
-            unsafe { GetProcessTimes(*t.h, created, exited, kernel, user) }?;
-            let start =
-                (i64::from(times[0].dwHighDateTime) << 32) | i64::from(times[0].dwLowDateTime);
+            let t = Self::opened(key.pid, right)?;
             // A process that has ended stays while somebody has it open, as the sampler does.
-            if start != key.start || t.ended(Duration::ZERO) {
+            if t.key != key || t.ended(Duration::ZERO) {
                 return Err(No::Gone);
             }
             let Some(native) = path(*t.h, PROCESS_NAME_NATIVE) else {
@@ -1566,6 +1642,65 @@ mod target {
                 Some(guard) => Err(No::Guarded(guard)),
                 None => Ok(t),
             }
+        }
+
+        /// Opens the process that has this ID now, and reads when it started. Nothing is
+        /// checked: only `open` and `open_shell` hand out what may be acted on.
+        fn opened(pid: u32, right: PROCESS_ACCESS_RIGHTS) -> Result<Target, No> {
+            // SAFETY: plain call; the handle is closed by `Owned`.
+            let h = match unsafe { OpenProcess(right, false, pid) } {
+                Ok(h) => unsafe { Owned::new(h) },
+                Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => {
+                    return Err(No::Gone);
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let mut times = [FILETIME::default(); 4];
+            let [created, exited, kernel, user] = &mut times;
+            // SAFETY: every pointer is to a local.
+            unsafe { GetProcessTimes(*h, created, exited, kernel, user) }?;
+            let start =
+                (i64::from(times[0].dwHighDateTime) << 32) | i64::from(times[0].dwLowDateTime);
+            let key = ProcKey { pid, start };
+            Ok(Target { key, h })
+        }
+
+        /// The Explorer that is the taskbar and desktop of our session, to end it: `explorer` is
+        /// protected from `open`. Nothing else passes.
+        pub fn open_shell(pid: u32) -> Result<Target, No> {
+            let other = No::Said("The taskbar is not Windows' Explorer");
+            if pid == std::process::id() {
+                return Err(No::Guarded(Guard::Own));
+            }
+            let right = PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION;
+            let t = Self::opened(pid, right | PROCESS_SYNCHRONIZE)?;
+            // Asked after opening: the handle keeps the ID from being given to another.
+            if crate::launch::shell_pid() != Some(pid) {
+                return Err(other);
+            }
+            let session = |pid| {
+                let mut id = 0;
+                // SAFETY: `id` outlives the call.
+                unsafe { ProcessIdToSessionId(pid, &mut id) }
+                    .ok()
+                    .map(|()| id)
+            };
+            let from = path(*t.h, PROCESS_NAME_NATIVE).and_then(|p| dos_path(&p));
+            let ours = session(std::process::id());
+            let windows = windows_dir();
+            if !from.is_some_and(|p| is_shell_file(&p, windows))
+                || ours.is_none()
+                || session(pid) != ours
+            {
+                return Err(other);
+            }
+            let mut critical = BOOL::default();
+            // SAFETY: the pointer is to a local.
+            unsafe { IsProcessCritical(*t.h, &mut critical) }?;
+            if critical.as_bool() {
+                return Err(No::Guarded(Guard::Critical));
+            }
+            Ok(t)
         }
 
         /// A check that fails counts as guarded.
@@ -1713,6 +1848,10 @@ mod target {
             }
             Some(String::from_utf16_lossy(name.get(..name_len as usize)?))
         }
+    }
+
+    pub fn is_shell_file(path: &str, windows: &str) -> bool {
+        !windows.is_empty() && same(path, &format!(r"{windows}\explorer.exe"))
     }
 
     fn flag(prio: Prio) -> PROCESS_CREATION_FLAGS {
@@ -2541,6 +2680,74 @@ mod tests {
         ] {
             assert_eq!(do_job(&mut w, job).failed.len(), 1);
         }
+    }
+
+    // ---- the shell
+
+    #[test]
+    fn only_windows_explorer_is_the_shell() {
+        let shell = |p| target::is_shell_file(p, r"C:\Windows");
+        assert!(shell(r"c:\windows\Explorer.EXE"));
+        for other in [
+            r"C:\Windows\System32\explorer.exe",
+            r"C:\Users\a\explorer.exe",
+        ] {
+            assert!(!shell(other), "{other}");
+        }
+        assert!(!target::is_shell_file(r"\explorer.exe", ""));
+        // A process that is not the shell is not ended, however it is asked for.
+        let mut p = Program::new("shell");
+        let key = p.start();
+        assert!(end_shell(key.pid).is_err());
+        assert!(end_shell(std::process::id()).is_err());
+        assert!(p.lives(key));
+    }
+
+    #[test]
+    fn a_shell_restart_waits_before_it_starts_one() {
+        use std::cell::Cell;
+        let waits = [Duration::ZERO; 2];
+        let now = Cell::new(Some(1));
+        let started = Cell::new(false);
+        let start = |pid: Option<u32>| {
+            let (now, started) = (&now, &started);
+            move || {
+                started.set(true);
+                now.set(pid);
+                Ok(Rights::User)
+            }
+        };
+        let ends = |next: Option<u32>| {
+            let now = &now;
+            move |pid| {
+                assert_eq!(pid, 1);
+                now.set(next);
+                Ok(())
+            }
+        };
+        // Windows brings it back: none is started.
+        let r = restart_with(|| now.get(), ends(Some(2)), start(Some(3)), waits);
+        assert_eq!((r.done, r.failed.len(), started.get()), (1, 0, false));
+        // It does not: we start one.
+        now.set(Some(1));
+        let r = restart_with(|| now.get(), ends(None), start(Some(3)), waits);
+        assert_eq!((r.done, started.replace(false)), (1, true));
+        // It stays away.
+        now.set(Some(1));
+        let r = restart_with(|| now.get(), ends(None), start(None), waits);
+        assert_eq!(r.failed, [(0, NO_SHELL.to_string())]);
+        // None at the start: nothing is ended.
+        now.set(None);
+        let never = |_| panic!("ended");
+        assert_eq!(
+            restart_with(|| now.get(), never, start(Some(4)), waits).done,
+            1
+        );
+        // It cannot be ended: none is started beside it.
+        now.set(Some(1));
+        started.set(false);
+        let r = restart_with(|| now.get(), |_| Err("no".into()), start(Some(5)), waits);
+        assert_eq!((r.failed, started.get()), (vec![(0, "no".into())], false));
     }
 
     // ---- rules
