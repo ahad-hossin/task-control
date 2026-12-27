@@ -29,7 +29,7 @@ pub mod uia;
 pub mod widgets;
 pub mod window;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
@@ -47,8 +47,8 @@ use windows::Win32::System::Power::{
 use windows::Win32::System::Threading::INFINITE;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetDoubleClickTime, RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_MOUSE,
-    MOD_CONTROL, MOD_NOREPEAT, MOD_WIN,
+    GetDoubleClickTime, RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT,
+    INPUT_MOUSE, MOD_CONTROL, MOD_NOREPEAT, MOD_WIN,
 };
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO,
@@ -63,6 +63,7 @@ use crate::sample::SamplerCmd;
 use crate::setup::CLASS;
 use crate::single::{wide, Guard};
 use icons::Seg;
+use keys::Chord;
 
 // Tests run the real loop with a stand-in for the main window that is never shown.
 #[cfg(test)]
@@ -85,6 +86,8 @@ pub const WM_NOTICE: u32 = WM_APP + 2;
 pub const WM_QUERY_DONE: u32 = WM_APP + 3;
 /// Posted when `Shared::settings` has changed. Passed on to the main window.
 pub const WM_SETTINGS: u32 = WM_APP + 5;
+/// Settings waits for a new shortcut (`wParam` 1), so ours are released, or no longer does (0).
+pub const WM_KEYS: u32 = WM_APP + 6;
 /// From Explorer: something was done with the tray icon.
 const WM_TRAY: u32 = WM_APP + 4;
 
@@ -93,7 +96,7 @@ const FLUSHED: u64 = u64::MAX;
 /// How long a suspend waits for the flush. Windows gives a program about 2 seconds.
 const FLUSH_WAIT: Duration = Duration::from_millis(1500);
 
-/// `uID` of the tray icon, `RegisterHotKey` ID and `SetTimer` ID: one of each.
+/// `uID` of the tray icon and `SetTimer` ID: one of each.
 const ID: u32 = 1;
 /// Enter or Space on the tray icon: `NIN_SELECT | NINF_KEY`, which the crate leaves out.
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
@@ -104,6 +107,30 @@ const TRAY_RETRY_MS: u32 = 2000;
 
 const CMD_OPEN: usize = 1;
 const CMD_EXIT: usize = 2;
+const CMD_PAUSE: usize = 3;
+
+/// The setting and default of each shortcut: show the window, pause. Shortcut `i` is registered
+/// as `i + 1` or `i + 3`, so that a new one is taken before the old one is given up.
+const SHORTCUTS: [(&str, Option<Chord>); 2] = [
+    (
+        "hotkey_show",
+        Some(Chord {
+            mods: MOD_WIN.0 | MOD_CONTROL.0,
+            vk: b'A' as u16,
+        }),
+    ),
+    ("hotkey_pause", None),
+];
+
+#[derive(Clone, Default)]
+struct Slot {
+    /// The `RegisterHotKey` ID and keys that work now.
+    held: Option<(i32, Chord)>,
+    /// What was asked for last, so that a refused one is told once.
+    tried: Option<Chord>,
+    /// The setting's text that goes with `held`.
+    text: String,
+}
 
 /// Runs the controller window until Exit and returns the exit code. `dpi_override` comes from `--dpi`.
 ///
@@ -141,10 +168,7 @@ fn run(shared: Arc<Shared>, show: HANDLE, dpi: Option<u32>, stop: Box<dyn FnOnce
         }
         let power = RegisterSuspendResumeNotification(HANDLE(hwnd.0), DEVICE_NOTIFY_WINDOW_HANDLE);
         ctl.shared.ui_hwnd.store(hwnd.0 as isize, Relaxed);
-        let keys = MOD_WIN | MOD_CONTROL | MOD_NOREPEAT;
-        if RegisterHotKey(Some(hwnd), ID as i32, keys, u32::from(b'A')).is_err() {
-            ctl.shared.notify(Notice::HotkeyTaken);
-        }
+        ctl.shortcuts();
         // Also shows the notices from before there was a window to post to.
         ctl.add_icon();
 
@@ -152,7 +176,7 @@ fn run(shared: Arc<Shared>, show: HANDLE, dpi: Option<u32>, stop: Box<dyn FnOnce
 
         ctl.shut_down();
         ctl.shared.ui_hwnd.store(0, Relaxed);
-        let _ = UnregisterHotKey(Some(hwnd), ID as i32);
+        ctl.release_keys();
         if let Ok(power) = power {
             let _ = UnregisterSuspendResumeNotification(power);
         }
@@ -227,6 +251,10 @@ struct Controller {
     seen: Cell<usize>,
     showing: Cell<bool>,
     suspended: Cell<bool>,
+    paused: Cell<bool>,
+    slots: RefCell<[Slot; 2]>,
+    /// The settings file has been read, so a changed shortcut is the user's doing.
+    loaded: Cell<bool>,
 }
 
 impl Controller {
@@ -255,6 +283,9 @@ impl Controller {
             seen: Cell::default(),
             showing: Cell::default(),
             suspended: Cell::default(),
+            paused: Cell::default(),
+            slots: RefCell::default(),
+            loaded: Cell::default(),
         }
     }
 
@@ -288,6 +319,10 @@ impl Controller {
                     self.main(); // forgets a window that has just closed
                 }
             }
+            // Settings only sets the flag, from a window on this thread.
+            if !self.over.get() {
+                self.set_paused(self.shared.paused.load(Relaxed));
+            }
         }
     }
 
@@ -297,7 +332,13 @@ impl Controller {
             return None;
         }
         match msg {
-            WM_TICK | WM_SETTINGS => self.pass_on(msg, w, l),
+            WM_TICK => self.pass_on(msg, w, l),
+            WM_SETTINGS => {
+                self.shortcuts();
+                self.pass_on(msg, w, l);
+            }
+            WM_KEYS if w.0 != 0 => self.release_keys(),
+            WM_KEYS => self.shortcuts(),
             WM_QUERY_DONE => {
                 // Drops what nobody will take: our own late answer, or every answer if the window
                 // that asked is gone.
@@ -306,6 +347,8 @@ impl Controller {
                 self.pass_on(msg, w, l);
             }
             WM_NOTICE => self.show_notices(),
+            // Even IDs are the pause shortcut.
+            WM_HOTKEY if w.0 == 2 || w.0 == 4 => self.set_paused(!self.paused.get()),
             WM_HOTKEY => self.toggle(false),
             WM_TRAY => self.tray_event(l.0 as u32 & 0xFFFF, w),
             WM_TIMER => self.try_icon(),
@@ -378,6 +421,7 @@ impl Controller {
 
     /// Opens the main window, or brings it to the front.
     fn show(&self) {
+        self.set_paused(false);
         if let Some(main) = self.main() {
             return bring_forward(main);
         }
@@ -405,6 +449,91 @@ impl Controller {
         match self.main() {
             Some(main) if in_front(main, from_tray) => Window::close(main),
             _ => self.show(),
+        }
+    }
+
+    // ----- Pause -----
+
+    /// Closes the window and stops recording, or records again.
+    fn set_paused(&self, on: bool) {
+        self.shared.paused.store(on, Relaxed);
+        if self.paused.replace(on) == on {
+            return;
+        }
+        if on {
+            if let Some(main) = self.main() {
+                Window::close(main);
+            }
+            let watch = lock(&self.shared.settings)
+                .get("pause_rules")
+                .is_none_or(|v| v != "0");
+            self.sampler(SamplerCmd::Pause { watch });
+        } else {
+            self.sampler(SamplerCmd::Unpause);
+        }
+        self.add_icon(); // for its text
+    }
+
+    // ----- Shortcuts -----
+
+    /// Registers what the settings ask for. A refused shortcut leaves the one before in place.
+    fn shortcuts(&self) {
+        for (i, (key, default)) in SHORTCUTS.into_iter().enumerate() {
+            let settings = lock(&self.shared.settings);
+            let text = settings.get(key).cloned().unwrap_or_default();
+            drop(settings);
+            let want = keys::load(&text).or(default);
+            let mut slot = self.slots.borrow()[i].clone();
+            if want == slot.held.map(|h| h.1) {
+                slot.text = text;
+                slot.tried = want;
+            } else if slot.held.is_none() || want != slot.tried {
+                slot.tried = want;
+                let id = i as i32 + 1;
+                let id = match slot.held {
+                    Some((old, _)) if old == id => id + 2,
+                    _ => id,
+                };
+                let taken = want.is_some_and(|c| {
+                    let mods = HOT_KEY_MODIFIERS(c.mods) | MOD_NOREPEAT;
+                    // SAFETY: our own window, on its thread.
+                    unsafe { RegisterHotKey(Some(self.hwnd), id, mods, u32::from(c.vk)) }.is_err()
+                });
+                if !taken {
+                    if let Some((old, _)) = slot.held {
+                        // SAFETY: as above.
+                        let _ = unsafe { UnregisterHotKey(Some(self.hwnd), old) };
+                    }
+                    slot.held = want.map(|c| (id, c));
+                    slot.text = text;
+                } else {
+                    self.shared.notify(Notice::HotkeyTaken);
+                    // Settings then shows what works.
+                    if self.loaded.get() && slot.held.is_some() {
+                        self.store(key, slot.text.clone());
+                        slot.tried = slot.held.map(|h| h.1);
+                    }
+                }
+            }
+            self.slots.borrow_mut()[i] = slot;
+        }
+        self.loaded
+            .set(self.loaded.get() || !lock(&self.shared.settings).is_empty());
+    }
+
+    fn release_keys(&self) {
+        for slot in self.slots.borrow_mut().iter_mut() {
+            if let Some((id, _)) = slot.held.take() {
+                // SAFETY: our own window, on its thread.
+                let _ = unsafe { UnregisterHotKey(Some(self.hwnd), id) };
+            }
+        }
+    }
+
+    fn store(&self, key: &str, value: String) {
+        lock(&self.shared.settings).insert(key.into(), value.clone());
+        if let Some(writer) = self.shared.writer.get() {
+            let _ = writer.send(WriterMsg::Setting(key.into(), value));
         }
     }
 
@@ -442,7 +571,11 @@ impl Controller {
             let mut data = self.icon_data(NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
             data.uCallbackMessage = WM_TRAY;
             data.hIcon = *icon;
-            put_text(&mut data.szTip, "Task Control");
+            let tip = match self.paused.get() {
+                true => "Task Control - Paused",
+                false => "Task Control",
+            };
+            put_text(&mut data.szTip, tip);
             // Adding fails if the icon is there: after a change of scale, or when Explorer was
             // too slow to answer an earlier try.
             (self.tray(NIM_ADD, &data) || self.tray(NIM_MODIFY, &data))
@@ -490,6 +623,11 @@ impl Controller {
             CreatePopupMenu().map_or(0, |menu| {
                 let menu = Owned::new(menu);
                 let _ = AppendMenuW(*menu, MF_STRING, CMD_OPEN, w!("&Open"));
+                let check = match self.paused.get() {
+                    true => MF_CHECKED,
+                    false => MF_UNCHECKED,
+                };
+                let _ = AppendMenuW(*menu, check, CMD_PAUSE, w!("&Pause recording"));
                 let _ = AppendMenuW(*menu, MF_STRING, CMD_EXIT, w!("E&xit"));
                 // The menu closes on a click elsewhere only if its window is in front, and it
                 // opens again properly only if that window gets one more message afterwards.
@@ -510,6 +648,7 @@ impl Controller {
         }
         match chosen {
             CMD_OPEN => self.show(),
+            CMD_PAUSE => self.set_paused(!self.paused.get()),
             CMD_EXIT => self.quit(),
             // Closed with Esc: the keyboard goes back to the tray. After a click elsewhere
             // another window is in front, and keeps it.
@@ -662,8 +801,8 @@ fn notice_text(notice: &Notice) -> (&str, String) {
             "Windows does not give them right now. Everything else works.",
         ),
         Notice::HotkeyTaken => (
-            "Win+Ctrl+A does not work",
-            "Another program uses this shortcut. Click the tray icon to open Task Control.",
+            "A keyboard shortcut does not work",
+            "It is already in use. Click the tray icon to open Task Control.",
         ),
     };
     (title, text.into())

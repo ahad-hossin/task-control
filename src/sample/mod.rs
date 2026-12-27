@@ -404,6 +404,31 @@ fn probe_thread(sh: &ProbeShared, _shared: &Shared, done: Sender<()>) {
     let _ = done.send(());
 }
 
+/// Why the sampler stands still. Sleep and pause end each on their own.
+#[derive(Default)]
+struct Stand {
+    asleep: bool,
+    /// `Some(watch)` while the user has paused.
+    paused: Option<bool>,
+}
+
+impl Stand {
+    fn take(&mut self, cmd: &SamplerCmd) {
+        match cmd {
+            SamplerCmd::Suspend => self.asleep = true,
+            SamplerCmd::Resume => self.asleep = false,
+            SamplerCmd::Pause { watch } => self.paused = Some(*watch),
+            SamplerCmd::Unpause => self.paused = None,
+            _ => {}
+        }
+    }
+
+    /// Nothing at all to do until the next command.
+    fn idle(&self) -> bool {
+        self.asleep || self.paused == Some(false)
+    }
+}
+
 /// The network trace and its restarts.
 struct Net {
     trace: Option<NetTrace>,
@@ -759,6 +784,8 @@ struct Sampler {
     sensors: Sensors,
     net: Net,
     watch: control::Watch,
+    /// The app of each process while paused; the engine's own list stands still then.
+    idle: HashMap<ProcKey, u32>,
     slow: Slow,
     /// Processes first seen in this tick, with their paths, and then with their apps.
     fresh: Vec<(ProcKey, String)>,
@@ -793,6 +820,7 @@ impl Sampler {
             sensors: sensors::start(&shared),
             net: Net::new(),
             watch: control::Watch::default(),
+            idle: HashMap::new(),
             slow: Slow::default(),
             fresh: Vec::new(),
             started: Vec::new(),
@@ -810,10 +838,10 @@ impl Sampler {
 
     fn run(mut self, cmds: Receiver<SamplerCmd>) {
         go_first();
-        let (mut next, mut reset, mut suspended) = (Instant::now(), true, false);
+        let (mut next, mut reset, mut stand) = (Instant::now(), true, Stand::default());
         let mut _ticks = 0u64;
         loop {
-            let cmd = if suspended {
+            let cmd = if stand.idle() {
                 Some(cmds.recv().unwrap_or(SamplerCmd::Stop))
             } else {
                 match cmds.recv_timeout(next.saturating_duration_since(Instant::now())) {
@@ -822,16 +850,25 @@ impl Sampler {
                     Err(RecvTimeoutError::Disconnected) => Some(SamplerCmd::Stop),
                 }
             };
+            if let Some(cmd) = &cmd {
+                stand.take(cmd);
+            }
             match cmd {
                 Some(SamplerCmd::Stop) => break,
-                Some(SamplerCmd::Suspend) => suspended = true,
-                Some(SamplerCmd::Resume) => {
-                    (suspended, reset, next) = (false, true, Instant::now());
+                Some(SamplerCmd::Suspend) => {}
+                Some(SamplerCmd::Resume | SamplerCmd::Unpause) => {
+                    (reset, next) = (true, Instant::now());
                 }
                 Some(SamplerCmd::ClockChanged) => reset = true,
-                Some(SamplerCmd::Pause { .. } | SamplerCmd::Unpause) => {} // S10
+                Some(SamplerCmd::Pause { .. }) => {
+                    self.net = Net::new(); // ends the trace session
+                    self.idle = self.engine.procs.clone();
+                }
                 None => {
-                    self.tick(std::mem::take(&mut reset));
+                    match stand.paused {
+                        Some(_) => self.watch_only(),
+                        None => self.tick(std::mem::take(&mut reset)),
+                    }
                     _ticks += 1;
                     next = next_tick(next, Instant::now(), wall_now());
                 }
@@ -853,6 +890,27 @@ impl Sampler {
         if let Some(w) = &self.writer {
             let _ = w.send(msg);
         }
+    }
+
+    /// A paused second with `pause_rules` on: the process list and the app rules, nothing else.
+    fn watch_only(&mut self) {
+        let Ok(procs) = self.snap.take() else {
+            return;
+        };
+        self.started.clear();
+        let mut apps = lock(&self.shared.apps);
+        for p in procs {
+            self.idle.entry(p.key).or_insert_with(|| {
+                let app = apps.intern(&open(p).0);
+                self.started.push((p.key, app));
+                app
+            });
+        }
+        drop(apps);
+        let live: HashSet<ProcKey> = procs.iter().map(|p| p.key).collect();
+        self.idle.retain(|k, _| live.contains(k));
+        self.watch
+            .tick(&self.shared, procs, &self.idle, &[], &self.started);
     }
 
     fn tick(&mut self, reset: bool) {
@@ -1153,6 +1211,61 @@ mod tests {
         assert_eq!(tick_time(100.4, 100), TickTime::Normal(101));
         assert_eq!(tick_time(99.2, 100), TickTime::Normal(101));
         assert_eq!(tick_time(98.0, 100), TickTime::Back(98));
+    }
+
+    #[test]
+    fn sleep_and_pause_end_on_their_own() {
+        use SamplerCmd::*;
+        let after = |cmds: &[SamplerCmd]| {
+            let mut s = Stand::default();
+            cmds.iter().for_each(|c| s.take(c));
+            (s.asleep, s.paused)
+        };
+        let pause = || Pause { watch: true };
+        assert_eq!(after(&[pause(), Suspend, Resume]), (false, Some(true)));
+        assert_eq!(after(&[Suspend, Unpause, Resume]), (false, None));
+        assert_eq!(after(&[pause(), Suspend, Unpause]), (true, None));
+    }
+
+    /// Needs the trace session, so administrator rights.
+    #[test]
+    #[ignore = "needs admin"]
+    fn admin_pause_stops_trace() {
+        let listed = || {
+            std::process::Command::new("logman")
+                .args(["query", "TaskControl-Kernel", "-ets"])
+                .output()
+                .expect("logman runs")
+                .status
+                .success()
+        };
+        let shared = Shared::new(None);
+        let (tx, rows) = channel();
+        let _ = shared.writer.set(tx);
+        let (cmd, cmds) = channel();
+        let thread = spawn(Ctx { shared, cmds });
+        let row_within = |time: Duration| {
+            let until = Instant::now() + time;
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                match rows.recv_timeout(left) {
+                    Ok(WriterMsg::Row(r)) => return Some(r.t),
+                    Ok(_) => {}
+                    Err(_) => return None,
+                }
+            }
+        };
+        let before = row_within(Duration::from_secs(5)).expect("a row");
+        assert!(listed());
+        cmd.send(SamplerCmd::Pause { watch: true }).unwrap();
+        while row_within(Duration::from_millis(100)).is_some() {}
+        assert_eq!(row_within(Duration::from_secs(3)), None);
+        assert!(!listed());
+        cmd.send(SamplerCmd::Unpause).unwrap();
+        let after = row_within(Duration::from_secs(5)).expect("rows go on");
+        assert!(after - before >= 3, "a gap");
+        cmd.send(SamplerCmd::Stop).unwrap();
+        thread.join().unwrap();
     }
 
     #[test]
