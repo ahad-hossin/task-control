@@ -19,12 +19,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use crate::apps::{self, AppMeta};
-use crate::control::{Prio, State};
+use crate::control::State;
 use crate::facts::Sign;
 use crate::recorder::{lock, Shared};
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::kit::{self, edge, font, mix, rect, AppLine};
-use crate::ui::list::{filter, RowVm, ROW_H};
+use crate::ui::list::{
+    activity_icons, activity_width, draw_activity, draw_marks, filter, marks_width, spoken_marks,
+    state_marks, RowVm, Use, ROW_H,
+};
 use crate::ui::screens::{Cmd, Panel, Screen};
 use crate::ui::scroll::Scroll;
 use crate::ui::theme::Theme;
@@ -40,15 +43,17 @@ pub fn open(shared: &Arc<Shared>) -> Option<Box<dyn Screen>> {
 const CLEAR: u32 = 0x1000_0000;
 const NOTE: u32 = CLEAR + 1;
 const BAR: u32 = CLEAR + 2;
-const ACTIVITY: u32 = CLEAR + 3;
-const VIEW: u32 = CLEAR + 4;
+/// The one filter button, and the owner of its menu.
+const FILTER: u32 = CLEAR + 3;
 /// Filters that are on or off, in the order of `ONLY`.
 const ONLY_IDS: u32 = CLEAR + 8;
-/// Rows of the menu of `ACTIVITY`: no filter, any, and each of `ACTIVITIES`.
+/// Rows of the menu of `FILTER`: no activity filter, any, and each of `ACTIVITIES`.
 const ACTIVITY_BY: u32 = CLEAR + 0x10;
 const EXPAND: u32 = CLEAR + 0x20;
 const COLLAPSE: u32 = CLEAR + 0x21;
 const OLDER: u32 = CLEAR + 0x22;
+/// Chips of the filters that are on: the activity, then those of `ONLY`.
+const CHIPS: u32 = CLEAR + 0x30;
 /// Cards, in the order in which they were first shown.
 const HEADS: u32 = 0x1100_0000;
 /// Plus the app ID.
@@ -73,7 +78,7 @@ pub fn unix_now() -> i64 {
     now.map_or(0, |d| d.as_secs() as i64)
 }
 
-// --- State and activity. Stand-ins until those of `list.rs` are there. ---
+// --- Activity ---
 
 /// By `control::Activity`: icon and name.
 pub const ACTIVITIES: [(&str, &str); 4] = [
@@ -101,79 +106,6 @@ pub fn used(last: i64, now: i64) -> Used {
         t if t > now - 3600 => Used::Lately,
         _ => Used::Once,
     }
-}
-
-pub fn prio_name(p: Prio) -> &'static str {
-    match p {
-        Prio::Low => "Low",
-        Prio::BelowNormal => "Below normal",
-        Prio::Normal => "Normal",
-        Prio::AboveNormal => "Above normal",
-        Prio::High => "High",
-    }
-}
-
-/// What is in force for an app, in words.
-pub fn state_marks(s: &State) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut add = |on: bool, text: &str| {
-        if on {
-            out.push(text.to_string());
-        }
-    };
-    add(s.paused, "Paused");
-    add(s.disabled == Some(true), "Disabled");
-    add(s.blocked == Some(true), "No network");
-    let lost = [s.disabled, s.blocked].contains(&Some(false));
-    add(lost, "Rule removed");
-    if let Some(p) = s.prio {
-        add(true, &format!("{} priority", prio_name(p)));
-    }
-    out
-}
-
-/// Width that `draw_marks` needs.
-pub fn marks_width(g: &mut Gfx, marks: &[String]) -> f32 {
-    let one = |m: &String| g.text_width(m, COUNT).ceil() + 23.0;
-    marks.iter().map(one).sum()
-}
-
-/// Draws `state_marks` from `x` on, each with a gap before it.
-pub fn draw_marks(g: &mut Gfx, mut x: f32, mid: f32, marks: &[String], t: &Theme) {
-    for m in marks {
-        x = kit::tag(g, (x + 6.0, mid), m, (t.tile, t.text), t);
-    }
-}
-
-/// Draws an icon for each activity of the last hour, with the right end at `right`: on a filled
-/// ground while it goes on. Returns where they begin.
-pub fn activity_icons(g: &mut Gfx, right: f32, mid: f32, all: &[Used; 4], t: &Theme) -> f32 {
-    let mut x = right;
-    for (used, (icon, _)) in all.iter().zip(ACTIVITIES).rev() {
-        if *used < Used::Lately {
-            continue;
-        }
-        x -= 24.0;
-        let ink = if *used == Used::Now {
-            g.rrect(rect(x, mid - 12.0, 24.0, 24.0), 12.0, Some(t.accent), None);
-            t.on_accent
-        } else {
-            t.text_secondary
-        };
-        g.icon(icon, rect(x + 4.0, mid - 8.0, 16.0, 16.0), ink);
-        x -= 4.0;
-    }
-    x
-}
-
-/// The same for a screen reader.
-fn spoken_activity(all: &[Used; 4]) -> String {
-    let one = |(used, (_, name)): (&Used, (&str, &str))| match used {
-        Used::Now => format!(", {name} in use"),
-        Used::Lately => format!(", {name} used in the last hour"),
-        _ => String::new(),
-    };
-    all.iter().zip(ACTIVITIES).map(one).collect()
 }
 
 // --- Rows ---
@@ -216,7 +148,6 @@ struct Card {
     /// Apps in it that are left by search and filters.
     count: usize,
     open: bool,
-    top: f32,
     bottom: f32,
 }
 
@@ -266,6 +197,8 @@ pub struct Apps {
     changes: u32,
     rules_gen: u32,
     states: HashMap<u32, State>,
+    /// `Shared::activity` as it was last seen.
+    last: HashMap<u32, [i64; 4]>,
     used: HashMap<u32, [Used; 4]>,
     /// The rows have to be made again.
     changed: bool,
@@ -273,7 +206,7 @@ pub struct Apps {
     scroll: Scroll,
     list: Rect,
     /// Where the buttons of the two menus are.
-    anchors: [Rect; 2],
+    anchor: Rect,
     /// Widget of the line that had the focus last.
     selected: Option<u32>,
     reveal: bool,
@@ -303,11 +236,12 @@ impl Apps {
             changes: 0,
             rules_gen: 0,
             states: HashMap::new(),
+            last: HashMap::new(),
             used: HashMap::new(),
             changed: true,
             scroll: Scroll::default(),
             list: Rect::default(),
-            anchors: [Rect::default(); 2],
+            anchor: Rect::default(),
             selected: None,
             reveal: false,
             grab: None,
@@ -328,7 +262,8 @@ impl Apps {
         let gen = self.shared.rules_gen.load(Acquire);
         let now = unix_now();
         let class = |(app, last): (&u32, &[i64; 4])| (*app, last.map(|t| used(t, now)));
-        let used: HashMap<_, _> = lock(&self.shared.activity).iter().map(class).collect();
+        let activity = lock(&self.shared.activity).clone();
+        let used: HashMap<_, _> = activity.iter().map(class).collect();
 
         let same_apps =
             procs.len() == self.procs.len() && procs.keys().all(|a| self.procs.contains_key(a));
@@ -342,12 +277,13 @@ impl Apps {
             || changes != self.changes
             || new_use && self.activity.is_some();
         let new_counts = procs != self.procs;
-        if new_counts && !self.changed {
+        if (new_counts || new_use) && !self.changed {
             for row in &mut self.rows {
                 row.procs = procs.get(&row.app).copied().unwrap_or(0);
+                row.activity = activity.get(&row.app).copied().unwrap_or_default();
             }
         }
-        (self.procs, self.used) = (procs, used);
+        (self.procs, self.used, self.last) = (procs, used, activity);
         (self.changes, self.rules_gen) = (changes, gen);
         self.changed || new_counts || new_use
     }
@@ -390,8 +326,11 @@ impl Apps {
                     app,
                     name: meta.name.clone(),
                     publisher: group.name().into(),
+                    unsigned: group == Group::Unsigned,
                     kind: apps::kind(&path, false),
                     path,
+                    state: state.cloned().unwrap_or_default(),
+                    activity: self.last.get(&app).copied().unwrap_or_default(),
                     value: None,
                     procs,
                     running: procs > 0,
@@ -466,7 +405,6 @@ impl Apps {
                     id,
                     count: 0,
                     open: !closed.contains(group),
-                    top: y,
                     bottom: y + ROW_H,
                 });
                 y += ROW_H;
@@ -575,43 +513,42 @@ impl Apps {
         self.changed = true;
     }
 
-    fn activity_menu(&self) -> Menu {
+    /// Every filter, and what changes which cards are shown.
+    fn filter_menu(&self) -> Menu {
         let item = |i: u32, name: &str, on: bool| MenuItem::new(name, ACTIVITY_BY + i).checked(on);
         let mut items = vec![
-            item(0, "No filter", self.activity.is_none()),
-            MenuItem::separator(),
+            item(0, "Any app", self.activity.is_none()),
             item(1, "Any activity", self.activity == Some(None)),
         ];
         for (i, (icon, name)) in ACTIVITIES.into_iter().enumerate() {
             let on = self.activity == Some(Some(i));
             items.push(item(2 + i as u32, name, on).icon(icon));
         }
-        Menu {
-            owner: ACTIVITY,
-            anchor: self.anchors[0],
-            items,
+        items.push(MenuItem::separator());
+        for (i, name) in ONLY.into_iter().enumerate() {
+            let only = MenuItem::new(format!("Only {name}"), ONLY_IDS + i as u32);
+            items.push(only.checked(self.only[i]));
         }
-    }
-
-    fn view_menu(&self) -> Menu {
         let mut expand = MenuItem::new("Expand all", EXPAND);
         if self.cards.iter().all(|c| c.open) {
-            expand = expand.disabled("All cards are open");
+            expand = expand.disabled("All groups are open");
         }
         let mut collapse = MenuItem::new("Collapse all", COLLAPSE);
         if self.cards.iter().all(|c| !c.open) {
-            collapse = collapse.disabled("All cards are closed");
+            collapse = collapse.disabled("All groups are closed");
         }
+        items.extend([
+            MenuItem::separator(),
+            expand,
+            collapse,
+            MenuItem::separator(),
+            MenuItem::new("Show older apps", OLDER).checked(self.older),
+            MenuItem::note("Not seen in the last 30 days"),
+        ]);
         Menu {
-            owner: VIEW,
-            anchor: self.anchors[1],
-            items: vec![
-                expand,
-                collapse,
-                MenuItem::separator(),
-                MenuItem::new("Show older apps", OLDER).checked(self.older),
-                MenuItem::note("Not seen in the last 30 days"),
-            ],
+            owner: FILTER,
+            anchor: self.anchor,
+            items,
         }
     }
 
@@ -621,8 +558,7 @@ impl Apps {
                 self.grab = Some(SEARCH_ID);
                 self.clear_search();
             }
-            ACTIVITY => self.commands.push(Cmd::Menu(self.activity_menu())),
-            VIEW => self.commands.push(Cmd::Menu(self.view_menu())),
+            FILTER => self.commands.push(Cmd::Menu(self.filter_menu())),
             EXPAND => {
                 self.closed().clear();
                 self.relist();
@@ -686,7 +622,7 @@ fn app_of(id: u32) -> Option<u32> {
 
 /// Place of the menu button in the row `r`.
 fn menu_button(r: Rect) -> Rect {
-    rect(r.x + 44.0, r.y + (r.h - 28.0) / 2.0, 52.0, 28.0)
+    rect(r.x + r.w - 40.0, r.y + (r.h - 28.0) / 2.0, 32.0, 28.0)
 }
 
 impl Screen for Apps {
@@ -699,9 +635,17 @@ impl Screen for Apps {
             ui.keyboard |= id != SEARCH_ID;
         }
         let (x, w) = (r.x + 16.0, (r.w - 32.0).max(0.0));
-        self.draw_search(g, ui, rect(x, r.y + 12.0, w, 32.0), t);
-        self.draw_filters(g, ui, rect(x, r.y + 54.0, w, 28.0), t);
-        self.list = rect(x, r.y + 94.0, w, (r.h - 94.0).max(0.0));
+        let filter = kit::choice_width(g, "Filter");
+        let search = (w - filter - 8.0).max(0.0);
+        self.draw_search(g, ui, rect(x, r.y + 12.0, search, 32.0), t);
+        self.anchor = rect(x + w - filter, r.y + 14.0, filter, 28.0);
+        kit::choice(g, ui, FILTER, self.anchor, "Filter", "Filter", t);
+        let mut top = 54.0;
+        if self.activity.is_some() || self.only.contains(&true) {
+            self.draw_chips(g, ui, (x, r.y + top), t);
+            top += 36.0;
+        }
+        self.list = rect(x, r.y + top, w, (r.h - top).max(0.0));
         self.scroll.set(self.list, self.height);
         if take(&mut self.reveal) {
             if let Some(line) = self.line(self.selected).map(|i| self.lines[i]) {
@@ -804,37 +748,32 @@ impl Apps {
         }
     }
 
-    fn draw_filters(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
-        let mut x = r.x;
-        let on = self.activity.is_some();
-        let text = match self.activity {
-            None => "Activities",
-            Some(None) => "Any activity",
-            Some(Some(i)) => ACTIVITIES[i].1,
-        };
-        let at = filter_pill(g, ui, ACTIVITY, (x, r.y), text, on, true, t);
-        self.anchors[0] = at;
-        ui.add(Widget {
-            action: ACTIVITY,
-            expanded: Some(false),
-            value: if on { text } else { "No filter" }.into(),
-            ..Widget::new(ACTIVITY, Role::Button, at, "Activities")
+    /// A chip for each filter that is on. A click takes it away.
+    fn draw_chips(&self, g: &mut Gfx, ui: &mut Ui, (mut x, y): (f32, f32), t: &Theme) {
+        let activity = self.activity.map(|a| {
+            let text = a.map_or("Any activity", |i| ACTIVITIES[i].1);
+            (CHIPS, ACTIVITY_BY, text)
         });
-        x += at.w + 8.0;
-        for (i, name) in ONLY.into_iter().enumerate() {
-            let id = ONLY_IDS + i as u32;
-            let at = filter_pill(g, ui, id, (x, r.y), name, self.only[i], false, t);
+        let only = (0..ONLY.len()).filter(|i| self.only[*i]);
+        let only = only.map(|i| (CHIPS + 1 + i as u32, ONLY_IDS + i as u32, ONLY[i]));
+        for (id, action, text) in activity.into_iter().chain(only) {
+            let text_w = g.text_width(text, LABEL).ceil() + 1.0;
+            let at = rect(x, y, text_w + 42.0, 28.0);
+            kit::pill(g, ui, id, at, t);
+            g.text(
+                text,
+                rect(x + 12.0, y, text_w, 28.0),
+                LABEL,
+                t.text,
+                Align::Left,
+            );
+            g.icon("close", rect(x + at.w - 24.0, y + 8.0, 12.0, 12.0), t.text);
             ui.add(Widget {
-                action: id,
-                selected: self.only[i],
-                ..Widget::new(id, Role::Switch, at, format!("Only {name}"))
+                action,
+                ..Widget::new(id, Role::Button, at, format!("Remove filter: {text}"))
             });
             x += at.w + 8.0;
         }
-        let w = kit::choice_width(g, "View");
-        let at = rect(r.x + r.w - w, r.y, w, r.h);
-        self.anchors[1] = at;
-        kit::choice(g, ui, VIEW, at, "View", "View", t);
     }
 
     fn draw_lines(&self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
@@ -843,17 +782,8 @@ impl Apps {
         let snap = |g: &Gfx, y: f32| (y * g.scale()).round() / g.scale();
         let base = r.y - self.scroll.y;
         let bottom = r.y + r.h;
+        let now = unix_now();
         g.push_clip(r);
-        let first = self.cards.partition_point(|c| base + c.bottom <= r.y);
-        for c in &self.cards[first..] {
-            if base + c.top >= bottom {
-                break;
-            }
-            // A card can be very high: its ends are drawn only near the view.
-            let top = snap(g, base + c.top).max(r.y - 20.0);
-            let end = snap(g, base + c.bottom).min(bottom + 20.0);
-            kit::card(g, rect(r.x, top, r.w, end - top), t);
-        }
         let first = self.lines.partition_point(|l| base + l.y + ROW_H <= r.y);
         for line in &self.lines[first..] {
             let y = snap(g, base + line.y);
@@ -873,8 +803,9 @@ impl Apps {
             let menu = app_of(id).map(|app| MENUS + app);
             let hot = ui.hot.is_some_and(|h| h == id || Some(h) == menu);
             if hot || ui.focus == Some(id) {
-                let fill = rect(r.x + 4.0, y + 1.0, r.w - 8.0, ROW_H - 2.0);
-                g.rrect(fill, 8.0, Some(mix(t.card, t.text, 0.06)), edge(t));
+                let fill = rect(r.x, y + 1.0, r.w, ROW_H - 2.0);
+                let color = mix(t.bg_bottom, t.tab_idle, 0.5);
+                g.rrect(fill, 8.0, Some(color), edge(t));
             }
             let widget = Widget {
                 action: id,
@@ -895,13 +826,15 @@ impl Apps {
                 }
                 What::Row(i) => {
                     let row = &self.rows[i];
-                    let marks = self.states.get(&row.app).map(state_marks);
-                    let marks = marks.unwrap_or_default();
-                    let used = self.used.get(&row.app).copied().unwrap_or_default();
-                    draw_row(g, ui, all, row, &marks, &used, t);
+                    let uses = activity_icons(&row.activity, now);
+                    // The button is drawn only on the row in use; it is always there to be
+                    // found by a screen reader.
+                    let used = hot || [Some(id), menu].contains(&ui.focus);
+                    let open = ui.menu.as_ref().is_some_and(|m| Some(m.owner) == menu);
+                    draw_row(g, ui, all, row, &uses, used || open, t);
                     ui.add(Widget {
                         name: row.name.clone(),
-                        value: spoken(row, &marks, &used),
+                        value: spoken(row, &uses),
                         ..widget
                     });
                     let at = cut(menu_button(all));
@@ -921,44 +854,6 @@ impl Apps {
     }
 }
 
-/// Draws a filter with its upper left corner at a point. A check mark says that it is on.
-#[allow(clippy::too_many_arguments)]
-fn filter_pill(
-    g: &mut Gfx,
-    ui: &Ui,
-    id: u32,
-    (x, y): (f32, f32),
-    text: &str,
-    on: bool,
-    menu: bool,
-    t: &Theme,
-) -> Rect {
-    let text_w = g.text_width(text, LABEL).ceil() + 1.0;
-    let (before, after) = (if on { 18.0 } else { 0.0 }, if menu { 18.0 } else { 0.0 });
-    let r = rect(x, y, text_w + before + after + 24.0, 28.0);
-    let ink = if on {
-        let hot = ui.hot == Some(id);
-        let fill = if hot {
-            mix(t.accent, t.on_accent, 0.12)
-        } else {
-            t.accent
-        };
-        g.rrect(r, 14.0, Some(fill), None);
-        g.icon("check", rect(x + 11.0, y + 7.0, 14.0, 14.0), t.on_accent);
-        t.on_accent
-    } else {
-        kit::pill(g, ui, id, r, t);
-        t.text
-    };
-    let at = rect(x + 12.0 + before, y, text_w, 28.0);
-    g.text(text, at, LABEL, ink, Align::Left);
-    if menu {
-        let at = rect(at.x + text_w + 5.0, y + 7.0, 14.0, 14.0);
-        g.icon("alt_arrow_down", at, ink);
-    }
-    r
-}
-
 fn draw_head(g: &mut Gfx, r: Rect, c: &Card, t: &Theme) {
     let icon = if c.open {
         "alt_arrow_down"
@@ -966,15 +861,19 @@ fn draw_head(g: &mut Gfx, r: Rect, c: &Card, t: &Theme) {
         "alt_arrow_right"
     };
     let mid = r.y + r.h / 2.0;
-    g.icon(icon, rect(r.x + 16.0, mid - 8.0, 16.0, 16.0), t.text);
+    g.icon(
+        icon,
+        rect(r.x + 12.0, mid - 7.0, 14.0, 14.0),
+        t.text_secondary,
+    );
     let count = c.count.to_string();
     let count_w = g.text_width(&count, COUNT).ceil() + 1.0;
     let name = c.group.name();
-    let bold = font(14, 700);
-    let room = (r.w - 44.0 - 16.0 - count_w - 10.0).max(0.0);
+    let bold = font(13, 700);
+    let room = (r.w - 36.0 - 16.0 - count_w - 10.0).max(0.0);
     let w = (g.text_width(name, bold).ceil() + 1.0).min(room);
-    let at = rect(r.x + 44.0, r.y, w, r.h);
-    g.text(name, at, bold, t.text, Align::Left);
+    let at = rect(r.x + 36.0, r.y, w, r.h);
+    g.text(name, at, bold, t.text_secondary, Align::Left);
     let at = rect(at.x + w + 10.0, r.y, count_w, r.h);
     g.text(&count, at, COUNT, t.text_secondary, Align::Left);
 }
@@ -984,35 +883,31 @@ fn draw_row(
     ui: &mut Ui,
     r: Rect,
     row: &RowVm,
-    marks: &[String],
-    used: &[Used; 4],
+    uses: &[Use],
+    button_shown: bool,
     t: &Theme,
 ) {
     let mid = r.y + r.h / 2.0;
-    let button = menu_button(r);
-    let id = MENUS + row.app;
-    let open = ui.menu.as_ref().is_some_and(|m| m.owner == id);
-    let fill = if open || ui.hot == Some(id) {
-        t.nav_pill
-    } else {
-        t.menu_button
-    };
-    g.rrect(button, 14.0, Some(fill), edge(t));
-    g.icon(
-        "menu_dots",
-        rect(button.x + 9.0, mid - 8.0, 16.0, 16.0),
-        t.text,
-    );
-    g.icon(
-        "alt_arrow_down",
-        rect(button.x + 29.0, mid - 7.0, 14.0, 14.0),
-        t.text,
-    );
+    if button_shown {
+        let button = menu_button(r);
+        let id = MENUS + row.app;
+        if ui.hot == Some(id) || ui.menu.as_ref().is_some_and(|m| m.owner == id) {
+            g.rrect(button, 14.0, Some(t.nav_pill), edge(t));
+        }
+        let at = rect(button.x + 8.0, button.y + 6.0, 16.0, 16.0);
+        g.icon("menu_dots", at, t.text);
+    }
 
-    let end = activity_icons(g, r.x + r.w - 16.0, mid, used, t) - 8.0;
-    let x = button.x + button.w + 12.0;
-    // The marks stay whole: the name gives way.
-    let marks_w = marks_width(g, marks);
+    // Room for the button is kept, so that nothing jumps.
+    let mut end = r.x + r.w - 48.0;
+    if !uses.is_empty() {
+        draw_activity(g, (end, mid), uses, t);
+        end -= activity_width(uses) + 8.0;
+    }
+    let x = r.x + 12.0;
+    // The name gives way to the marks, but keeps half of the room.
+    let words = state_marks(&row.state);
+    let marks = marks_width(g, &words).min((end - x) * 0.5);
     let hollow = if row.running { 0.0 } else { 14.0 };
     let app = AppLine {
         app: row.app,
@@ -1022,7 +917,7 @@ fn draw_row(
         procs: row.procs,
         running: row.running,
     };
-    let at = rect(x, r.y, (end - x - marks_w - hollow).max(0.0), r.h);
+    let at = rect(x, r.y, (end - x - marks - hollow - 10.0).max(0.0), r.h);
     let mut x = kit::app_name(g, ui, at, &app, t);
     if !row.running {
         let left = x + 8.0;
@@ -1035,24 +930,22 @@ fn draw_row(
         g.polyline(&shape, t.text_secondary, 1.0);
         x += hollow;
     }
-    draw_marks(g, x + 2.0, mid, marks, t);
+    draw_marks(g, (x + 10.0, mid), end, &words, t);
 }
 
 /// What a screen reader says after the name.
-fn spoken(row: &RowVm, marks: &[String], used: &[Used; 4]) -> String {
-    let mut out = match row.procs {
+fn spoken(row: &RowVm, uses: &[Use]) -> String {
+    let out = match row.procs {
         0 => "not running".to_string(),
         1 => "running".into(),
         n => format!("running, {n} processes"),
     };
-    for m in marks {
-        out = format!("{out}, {m}");
-    }
-    out + &spoken_activity(used)
+    out + &spoken_marks(&row.state, uses)
 }
 
 #[cfg(test)]
 pub(super) mod tests {
+    use crate::control::Prio;
     use std::time::Instant;
 
     use super::*;
@@ -1313,7 +1206,7 @@ pub(super) mod tests {
             let at = p.line(Some(ROWS + app)).unwrap();
             p.lines[at].y - p.scroll.y
         };
-        p.scroll.y = 1000.0;
+        p.scroll.y = 900.0;
         settle(&mut p);
         let (before, in_view) = (y_of(&p, 25), y_of(&p, 1));
         assert!((0.0..400.0).contains(&before) && in_view < 0.0);
@@ -1405,7 +1298,7 @@ pub(super) mod tests {
         else {
             panic!()
         };
-        assert_eq!((owner, anchor.w), (MENUS + 2, 52.0));
+        assert_eq!((owner, anchor.w), (MENUS + 2, 32.0));
         for id in [ROWS + 2, MENUS + 2] {
             assert!(p.on_event(&Event::Context { id, x: 5.0, y: 6.0 }));
             let [Cmd::AppMenu { app: 2, owner, .. }] = p.commands()[..] else {
@@ -1419,13 +1312,11 @@ pub(super) mod tests {
             y: 0.0,
         };
         assert!(!p.on_event(&none));
-        for id in [ACTIVITY, VIEW] {
-            act(&mut p, id);
-            let [Cmd::Menu(menu)] = &p.commands()[..] else {
-                panic!()
-            };
-            assert_eq!(menu.owner, id);
-        }
+        act(&mut p, FILTER);
+        let [Cmd::Menu(menu)] = &p.commands()[..] else {
+            panic!()
+        };
+        assert_eq!(menu.owner, FILTER);
     }
 
     // --- Pictures ---
@@ -1526,13 +1417,13 @@ pub(super) mod tests {
         let (w, h) = size;
         let mut g = Gfx::offscreen((w * s) as u32, (h * s) as u32, 96.0 * s).expect("gfx");
         let mut ui = Ui::default();
-        let r = rect(0.0, 44.0, w, h - 116.0);
+        let r = rect(68.0, 44.0, w - 68.0, h - 44.0);
         for _ in 0..2 {
             ui.focus = p.focus;
             g.begin(t.bg_bottom);
             let all = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
             g.gradient_fill(&all, t.bg_top, t.bg_bottom);
-            g.rrect(rect(0.0, h - 72.0, w, 72.0), 0.0, Some(t.nav), None);
+            g.rrect(rect(0.0, 44.0, 68.0, h - 44.0), 0.0, Some(t.nav), None);
             ui.begin();
             p.draw(&mut g, &mut ui, r, t);
             for cmd in p.commands() {
@@ -1589,11 +1480,9 @@ pub(super) mod tests {
             act(&mut p, ONLY_IDS);
             act(&mut p, ONLY_IDS + 1);
             act(&mut p, ONLY_IDS + 2);
-            p.on_event(&Event::Action(ACTIVITY));
+            p.on_event(&Event::Action(FILTER));
             picture(&format!("{name}-menu"), &mut p, small, 100, t);
             act(&mut p, ACTIVITY_BY);
-            p.on_event(&Event::Action(VIEW));
-            picture(&format!("{name}-view"), &mut p, small, 100, t);
             p.on_event(&Event::Focus(Some(ROWS + 6)));
             p.scroll.y = 300.0;
             picture(&format!("{name}-focus-small"), &mut p, small, 100, t);
