@@ -24,9 +24,3 @@ pub enum Answer {
     /// Time, free and total bytes.
     Space(Vec<(i64, u64, u64)>),
 }
-
-/// For the stubs: an error, because an empty list would say that there is nothing, and the event
-/// detectors would take the first real one for news.
-fn not_yet() -> windows::core::Error {
-    windows::core::Error::from_hresult(windows::Win32::Foundation::E_NOTIMPL)
-}
