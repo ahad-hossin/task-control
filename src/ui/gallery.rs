@@ -478,6 +478,16 @@ fn gallery_apps_visual() {
         panel.on_reply(id, Reply::App(Box::new(look(&shared))));
         shot("details", Some(&mut panel), DEFAULT, 100);
         shot("details-small", Some(&mut panel), SMALLEST, 150);
+        for a in [details::CHANGE, details::CORE + 6, details::KEEP] {
+            panel.on_event(&Event::Action(a));
+        }
+        shot("details-cores", Some(&mut panel), DEFAULT, 100);
+        shot("details-cores-small", Some(&mut panel), SMALLEST, 150);
+        for core in [0, 1, 2, 3, 6] {
+            panel.on_event(&Event::Action(details::CORE + core));
+        }
+        shot("details-no-core", Some(&mut panel), DEFAULT, 100);
+        panel.on_event(&Event::Action(details::CANCEL));
         panel.on_event(&Event::Action(details::SEE_ALL));
         shot("details-all", Some(&mut panel), DEFAULT, 100);
         let mut panel = settings::open(&shared).unwrap();

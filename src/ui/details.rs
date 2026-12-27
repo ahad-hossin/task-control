@@ -16,7 +16,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rusqlite::OptionalExtension;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_DELETE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    VIRTUAL_KEY, VK_DELETE, VK_DOWN, VK_LEFT, VK_RIGHT, VK_UP,
+};
 
 use crate::apps::{fold, is_file_path, AppMeta};
 use crate::control::{self, guard_of, Guard, Job, Look as FileLook, RuleKind, State};
@@ -29,14 +31,14 @@ use crate::ui::actions::{prio_name, Verb};
 use crate::ui::apps::{unix_now, used, Used, ACTIVITIES};
 use crate::ui::fmt;
 use crate::ui::gfx::{Align, Gfx, Rect};
-use crate::ui::kit::{self, faded, font, rect, Look};
+use crate::ui::kit::{self, edge, faded, font, rect, Look};
 use crate::ui::list::{draw_marks, state_marks};
 use crate::ui::parts::{self, NAME, SMALL, TEXT};
 use crate::ui::procs::{self, Proc, Procs, FEW, LINE_H};
 use crate::ui::screens::{Cmd, Screen, Title, TitleIcon};
 use crate::ui::theme::Theme;
 use crate::ui::timebar::{app_text, app_value};
-use crate::ui::widgets::{Event, Role, Ui, Widget};
+use crate::ui::widgets::{high_contrast_theme, Event, Role, Ui, Widget};
 
 pub fn open(shared: &Arc<Shared>, app: u32) -> Option<Box<dyn Screen>> {
     Some(Box::new(Details::new(shared, app)))
@@ -51,6 +53,14 @@ pub const SEE_ALL: u32 = KILL + 5;
 /// Plus the `RuleKind`.
 const REMOVE: u32 = KILL + 0x10;
 const AGAIN: u32 = KILL + 0x20;
+/// The choice of cores.
+pub const CHANGE: u32 = KILL + 0x30;
+const ALL_CORES: u32 = CHANGE + 1;
+pub const KEEP: u32 = CHANGE + 2;
+const APPLY: u32 = CHANGE + 3;
+pub const CANCEL: u32 = CHANGE + 4;
+/// Plus the number of the logical processor.
+pub const CORE: u32 = KILL + 0x100;
 /// What is only text, numbered in each card. A card has `CARD` numbers.
 const TEXTS: u32 = 0x4100_0000;
 const CARD: u32 = 0x1_0000;
@@ -139,6 +149,16 @@ struct Details {
     /// When the database last gave no answer, which it does while it is being opened.
     stored_failed: Option<Instant>,
 
+    /// The cores that are being chosen, and whether they are for every start.
+    cores: Option<(u64, bool)>,
+    /// The core that Tab stops at.
+    core_at: u32,
+    /// A widget that gets the focus in the next frame.
+    grab: Option<u32>,
+    setting: Option<u64>,
+    /// What there is to know about the last choice of cores.
+    cores_note: Option<String>,
+
     reveal: Option<u64>,
     /// Why the folder was not opened.
     trouble: Option<String>,
@@ -175,6 +195,11 @@ impl Details {
             stored_asked: None,
             stored_old: true,
             stored_failed: None,
+            cores: None,
+            core_at: 0,
+            grab: None,
+            setting: None,
+            cores_note: None,
             reveal: None,
             trouble: None,
             all: false,
@@ -296,6 +321,11 @@ impl Details {
                 s.prio.map(|_| true),
                 format!("CPU priority: {prio}"),
             ),
+            kept(
+                RuleKind::Cores,
+                s.cores.map(|_| true),
+                format!("CPU cores: {}", core_numbers(s.cores.unwrap_or_default())),
+            ),
         ]
         .into_iter()
         .flatten()
@@ -357,6 +387,35 @@ impl Details {
 }
 
 const OWNER: u8 = 4;
+
+/// The numbers of the logical processors in a mask: "0 to 3, 8".
+fn core_numbers(mask: u64) -> String {
+    let has = |i: u32| i < 64 && mask >> i & 1 == 1;
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < 64 {
+        let from = i;
+        while has(i) {
+            i += 1;
+        }
+        match i - from {
+            0 => i += 1,
+            1 => out.push(from.to_string()),
+            2 => out.extend([from.to_string(), (i - 1).to_string()]),
+            _ => out.push(format!("{from} to {}", i - 1)),
+        }
+    }
+    out.join(", ")
+}
+
+/// The cores in use of those of the PC, in words.
+fn cores_text(mask: u64, all: u64) -> String {
+    match (mask & all, all.count_ones()) {
+        (0, _) => "Not the same for all of its processes".into(),
+        (m, n) if m == all => format!("All {n}"),
+        (m, n) => format!("{} of {n}: {}", m.count_ones(), core_numbers(m)),
+    }
+}
 
 /// The tiles. An app that does not run, and a value that could not be read, has dashes.
 fn usage(
@@ -433,6 +492,12 @@ enum Part {
     /// A process, how far it is indented, and whether it has administrator rights.
     Process(Proc, u8, bool),
     Space(f32),
+    /// The cores of the PC, those chosen, and the one that Tab stops at.
+    Cores(u64, u64, u32),
+    /// ID, text, whether it is on and whether it can be changed.
+    Switch(u32, &'static str, bool, bool),
+    /// The first one is the main one.
+    Buttons(Vec<Press>),
 }
 
 /// A word after a value: good, bad or neither.
@@ -457,6 +522,9 @@ const GAP: f32 = 20.0;
 /// Where the values of `Field` begin.
 const VALUES: f32 = 130.0;
 const NUMBER_H: f32 = 44.0;
+/// Cores in a line, and the distance from one line to the next.
+const CORES_WIDE: u32 = 8;
+const CORE_H: f32 = 34.0;
 
 impl Tag {
     fn text(self) -> &'static str {
@@ -483,6 +551,9 @@ impl Part {
             Part::Numbers(all) => all.len().div_ceil(3) as f32 * NUMBER_H + 4.0,
             Part::Process(..) => LINE_H,
             Part::Space(h) => *h,
+            Part::Cores(all, ..) => all.count_ones().div_ceil(CORES_WIDE) as f32 * CORE_H + 6.0,
+            Part::Switch(..) => 36.0,
+            Part::Buttons(_) => 40.0,
         }
     }
 
@@ -564,6 +635,21 @@ impl Part {
                 procs::draw(g, ui, proc_id(p.key.pid), (r, r), (p, *depth), what, t);
             }
             Part::Space(_) => {}
+            Part::Cores(all, chosen, stop) => draw_cores(g, ui, r, (*all, *chosen, *stop), t),
+            Part::Switch(id, text, on, enabled) => {
+                let row = rect(r.x, r.y, r.w, 32.0);
+                g.text(text, row, NAME, t.text, Align::Left);
+                kit::switch(g, ui, *id, row, text, *on, *enabled, t);
+            }
+            Part::Buttons(all) => {
+                let mut x = r.x;
+                for (i, p) in all.iter().enumerate() {
+                    let look = if i == 0 { Look::Main } else { Look::Plain };
+                    let w = kit::button_width(g, p.label).max(80.0);
+                    p.draw(g, ui, rect(x, r.y + 4.0, w, 28.0), look, t);
+                    x += w + 8.0;
+                }
+            }
             Part::Numbers(all) => {
                 let w = r.w / 3.0;
                 for (i, (name, value)) in all.iter().enumerate() {
@@ -584,6 +670,44 @@ impl Part {
             }
         }
     }
+}
+
+/// One key for each logical processor. Tab stops at one of them, the arrow keys go to the others.
+fn draw_cores(g: &mut Gfx, ui: &mut Ui, r: Rect, (all, chosen, stop): (u64, u64, u32), t: &Theme) {
+    const SPACE: f32 = 6.0;
+    let w = (r.w + SPACE) / CORES_WIDE as f32 - SPACE;
+    let contrast = high_contrast_theme(t);
+    for (at, i) in (0..64).filter(|i| all >> i & 1 == 1).enumerate() {
+        let (col, row) = (at as u32 % CORES_WIDE, at as u32 / CORES_WIDE);
+        let at = rect(
+            r.x + col as f32 * (w + SPACE),
+            r.y + row as f32 * CORE_H,
+            w,
+            CORE_H - SPACE,
+        );
+        let id = CORE + i;
+        let on = chosen >> i & 1 == 1;
+        let lit = 0.05 * ui.heat(id).min(1.0);
+        let (fill, ink) = match (on, contrast) {
+            (true, true) => (t.accent, t.on_accent),
+            (true, false) => (faded(t.accent, 0.24 + lit), t.text),
+            (false, true) => (t.bg_bottom, t.text),
+            (false, false) => (faded(t.text, 0.04 + lit), t.text_secondary),
+        };
+        g.rrect(at, 8.0, Some(fill), edge(t));
+        g.text(&i.to_string(), at, SMALL, ink, Align::Center);
+        ui.add(Widget {
+            action: id,
+            selected: on,
+            tab: i == stop,
+            ..Widget::new(id, Role::Switch, at, format!("Core {i}"))
+        });
+    }
+}
+
+/// The number of the logical processor of a key.
+fn core_of(id: u32) -> Option<u32> {
+    id.checked_sub(CORE).filter(|i| *i < 64)
 }
 
 fn proc_id(pid: u32) -> u32 {
@@ -623,6 +747,7 @@ impl Details {
         if !self.procs.is_empty() {
             out.push((5, self.procs_card()));
         }
+        out.extend(self.cores_card().map(|c| (7, c)));
         out.push((6, self.activity_card()));
         if is_file_path(&self.meta.path) {
             out.push((3, self.file_card()));
@@ -772,6 +897,95 @@ impl Details {
         out
     }
 
+    /// `None` where there is nothing to say about cores.
+    fn cores_card(&self) -> Option<Vec<Part>> {
+        let running = !self.procs.is_empty();
+        if !running && !is_file_path(&self.meta.path) {
+            return None;
+        }
+        let head = |press| Part::Head("CPU cores".into(), press);
+        let gray = |text: &str| Part::Words(text.into(), true);
+        let Some(look) = &self.look else {
+            let text = match self.asked {
+                Some(_) => "Reading\u{2026}",
+                None => "They could not be read now.",
+            };
+            return Some(vec![head(None), gray(text)]);
+        };
+        let Some((mask, all)) = look.cores else {
+            let text = "They cannot be chosen on a PC with more than 64 logical processors.";
+            return Some(vec![head(None), gray(text)]);
+        };
+        let mut out = Vec::new();
+        if let Some((chosen, keep)) = self.cores {
+            out.push(head(None));
+            // In the same place, so that nothing below it moves.
+            out.push(gray(match chosen {
+                0 => "Choose at least one core.",
+                _ => "Choose the logical processors it may use. What it starts gets the same.",
+            }));
+            out.push(Part::Cores(all, chosen, self.core_at));
+            let whole = chosen == all;
+            let text = "Also each time it starts";
+            // All of them is what every program gets anyway.
+            out.push(Part::Switch(KEEP, text, keep && !whole, running && !whole));
+            let ready = chosen != 0 && self.setting.is_none();
+            out.push(Part::Buttons(vec![
+                Press::new(APPLY, "Apply", "Apply: CPU cores", ready),
+                Press::new(ALL_CORES, "Choose all", "Choose all cores", !whole),
+                Press::new(CANCEL, "Cancel", "Cancel: CPU cores", true),
+            ]));
+        } else {
+            let free = self.guards().0.is_none();
+            let press = Press::new(CHANGE, "Change", "Change CPU cores", true);
+            out.push(head(free.then_some(press)));
+            let mut text = cores_text(mask, all);
+            if self.state.cores.is_some() {
+                text += ". Set at each start.";
+            }
+            out.push(Part::Words(text, false));
+        }
+        out.extend(self.cores_note.as_deref().map(gray));
+        Some(out)
+    }
+
+    /// Sends the choice, or takes it all back with every core.
+    fn set_cores(&mut self, mask: u64, keep: bool) {
+        let all = self.look.as_ref().and_then(|l| l.cores).map(|c| c.1);
+        let mask = Some(mask).filter(|m| all.is_some_and(|all| m & all != all));
+        let app = self.app;
+        let keep = keep && mask.is_some();
+        self.setting = control::ask(&self.shared, OWNER, Job::Cores { app, mask, keep });
+        self.cores_note = match self.setting {
+            Some(_) => None,
+            None => Some("Task Control is not ready. Try again.".into()),
+        };
+    }
+
+    /// An arrow key on a core. False when it is another key.
+    fn step_core(&mut self, vk: VIRTUAL_KEY) -> bool {
+        let Some((_, all)) = self.look.as_ref().and_then(|l| l.cores) else {
+            return false;
+        };
+        let cores: Vec<u32> = (0..64).filter(|i| all >> i & 1 == 1).collect();
+        let Some(at) = cores.iter().position(|c| *c == self.core_at) else {
+            return false;
+        };
+        let wide = CORES_WIDE as usize;
+        let to = match vk {
+            VK_LEFT => at.checked_sub(1),
+            VK_RIGHT => Some(at + 1),
+            VK_UP => at.checked_sub(wide),
+            VK_DOWN => Some(at + wide),
+            _ => return false,
+        };
+        if let Some(core) = to.and_then(|to| cores.get(to)) {
+            self.core_at = *core;
+            self.grab = Some(CORE + core);
+        }
+        true
+    }
+
     fn activity_card(&self) -> Vec<Part> {
         let mut out = vec![Part::Head("Has used".into(), None)];
         for (last, (icon, name)) in self.activity.iter().zip(ACTIVITIES) {
@@ -865,6 +1079,9 @@ impl Screen for Details {
             || ui.keyboard && line(ui.focus)
             || line(ui.menu.as_ref().map(|m| m.owner));
         self.places.clear();
+        if let Some(id) = self.grab.take() {
+            ui.focus = Some(id);
+        }
         let mut y = self.draw_top(g, ui, r, t);
         for (card, parts) in self.cards() {
             let heights: Vec<f32> = parts.iter().map(|p| p.height(g, r.w)).collect();
@@ -899,7 +1116,13 @@ impl Screen for Details {
             }
             Event::Focus(id) => {
                 self.focus = id;
+                if let Some(core) = id.and_then(core_of) {
+                    self.core_at = core;
+                }
                 false
+            }
+            Event::Key { vk, .. } if self.focus.and_then(core_of).is_some() => {
+                self.step_core(VIRTUAL_KEY(vk))
             }
             Event::Key { vk, shift, .. } if vk == VK_DELETE.0 => {
                 let line = self.focus.and_then(|id| self.line_of(id));
@@ -932,6 +1155,32 @@ impl Screen for Details {
                 }
                 _ => self.stored_failed = Some(Instant::now()),
             }
+            return true;
+        }
+        if self.setting == Some(id) {
+            self.setting = None;
+            self.cores_note = match reply {
+                Reply::Action(r) => {
+                    let failed = r.failed.first().map(|(pid, why)| match pid {
+                        0 => why.clone(),
+                        pid => format!("Process {pid}: {why}"),
+                    });
+                    if r.done > 0 || failed.is_none() {
+                        self.cores = None;
+                        self.grab = Some(CHANGE);
+                    }
+                    let what = if r.done > 0 {
+                        "Some of its processes kept theirs"
+                    } else {
+                        "They were not changed"
+                    };
+                    failed
+                        .map(|why| format!("{what}. {}.", why.trim_end_matches('.')))
+                        .or(r.note)
+                }
+                _ => Some("It is not known whether this worked.".into()),
+            };
+            self.ask_look();
             return true;
         }
         if self.reveal == Some(id) {
@@ -975,6 +1224,7 @@ impl Details {
         const DISABLED: u32 = RuleKind::Disable as u32;
         const NETWORK: u32 = RuleKind::Network as u32;
         const PRIORITY: u32 = RuleKind::Priority as u32;
+        const CORES: u32 = RuleKind::Cores as u32;
         match a {
             KILL => act(self, Verb::Kill),
             DISABLE if self.state.disabled == Some(true) => act(self, Verb::Enable),
@@ -994,6 +1244,43 @@ impl Details {
                     .then(|| "Task Control is not ready".into());
             }
             SEE_ALL => self.all = !self.all,
+            CHANGE => {
+                let Some((mask, all)) = self.look.as_ref().and_then(|l| l.cores) else {
+                    return false;
+                };
+                // Where they differ, all of them is the place to start from.
+                let mask = if mask & all == 0 { all } else { mask & all };
+                // For an app that does not run, "now" would do nothing.
+                let keep = self.state.cores.is_some() || self.procs.is_empty();
+                self.cores = Some((mask, keep));
+                self.core_at = all.trailing_zeros();
+                self.grab = Some(CORE + self.core_at);
+                self.cores_note = None;
+            }
+            CANCEL => {
+                self.cores = None;
+                self.grab = Some(CHANGE);
+            }
+            ALL_CORES | KEEP | APPLY => {
+                let all = self.look.as_ref().and_then(|l| l.cores).map(|c| c.1);
+                let (Some((mask, keep)), Some(all)) = (&mut self.cores, all) else {
+                    return false;
+                };
+                match a {
+                    ALL_CORES => *mask = all,
+                    KEEP => *keep = !*keep,
+                    _ => {
+                        let (mask, keep) = (*mask, *keep);
+                        self.set_cores(mask, keep);
+                    }
+                }
+            }
+            _ if core_of(a).is_some() => {
+                if let (Some((mask, _)), Some(core)) = (&mut self.cores, core_of(a)) {
+                    *mask ^= 1 << core;
+                }
+            }
+            _ if a == REMOVE + CORES => self.set_cores(u64::MAX, false),
             _ if a == REMOVE + DISABLED => act(self, Verb::Enable),
             _ if a == REMOVE + NETWORK => act(self, Verb::Unblock),
             _ if a == REMOVE + PRIORITY => act(self, Verb::Priority(None)),
@@ -1224,7 +1511,7 @@ mod tests {
         lock(&shared.live).proc_now.clear();
         assert!(d.on_event(&Event::Tick));
         let text = said(&mut d);
-        assert!(!text.contains("CPU") && !text.contains("GPU"), "{text}");
+        assert!(!text.contains("CPU:") && !text.contains("GPU"), "{text}");
         assert!(
             text.contains("Not running\n") && text.contains("[End: off]"),
             "{text}"
@@ -1358,6 +1645,118 @@ mod tests {
         );
         assert!(
             text.contains("[Turn on again: Disabled]\n[Remove rule: Disabled]"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn cores_in_words() {
+        assert_eq!(core_numbers(0b1_0000_1111), "0 to 3, 8");
+        assert_eq!(core_numbers(0b1011), "0, 1, 3");
+        assert_eq!(core_numbers(u64::MAX), "0 to 63");
+        assert_eq!(cores_text(0xFFFF, 0xFFFF), "All 16");
+        assert_eq!(cores_text(0xF0, 0xFFFF), "4 of 16: 4 to 7");
+        assert!(cores_text(0, 0xFFFF).starts_with("Not the same"));
+    }
+
+    /// Answers the look that was asked for with these cores.
+    fn with_cores(d: &mut Details, jobs: &Receiver<Job>, cores: Option<(u64, u64)>) {
+        let id = look_asked(jobs).unwrap();
+        let Reply::App(mut look) = look("", &[(100, "Me")]) else {
+            unreachable!()
+        };
+        look.cores = cores;
+        assert!(d.on_reply(id, Reply::App(look)));
+    }
+
+    #[test]
+    fn cores_are_chosen_and_never_none() {
+        let shared = pc(PATH, &[100]);
+        let jobs = with_control(&shared);
+        let mut d = Details::new(&shared, 1);
+        with_cores(&mut d, &jobs, Some((0b1111, 0b1111)));
+        assert!(said(&mut d).contains("[Change CPU cores]\nAll 4\n"));
+        let press = |d: &mut Details, a| assert!(d.on_event(&Event::Action(a)));
+        press(&mut d, CHANGE);
+        said(&mut d);
+        for core in 0..4 {
+            press(&mut d, CORE + core);
+        }
+        let text = said(&mut d);
+        for want in ["Choose at least one core.\n", "[Apply: CPU cores: off]"] {
+            assert!(text.contains(want), "{text}");
+        }
+        press(&mut d, CORE + 2);
+        press(&mut d, KEEP);
+        press(&mut d, APPLY);
+        let sent = |jobs: &Receiver<Job>| match jobs.try_recv() {
+            Ok(Job::Asked(id, job)) => (id, *job),
+            other => panic!("{other:?}"),
+        };
+        let (id, job) = sent(&jobs);
+        let cores = |mask, keep| Job::Cores { app: 1, mask, keep };
+        assert_eq!(job, cores(Some(0b100), true));
+        // Refused: the choice stays open, and says why.
+        let failed = vec![(100, "Access is denied.".to_string())];
+        let report = control::Report {
+            failed,
+            ..Default::default()
+        };
+        assert!(d.on_reply(id, Reply::Action(report)));
+        with_cores(&mut d, &jobs, Some((0b1111, 0b1111)));
+        let text = said(&mut d);
+        let want = "They were not changed. Process 100: Access is denied.\n";
+        assert!(text.contains(want) && d.cores.is_some(), "{text}");
+        // Every core is no rule.
+        press(&mut d, ALL_CORES);
+        press(&mut d, APPLY);
+        let (id, job) = sent(&jobs);
+        assert_eq!(job, cores(None, false));
+        let report = control::Report {
+            done: 1,
+            ..Default::default()
+        };
+        assert!(d.on_reply(id, Reply::Action(report)));
+        assert!(d.cores.is_none());
+        with_cores(&mut d, &jobs, Some((0b1111, 0b1111)));
+
+        // The arrow keys go from core to core; Tab stops at one of them.
+        press(&mut d, CHANGE);
+        said(&mut d);
+        d.on_event(&Event::Focus(Some(CORE)));
+        let key = |d: &mut Details, vk: VIRTUAL_KEY| {
+            let (ctrl, shift) = (false, false);
+            assert!(d.on_event(&Event::Key {
+                vk: vk.0,
+                ctrl,
+                shift
+            }));
+        };
+        key(&mut d, VK_LEFT);
+        assert_eq!(d.core_at, 0);
+        key(&mut d, VK_RIGHT);
+        assert_eq!((d.core_at, d.grab), (1, Some(CORE + 1)));
+
+        // A rule that is there can be taken away.
+        press(&mut d, REMOVE + RuleKind::Cores as u32);
+        assert_eq!(sent(&jobs).1, cores(None, false));
+    }
+
+    #[test]
+    fn cores_that_cannot_be_chosen_say_so() {
+        let shared = pc(PATH, &[100]);
+        let jobs = with_control(&shared);
+        let mut d = Details::new(&shared, 1);
+        with_cores(&mut d, &jobs, None);
+        let text = said(&mut d);
+        assert!(text.contains("more than 64 logical processors") && !text.contains("[Change"));
+        let shared = pc("System", &[4]);
+        let jobs = with_control(&shared);
+        let mut d = Details::new(&shared, 1);
+        with_cores(&mut d, &jobs, Some((3, 3)));
+        let text = said(&mut d);
+        assert!(
+            text.contains("CPU cores\nAll 2") && !text.contains("[Change"),
             "{text}"
         );
     }
