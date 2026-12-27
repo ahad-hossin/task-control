@@ -23,6 +23,7 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 
+use crate::dump;
 use crate::model::Level;
 use crate::recorder::{self, Notice, Shared};
 use crate::setup;
@@ -34,7 +35,8 @@ use crate::ui;
 const CRASH_MAX: u64 = 256 * 1024;
 
 const USAGE: &str = "usage: taskcontrol [--headless | --dbinfo] [--data <dir>] [--dpi <n>]
-       taskcontrol --install | --uninstall [--quiet]
+       taskcontrol --install | --uninstall | --restore [--quiet]
+       taskcontrol --uninstall --quiet --all   (deletes the history and all other data too)
        taskcontrol --version";
 
 #[derive(PartialEq)]
@@ -44,6 +46,7 @@ enum Mode {
     DbInfo,
     Install,
     Uninstall,
+    Restore,
 }
 
 /// What the running copy works with.
@@ -63,7 +66,7 @@ pub fn run() -> i32 {
 pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
     trust_only_windows();
     let (mut mode, mut data, mut dpi) = (Mode::Tray, None::<PathBuf>, None::<u32>);
-    let (mut quiet, mut crashed) = (false, None::<u32>);
+    let (mut quiet, mut all, mut crashed) = (false, false, None::<u32>);
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         let known = match arg.to_str() {
@@ -91,8 +94,16 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
                 mode = Mode::Uninstall;
                 true
             }
+            Some("--restore") => {
+                mode = Mode::Restore;
+                true
+            }
             Some("--quiet") => {
                 quiet = true;
+                true
+            }
+            Some("--all") => {
+                all = true;
                 true
             }
             Some(setup::APART) => true,
@@ -107,12 +118,10 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
             }
             // Our own copy asks for a file or folder: see `system::locks::pick`.
             Some("--pick") => return locks::pick_child(args.next().is_some_and(|k| k == "folder")),
+            // Our own copy saves a memory dump: see `dump::start_writer`.
+            Some(dump::CHILD) => return dump::write_child(),
             // Ends here: what follows `--taskmgr` comes from any program and is never read.
-            Some(later @ ("--restore" | "--taskmgr")) => {
-                use_console(false);
-                eprintln!("{later} is not available in this version.");
-                return 1;
-            }
+            Some("--taskmgr") => return setup::taskmgr::answer_redirect(),
             _ => false,
         };
         if !known {
@@ -121,10 +130,15 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
             return 2;
         }
     }
-    let setup = matches!(mode, Mode::Install | Mode::Uninstall);
+    let setup = matches!(mode, Mode::Install | Mode::Uninstall | Mode::Restore);
     if (setup && data.is_some()) || (quiet && !setup) {
         use_console(false);
-        eprintln!("--data does not go with --install or --uninstall, and only they take --quiet.\n{USAGE}");
+        eprintln!("--data does not go with --install, --uninstall or --restore, and only they take --quiet.\n{USAGE}");
+        return 2;
+    }
+    if all && !(quiet && mode == Mode::Uninstall) {
+        use_console(false);
+        eprintln!("--all goes only with --uninstall --quiet.\n{USAGE}");
         return 2;
     }
     // Before anything that asks Windows for a size. Failing leaves a blurry window.
@@ -135,7 +149,8 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
     }
     match mode {
         Mode::Install => return setup::install(quiet),
-        Mode::Uninstall => return setup::uninstall(quiet),
+        Mode::Uninstall => return setup::uninstall(quiet, all),
+        Mode::Restore => return setup::restore(quiet),
         _ => {}
     }
     if let Some(pid) = crashed {
@@ -164,6 +179,7 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
     let dir = guard.data_dir().map(Path::to_path_buf);
     if let Some(dir) = &dir {
         log_crashes(dir);
+        dump::remove_old_parts(dir);
         // Only from the folder nobody else can write to: the new copy gets our rights.
         if mode == Mode::Tray && !own_folder && setup::installed() {
             start_again_after_crash();
@@ -189,7 +205,9 @@ fn record(copy: Copy) -> i32 {
     let threads = recorder::start(copy.shared.clone());
     let stop = move || {
         setup::ended();
+        dump::cancel();
         threads.stop();
+        dump::stop();
     };
     if copy.headless {
         wait_for_ctrl_c();

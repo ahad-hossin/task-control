@@ -4,19 +4,20 @@ use std::ffi::c_void;
 
 use windows::core::{Owned, Result, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
-    E_INVALIDARG, WIN32_ERROR,
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA, ERROR_MORE_DATA,
+    ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, E_INVALIDARG, HANDLE, WIN32_ERROR,
 };
+use windows::Win32::Security::Authorization::SE_REGISTRY_KEY;
 use windows::Win32::System::Registry::{
     RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegGetValueW,
-    RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
-    KEY_WOW64_64KEY, KEY_WRITE, REG_BINARY, REG_CREATED_NEW_KEY, REG_DWORD,
+    RegOpenKeyExW, RegRenameKey, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+    KEY_READ, KEY_WOW64_64KEY, KEY_WRITE, REG_BINARY, REG_CREATED_NEW_KEY, REG_DWORD,
     REG_OPTION_NON_VOLATILE, REG_OPTION_VOLATILE, REG_ROUTINE_FLAGS, REG_SAM_FLAGS, REG_SZ,
     REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
-    RRF_RT_REG_SZ,
+    RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
 };
 
-use crate::single::{wide, Sd};
+use crate::single::{describe_handle, wide, Sd};
 
 /// Administrators and SYSTEM change it, users read it. Nothing comes from the key above: some of
 /// those give full rights to whoever makes a key there.
@@ -41,6 +42,29 @@ pub fn exists(r: Root, key: &str) -> Result<bool> {
     Ok(open(r, key, KEY_READ)?.is_some())
 }
 
+/// The key under `Machine` has exactly the owner and the rights that `create` gives.
+pub fn is_protected(key: &str) -> Result<bool> {
+    let want = Sd::parse(KEY_SDDL).and_then(|sd| sd.describe());
+    let key = open(Root::Machine, key, KEY_READ)?;
+    let is = key.and_then(|k| describe_handle(HANDLE(k.0), SE_REGISTRY_KEY));
+    Ok(is.is_some() && is == want)
+}
+
+/// Gives the key another name in the same place, with everything in it and in one step. False: that
+/// name is taken, and nothing was changed.
+pub fn rename(r: Root, key: &str, new: &str) -> Result<bool> {
+    let place = key.rsplit_once('\\').ok_or(E_INVALIDARG)?.0;
+    let there = format!(r"{place}\{new}");
+    let (key, new) = (wide(key), wide(new));
+    // SAFETY: both names end with NUL.
+    match unsafe { RegRenameKey(r.key(), PCWSTR(key.as_ptr()), PCWSTR(new.as_ptr())) } {
+        ERROR_SUCCESS => Ok(true),
+        // Windows says "access denied" when the name is taken.
+        ERROR_ACCESS_DENIED if exists(r, &there)? => Ok(false),
+        e => Err(e.into()),
+    }
+}
+
 /// `REG_EXPAND_SZ` is returned as it is, not expanded.
 pub fn text(r: Root, key: &str, name: &str) -> Result<Option<String>> {
     let types = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
@@ -48,6 +72,17 @@ pub fn text(r: Root, key: &str, name: &str) -> Result<Option<String>> {
         let units = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
         String::from_utf16_lossy(&units.take_while(|&u| u != 0).collect::<Vec<_>>())
     }))
+}
+
+/// The lines of a `REG_MULTI_SZ`, with the empty ones between them.
+pub fn texts(r: Root, key: &str, name: &str) -> Result<Vec<String>> {
+    let bytes = get(r, key, name, RRF_RT_REG_MULTI_SZ)?.unwrap_or_default();
+    let units = bytes.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b));
+    let units: Vec<_> = units.collect();
+    Ok(units
+        .split(|&u| u == 0)
+        .map(String::from_utf16_lossy)
+        .collect())
 }
 
 pub fn number(r: Root, key: &str, name: &str) -> Result<Option<u32>> {
@@ -266,6 +301,15 @@ mod tests {
         for bad in ["", r"\", r"Software\"] {
             assert!(delete_key(u, bad).is_err(), "{bad}");
         }
+        let other = format!(r"{top}\b?");
+        assert!(rename(u, &key, "b?").unwrap());
+        assert!(!exists(u, &key).unwrap());
+        assert_eq!(bytes(u, &other, "b").unwrap(), Some(vec![3, 0, 0]));
+        create(u, &key, true).unwrap();
+        assert!(!rename(u, &other, "A").unwrap() && exists(u, &other).unwrap());
+        assert!(values(u, &key).unwrap().is_empty());
+        assert!(rename(u, &format!(r"{top}\none"), "c").is_err());
+
         delete_key(u, &top).unwrap();
         delete_key(u, &top).unwrap();
         assert!(subkeys(u, &top).unwrap().is_empty());

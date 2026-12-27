@@ -4,6 +4,7 @@
 //! The program runs as administrator from now on, so its folder and its task may be changed by
 //! administrators only, and every step of the installation can be undone.
 
+mod leftovers;
 pub mod task;
 pub mod taskmgr;
 
@@ -15,10 +16,11 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::ptr::null_mut;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use windows::core::{Interface, Owned, PCWSTR, PWSTR};
+use windows::core::{s, w, Interface, Owned, BOOL, GUID, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     GetLastError, SetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, HWND, LPARAM,
     WAIT_OBJECT_0, WPARAM,
@@ -32,7 +34,9 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{
+    GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 use windows::Win32::System::ProcessStatus::{EnumProcesses, GetMappedFileNameW};
 use windows::Win32::System::RemoteDesktop::{
     WTSDomainName, WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName, WTS_CURRENT_SESSION,
@@ -44,6 +48,10 @@ use windows::Win32::System::Threading::{
     TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, INFINITE, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
+use windows::Win32::UI::Controls::{
+    TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TDCBF_CANCEL_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION,
+    TDF_SIZE_TO_CONTENT, TDF_USE_COMMAND_LINKS,
+};
 use windows::Win32::UI::Shell::{
     FOLDERID_CommonPrograms, IShellLinkW, SHGetKnownFolderPath, ShellLink, KF_FLAG_DEFAULT,
 };
@@ -52,9 +60,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MB_ICONINFORMATION, MB_SETFOREGROUND, WM_CLOSE,
 };
 
+use crate::block;
+use crate::etw::NetTrace;
 use crate::recorder::Shared;
 use crate::reg::{self, Root};
+use crate::sensors::driver::{self, Removal};
 use crate::single::{self, wide, Sd, Why, DATA_DIR, SHOW_EVENT};
+use crate::ui::fmt;
+use taskmgr::Redirect;
 
 /// A name that Windows knows us by. Tests get their own, so none can touch the real program.
 macro_rules! name {
@@ -132,41 +145,201 @@ pub fn install(quiet: bool) -> i32 {
     }
 }
 
-/// Removes the program and keeps the history. Exit codes as for `install`, but what was removed
-/// before a failure stays removed: run it again.
-pub fn uninstall(quiet: bool) -> i32 {
+/// Removes the program and all it changed in Windows, and its data if the user says so, or with
+/// `everything`, which goes with `quiet`. 0: done, 1: something is left and was named, 2: refused or
+/// cancelled, nothing changed. What was undone before a failure stays undone, and every step can be
+/// run again.
+pub fn uninstall(quiet: bool, everything: bool) -> i32 {
     if !single::is_elevated() {
         return with_rights();
     }
-    match take_out() {
-        Ok(_one) => {
-            tell(
-                quiet,
-                true,
-                &format!("Task Control was removed. Your history is still in {DATA_DIR}."),
-            );
-            // Last, because it tries for a short time only. It keeps `_one` open until it is done.
-            if installed() {
-                if let Err(e) = delete_after_us(DIR, EXE) {
-                    tell(
-                        quiet,
-                        false,
-                        &format!("Delete the folder {DIR} yourself. {e}"),
-                    );
-                    return 1;
-                }
+    let refused = |text: &str| {
+        tell(
+            quiet,
+            false,
+            &format!("Task Control was not removed.\n\n{text}"),
+        );
+        2
+    };
+    let everything = if quiet {
+        everything
+    } else {
+        match ask(&leftovers::data_found()) {
+            Ok(Some(everything)) => everything,
+            Ok(None) => return 2,
+            Err(e) => {
+                return refused(&format!(
+                    "Windows could not show the question. {e} This asks nothing and keeps your history:\n\
+                     taskcontrol --uninstall --quiet"
+                ))
             }
-            0
         }
-        Err((code, text)) => {
+    };
+    let (_one, out) = match take_out(everything, &|_| Ok(())) {
+        Ok(done) => done,
+        Err(text) => return refused(&text),
+    };
+    let good = out.failed.is_empty();
+    tell(quiet, good, &report(&out, everything));
+    // Last, because it tries for a short time only. It keeps `_one` open until it is done.
+    if out.removed && installed() {
+        if let Err(e) = delete_after_us(DIR, EXE) {
             tell(
                 quiet,
                 false,
-                &format!("Task Control was not removed.\n\n{text}"),
+                &format!("Delete the folder {DIR} yourself. {e}"),
             );
-            code
+            return 1;
         }
     }
+    i32::from(!good)
+}
+
+const KEEP: i32 = 101;
+const EVERYTHING: i32 = 102;
+
+/// Whether to remove everything. `None`: the user wants to keep the program.
+fn ask(found: &[(&str, u64)]) -> Done<Option<bool>> {
+    let list = found
+        .iter()
+        .map(|(what, bytes)| format!("\n{what}: {}", fmt::bytes(*bytes)))
+        .collect::<String>();
+    let text = if found.is_empty() {
+        "Task Control has stored no data on this PC.".into()
+    } else {
+        format!("Task Control has stored on this PC:\n{list}")
+    };
+    let (text, keep, all) = (
+        wide(text),
+        wide("Uninstall\nKeeps your history and settings."),
+        wide("Uninstall and remove everything\nDeletes the data above too. It cannot be brought back."),
+    );
+    let buttons = [(KEEP, &keep), (EVERYTHING, &all)].map(|(id, text)| TASKDIALOG_BUTTON {
+        nButtonID: id,
+        pszButtonText: PCWSTR(text.as_ptr()),
+    });
+    let config = TASKDIALOGCONFIG {
+        cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
+        dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_USE_COMMAND_LINKS | TDF_SIZE_TO_CONTENT,
+        dwCommonButtons: TDCBF_CANCEL_BUTTON,
+        pszWindowTitle: w!("Task Control"),
+        pszMainInstruction: w!("Uninstall Task Control?"),
+        pszContent: PCWSTR(text.as_ptr()),
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        nDefaultButton: KEEP,
+        ..Default::default()
+    };
+    type Show = unsafe extern "system" fn(
+        *const TASKDIALOGCONFIG,
+        *mut i32,
+        *mut i32,
+        *mut BOOL,
+    ) -> HRESULT;
+    let mut chosen = 0;
+    // Loaded only here: nothing else needs this library. The manifest inside the program, see
+    // `.cargo/config.toml`, makes it the version that has this function.
+    // SAFETY: the function has this type. What `config` points to outlives the call.
+    unsafe {
+        let library = LoadLibraryExW(w!("comctl32.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        let show = GetProcAddress(library.map_err(plain)?, s!("TaskDialogIndirect"))
+            .ok_or("A part of it is missing.")?;
+        let show = std::mem::transmute::<unsafe extern "system" fn() -> isize, Show>(show);
+        show(&config, &mut chosen, null_mut(), null_mut())
+            .ok()
+            .map_err(plain)?;
+    }
+    Ok(match chosen {
+        KEEP => Some(false),
+        EVERYTHING => Some(true),
+        _ => None,
+    })
+}
+
+/// What the user reads at the end.
+fn report(out: &Outcome, everything: bool) -> String {
+    let mut text = String::from(match (out.removed, out.failed.is_empty()) {
+        (true, true) => "Task Control was removed.",
+        (true, false) => "Task Control was removed, but this is left:",
+        (false, _) => "Task Control was not removed. This failed:",
+    });
+    for what in &out.failed {
+        text += &format!("\n- {what}");
+    }
+    for note in &out.notes {
+        text += &format!("\n\n{note}");
+    }
+    if !out.waiting.is_empty() {
+        text += &format!(
+            "\n\nThis is in use and goes when the PC restarts. Restart before you install Task \
+             Control again:\n{}",
+            out.waiting.join("\n")
+        );
+    }
+    if !out.removed {
+        return text + "\n\nThe program is still there. You can run the uninstall again.";
+    }
+    if !everything {
+        text += &format!("\n\nYour history is still in {DATA_DIR}.");
+    }
+    text + "\n\nStartup apps that you switched off stay off. You can switch them on in the \
+            Settings of Windows."
+}
+
+/// Takes away every rule that Task Control made in Windows, without the history file. 0: done, 1:
+/// something is left, 2: refused, nothing changed.
+///
+/// shortcut: a copy from another place without a window in this session is not found and goes on
+/// running; look for who holds the file `lock` in the data folder, if that is ever seen.
+pub fn restore(quiet: bool) -> i32 {
+    if !single::is_elevated() {
+        return with_rights();
+    }
+    let _com = Com::new();
+    let _ = single::enable_debug_privilege();
+    let (mut done, mut left) = (Vec::new(), Vec::new());
+    // Before the rules: ended in between, the next start must not count on the stored ones.
+    let noted = reg::create(Root::Machine, STATE_KEY, false)
+        .and_then(|_| reg::set_number(Root::Machine, STATE_KEY, RESTORED, 1));
+    if let Err(e) = noted {
+        left.push(format!("The history could not be told. {}", plain(e)));
+    }
+    // First, and before the copies end: they leave alone what is switched off.
+    let replaced = taskmgr::state() == Redirect::On;
+    let _ = redirect_off();
+    // A running copy would go on ending disabled apps.
+    left.extend(close(copies()).err());
+    // Again, as a copy may have switched it on until it was closed.
+    match redirect_off() {
+        Ok(()) if replaced => done.push("Windows Task Manager".into()),
+        Ok(()) => {}
+        Err(e) => left.push(e),
+    }
+    for (what, result) in block::remove_all() {
+        match result {
+            Ok(()) => done.push(what),
+            Err(e) => left.push(format!("{what}: {e}")),
+        }
+    }
+    let (list, still) = (done.join("\n"), left.join("\n"));
+    let text = match (left.is_empty(), done.is_empty()) {
+        (true, true) => "There was nothing to restore.".into(),
+        (true, false) => format!("These work as before again:\n\n{list}"),
+        (false, true) => format!("Not everything was restored.\n\n{still}"),
+        (false, false) => format!(
+            "Not everything was restored.\n\n{still}\n\nThese work as before again:\n\n{list}"
+        ),
+    };
+    tell(quiet, left.is_empty(), &text);
+    i32::from(!left.is_empty())
+}
+
+const RESTORED: &str = "Restored";
+
+/// `restore` ran since the last call, so the stored rules are void. True only once.
+pub fn take_restored() -> bool {
+    matches!(reg::number(Root::Machine, STATE_KEY, RESTORED), Ok(Some(1)))
+        && reg::delete_value(Root::Machine, STATE_KEY, RESTORED).is_ok()
 }
 
 /// The running copy has the show event.
@@ -320,6 +493,9 @@ fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
     let version = reg::text(Root::Machine, ENTRY, "DisplayVersion").map_err(plain)?;
     if version.as_deref().is_some_and(|v| newer(v, VERSION)) {
         return Err("A newer version is installed. Uninstall it first.".into());
+    }
+    if leftovers::data_waits()? {
+        return Err("Restart the PC first. It still has to delete the old data of Task Control, and would delete the new data too.".into());
     }
     let old_task = task::xml().map_err(plain)?;
     let old_state = task::state().map_err(plain)?;
@@ -555,10 +731,14 @@ fn write_entry(version: &str, size_kb: u32) -> windows::core::Result<()> {
 
 /// The start menu of all users: only administrators can write there.
 fn programs_dir() -> Done<PathBuf> {
+    known_folder(&FOLDERID_CommonPrograms)
+        .map_err(|e| format!("Windows did not say where the start menu is. {}", plain(e)))
+}
+
+fn known_folder(id: &GUID) -> windows::core::Result<PathBuf> {
     // SAFETY: Windows allocates the text, and it is freed once.
     unsafe {
-        let path = SHGetKnownFolderPath(&FOLDERID_CommonPrograms, KF_FLAG_DEFAULT, None)
-            .map_err(|e| format!("Windows did not say where the start menu is. {}", plain(e)))?;
+        let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)?;
         let dir = std::ffi::OsString::from_wide(path.as_wide());
         CoTaskMemFree(Some(path.0 as *const c_void));
         Ok(dir.into())
@@ -579,51 +759,228 @@ fn write_link(path: &Path) -> windows::core::Result<()> {
 
 // ----- Uninstall -----
 
-/// Everything but what this process itself keeps open: its own file and the folder around it. The
-/// handle returned keeps another installation from starting in between.
-fn take_out() -> Result<Owned<HANDLE>, (i32, String)> {
-    let refused = |text| (2, text);
-    let failed = |text| (1, format!("{text}\n\nTry to uninstall again."));
-    let _com = Com::new();
-    let one = only_one().map_err(refused)?;
-    let _ = single::enable_debug_privilege();
-    let task = task::xml().map_err(|e| refused(plain(e)))?;
-    let entry = reg::text(Root::Machine, ENTRY, "DisplayName").map_err(|e| refused(plain(e)))?;
-    let dir = fs::symlink_metadata(DIR).is_ok();
-    if task.is_none() && entry.is_none() && !dir {
-        return Err(refused("It is not installed.".into()));
-    }
-    // Held open, so that the names below mean our files in our folder.
-    let folder = if dir {
-        Some(open_dir().map_err(refused)?.0)
-    } else {
-        None
-    };
+/// What the uninstallation does, in this order.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Step {
+    /// The stand-in for Task Manager.
+    Redirect,
+    /// Running copies.
+    Close,
+    /// Disabled apps and blocked networks.
+    Rules,
+    Driver,
+    /// The scheduled task and the start menu.
+    Entries,
+    /// History, settings and all other data.
+    History,
+    Program,
+}
 
-    close(copies()).map_err(failed)?;
-    let steps = || -> Done {
-        task::remove()
-            .map_err(|e| format!("The scheduled task could not be removed. {}", plain(e)))?;
-        remove(programs_dir()?.join(LINK))?;
-        for file in [NEW, OLD, RESTORE] {
-            remove(file)?;
+#[derive(Default, PartialEq, Debug)]
+struct Outcome {
+    /// The program is gone, up to the file that this process runs from.
+    removed: bool,
+    failed: Vec<String>,
+    notes: Vec<String>,
+    /// In use, and gone after a restart.
+    waiting: Vec<String>,
+}
+
+/// `run` does a step and may return a note for the user. The program goes last, and only if
+/// everything is undone that needs it for that.
+fn run_steps(everything: bool, run: &mut dyn FnMut(Step) -> Done<Option<String>>) -> Outcome {
+    use Step::*;
+    let mut out = Outcome::default();
+    let mut undone = true;
+    for step in [Redirect, Close, Rules, Driver, Entries, History, Program] {
+        if (step == History && !everything) || (step == Program && !undone) {
+            continue;
         }
-        if !installed() {
-            for_5_s(|| remove(EXE))?;
+        match run(step) {
+            Ok(note) => {
+                out.notes.extend(note);
+                out.removed = step == Program;
+            }
+            Err(e) => {
+                out.failed.push(e);
+                match step {
+                    Redirect | Close => break,
+                    History => {}
+                    _ => undone = false,
+                }
+            }
         }
-        reg::delete_key(Root::Machine, ENTRY).map_err(|e| {
-            format!(
-                "The entry in Installed apps could not be removed. {}",
-                plain(e)
-            )
-        })
-    };
-    steps().map_err(failed)?;
-    drop(folder);
-    if !installed() {
-        let _ = fs::remove_dir(DIR); // stays if someone else has put a file there
     }
-    Ok(one)
+    out
+}
+
+/// Everything but what this process itself keeps open: its own file and the folder around it. The
+/// handle returned keeps another installation from starting in between. An error means that the
+/// installation was left as it is. `at` is asked after each step; tests let it fail.
+fn take_out(
+    everything: bool,
+    at: &dyn Fn(Step) -> Done,
+) -> Result<(Owned<HANDLE>, Outcome), String> {
+    let _com = Com::new();
+    let one = only_one()?;
+    let _ = single::enable_debug_privilege();
+    // What cannot be read counts as there: its step says what is wrong. Data alone counts if it is
+    // to go: after a removal that kept it, this is the way to delete it.
+    let there = !matches!(task::xml(), Ok(None))
+        || !matches!(reg::text(Root::Machine, ENTRY, "DisplayName"), Ok(None))
+        || fs::symlink_metadata(DIR).is_ok()
+        || driver_is_marked()
+        || (everything && !leftovers::data_found().is_empty());
+    if !there {
+        // After a crash it may still be there, and nothing would open for Task Manager.
+        redirect_off()?;
+        return Err("It is not installed.".into());
+    }
+    let own = copies().iter().any(|c| c.installed);
+    let mut waiting = Vec::new();
+    let mut out = run_steps(everything, &mut |step| {
+        let note = do_step(step, &mut waiting).and_then(|note| at(step).map(|()| note));
+        // Nothing was removed yet, so the user gets the program back.
+        if step == Step::Close && own && note.is_err() && task::run().is_err() {
+            return note.map_err(|e| format!("{e} Start Task Control again."));
+        }
+        note
+    });
+    if out.removed {
+        let mut others = Vec::new();
+        for found in leftovers::look_again(everything) {
+            let named = |list: &[String]| list.iter().any(|text| text.contains(&found.what));
+            if named(&waiting) || named(&out.failed) {
+                continue;
+            }
+            if found.ours {
+                out.failed.push(format!("{} is still there.", found.what));
+            } else {
+                others.push(found.what);
+            }
+        }
+        if !others.is_empty() {
+            out.notes.push(format!(
+                "Windows made these files when a program with our name crashed. They belong to \
+                 another user or do not say which program it was, so they were not deleted:\n{}",
+                others.join("\n")
+            ));
+        }
+    }
+    out.waiting = waiting;
+    Ok((one, out))
+}
+
+fn do_step(step: Step, waiting: &mut Vec<String>) -> Done<Option<String>> {
+    match step {
+        Step::Redirect => redirect_off()?,
+        Step::Close => {
+            close(copies())?;
+            // Again, as a copy may have switched it on until it was closed.
+            redirect_off()?;
+            // A copy that was ended by force leaves it running until the PC restarts.
+            let _ = NetTrace::stop_orphan();
+        }
+        Step::Rules => {
+            let rules = block::remove_all().into_iter();
+            let left = rules.filter_map(|(what, r)| Some(format!("{what}: {}", r.err()?)));
+            all_done(left).map_err(|e| format!("Apps are still disabled or blocked. {e}"))?;
+        }
+        Step::Driver => {
+            if driver_waits(driver::remove())? {
+                waiting.push(leftovers::DRIVER.into());
+            }
+        }
+        Step::Entries => {
+            let task = task::remove()
+                .map_err(|e| format!("The scheduled task could not be removed. {}", plain(e)));
+            let link = programs_dir().and_then(|dir| remove(dir.join(LINK)));
+            all_done([task, link].into_iter().filter_map(Result::err))?;
+        }
+        Step::History => {
+            let data = leftovers::delete_data(Path::new(DATA_DIR), waiting);
+            let reports = leftovers::delete_reports();
+            let note = data.as_ref().ok().cloned().flatten();
+            all_done(
+                [data.map(drop), reports]
+                    .into_iter()
+                    .filter_map(Result::err),
+            )?;
+            return Ok(note);
+        }
+        Step::Program => return remove_program(),
+    }
+    Ok(None)
+}
+
+fn all_done(left: impl Iterator<Item = String>) -> Done {
+    let left: Vec<_> = left.collect();
+    if left.is_empty() {
+        return Ok(());
+    }
+    Err(left.join(" "))
+}
+
+/// Off, and looked at again.
+fn redirect_off() -> Done {
+    let failed = "Windows Task Manager is still replaced.";
+    taskmgr::set(false).map_err(|e| format!("{failed} {e}"))?;
+    if taskmgr::state() == Redirect::On {
+        return Err(failed.into());
+    }
+    Ok(())
+}
+
+/// `driver::remove` touches only a driver that is surely ours and that nobody else uses. True: it
+/// is gone after a restart.
+fn driver_waits(done: Done<Removal>) -> Done<bool> {
+    let failed = |why| format!("{} was not removed. {why}", leftovers::DRIVER);
+    match done.map_err(failed)? {
+        Removal::Removed | Removal::NotOurs => Ok(false),
+        Removal::AfterRestart => Ok(true),
+        Removal::InUse => Err(failed(
+            "Another program is using it. Close that program.".into(),
+        )),
+    }
+}
+
+fn driver_is_marked() -> bool {
+    let mark = reg::number(Root::Machine, STATE_KEY, driver::MARK);
+    matches!(mark, Ok(Some(1)))
+}
+
+/// The files, our key and, last, the entry in Installed apps, by which this can be run again.
+fn remove_program() -> Done<Option<String>> {
+    // Held open, so that the names below mean our files in our folder.
+    let folder = match fs::symlink_metadata(DIR) {
+        Ok(_) => Some(open_dir()?.0),
+        Err(_) => None,
+    };
+    for file in [NEW, OLD, RESTORE] {
+        for_5_s(|| remove(file))?;
+    }
+    // A driver that waits for a restart may keep its mark: by it, a new installation or another
+    // uninstall knows that the rest is ours.
+    if !driver_is_marked() {
+        reg::delete_key(Root::Machine, STATE_KEY).map_err(|e| {
+            let e = plain(e);
+            format!("The registry key HKEY_LOCAL_MACHINE\\{STATE_KEY} could not be deleted. {e}")
+        })?;
+    }
+    if !installed() {
+        for_5_s(|| remove(EXE))?;
+    }
+    reg::delete_key(Root::Machine, ENTRY).map_err(|e| {
+        let e = plain(e);
+        format!("The entry in Installed apps could not be removed. {e}")
+    })?;
+    drop(folder);
+    if installed() {
+        return Ok(None); // see `delete_after_us`
+    }
+    let _ = fs::remove_dir(DIR);
+    let stays = fs::symlink_metadata(DIR).is_ok();
+    Ok(stays.then(|| format!("The folder {DIR} stays, because other files are in it.")))
 }
 
 /// A running program cannot delete its own file, so `cmd` does it once we are gone: exactly this
@@ -856,7 +1213,7 @@ pub(crate) fn plain(e: windows::core::Error) -> String {
 pub(crate) struct Com(bool);
 
 impl Com {
-    pub(crate) fn new() -> Com {
+    pub fn new() -> Com {
         // SAFETY: undone on drop, on the same thread.
         Com(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
     }
@@ -872,4 +1229,4 @@ impl Drop for Com {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

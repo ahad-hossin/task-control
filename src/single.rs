@@ -6,7 +6,7 @@
 //! unless the event carries exactly the access rules we create it with.
 
 use std::ffi::{c_void, OsStr, OsString};
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::{addr_of, null_mut};
 use std::time::{Duration, Instant};
@@ -240,6 +240,14 @@ fn local_path(dir: &Path) -> bool {
     matches!(parts.next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
         && parts.next() == Some(Component::RootDir)
         && parts.all(|c| matches!(c, Component::Normal(n) if !n.to_string_lossy().contains(':')))
+}
+
+/// Where the open handle really is, as `\\?\X:\...`, with every link on the way followed.
+pub(crate) fn real_path(h: HANDLE) -> Option<PathBuf> {
+    let mut buf = [0u16; 1024];
+    let len = unsafe { GetFinalPathNameByHandleW(h, &mut buf, VOLUME_NAME_DOS) } as usize;
+    let path = buf.get(..len).filter(|p| !p.is_empty())?;
+    Some(OsString::from_wide(path).into())
 }
 
 /// Where the open handle really is must be `\\?\X:\...` on a fixed drive. This follows any links
@@ -554,7 +562,7 @@ fn with_user(f: impl FnOnce(PSID) -> Result<()>) -> Result<()> {
     }
 }
 
-fn own_token(access: TOKEN_ACCESS_MASK) -> Result<Owned<HANDLE>> {
+pub(crate) fn own_token(access: TOKEN_ACCESS_MASK) -> Result<Owned<HANDLE>> {
     token(unsafe { GetCurrentProcess() }, access)
 }
 
@@ -567,7 +575,7 @@ fn token(process: HANDLE, access: TOKEN_ACCESS_MASK) -> Result<Owned<HANDLE>> {
 }
 
 /// `T` must be plain numbers, as large as what Windows returns for `class` or larger.
-fn token_value<T: Copy>(token: &HANDLE, class: TOKEN_INFORMATION_CLASS) -> Result<T> {
+pub(crate) fn token_value<T: Copy>(token: &HANDLE, class: TOKEN_INFORMATION_CLASS) -> Result<T> {
     let mut value = std::mem::MaybeUninit::<T>::zeroed();
     let mut len = 0;
     unsafe {
@@ -709,14 +717,10 @@ pub(crate) mod tests {
     use std::sync::Mutex;
 
     use windows::Win32::Foundation::{E_ACCESSDENIED, WAIT_OBJECT_0, WAIT_TIMEOUT};
-    use windows::Win32::Security::{
-        CreateRestrictedToken, CreateWellKnownSid, GetSecurityDescriptorSacl, SetTokenInformation,
-        TokenIntegrityLevel, LUA_TOKEN, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT,
-        TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL,
-    };
+    use windows::Win32::Security::GetSecurityDescriptorSacl;
     use windows::Win32::System::Threading::{
-        CreateProcessAsUserW, GetExitCodeProcess, WaitForSingleObject, PROCESS_CREATION_FLAGS,
-        PROCESS_INFORMATION, STARTUPINFOW, SYNCHRONIZATION_SYNCHRONIZE,
+        GetExitCodeProcess, WaitForSingleObject, PROCESS_CREATION_FLAGS,
+        SYNCHRONIZATION_SYNCHRONIZE,
     };
     use windows::Win32::UI::Shell::CommandLineToArgvW;
 
@@ -989,54 +993,16 @@ pub(crate) mod tests {
         let exe = std::env::current_exe().unwrap().into_os_string();
         let rest = ["--exact", test, "--ignored", "--nocapture"].map(OsString::from);
         let mut line = join_args(std::iter::once(exe).chain(rest));
+        std::env::set_var(CHILD_VAR, job);
+        let made = crate::launch::start_restricted(
+            PCWSTR::null(),
+            &mut line,
+            PROCESS_CREATION_FLAGS(0),
+            PCWSTR::null(),
+        );
+        std::env::remove_var(CHILD_VAR);
+        let made = made.unwrap();
         unsafe {
-            let token = own_token(
-                TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT,
-            )
-            .unwrap();
-            let mut low = HANDLE::default();
-            CreateRestrictedToken(*token, LUA_TOKEN, None, None, None, &mut low).unwrap();
-            let low = Owned::new(low);
-            let mut sid = [0u32; 17];
-            let mut sid_len = size_of_val(&sid) as u32;
-            let medium = PSID(sid.as_mut_ptr() as _);
-            CreateWellKnownSid(WinMediumLabelSid, None, Some(medium), &mut sid_len).unwrap();
-            let label = TOKEN_MANDATORY_LABEL {
-                Label: SID_AND_ATTRIBUTES {
-                    Sid: medium,
-                    Attributes: 0x20,
-                }, // SE_GROUP_INTEGRITY
-            };
-            let label_len = size_of::<TOKEN_MANDATORY_LABEL>() as u32 + sid_len;
-            SetTokenInformation(
-                *low,
-                TokenIntegrityLevel,
-                &label as *const _ as _,
-                label_len,
-            )
-            .unwrap();
-
-            let startup = STARTUPINFOW {
-                cb: size_of::<STARTUPINFOW>() as u32,
-                ..Default::default()
-            };
-            let mut made = PROCESS_INFORMATION::default();
-            std::env::set_var(CHILD_VAR, job);
-            let result = CreateProcessAsUserW(
-                Some(*low),
-                PCWSTR::null(),
-                Some(PWSTR(line.as_mut_ptr())),
-                None,
-                None,
-                false,
-                PROCESS_CREATION_FLAGS(0),
-                None,
-                PCWSTR::null(),
-                &startup,
-                &mut made,
-            );
-            std::env::remove_var(CHILD_VAR);
-            result.unwrap();
             let (process, _thread) = (Owned::new(made.hProcess), Owned::new(made.hThread));
             assert!(signalled(*process, 30_000), "child did not finish");
             let mut code = 1;

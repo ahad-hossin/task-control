@@ -67,8 +67,8 @@ const HOSTS: [&str; 12] = [
     "wt",
 ];
 
-const BAD_RECORD: &str = "Windows' on/off record of this entry cannot be read";
-const BAD_ENTRY: &str = "This entry cannot be read";
+pub(crate) const BAD_RECORD: &str = "Windows' on/off record of this entry cannot be read";
+pub(crate) const BAD_ENTRY: &str = "This entry cannot be read";
 const POLICY: &str = "Set by your organization";
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]

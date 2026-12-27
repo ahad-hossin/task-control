@@ -207,7 +207,7 @@ fn check(path: &str, stamp: (u64, i64)) -> Option<([u8; 32], Seal, String)> {
     still.then_some((sha256, seal, package))
 }
 
-fn sha256(file: &mut File) -> Option<[u8; 32]> {
+pub(crate) fn sha256(file: &mut File) -> Option<[u8; 32]> {
     let mut hash = BCRYPT_HASH_HANDLE::default();
     let mut out = [0u8; 32];
     let mut buf = vec![0u8; 256 * 1024];

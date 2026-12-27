@@ -41,7 +41,8 @@ const SYS: &[u8] = include_bytes!("../../assets/pawnio/PawnIO.sys");
 const CAT: &[u8] = include_bytes!("../../assets/pawnio/PawnIO.cat");
 const INF: &[u8] = include_bytes!("../../assets/pawnio/pawnio.inf");
 const INF_NAME: &str = "pawnio.inf";
-const FILES: [(&str, &[u8]); 3] = [("PawnIO.sys", SYS), ("PawnIO.cat", CAT), (INF_NAME, INF)];
+pub(crate) const FILES: [(&str, &[u8]); 3] =
+    [("PawnIO.sys", SYS), ("PawnIO.cat", CAT), (INF_NAME, INF)];
 /// Microsoft signs with this name what passed its hardware program.
 const SIGNER: &str = "Microsoft Windows Hardware Compatibility Publisher";
 
@@ -55,7 +56,7 @@ const SERVICE: &str = r"SYSTEM\CurrentControlSet\Services\PawnIO";
 const OFFICIAL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO";
 
 /// 1: we set the driver up, or began to.
-const MARK: &str = "Driver";
+pub(crate) const MARK: &str = "Driver";
 /// 1: Windows had this very driver package before, so it stays.
 const KEEP: &str = "DriverPackageKeep";
 
