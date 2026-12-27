@@ -28,7 +28,7 @@ use crate::ui::gfx::{Gfx, Rect};
 use crate::ui::monitor::Monitor;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{Event, Menu, Ui};
-use crate::ui::{apps, cost, details, event_panel, events, run, settings, system};
+use crate::ui::{apps, cost, details, event_panel, events, pagefile, run, settings, system};
 
 /// What fills the area between the title bar and the navigation bar, or the panel in it.
 ///
@@ -138,6 +138,8 @@ pub enum Panel {
     Settings,
     /// Starts a program.
     Run,
+    /// The page file.
+    PageFile,
 }
 
 impl Panel {
@@ -148,6 +150,7 @@ impl Panel {
             Panel::Settings => 6,
             Panel::Cost => 9,
             Panel::Run => 10,
+            Panel::PageFile => 11,
         }
     }
 }
@@ -221,6 +224,7 @@ pub fn panel(p: &Panel, shared: &Arc<Shared>) -> Option<Box<dyn Screen>> {
         Panel::Cost => cost::open(shared),
         Panel::Settings => settings::open(shared),
         Panel::Run => run::open(shared),
+        Panel::PageFile => pagefile::open(shared),
     }
 }
 

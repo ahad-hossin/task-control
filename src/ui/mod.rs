@@ -20,6 +20,7 @@ pub mod kit;
 pub mod list;
 pub mod monitor;
 pub mod motion;
+pub mod pagefile;
 pub mod parts;
 pub mod power;
 pub mod procs;

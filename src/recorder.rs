@@ -29,7 +29,7 @@ use crate::facts::{self, Facts};
 use crate::model::{Entry, Level, Measure, ProcKey, ProcNow, Row, SysVals};
 use crate::sample::{self, SamplerCmd};
 use crate::sensors;
-use crate::system;
+use crate::system::{self, pagefile};
 use crate::ui::graph::Pt;
 use crate::ui::{fmt, WM_NOTICE, WM_QUERY_DONE, WM_SETTINGS};
 
@@ -75,6 +75,8 @@ pub struct Details {
     pub cpu_mhz: Option<u32>,
     pub mem_reserved_kb: Option<u64>,
     pub mem_cached_kb: Option<u64>,
+    /// The page files in use. Not in the history. `None`: Windows does not say.
+    pub page_files: Option<Vec<pagefile::File>>,
     pub disk_response_us: Option<u64>,
     pub gpu_name: Option<String>,
     pub gpu_driver: Option<String>,

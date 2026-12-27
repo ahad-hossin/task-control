@@ -11,7 +11,7 @@ use windows::Win32::Security::Authorization::SE_REGISTRY_KEY;
 use windows::Win32::System::Registry::{
     RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegGetValueW,
     RegOpenKeyExW, RegRenameKey, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
-    KEY_READ, KEY_WOW64_64KEY, KEY_WRITE, REG_BINARY, REG_CREATED_NEW_KEY, REG_DWORD,
+    KEY_READ, KEY_WOW64_64KEY, KEY_WRITE, REG_BINARY, REG_CREATED_NEW_KEY, REG_DWORD, REG_MULTI_SZ,
     REG_OPTION_NON_VOLATILE, REG_OPTION_VOLATILE, REG_ROUTINE_FLAGS, REG_SAM_FLAGS, REG_SZ,
     REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
     RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
@@ -83,6 +83,22 @@ pub fn texts(r: Root, key: &str, name: &str) -> Result<Vec<String>> {
         .split(|&u| u == 0)
         .map(String::from_utf16_lossy)
         .collect())
+}
+
+/// A `REG_MULTI_SZ` as it is, without the zeros at its end. Not there is the same as empty.
+pub fn list(r: Root, key: &str, name: &str) -> Result<Vec<u16>> {
+    let bytes = get(r, key, name, RRF_RT_REG_MULTI_SZ)?.unwrap_or_default();
+    let units = bytes.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b));
+    let mut units: Vec<u16> = units.collect();
+    units.truncate(units.iter().rposition(|&u| u != 0).map_or(0, |i| i + 1));
+    Ok(units)
+}
+
+/// Writes what `list` reads.
+pub fn set_list(r: Root, key: &str, name: &str, v: &[u16]) -> Result<()> {
+    let end: &[u16] = if v.is_empty() { &[0] } else { &[0, 0] };
+    let v: Vec<u8> = v.iter().chain(end).flat_map(|u| u.to_le_bytes()).collect();
+    set(r, key, name, REG_MULTI_SZ, &v)
 }
 
 pub fn number(r: Root, key: &str, name: &str) -> Result<Option<u32>> {
@@ -188,20 +204,20 @@ fn set(r: Root, key: &str, name: &str, kind: REG_VALUE_TYPE, v: &[u8]) -> Result
 
 /// Names of the values.
 pub fn values(r: Root, key: &str) -> Result<Vec<String>> {
-    list(r, key, |key, i, name, len| {
+    names(r, key, |key, i, name, len| {
         // SAFETY: `len` is the size of the buffer behind `name`.
         unsafe { RegEnumValueW(key, i, Some(name), len, None, None, None, None) }
     })
 }
 
 pub fn subkeys(r: Root, key: &str) -> Result<Vec<String>> {
-    list(r, key, |key, i, name, len| {
+    names(r, key, |key, i, name, len| {
         // SAFETY: as in `values`.
         unsafe { RegEnumKeyExW(key, i, Some(name), len, None, None, None, None) }
     })
 }
 
-fn list(
+fn names(
     r: Root,
     key: &str,
     next: impl Fn(HKEY, u32, PWSTR, &mut u32) -> WIN32_ERROR,
@@ -290,6 +306,13 @@ mod tests {
         assert!(text(u, &key, "n").is_err() && number(u, &key, "t").is_err());
         set_bytes(u, &key, "b", &[3, 0, 0]).unwrap();
         assert_eq!(bytes(u, &key, "b").unwrap(), Some(vec![3, 0, 0]));
+        for v in ["", "one", "one\0two", "one\0\0three"] {
+            let v: Vec<u16> = v.encode_utf16().collect();
+            set_list(u, &key, "l", &v).unwrap();
+            assert_eq!(list(u, &key, "l").unwrap(), v);
+        }
+        assert!(list(u, &key, "missing").unwrap().is_empty() && list(u, &key, "t").is_err());
+        delete_value(u, &key, "l").unwrap();
         let mut names = values(u, &key).unwrap();
         names.sort();
         assert_eq!(names, ["b", "n", "t"]);

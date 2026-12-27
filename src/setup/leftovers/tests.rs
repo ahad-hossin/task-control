@@ -85,12 +85,14 @@ fn every_place_that_is_written_is_in_the_table() {
         ("setup/task.rs", 1),
         ("setup/taskmgr.rs", 4),
         ("single.rs", 3),
+        ("system/pagefile.rs", 1),
         ("system/startup.rs", 3),
     ];
     // These leave nothing of ours.
     const NOT_OURS: &[&str] = &[
         "reg.rs",             // what the others call
         "system/startup.rs",  // the user's choice for other programs, in the settings of Windows
+        "system/pagefile.rs", // the user's choice for Windows, which stays
         "setup/leftovers.rs", // asks Windows to delete at the restart
     ];
     fn walk(dir: &Path, files: &mut Vec<PathBuf>) {

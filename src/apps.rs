@@ -83,6 +83,10 @@ impl AppMeta {
     }
 }
 
+/// The path of the process in which Windows keeps memory that it has packed. It is no app.
+pub const COMPRESSED: &str = "Memory Compression";
+const COMPRESSED_NAME: &str = "Windows (compressed memory)";
+
 /// App IDs by path, compared without case. Lives behind a mutex in `recorder::Shared`.
 ///
 /// A path is a Win32 path, or a bare image name for a process whose path cannot be read (System, Registry,
@@ -111,7 +115,7 @@ impl Registry {
             self.max = self.max.max(id);
             let name = name
                 .map(|n| clean(&n, MAX_NAME))
-                .filter(|n| !n.is_empty())
+                .filter(|n| !n.is_empty() && path != COMPRESSED)
                 .unwrap_or_else(|| stem_name(&path));
             let publisher = clean(&publisher.unwrap_or_default(), MAX_NAME);
             self.metas.insert(
@@ -162,7 +166,7 @@ impl Registry {
         self.changes += 1;
         if let Some(m) = self.metas.get_mut(&id) {
             let name = clean(name, MAX_NAME);
-            m.name = if name.is_empty() {
+            m.name = if name.is_empty() || m.path == COMPRESSED {
                 stem_name(&m.path)
             } else {
                 name
@@ -266,6 +270,9 @@ pub(crate) fn clean(s: &str, max: usize) -> String {
 
 /// File name without folder and extension, cleaned. Never empty.
 fn stem_name(path: &str) -> String {
+    if path == COMPRESSED {
+        return COMPRESSED_NAME.into();
+    }
     let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
     let stem = match file.rfind('.') {
         Some(i) if i > 0 => &file[..i],
@@ -828,7 +835,11 @@ mod tests {
             assert_eq!(file_stamp(name), None);
             assert_eq!(icon_bgra(name, 20), None);
         }
-        assert_eq!(resolve_info("Memory Compression").0, "Memory Compression");
+        assert_eq!(resolve_info(COMPRESSED).0, COMPRESSED_NAME);
+        // Also when an earlier version has stored the name.
+        let mut r = Registry::default();
+        r.load(vec![(1, COMPRESSED.into(), Some(COMPRESSED.into()), None)]);
+        assert_eq!(r.meta(1).unwrap().name, COMPRESSED_NAME);
         assert_eq!(resolve_info("MsMpEng.exe").0, "MsMpEng");
         // A NUL would cut the path short at the Windows call.
         assert_eq!(wide("C:\\a\0b.exe"), None);
