@@ -9,7 +9,10 @@
 //! **Order.** Nothing moves while Ctrl is held. For `HOLD` after the pointer, the wheel or an
 //! arrow key was used in the list, values go on changing but every row keeps its place: rows
 //! neither come nor go. So a click hits what the user aimed at, and from then on the selection is
-//! the app, wherever its row goes.
+//! the app, wherever its row goes. The same holds while a menu or a dialog is open.
+//!
+//! **Actions.** A row and its menu button have the ID of the app in their own, so what is clicked
+//! is the app that was drawn there. What happens then is up to `actions.rs`.
 //!
 //! **Thread.** The search for windows can take long, so it has a thread of its own. It gets no
 //! reference to the screen, nobody waits for it, and it ends with the window.
@@ -18,23 +21,28 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem::take;
 use std::ops::Range as Lines;
+use std::sync::atomic::Ordering::Acquire;
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT, VK_PRIOR, VK_UP,
 };
 
-use crate::apps::{self, AppKind, Registry};
+use crate::apps::{self, AppKind, AppMeta, Registry};
+use crate::control::{self, Activity, Prio};
+use crate::facts::Sign;
 use crate::model::*;
 use crate::pack;
 use crate::recorder::{lock, Query, Reply, Shared, Unknown};
+use crate::ui::dialog;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::graph::{self, Pt, Scale};
 use crate::ui::kit::{self, edge, font, mix, rect, AppLine};
-use crate::ui::monitor::{Monitor, Part, View, LIST_IDS, LIST_ROWS};
+use crate::ui::monitor::{Monitor, Part, View, LIST_IDS, LIST_MENUS, LIST_ROWS};
+use crate::ui::screens::{Cmd, Panel};
 use crate::ui::scroll::Scroll;
 use crate::ui::theme::Theme;
 use crate::ui::timebar::{app_text, app_value, from_ring, Range};
@@ -55,7 +63,12 @@ const BAR: u32 = SORT + 4;
 const SORT_BY: u32 = SORT + 8;
 /// Group headings, plus the `AppKind`.
 const HEAD: u32 = SORT + 16;
-const SORTS: [SortBy; 3] = [SortBy::Measure, SortBy::Publisher, SortBy::AppType];
+const SORTS: [SortBy; 4] = [
+    SortBy::Measure,
+    SortBy::Publisher,
+    SortBy::AppType,
+    SortBy::Priority,
+];
 
 /// How long rows keep their place after the list was used.
 const HOLD: Duration = Duration::from_secs(3);
@@ -65,14 +78,23 @@ const COLUMNS: i64 = 60;
 const RING_SECS: i64 = 300;
 /// The database is asked again this long after it gave no answer.
 const RETRY: Duration = Duration::from_secs(10);
+/// How long the use of a microphone and the like is shown after it ended, in seconds.
+const RECENT: i64 = 3600;
 /// One list row.
 #[derive(Clone, PartialEq, Debug)]
 pub struct RowVm {
     pub app: u32,
     pub name: String,
+    /// `AppMeta::by`: who has signed it, or else "Unsigned" or the company it claims.
     pub publisher: String,
+    /// `publisher` is a warning.
+    pub unsigned: bool,
     pub path: String,
     pub kind: AppKind,
+    /// What is in force for it now, also in a list of the past.
+    pub state: control::State,
+    /// As in `Shared::activity`.
+    pub activity: [i64; 4],
     /// Value for the current tab: 0.01% of the PC, KiB, bytes per second or a count. `None` is
     /// unknown.
     pub value: Option<u64>,
@@ -87,6 +109,8 @@ pub enum SortBy {
     Measure,
     Publisher,
     AppType,
+    /// The CPU priority that was set, from high to low. Apps without one go last.
+    Priority,
 }
 
 /// One line of the list, `ROW_H` high.
@@ -139,6 +163,10 @@ pub struct State {
     /// Widget that gets the focus in the next frame.
     grab: Option<u32>,
     menu: bool,
+    /// Where the menu buttons were last drawn, by app.
+    buttons: Vec<(u32, Rect)>,
+    /// `Shared::rules_gen` when the rows were last marked.
+    rules_gen: u32,
     /// A frame was drawn since the last tick; none is while the window is minimized.
     drawn: bool,
 
@@ -162,6 +190,7 @@ pub fn sort_rows(rows: &mut [RowVm], by: SortBy) {
                 r.publisher.to_lowercase(),
             ),
             SortBy::AppType => (None, r.kind as u8, String::new()),
+            SortBy::Priority => (r.state.prio.map(|p| p as u64), 0, String::new()),
         };
         (Reverse(value), group, text, r.name.to_lowercase())
     });
@@ -482,6 +511,10 @@ fn fill_minis(m: &mut Monitor, rows: &[Row], level: Level) {
 
 /// Brings the rows up to date. Called for each frame, but does something only after a change.
 fn update(m: &mut Monitor) {
+    if m.shared.rules_gen.load(Acquire) != m.list.rules_gen {
+        // At once, also while the list is paused: it is what the user has just asked for.
+        m.list.mark(&m.shared);
+    }
     // A change of the view shows also while the list is paused.
     if m.list.old && (!m.list.paused || m.list.resort) {
         if m.list.failed.is_some_and(|t| t.elapsed() > RETRY) {
@@ -563,14 +596,21 @@ fn ask_moment(m: &mut Monitor, level: Level, t: i64) {
     }
 }
 
+fn unsigned(meta: &AppMeta) -> bool {
+    matches!(meta.sign, Sign::None | Sign::Bad)
+}
+
 fn new_row(app: u32, reg: &Registry) -> RowVm {
     let meta = reg.meta(app).cloned().unwrap_or_default();
     RowVm {
         app,
         kind: apps::kind(&meta.path, false),
+        publisher: meta.by().into(),
+        unsigned: unsigned(&meta),
         name: meta.name,
-        publisher: meta.publisher,
         path: meta.path,
+        state: control::State::default(),
+        activity: [0; 4],
         value: None,
         procs: 0,
         running: false,
@@ -618,6 +658,7 @@ impl State {
                     None => (row.value, row.procs, row.running) = (Some(0), 0, false),
                 }
             }
+            self.mark(shared);
             return;
         }
         let before = self.line_of(self.selected).filter(|_| self.follow);
@@ -633,13 +674,14 @@ impl State {
                 // The name arrives some time after the app has started.
                 if let Some(meta) = reg.meta(e.id) {
                     for (to, from) in [
-                        (&mut row.name, &meta.name),
-                        (&mut row.publisher, &meta.publisher),
+                        (&mut row.name, meta.name.as_str()),
+                        (&mut row.publisher, meta.by()),
                     ] {
                         if to != from {
-                            to.clone_from(from);
+                            *to = from.into();
                         }
                     }
+                    row.unsigned = unsigned(meta);
                 }
                 if row.kind != AppKind::Windows {
                     let window = self.windowed.contains(&e.id)
@@ -653,10 +695,30 @@ impl State {
                 self.rows.push(row);
             }
         }
+        self.mark(shared);
         sort_rows(&mut self.rows, self.by);
         self.relist();
         if let (Some(from), Some(to)) = (before, self.line_of(self.selected)) {
             self.scroll.y += (to as f32 - from as f32) * ROW_H;
+        }
+    }
+
+    /// Takes what is in force for the apps, and what they use.
+    fn mark(&mut self, shared: &Shared) {
+        self.rules_gen = shared.rules_gen.load(Acquire);
+        let none = control::State::default();
+        {
+            let rules = lock(&shared.rules);
+            for row in &mut self.rows {
+                let new = rules.apps.get(&row.app).unwrap_or(&none);
+                if row.state != *new {
+                    row.state = new.clone();
+                }
+            }
+        }
+        let activity = lock(&shared.activity);
+        for row in &mut self.rows {
+            row.activity = activity.get(&row.app).copied().unwrap_or_default();
         }
     }
 
@@ -761,6 +823,14 @@ impl State {
 
 // --- Events ---
 
+/// The app of a row or of its menu button.
+fn app_of(id: u32) -> Option<u32> {
+    let ids = [LIST_ROWS, LIST_MENUS].into_iter();
+    ids.filter(|ids| ids.contains(&id))
+        .map(|ids| id - ids.start)
+        .next()
+}
+
 /// True when the screen must be redrawn. For a `Key`, also that nobody else shall use it.
 pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
     let (list, focus) = (m.layout.list, m.focus);
@@ -773,7 +843,10 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             }
             false // the next frame does the work, and there is one if there is a new row
         }
-        Event::QueryDone => s.take_results(),
+        Event::QueryDone => {
+            let ruled = m.shared.rules_gen.load(Acquire) != s.rules_gen;
+            s.take_results() | ruled
+        }
         Event::Action(SORT) => {
             s.menu = true;
             true
@@ -781,6 +854,31 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
         Event::Action(CLEAR) => {
             s.grab = Some(SEARCH_ID);
             s.clear_search()
+        }
+        Event::Action(id) if LIST_ROWS.contains(&id) => {
+            let app = id - LIST_ROWS.start;
+            m.commands.push(Cmd::Open(Panel::App(app)));
+            true
+        }
+        Event::Action(id) if LIST_MENUS.contains(&id) => {
+            let app = id - LIST_MENUS.start;
+            let Some(&(_, anchor)) = s.buttons.iter().find(|b| b.0 == app) else {
+                return false;
+            };
+            let owner = LIST_ROWS.start + app; // gets the focus afterwards
+            m.commands.push(Cmd::AppMenu { app, owner, anchor });
+            true
+        }
+        Event::Context { id, x, y } => {
+            let Some(app) = app_of(id) else {
+                return false;
+            };
+            m.commands.push(Cmd::AppMenu {
+                app,
+                owner: LIST_ROWS.start + app,
+                anchor: rect(x, y, 0.0, 0.0),
+            });
+            true
         }
         Event::Action(a) => {
             let Some(by) = a.checked_sub(SORT_BY).and_then(|i| SORTS.get(i as usize)) else {
@@ -794,12 +892,13 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             true
         }
         Event::Focus(id) => {
-            let row = id.filter(|id| LIST_ROWS.contains(id));
-            if let Some(id) = row {
-                s.select(id - LIST_ROWS.start);
-                s.follow = true;
+            let app = id.and_then(app_of);
+            if let Some(app) = app {
+                // Not when a menu that the mouse has opened gives the focus back.
+                s.follow |= s.selected != Some(app);
+                s.select(app);
             }
-            row.is_some()
+            app.is_some()
         }
         Event::Key { vk, ctrl, .. } => {
             let vk = VIRTUAL_KEY(vk);
@@ -810,7 +909,7 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
                 s.paused = false; // its release was not seen
             }
             let in_search = focus == Some(SEARCH_ID);
-            let in_rows = focus.is_none_or(|id| LIST_ROWS.contains(&id));
+            let in_rows = focus.is_none_or(|id| app_of(id).is_some());
             if vk == VK_ESCAPE {
                 return s.clear_search();
             }
@@ -995,6 +1094,7 @@ fn sort_name(by: SortBy, measure: Measure) -> &'static str {
         SortBy::Measure => measure_name(measure),
         SortBy::Publisher => "Publisher",
         SortBy::AppType => "App Type",
+        SortBy::Priority => "CPU Priority",
     }
 }
 
@@ -1010,6 +1110,9 @@ const TEXT: Font = font(14, 400);
 const COUNT: Font = font(12, 500);
 /// Between the left edge of the list and the icons, and the right edge and the values.
 const PAD: f32 = 8.0;
+const BUTTON_W: f32 = 52.0;
+/// Below this width the list saves room.
+const NARROW: f32 = 700.0;
 
 /// The rows, in `r`. The search and sort line above them is `Monitor::layout.search`.
 pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
@@ -1018,6 +1121,10 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         // The first frame does not wait for a tick.
         m.list.old = true;
         m.list.look_for_windows(&m.shared);
+    }
+    let asks = dialog::CHECK..dialog::BUTTON + 0x10;
+    if ui.menu.is_some() || ui.focus.is_some_and(|id| asks.contains(&id)) {
+        m.list.used = Some(Instant::now());
     }
     update(m);
     let search = m.layout.search;
@@ -1038,6 +1145,7 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         }
     }
     s.scroll.set(r, s.height());
+    s.buttons.clear();
     if s.lines.is_empty() {
         let text = if !s.rows.is_empty() {
             format!("No app matches \u{201C}{}\u{201D}", s.search.text.trim())
@@ -1156,7 +1264,7 @@ impl State {
     }
 
     /// Draws the lines in view.
-    fn draw_rows(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, measure: Measure, t: &Theme) {
+    fn draw_rows(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, measure: Measure, t: &Theme) {
         // The widest value that is common: the graphs stay in one column when values change.
         let room = match measure {
             Measure::Cpu | Measure::Gpu | Measure::Temp => "88.8%",
@@ -1165,7 +1273,7 @@ impl State {
             Measure::Procs => "888",
             Measure::Power => "88.8 W",
         };
-        let (gap, w) = if r.w < 700.0 {
+        let (gap, w) = if r.w < NARROW {
             (12.0, 48.0)
         } else {
             (24.0, 64.0)
@@ -1181,6 +1289,9 @@ impl State {
         if !high_contrast_theme(t) {
             pale.accent = mix(t.bg_bottom, t.accent, 0.6);
         }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let now = now.map_or(0, |d| d.as_secs() as i64);
+        let mut buttons = take(&mut self.buttons);
         g.push_clip(r);
         for at in visible_rows(self.scroll.y, r.h, self.lines.len()) {
             // On whole pixels, or icons and thin lines get soft.
@@ -1202,9 +1313,12 @@ impl State {
                 Line::Row(i) => {
                     let row = &self.rows[i];
                     let id = LIST_ROWS.start + row.app;
+                    let ground = rect(all.x, y + 1.0, all.w, ROW_H - 2.0);
                     if ui.focus == Some(id) {
-                        let fill = rect(all.x, y + 1.0, all.w, ROW_H - 2.0);
-                        g.rrect(fill, 8.0, Some(t.tab_idle), edge(t));
+                        g.rrect(ground, 8.0, Some(t.tab_idle), edge(t));
+                    } else if ui.hot == Some(id) {
+                        let fill = mix(t.bg_bottom, t.tab_idle, 0.5);
+                        g.rrect(ground, 8.0, Some(fill), edge(t));
                     }
                     let blind = self.snap.unknown.gpu_apps.contains(&row.app);
                     let points = if measure == Measure::Gpu && blind {
@@ -1212,21 +1326,164 @@ impl State {
                     } else {
                         self.minis.points(row.app)
                     };
-                    draw_row(g, ui, all, &columns, row, measure, (&points, &pale), t);
+                    let uses = activity_icons(&row.activity, now);
+                    let line = (row, &uses[..]);
+                    draw_row(g, ui, all, &columns, line, measure, (&points, &pale), t);
                     ui.add(Widget {
-                        value: spoken(row, measure),
+                        action: id,
+                        value: spoken(row, &uses, measure),
                         selected: self.selected == Some(row.app),
                         ..Widget::new(id, Role::ListItem, seen, row.name.clone())
                     });
+                    let button = rect(all.x + PAD, y + 6.0, BUTTON_W, 28.0);
+                    let top = button.y.max(r.y);
+                    let h = (button.y + button.h).min(r.y + r.h) - top;
+                    if h > 0.0 {
+                        let id = LIST_MENUS.start + row.app;
+                        ui.add(Widget {
+                            action: id,
+                            expanded: Some(false),
+                            tab: false,
+                            ..Widget::new(
+                                id,
+                                Role::Button,
+                                rect(button.x, top, button.w, h),
+                                format!("Menu of {}", row.name),
+                            )
+                        });
+                        buttons.push((row.app, button));
+                    }
                 }
             }
         }
         g.pop_clip();
+        self.buttons = buttons;
+    }
+}
+
+/// What is in force for an app, in words for `draw_marks` and for a screen reader.
+pub fn state_marks(state: &control::State) -> Vec<&'static str> {
+    let prio = state.prio.map(|p| match p {
+        Prio::Low => "Low priority",
+        Prio::BelowNormal => "Below normal priority",
+        Prio::Normal => "Normal priority",
+        Prio::AboveNormal => "Above normal priority",
+        Prio::High => "High priority",
+    });
+    [
+        state.paused.then_some("Paused"),
+        // `Some(false)` is only wanted: Windows does not have it.
+        (state.disabled == Some(true)).then_some("Disabled"),
+        (state.blocked == Some(true)).then_some("No network"),
+        prio,
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// One thing an app uses or has used a short time ago.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Use {
+    pub icon: &'static str,
+    /// For a screen reader.
+    pub text: &'static str,
+    /// It is in use now.
+    pub now: bool,
+}
+
+/// What an app uses now or has used in the last hour. `last` is its entry in `Shared::activity`,
+/// `now` in Unix seconds.
+pub fn activity_icons(last: &[i64; 4], now: i64) -> Vec<Use> {
+    let all = [
+        (
+            Activity::Mic,
+            "microphone",
+            ["uses the microphone", "used the microphone"],
+        ),
+        (
+            Activity::Camera,
+            "camera",
+            ["uses the camera", "used the camera"],
+        ),
+        (
+            Activity::Location,
+            "map_point",
+            ["uses your location", "used your location"],
+        ),
+        (
+            Activity::Net,
+            "global",
+            ["uses the network", "used the network"],
+        ),
+    ];
+    let one = |(kind, icon, text): (Activity, &'static str, [&'static str; 2])| {
+        let last = last[kind as usize];
+        let current = last == i64::MAX;
+        (current || last > 0 && now.saturating_sub(last) <= RECENT).then_some(Use {
+            icon,
+            text: text[usize::from(!current)],
+            now: current,
+        })
+    };
+    all.into_iter().filter_map(one).collect()
+}
+
+/// Draws `words` one after the other from `x` on, with their middle at `mid`. Those that would
+/// go past `end` become a number. Returns where it ends, which is `x` when there are none.
+pub fn draw_marks(g: &mut Gfx, (x, mid): (f32, f32), end: f32, words: &[&str], t: &Theme) -> f32 {
+    let mut at = x;
+    for (i, word) in words.iter().enumerate() {
+        let left = words.len() - i;
+        let more = format!("+{left}");
+        // Room for the number, unless this is the last one.
+        let rest = if left > 1 { 34.0 } else { 0.0 };
+        let fits = at + mark_width(g, word) + rest <= end;
+        let text = if fits { word } else { more.as_str() };
+        if fits || at + mark_width(g, text) <= end {
+            at = kit::tag(g, (at, mid), text, (t.value_pill, t.text), t) + MARK_GAP;
+        }
+        if !fits {
+            break;
+        }
+    }
+    if at > x {
+        at - MARK_GAP
+    } else {
+        x
+    }
+}
+
+const MARK_GAP: f32 = 6.0;
+
+/// Width of a `kit::tag`.
+fn mark_width(g: &mut Gfx, word: &str) -> f32 {
+    g.text_width(word, COUNT).ceil() + 17.0
+}
+
+/// Width that `draw_activity` needs.
+pub fn activity_width(uses: &[Use]) -> f32 {
+    uses.len() as f32 * 28.0
+}
+
+/// Draws the icons with their right end at `right` and their middle at `mid`. What is in use now
+/// has the accent and a circle around it.
+pub fn draw_activity(g: &mut Gfx, (right, mid): (f32, f32), uses: &[Use], t: &Theme) {
+    let snap = |v: f32| (v * g.scale()).round() / g.scale();
+    let (mut x, y) = (snap(right - activity_width(uses)), snap(mid - 8.0));
+    for one in uses {
+        let ink = if one.now { t.accent } else { t.text_secondary };
+        if one.now {
+            let ring = rect(x + 1.0, y - 5.0, 26.0, 26.0);
+            g.rrect(ring, 13.0, Some(mix(t.bg_bottom, t.accent, 0.14)), edge(t));
+        }
+        g.icon(one.icon, rect(x + 6.0, y, 16.0, 16.0), ink);
+        x += 28.0;
     }
 }
 
 /// What a screen reader says after the name.
-fn spoken(row: &RowVm, measure: Measure) -> String {
+fn spoken(row: &RowVm, uses: &[Use], measure: Measure) -> String {
     let value = row.value.map_or("unknown".into(), |v| app_text(measure, v));
     let mut out = format!("{} {value}", measure_name(measure));
     if !row.publisher.is_empty() {
@@ -1239,6 +1496,13 @@ fn spoken(row: &RowVm, measure: Measure) -> String {
     if !row.running {
         out += ", not running now";
     }
+    for mark in state_marks(&row.state) {
+        out = format!("{out}, {}", mark.to_lowercase());
+    }
+    for one in uses {
+        let when = if one.now { "now" } else { "in the last hour" };
+        out = format!("{out}, {} {when}", one.text);
+    }
     out
 }
 
@@ -1248,7 +1512,7 @@ fn draw_row(
     ui: &mut Ui,
     r: Rect,
     columns: &Columns,
-    row: &RowVm,
+    (row, uses): (&RowVm, &[Use]),
     measure: Measure,
     (points, pale): (&[Pt], &Theme),
     t: &Theme,
@@ -1290,16 +1554,68 @@ fn draw_row(
         graph::draw(g, area, points, &Scale { top, mid: None }, kind, 1, pale);
     }
 
-    let x = r.x + PAD;
+    // Menu button.
+    let id = LIST_ROWS.start + row.app;
+    let button = rect(r.x + PAD, r.y + 6.0, BUTTON_W, 28.0);
+    let open = ui.menu.as_ref().is_some_and(|m| m.owner == id);
+    let hot = open || ui.hot == Some(LIST_MENUS.start + row.app);
+    let fill = if hot { t.nav_pill } else { t.menu_button };
+    g.rrect(button, 14.0, Some(fill), edge(t));
+    let at = rect(button.x + 9.0, button.y + 6.0, 16.0, 16.0);
+    g.icon("menu_dots", at, t.text);
+    let at = rect(button.x + 31.0, button.y + 8.0, 12.0, 12.0);
+    g.icon("alt_arrow_down", at, t.text);
+
+    // From the left: the app, its marks, who it is from. The icons are at the right. In a narrow
+    // list they go first when there is no room, then who it is from.
+    let x = button.x + BUTTON_W + 16.0;
+    let mut end = area.x - 16.0;
+    let icons = activity_width(uses);
+    let wide = r.w >= NARROW;
+    if wide && !uses.is_empty() {
+        draw_activity(g, (end, mid), uses, t);
+        end -= icons + 8.0;
+    }
+    let words = state_marks(&row.state);
+    let marks: f32 = words
+        .iter()
+        .map(|w| mark_width(g, w) + MARK_GAP)
+        .sum::<f32>()
+        .min((end - x) * 0.5);
+    let by = match (row.publisher.is_empty(), row.unsigned) {
+        (true, _) => 0.0,
+        (_, true) => mark_width(g, &row.publisher),
+        _ => g.text_width(&row.publisher, TEXT).ceil() + 1.0,
+    };
+    // A long name leaves the publisher a part.
+    let part = (by + 12.0).min((end - x - marks) * 0.35);
     let app = AppLine {
         app: row.app,
         name: &row.name,
         path: &row.path,
-        by: &row.publisher,
+        by: "",
         procs: row.procs,
         running: row.running,
     };
-    kit::app_name(g, ui, rect(x, r.y, area.x - 16.0 - x, r.h), &app, t);
+    let room = rect(x, r.y, (end - x - marks - part).max(0.0), r.h);
+    let mut x = kit::app_name(g, ui, room, &app, t);
+    if !words.is_empty() {
+        x = draw_marks(g, (x + 10.0, mid), end, &words, t);
+    }
+    x += 12.0;
+    if by > 0.0 && row.unsigned {
+        if x + by <= end {
+            let ink = (t.unsigned, t.on_unsigned);
+            x = kit::tag(g, (x, mid), &row.publisher, ink, t);
+        }
+    } else if by > 0.0 && end - x >= 24.0 {
+        let at = rect(x, r.y, by.min(end - x), r.h);
+        g.text(&row.publisher, at, TEXT, t.text_secondary, Align::Left);
+        x += by;
+    }
+    if !wide && x + 8.0 + icons <= end {
+        draw_activity(g, (end, mid), uses, t);
+    }
 }
 
 #[cfg(test)]
@@ -1309,8 +1625,11 @@ mod tests {
     use windows::Win32::UI::Input::KeyboardAndMouse::VK_RIGHT;
 
     use super::*;
+    use crate::facts;
     use crate::recorder::WriterMsg;
+    use crate::ui::actions::Flow;
     use crate::ui::gfx::testutil::*;
+    use crate::ui::screens::Screen;
     use crate::ui::theme::{resolve, Accent, Color, Mode};
 
     const T0: i64 = 1_800_000_000; // a full minute
@@ -1326,6 +1645,9 @@ mod tests {
             app: 0,
             name: name.into(),
             publisher: publisher.into(),
+            unsigned: false,
+            state: control::State::default(),
+            activity: [0; 4],
             path: format!(r"C:\Apps\{name}.exe"),
             kind,
             value,
@@ -1509,6 +1831,203 @@ mod tests {
     }
 
     #[test]
+    fn marks_and_icons_say_what_is_true_now() {
+        let mut state = control::State::default();
+        assert_eq!(state_marks(&state), [""; 0]);
+        // Wanted, but Windows does not have it.
+        (state.disabled, state.blocked) = (Some(false), Some(false));
+        assert_eq!(state_marks(&state), [""; 0]);
+        (state.disabled, state.blocked) = (Some(true), Some(true));
+        (state.paused, state.prio) = (true, Some(Prio::High));
+        let all = ["Paused", "Disabled", "No network", "High priority"];
+        assert_eq!(state_marks(&state), all);
+
+        assert_eq!(activity_icons(&[0; 4], T0), []);
+        let last = [T0 - RECENT, i64::MAX, T0 - RECENT - 1, 0];
+        let uses: Vec<_> = activity_icons(&last, T0)
+            .iter()
+            .map(|u| (u.icon, u.now))
+            .collect();
+        assert_eq!(uses, [("microphone", true), ("global", false)]);
+
+        let mut row = vm("Notes", "Unsigned", AppKind::App, Some(0));
+        row.state = state;
+        let said = spoken(&row, &activity_icons(&last, T0), Measure::Cpu);
+        assert!(said.contains(", Unsigned, 1 process, paused, disabled, no network, high priority"));
+        let uses = "uses the microphone now, used the network in the last hour";
+        assert!(said.ends_with(uses), "{said}");
+    }
+
+    #[test]
+    fn rows_have_the_signer_and_what_is_in_force() {
+        let shared = shared(3);
+        second(&shared, T0, true, &cpu(&[30, 20, 10]));
+        for (id, sign) in [(1, Sign::Valid), (2, Sign::Bad)] {
+            let facts = facts::Facts {
+                name: "App".into(),
+                company: "Claimed".into(),
+                signer: "Signer".into(),
+                sign,
+                ..facts::Facts::default()
+            };
+            lock(&shared.apps).set_facts(id, &facts);
+        }
+        let mut m = screen(&shared);
+        let by = |m: &Monitor| -> Vec<_> {
+            let rows = m.list.rows.iter();
+            rows.map(|r| (r.publisher.clone(), r.unsigned)).collect()
+        };
+        let want = [
+            ("Signer", false),
+            ("Unsigned", true),
+            ("Some Company", false),
+        ];
+        assert_eq!(by(&m), want.map(|w| (w.0.to_string(), w.1)));
+
+        // A change shows with the answer, before the next second, and also while Ctrl is held or
+        // the rows keep their place.
+        let prio = |app, prio| {
+            let state = control::State {
+                prio,
+                ..control::State::default()
+            };
+            lock(&shared.rules).apps.insert(app, state);
+            shared.rules_gen.fetch_add(1, Acquire);
+        };
+        let shown = |m: &Monitor| -> Vec<_> { m.list.rows.iter().map(|r| r.state.prio).collect() };
+        key(&mut m, VK_CONTROL);
+        prio(3, Some(Prio::Low));
+        assert!(m.on_event(&Event::QueryDone));
+        update(&mut m);
+        assert_eq!(shown(&m), [None, None, Some(Prio::Low)]);
+        assert!(!m.on_event(&Event::QueryDone));
+        m.on_event(&Event::KeyUp { vk: VK_CONTROL.0 });
+
+        prio(2, Some(Prio::High));
+        m.on_event(&Event::Action(SORT_BY + 3));
+        update(&mut m);
+        assert_eq!(order(&m), [2, 3, 1]);
+        lock(&shared.rules).apps.clear();
+        shared.rules_gen.fetch_add(1, Acquire);
+        update(&mut m);
+        assert_eq!(shown(&m), [None; 3]);
+    }
+
+    /// Draws as the window does, without one.
+    fn drawn(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui) {
+        let t = resolve(Mode::Light, Accent::Teal);
+        g.begin(t.bg_bottom);
+        ui.begin();
+        m.draw(g, ui, rect(0.0, 44.0, 853.0, 843.0), &t);
+        assert!(!g.end());
+    }
+
+    #[test]
+    fn the_menu_is_for_the_app_that_was_drawn_there() {
+        let shared = shared(9);
+        let up = |n: u64| cpu(&(1..=9).map(|i| n + i * 10).collect::<Vec<_>>());
+        let down = |n: u64| cpu(&(1..=9).map(|i| n - i * 10).collect::<Vec<_>>());
+        second(&shared, T0, true, &up(100));
+        let mut m = Monitor::new(shared.clone());
+        let mut flow = Flow::new(&shared);
+        let mut g = Gfx::offscreen(853, 959, 96.0).unwrap();
+        let mut ui = Ui::default();
+        drawn(&mut m, &mut g, &mut ui);
+        for (i, by) in [LIST_MENUS, LIST_ROWS].into_iter().enumerate() {
+            settle(&mut m);
+            m.on_event(&Event::Tick);
+            drawn(&mut m, &mut g, &mut ui);
+            // What the user sees and points at.
+            let line = m.layout.list.y + 2.5 * ROW_H;
+            let x = if by == LIST_MENUS { 40.0 } else { 300.0 };
+            let id = ui.hit(x, line).unwrap();
+            assert!(by.contains(&id), "{id:x}");
+            let app = id - by.start;
+            let before = order(&m);
+            assert_eq!(before[2], app);
+
+            // Then the order is turned around, before the click arrives.
+            let t = T0 + 1 + i as i64;
+            let values = if i == 0 { down(900) } else { up(100) };
+            second(&shared, t, true, &values);
+            m.on_event(&Event::Tick);
+            settle(&mut m);
+            update(&mut m);
+            assert_ne!(order(&m)[2], app);
+            m.on_event(&if by == LIST_MENUS {
+                Event::Action(id)
+            } else {
+                Event::Context { id, x, y: line }
+            });
+            let cmds = take(&mut m.commands);
+            let [Cmd::AppMenu {
+                app: of,
+                owner,
+                anchor,
+            }] = cmds[..]
+            else {
+                panic!("{cmds:?}");
+            };
+            assert_eq!((of, owner), (app, LIST_ROWS.start + app));
+            let menu = flow.menu(of, owner, anchor).unwrap();
+            let name = format!("App {app:03}");
+            assert_eq!(menu.items[0], MenuItem::note(name));
+
+            // While it is open, the rows stay where they are.
+            drawn(&mut m, &mut g, &mut ui);
+            let now = order(&m);
+            ui.open_menu(menu);
+            settle(&mut m);
+            let values = if i == 0 { up(100) } else { down(900) };
+            second(&shared, t + 1, true, &values);
+            m.on_event(&Event::Tick);
+            drawn(&mut m, &mut g, &mut ui);
+            assert_eq!(order(&m), now);
+            ui.close_menu();
+            // The same for a dialog, which always has the focus.
+            ui.focus = Some(dialog::BUTTON);
+            settle(&mut m);
+            m.on_event(&Event::Tick);
+            drawn(&mut m, &mut g, &mut ui);
+            assert_eq!(order(&m), now);
+            ui.focus = None;
+        }
+        // A click on the row, and one on an app that is not there any more.
+        let app = order(&m)[0];
+        m.on_event(&Event::Action(LIST_ROWS.start + app));
+        assert_eq!(take(&mut m.commands), [Cmd::Open(Panel::App(app))]);
+        assert!(!m.on_event(&Event::Action(LIST_MENUS.start + 500)));
+        assert!(m.commands.is_empty());
+    }
+
+    #[test]
+    fn the_list_is_one_stop_for_tab() {
+        let shared = shared(30);
+        second(&shared, T0, true, &cpu(&[50; 30]));
+        let mut m = Monitor::new(shared);
+        let mut g = Gfx::offscreen(853, 959, 96.0).unwrap();
+        let mut ui = Ui::default();
+        drawn(&mut m, &mut g, &mut ui);
+        let buttons = ui.widgets.iter().filter(|w| LIST_MENUS.contains(&w.id));
+        assert!(buttons.count() > 5);
+        let mut stops = Vec::new();
+        loop {
+            ui.focus_next();
+            let id = ui.focus.unwrap();
+            if stops.contains(&id) {
+                break;
+            }
+            stops.push(id);
+        }
+        let of_list = stops.iter().filter(|id| app_of(**id).is_some());
+        assert_eq!(of_list.count(), 1, "{stops:x?}");
+        // The mouse can leave the focus on a button: the arrow keys go on from its row.
+        m.on_event(&Event::Focus(Some(LIST_MENUS.start + 3)));
+        assert!(key(&mut m, VK_DOWN));
+        assert_eq!(m.list.selected, Some(4));
+    }
+
+    #[test]
     fn lines_in_view() {
         assert_eq!(visible_rows(0.0, 400.0, 100), 0..10);
         assert_eq!(visible_rows(60.0, 400.0, 100), 1..12);
@@ -1569,7 +2088,7 @@ mod tests {
         show(&mut m, |v| v.measure = Measure::Gpu);
         assert_eq!(values(&m), [Some(0), Some(0), None]);
         assert_eq!(order(&m), [2, 3, 1]);
-        assert!(spoken(&m.list.rows[2], Measure::Gpu).starts_with("GPU unknown, Some Company"));
+        assert!(spoken(&m.list.rows[2], &[], Measure::Gpu).starts_with("GPU unknown, Some Company"));
         lock(&shared.live).unknown.net = true;
         tick(&mut m, T0 + 1, &cpu(&[10, 20, 30]));
         show(&mut m, |v| v.measure = Measure::Net);
@@ -1846,7 +2365,7 @@ mod tests {
         assert_eq!(values(&m), [Some(77), Some(0), Some(0)]);
         let running: Vec<bool> = m.list.rows.iter().map(|r| r.running).collect();
         assert_eq!(running, [false, true, true]);
-        assert!(spoken(&m.list.rows[0], Measure::Cpu).ends_with("1 process, not running now"));
+        assert!(spoken(&m.list.rows[0], &[], Measure::Cpu).ends_with("1 process, not running now"));
         // It stays while time goes on, and the memory of unnamed apps is there.
         tick(&mut m, T0 + 100, &cpu(&[5, 6]));
         assert_eq!(values(&m), [Some(77), Some(0), Some(0)]);
@@ -2166,6 +2685,38 @@ mod tests {
                 .collect();
             second(&shared, T0 + i, true, &apps);
         }
+        {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            let past = now.as_secs() as i64 - 600;
+            let mut activity = lock(&shared.activity);
+            let mut rules = lock(&shared.rules);
+            for id in 1..=n {
+                let used = |at: u32| match (id + at) % 5 {
+                    0 => past,
+                    1 if at < 2 => i64::MAX,
+                    _ => 0,
+                };
+                activity.insert(id, [used(1), used(0), used(3), used(6)]);
+                let state = control::State {
+                    disabled: (id % 7 == 3).then_some(true),
+                    blocked: (id % 6 == 1).then_some(true),
+                    prio: (id % 5 == 2).then_some(Prio::BelowNormal),
+                    paused: id % 6 == 0,
+                    guard: None,
+                };
+                rules.apps.insert(id, state);
+            }
+            let mut reg = lock(&shared.apps);
+            for id in (1..=n).filter(|id| id % 4 == 0) {
+                let facts = facts::Facts {
+                    name: reg.meta(id).unwrap().name.clone(),
+                    sign: Sign::None,
+                    ..facts::Facts::default()
+                };
+                reg.set_facts(id, &facts);
+            }
+        }
+        shared.rules_gen.fetch_add(1, Acquire);
         let mut m = Monitor::new(shared);
         for scale in [100, 150] {
             for id in 1..=n {
@@ -2264,7 +2815,8 @@ mod tests {
                     || b.rect.x + b.rect.w <= ar.x + 0.01
                     || ar.y + ar.h <= b.rect.y + 0.01
                     || b.rect.y + b.rect.h <= ar.y + 0.01
-                    || b.id < LIST_IDS.start && b.id != SEARCH_ID; // the pinned moment is on the graph
+                    || b.id < LIST_IDS.start && b.id != SEARCH_ID // the pinned moment is on the graph
+                    || LIST_MENUS.contains(&b.id); // on its row
                 assert!(apart, "{what} over {b:?}");
             }
         }
