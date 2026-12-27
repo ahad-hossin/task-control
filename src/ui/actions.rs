@@ -85,8 +85,8 @@ pub enum Verb {
     Dump(ProcKey),
     SaveDump(ProcKey),
     CancelDump,
-    /// Shows the file of a dump in its folder.
-    ShowDump,
+    /// Deletes the file of a dump that was just saved.
+    DeleteDump,
     Disable,
     Enable,
     /// Its network.
@@ -111,7 +111,7 @@ impl Verb {
             Verb::CommandLine(_) => "Command line",
             Verb::Dump(_) | Verb::SaveDump(_) => "Save memory dump",
             Verb::CancelDump => "Cancel the memory dump",
-            Verb::ShowDump => "Show in folder",
+            Verb::DeleteDump => "Delete file",
             Verb::Disable => "Disable",
             Verb::Enable => "Enable",
             Verb::Block => "Block network",
@@ -132,7 +132,7 @@ impl Verb {
             Verb::CommandLine(_) => "file",
             Verb::Dump(_) | Verb::SaveDump(_) => "database",
             Verb::CancelDump => "close",
-            Verb::ShowDump => "folder",
+            Verb::DeleteDump => "database",
             Verb::Disable => "forbidden_circle",
             Verb::Block => "wi_fi_off",
             Verb::Unblock => "global",
@@ -153,7 +153,7 @@ impl Verb {
             Verb::CommandLine(_) => format!("The command line of {name}"),
             Verb::Dump(_) | Verb::SaveDump(_) => format!("The memory of {name}"),
             Verb::CancelDump => "The memory dump".into(),
-            Verb::ShowDump => "The folder of the memory dump".into(),
+            Verb::DeleteDump => "The memory dump".into(),
             Verb::Block | Verb::Unblock => format!("The network of {name}"),
             Verb::Priority(_) => format!("The priority of {name}"),
             Verb::RestartShell => "Explorer".into(),
@@ -166,7 +166,7 @@ impl Verb {
             Verb::CommandLine(_) => "read",
             Verb::Dump(_) | Verb::SaveDump(_) => "saved",
             Verb::CancelDump => "cancelled",
-            Verb::ShowDump => "opened",
+            Verb::DeleteDump => "deleted",
             Verb::Disable => "disabled",
             Verb::Enable => "enabled",
             Verb::Block => "blocked",
@@ -233,7 +233,7 @@ impl Subject {
             | Verb::Unblock
             | Verb::Priority(None) => None,
             Verb::Events => (!ready(Page::Events)).then(|| "There is no such page".into()),
-            Verb::Details | Verb::RestartShell | Verb::CancelDump | Verb::ShowDump => None,
+            Verb::Details | Verb::RestartShell | Verb::CancelDump | Verb::DeleteDump => None,
         }
     }
 
@@ -433,8 +433,8 @@ struct Asked {
 #[derive(PartialEq, Debug)]
 enum After {
     Copy(String),
-    /// Shows this file in its folder.
-    Show(String),
+    /// The file of a dump: "Delete file" or "Copy path".
+    Dump(String),
 }
 
 pub struct Flow {
@@ -711,27 +711,18 @@ impl Flow {
         }));
     }
 
-    fn answered(&mut self, tag: u32, yes: bool, checked: bool) {
+    /// `button` of the dialog with `tag`; 0 is the one that changes nothing.
+    fn answered(&mut self, tag: u32, button: u8, checked: bool) {
+        let yes = button == 1;
         if let Some(at) = self.after.iter().position(|a| a.0 == tag) {
             match self.after.swap_remove(at).1 {
-                _ if !yes => {}
-                After::Copy(text) if !copy(&text) => {
-                    let why = "Another program is using the clipboard. Try again.";
-                    self.tell("It was not copied".into(), why.into());
-                }
-                After::Copy(_) => {}
-                After::Show(path) => {
-                    let id = Shared::new_id(OWNER);
-                    self.shared.work(id, move || {
-                        Reply::Action(match control::reveal(&path) {
-                            Ok(()) => Report::default(),
-                            Err(e) => Report {
-                                failed: vec![(0, e)],
-                                ..Report::default()
-                            },
-                        })
-                    });
-                    self.sent.push((id, 0, Verb::ShowDump));
+                _ if button == 0 => {}
+                After::Dump(path) if yes => self.delete_dump(path),
+                After::Copy(text) | After::Dump(text) => {
+                    if !copy(&text) {
+                        let why = "Another program is using the clipboard. Try again.";
+                        self.tell("It was not copied".into(), why.into());
+                    }
                 }
             }
             return;
@@ -747,6 +738,17 @@ impl Flow {
             let _ = writer.send(WriterMsg::Setting(key.into(), "0".into()));
         }
         self.send(app, verb);
+    }
+
+    fn delete_dump(&mut self, path: String) {
+        let job = Job::DeleteDump(path.into());
+        match control::ask(&self.shared, OWNER, job) {
+            Some(id) => self.sent.push((id, 0, Verb::DeleteDump)),
+            None => self.tell(
+                "Nothing was done".into(),
+                "Task Control cannot do this now. Start it again and try once more.".into(),
+            ),
+        }
     }
 
     fn send(&mut self, app: u32, verb: Verb) {
@@ -770,7 +772,7 @@ impl Flow {
             Verb::RestartShell => Job::RestartShell,
             Verb::Dump(key) => Job::Estimate(app, key),
             Verb::SaveDump(key) => Job::Dump { app, key },
-            Verb::Details | Verb::Events | Verb::CancelDump | Verb::ShowDump => return,
+            Verb::Details | Verb::Events | Verb::CancelDump | Verb::DeleteDump => return,
         };
         match control::ask(&self.shared, OWNER, job) {
             Some(id) => self.sent.push((id, app, verb)),
@@ -859,9 +861,10 @@ impl Flow {
         if !more.is_empty() {
             text += &format!("\n\n{more}");
         }
-        text += "\n\nDelete it when you no longer need it: it can hold passwords.";
+        text += "\n\nOnly programs that run as administrator can open it. Delete it when you no \
+                 longer need it: it can hold passwords.";
         let tag = self.next();
-        self.after.push((tag, After::Show(path.into())));
+        self.after.push((tag, After::Dump(path.into())));
         self.out.push(Cmd::Ask(Dialog {
             owner: OWNER,
             tag,
@@ -870,7 +873,8 @@ impl Flow {
             check: None,
             buttons: vec![
                 ("Close".into(), Look::Plain),
-                (Verb::ShowDump.label().into(), Look::Main),
+                (Verb::DeleteDump.label().into(), Look::Danger),
+                ("Copy path".into(), Look::Main),
             ],
         }));
     }
@@ -994,7 +998,7 @@ impl Screen for Flow {
                 button,
                 checked,
             } => {
-                self.answered(tag, button == 1, checked);
+                self.answered(tag, button, checked);
                 true
             }
             _ => false,
@@ -1012,6 +1016,13 @@ impl Screen for Flow {
                 (Verb::CommandLine(key), Some(line)) => self.show_line(app, key, line),
                 (Verb::Dump(key), Some(sizes)) => self.ask_dump(app, key, &sizes),
                 (Verb::SaveDump(_), Some(note)) => self.show_dump(&note),
+                (Verb::DeleteDump, _) => {
+                    let (title, text) = match report.failed.first() {
+                        None => ("The memory dump is deleted", String::new()),
+                        Some(f) => ("The memory dump was not deleted", f.1.clone()),
+                    };
+                    self.tell(title.into(), text);
+                }
                 // The user has done that.
                 (Verb::SaveDump(_), None) if report.failed.iter().any(|f| f.1 == CANCELLED) => {}
                 (_, note) => self.result(app, verb, Report { note, ..report }),
@@ -1332,9 +1343,36 @@ mod tests {
             .text
             .starts_with("C:\\D\\Notes-101.dmp\n\nIt has no details."));
         let path = r"C:\D\Notes-101.dmp".to_string();
-        assert_eq!(f.after, [(d.tag, After::Show(path))]);
+        assert!(d
+            .text
+            .contains("Only programs that run as administrator can open it."));
+        let buttons: Vec<&str> = d.buttons.iter().map(|b| b.0.as_str()).collect();
+        assert_eq!(buttons, ["Close", "Delete file", "Copy path"]);
+        assert_eq!(f.after, [(d.tag, After::Dump(path.clone()))]);
         answer(&mut f, d.tag, 0, false);
         assert!(f.after.is_empty() && f.sent.is_empty());
+        idle(&rx);
+
+        // "Copy path" does nothing else; "Delete file" deletes that file and says how it went.
+        let id = save(&mut f);
+        f.on_reply(id, note("C:\\D\\Notes-101.dmp"));
+        let d = dialog(&mut f);
+        answer(&mut f, d.tag, 2, false);
+        assert!(f.commands().is_empty());
+        idle(&rx);
+        for (reply, title) in [
+            (note(""), "The memory dump is deleted"),
+            (failed("It is in use"), "The memory dump was not deleted"),
+        ] {
+            let id = save(&mut f);
+            f.on_reply(id, note("C:\\D\\Notes-101.dmp"));
+            let d = dialog(&mut f);
+            answer(&mut f, d.tag, 1, false);
+            let (id, asked) = job(&rx);
+            assert_eq!(asked, Job::DeleteDump(path.clone().into()));
+            f.on_reply(id, reply);
+            assert_eq!(dialog(&mut f).title, title);
+        }
 
         // The user has cancelled it: there is nothing to say.
         let id = save(&mut f);

@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::{Acquire, Release, SeqCst};
@@ -375,6 +375,8 @@ pub enum Job {
     Estimate(u32, ProcKey),
     /// Shows the file in Explorer.
     Reveal(u32),
+    /// Deletes a memory dump that this run has saved, and nothing else.
+    DeleteDump(PathBuf),
     /// Ends the Explorer that is the taskbar and desktop, and sees that it is back.
     RestartShell,
     /// From `Watch`: processes first seen, with their apps.
@@ -624,11 +626,30 @@ fn dump_of(
     }
 }
 
-/// Opens Explorer at this file.
-pub(crate) fn reveal(path: &str) -> Result<(), String> {
+/// Whether `path` is the data folder `data`, or that of an installed copy, or lies inside.
+fn in_data_folder(path: &str, data: Option<&Path>) -> bool {
+    // Links and short names resolved where Windows can, and no difference of case.
+    let real = |p: &Path| {
+        let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+        let p = p.to_string_lossy().to_lowercase();
+        PathBuf::from(p.strip_prefix(r"\\?\").unwrap_or(&p))
+    };
+    let path = real(Path::new(path));
+    let folders = [data, Some(Path::new(crate::single::DATA_DIR))];
+    folders.iter().flatten().any(|d| path.starts_with(real(d)))
+}
+
+/// Opens Explorer at this file. Never in the data folder `data`: Explorer has no right to it,
+/// asks for it, and a yes gives the user lasting rights, after which the folder is refused.
+pub(crate) fn reveal(path: &str, data: Option<&Path>) -> Result<(), String> {
     // A quotation mark would end the argument early. No file name has one.
     if !is_file_path(path) || path.contains('"') {
         return Err("This has no file".into());
+    }
+    if in_data_folder(path, data) {
+        return Err(
+            "It is in the folder of Task Control's data, which only administrators may open".into(),
+        );
     }
     if !Path::new(path).exists() {
         return Err("The file is not there any more".into());
@@ -849,6 +870,7 @@ impl Worker {
             Job::Dump { app, key } => return self.dump(id, app, key, false),
             Job::Estimate(app, key) => return self.dump(id, app, key, true),
             Job::Reveal(app) => return self.reveal(id, app),
+            Job::DeleteDump(file) => return self.delete_dump(id, file),
             Job::RestartShell => return self.restart_shell(id),
             job => {
                 match job {
@@ -1708,6 +1730,22 @@ impl Worker {
         });
     }
 
+    fn delete_dump(&self, id: u64, file: PathBuf) {
+        let shared = self.shared.clone();
+        self.shared.work(id, move || {
+            let dir = shared.data_dir.as_deref().ok_or(NO_FOLDER.to_string());
+            Reply::Action(
+                match dir.and_then(|d| crate::dump::delete_saved(d, &file)) {
+                    Ok(()) => Report {
+                        done: 1,
+                        ..Report::default()
+                    },
+                    Err(e) => Report::failed(0, e),
+                },
+            )
+        });
+    }
+
     fn restart_shell(&self, id: u64) {
         static BUSY: AtomicBool = AtomicBool::new(false);
         if BUSY.swap(true, SeqCst) {
@@ -1736,8 +1774,9 @@ impl Worker {
 
     fn reveal(&self, id: u64, app: u32) {
         let path = self.meta(app).map(|m| m.path).unwrap_or_default();
+        let shared = self.shared.clone();
         self.shared.work(id, move || {
-            Reply::Action(match reveal(&path) {
+            Reply::Action(match reveal(&path, shared.data_dir.as_deref()) {
                 Ok(()) => Report {
                     app,
                     ..Report::default()
@@ -4060,11 +4099,27 @@ mod tests {
 
     #[test]
     fn reveal_opens_only_files_that_are_there() {
-        assert!(reveal(own_path()).is_ok());
-        assert!(reveal("System").is_err());
-        assert!(reveal(r"C:\no such folder\a.exe").is_err());
-        assert!(reveal("C:\\a\" /root,\"C:\\b.exe").is_err());
-        assert!(reveal("").is_err());
+        assert!(reveal(own_path(), None).is_ok());
+        assert!(reveal("System", None).is_err());
+        assert!(reveal(r"C:\no such folder\a.exe", None).is_err());
+        assert!(reveal("C:\\a\" /root,\"C:\\b.exe", None).is_err());
+        assert!(reveal("", None).is_err());
+        // Nothing leads Explorer into the data folder, however the path is written.
+        let dir = crate::recorder::test_dir("reveal data");
+        std::fs::create_dir(dir.join("dumps")).unwrap();
+        let file = dir.join("dumps").join("a.dmp");
+        std::fs::write(&file, "1").unwrap();
+        let file = file.to_str().unwrap();
+        for path in [file.to_string(), file.to_uppercase()] {
+            let why = reveal(&path, Some(&dir)).unwrap_err();
+            assert!(why.contains("only administrators"), "{why}");
+        }
+        assert!(reveal(dir.to_str().unwrap(), Some(&dir)).is_err());
+        assert!(reveal(file, Some(&dir.join("dum"))).is_ok());
+        let installed = format!(r"{}\dumps\a.dmp", crate::single::DATA_DIR);
+        let why = reveal(&installed, None).unwrap_err();
+        assert!(why.contains("only administrators"), "{why}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // ---- the sampler's part
