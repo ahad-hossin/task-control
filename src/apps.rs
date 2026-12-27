@@ -93,11 +93,19 @@ pub struct Registry {
     metas: HashMap<u32, AppMeta>,
     new: Vec<(u32, String)>,
     max: u32,
+    changes: u32,
 }
 
 impl Registry {
+    /// Goes up when there is another app, or something new is known about one other than when it
+    /// was last seen.
+    pub fn changes(&self) -> u32 {
+        self.changes
+    }
+
     /// Fills the registry from `Db::load_apps` at start.
     pub fn load(&mut self, apps: Vec<AppRow>) {
+        self.changes += 1;
         for (id, path, name, publisher) in apps {
             self.ids.entry(fold(&path)).or_insert(id);
             self.max = self.max.max(id);
@@ -125,6 +133,7 @@ impl Registry {
             return id;
         }
         self.max += 1;
+        self.changes += 1;
         let id = self.max;
         self.ids.insert(key, id);
         self.metas.insert(
@@ -150,6 +159,7 @@ impl Registry {
 
     /// Stores the name and publisher the writer thread resolved.
     pub fn set_info(&mut self, id: u32, name: &str, publisher: &str) {
+        self.changes += 1;
         if let Some(m) = self.metas.get_mut(&id) {
             let name = clean(name, MAX_NAME);
             m.name = if name.is_empty() {
@@ -174,6 +184,7 @@ impl Registry {
     /// Adds what the file holds about the apps, once it is open. Nothing here is newer than what
     /// this run knows already.
     pub fn load_facts(&mut self, rows: &[StoredFacts]) {
+        self.changes += 1;
         for r in rows {
             let Some(m) = self.metas.get_mut(&r.id) else {
                 continue;
