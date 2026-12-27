@@ -85,22 +85,25 @@ const DEFAULT: (f32, f32) = (853.0, 959.0);
 const MINIMUM: (f32, f32) = (640.0, 600.0);
 const TITLE_H: f32 = 44.0;
 const BUTTON_W: f32 = 48.0;
-const NAV_H: f32 = 72.0;
-const NAV_ITEM_W: f32 = 104.0;
+/// Width of the navigation rail at the left.
+const RAIL_W: f32 = 68.0;
+/// Height of an item of the rail, and the distance from one to the next.
+const RAIL_ITEM: (f32, f32) = (52.0, 56.0);
 /// Title and close button of the panel.
 const HEAD_H: f32 = 60.0;
 
 // Widget IDs of the window. For all but `CARD` the action has the same number.
+/// Settings, at the bottom of the rail.
 const COG: u32 = WINDOW_IDS + 1;
 const MIN: u32 = WINDOW_IDS + 2;
 const MAX: u32 = WINDOW_IDS + 3;
 const CLOSE: u32 = WINDOW_IDS + 4;
-/// Item of the first page in the navigation bar, plus the place in `Page::ALL`.
+/// Item of the first page in the rail, plus the place in `Page::ALL`.
 const NAV: u32 = WINDOW_IDS + 0x10;
 const DISMISS: u32 = WINDOW_IDS + 6;
 /// First line of the About card.
 const CARD: u32 = WINDOW_IDS + 0x20;
-// Actions of the cog menu, for the settings panel too.
+// Actions of the menu of Settings, for the settings panel too.
 pub const ABOUT: u32 = WINDOW_IDS + 0x40;
 /// Ends the program.
 pub const EXIT: u32 = WINDOW_IDS + 0x41;
@@ -766,7 +769,7 @@ impl Window {
     fn ask_user(&mut self, dialog: Dialog) {
         if self.dialogs.is_empty() {
             self.ui.close_menu();
-            // The card would lie over the dialog. It was opened from the cog.
+            // The card would lie over the dialog. It was opened from Settings.
             let card = take(&mut self.about);
             self.before = if card { Some(COG) } else { self.ui.focus };
             self.checked = false;
@@ -1187,13 +1190,17 @@ impl Window {
             g.gradient_fill(&all, t.bg_top, t.bg_bottom);
         }
         self.ui.begin();
+        // In the order of the Tab key: title bar, rail, page.
+        self.draw_title(g, w, zoomed, &t);
+        self.draw_rail(g, h, &t);
+        let page = self.ui.widgets.len();
         let r = content(size);
         g.push_clip(r);
         self.screen.draw(g, &mut self.ui, r, &t);
         g.pop_clip();
         let panel = self.panel_rect(size);
         if let Some(p) = panel {
-            self.ui.cover(0, p);
+            self.ui.cover(page, p);
         }
         let first = self.ui.widgets.len();
         if let Some(p) = panel {
@@ -1203,8 +1210,6 @@ impl Window {
         g.keep(self.top_layer(beside(r, panel)), r);
         self.on_top = first..first;
         self.draw_top(g, beside(r, panel), &t);
-        self.draw_nav(g, size, &t);
-        self.draw_title(g, w, zoomed, &t);
         if self.popup_open() {
             self.leave_screen();
         }
@@ -1334,102 +1339,98 @@ impl Window {
     }
 
     fn draw_title(&mut self, g: &mut Gfx, w: f32, zoomed: bool, t: &Theme) {
-        let logo = rect(15.0, 13.0, 18.0, 18.0);
+        // Above the middle of the rail.
+        let logo = rect(25.0, 13.0, 18.0, 18.0);
         g.rrect(logo, 5.0, Some(t.accent), None);
-        g.icon("pulse", rect(17.0, 15.0, 14.0, 14.0), t.on_accent);
-        let name = rect(40.0, 10.0, 160.0, 24.0);
+        g.icon("pulse", rect(27.0, 15.0, 14.0, 14.0), t.on_accent);
+        let name = rect(RAIL_W, 10.0, 160.0, 24.0);
         g.text("Task Control", name, font(14, 700), t.text, Align::Left);
 
         let scale = g.scale();
         let names = [
-            "Settings",
             "Minimize",
             if zoomed { "Restore" } else { "Maximize" },
             "Close",
         ];
         for (i, r) in title_buttons(w).into_iter().enumerate() {
-            let id = COG + i as u32;
-            let open = self.ui.menu.as_ref().is_some_and(|m| m.owner == id);
-            let hot = self.ui.hot == Some(id) || open;
+            let id = MIN + i as u32;
             let mut color = t.text;
-            if hot && id == COG {
-                let pill = rect(r.x + 6.0, r.y + 6.0, r.w - 12.0, r.h - 12.0);
-                g.rrect(pill, 16.0, Some(t.nav_pill), edge(t));
-            } else if hot && id == CLOSE && !high_contrast_theme(t) {
+            if self.ui.hot != Some(id) {
+            } else if id == CLOSE && !high_contrast_theme(t) {
                 g.rrect(r, 0.0, Some(Color(0xFFC4_2B1C)), None);
                 color = Color(0xFFFF_FFFF);
-            } else if hot {
+            } else {
                 g.rrect(r, 0.0, Some(t.nav_pill), edge(t));
             }
             let mid = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-            if id == COG {
-                g.icon(
-                    "settings",
-                    rect(mid.0 - 9.0, mid.1 - 9.0, 18.0, 18.0),
-                    color,
-                );
-            } else {
-                title_glyph(g, id, mid, zoomed, scale, color);
-            }
+            title_glyph(g, id, mid, zoomed, scale, color);
             self.ui.add(Widget {
                 action: id,
-                expanded: (id == COG).then_some(false),
                 ..Widget::new(id, Role::Button, r, names[i])
             });
         }
     }
 
-    fn draw_nav(&mut self, g: &mut Gfx, (w, h): (f32, f32), t: &Theme) {
-        let top = h - NAV_H;
-        g.rrect(rect(0.0, top, w, NAV_H), 0.0, Some(t.nav), None);
+    /// The pages from the top, Settings at the bottom. `h` is the height of the window.
+    fn draw_rail(&mut self, g: &mut Gfx, h: f32, t: &Theme) {
+        g.rrect(rail(h), 0.0, Some(t.panel), None);
         if high_contrast_theme(t) {
-            g.line((0.0, top), (w, top), t.text, 1.0, false);
+            g.line((RAIL_W, TITLE_H), (RAIL_W, h), t.text, 1.0, false);
         }
-        // Side by side, in the middle.
         self.badges = Page::ALL.map(|p| self.badge(p));
-        let pages = self.make.ready.clone();
-        let mut x = (w - NAV_ITEM_W * pages.len() as f32) / 2.0;
-        for page in pages {
-            let id = NAV + page as u32;
-            let on = page == self.page;
-            let pill = rect(x + 20.0, top + 11.0, 64.0, 32.0);
+        let settings = self
+            .panel
+            .as_ref()
+            .is_some_and(|p| p.what == Panel::Settings);
+        let menu = self.ui.menu.as_ref().is_some_and(|m| m.owner == COG);
+        let pages = self.make.ready.clone().into_iter().map(Some);
+        for (i, page) in pages.chain([None]).enumerate() {
+            let (id, icon, name) = match page {
+                Some(p) => (NAV + p as u32, p.icon(), p.name()),
+                None => (COG, "settings", "Settings"),
+            };
+            let on = page.map_or(settings || menu, |p| p == self.page);
+            let y = match page {
+                Some(_) => TITLE_H + 8.0 + i as f32 * RAIL_ITEM.1,
+                None => h - 8.0 - RAIL_ITEM.0,
+            };
+            let r = rect(6.0, y, RAIL_W - 12.0, RAIL_ITEM.0);
             if on {
-                g.rrect(pill, 16.0, Some(t.nav_pill), edge(t));
+                g.rrect(r, 10.0, Some(t.nav_pill), edge(t));
             } else if self.ui.hot == Some(id) {
-                let fill = kit::mix(t.nav, t.nav_pill, 0.5);
-                g.rrect(pill, 16.0, Some(fill), edge(t));
+                let fill = kit::mix(t.panel, t.nav_pill, 0.5);
+                g.rrect(r, 10.0, Some(fill), edge(t));
             }
-            let icon = rect(x + 40.0, top + 15.0, 24.0, 24.0);
-            g.icon(page.icon(), icon, t.text);
-            let label = rect(x, top + 45.0, NAV_ITEM_W, 18.0);
+            let at = rect(RAIL_W / 2.0 - 10.0, y + 8.0, 20.0, 20.0);
+            g.icon(icon, at, t.text);
+            let label = rect(0.0, y + 30.0, RAIL_W, 16.0);
             let (weight, ink) = if on {
                 (500, t.text)
             } else {
                 (400, t.text_secondary)
             };
-            g.text(page.name(), label, font(12, weight), ink, Align::Center);
-            let badge = self.badges[page as usize];
+            g.text(name, label, font(11, weight), ink, Align::Center);
+            let badge = page.map_or(0, |p| self.badges[p as usize]);
             if badge > 0 {
                 let text = match badge {
                     100.. => "99+".into(),
                     n => n.to_string(),
                 };
-                let wide = (g.text_width(&text, font(11, 700)).ceil() + 9.0).max(17.0);
-                let at = rect(icon.x + 13.0, icon.y - 4.0, wide, 17.0);
-                g.rrect(at, 8.5, Some(t.event_badge), Some((t.nav, 1.5)));
-                g.text(&text, at, font(11, 700), t.on_badge, Align::Center);
+                let wide = (g.text_width(&text, font(10, 700)).ceil() + 8.0).max(15.0);
+                let at = rect(at.x + 11.0, at.y - 5.0, wide, 15.0);
+                g.rrect(at, 7.5, Some(t.event_badge), Some((t.panel, 1.5)));
+                g.text(&text, at, font(10, 700), t.on_badge, Align::Center);
             }
-            let r = rect(x + 12.0, top + 6.0, 80.0, 60.0);
             self.ui.add(Widget {
                 action: id,
-                selected: on,
+                selected: page.is_some() && on,
+                expanded: page.is_none().then_some(false),
                 value: match badge {
                     0 => String::new(),
                     n => format!("{n} new"),
                 },
-                ..Widget::new(id, Role::Tab, r, page.name())
+                ..Widget::new(id, page.map_or(Role::Button, |_| Role::Tab), r, name)
             });
-            x += NAV_ITEM_W;
         }
     }
 
@@ -1724,12 +1725,22 @@ fn point_of(lp: LPARAM) -> POINT {
 
 /// Area of the screen in a window of `size` DIPs.
 fn content((w, h): (f32, f32)) -> Rect {
-    rect(0.0, TITLE_H, w, (h - TITLE_H - NAV_H).max(0.0))
+    rect(
+        RAIL_W,
+        TITLE_H,
+        (w - RAIL_W).max(0.0),
+        (h - TITLE_H).max(0.0),
+    )
 }
 
-/// Cog, minimize, maximize and close, in a window `w` DIPs wide.
-fn title_buttons(w: f32) -> [Rect; 4] {
-    [4.0, 3.0, 2.0, 1.0].map(|n| rect(w - n * BUTTON_W, 0.0, BUTTON_W, TITLE_H))
+/// The navigation rail in a window `h` DIPs high.
+fn rail(h: f32) -> Rect {
+    rect(0.0, TITLE_H, RAIL_W, (h - TITLE_H).max(0.0))
+}
+
+/// Minimize, maximize and close, in a window `w` DIPs wide.
+fn title_buttons(w: f32) -> [Rect; 3] {
+    [3.0, 2.0, 1.0].map(|n| rect(w - n * BUTTON_W, 0.0, BUTTON_W, TITLE_H))
 }
 
 /// Minimize, maximize, restore and close signs in thin lines that fall on whole pixels.
@@ -1904,7 +1915,7 @@ pub fn hit_test_frame(x: i32, y: i32, w: i32, h: i32, dpi: u32, maximized: bool)
     }
     let buttons = title_buttons((w - 2 * f) as f32 / scale);
     match buttons.iter().position(|b| inside(*b, cx, cy)) {
-        Some(2) => HTMAXBUTTON,
+        Some(1) => HTMAXBUTTON,
         Some(_) => HTCLIENT,
         None => HTCAPTION,
     }
@@ -2423,7 +2434,7 @@ mod tests {
 
     impl Screen for Fake {
         fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
-            let mut x = 16.0;
+            let mut x = r.x + 16.0;
             for (i, (name, value)) in [("CPU", "11%"), ("Memory", "35%"), ("Disk", "0%")]
                 .into_iter()
                 .enumerate()
@@ -2451,10 +2462,10 @@ mod tests {
                 });
                 x += w + 8.0;
             }
-            let graph = rect(20.0, r.y + 61.0, r.w - 70.0, 300.0);
+            let graph = rect(r.x + 20.0, r.y + 61.0, r.w - 70.0, 300.0);
             g.rrect(graph, 8.0, Some(t.card), None);
             ui.add(Widget::new(GRAPH, Role::Image, graph, "CPU 11%"));
-            let period = rect(12.0, r.y + 403.0, 113.0, 32.0);
+            let period = rect(r.x + 12.0, r.y + 403.0, 113.0, 32.0);
             g.rrect(period, 16.0, Some(t.period_button), None);
             g.text("5 minutes", period, font(14, 500), t.text, Align::Center);
             ui.add(Widget {
@@ -2462,10 +2473,10 @@ mod tests {
                 expanded: Some(false),
                 ..Widget::new(PERIOD, Role::Button, period, "Period, 5 minutes")
             });
-            let search = rect(48.0, r.y + 455.0, 300.0, 28.0);
+            let search = rect(r.x + 48.0, r.y + 455.0, 300.0, 28.0);
             g.icon(
                 "magnifier",
-                rect(24.0, search.y + 6.0, 16.0, 16.0),
+                rect(r.x + 24.0, search.y + 6.0, 16.0, 16.0),
                 t.text_secondary,
             );
             let typing = self.focus == Some(SEARCH_ID);
@@ -2474,7 +2485,7 @@ mod tests {
                 value: self.search.text.clone(),
                 ..Widget::new(SEARCH_ID, Role::Edit, search, "Search")
             });
-            let sort = rect(r.w - 150.0, r.y + 455.0, 130.0, 28.0);
+            let sort = rect(r.x + r.w - 150.0, r.y + 455.0, 130.0, 28.0);
             g.text(
                 "Sort by: App Type",
                 sort,
@@ -2489,19 +2500,19 @@ mod tests {
             });
             let mut y = search.y + 58.0;
             for i in 0..20u32 {
-                let row = rect(24.0, y, r.w - 48.0, 40.0);
+                let row = rect(r.x + 24.0, y, r.w - 48.0, 40.0);
                 if y > r.y + r.h {
                     break;
                 }
                 let name = format!("Application {i}");
                 g.text(
                     &name,
-                    rect(116.0, y, 300.0, 40.0),
+                    rect(r.x + 116.0, y, 300.0, 40.0),
                     font(14, 400),
                     t.text,
                     Align::Left,
                 );
-                let pill = rect(r.w - 64.0, y + 6.0, 41.0, 28.0);
+                let pill = rect(r.x + r.w - 64.0, y + 6.0, 41.0, 28.0);
                 g.rrect(pill, 14.0, Some(t.value_pill), None);
                 g.text("0%", pill, font(13, 400), t.text, Align::Center);
                 ui.add(Widget::new(ROW + i, Role::ListItem, row, name));
@@ -2585,13 +2596,12 @@ mod tests {
         assert_eq!(at(1, h - 1), HTBOTTOMLEFT);
         assert_eq!(at(w - 1, h - 1), HTBOTTOMRIGHT);
         assert_eq!(at(400, 400), HTCLIENT);
-        // From the right: close, maximize, minimize, cog, each 48 wide.
+        // From the right: close, maximize, minimize, each 48 wide.
         let button = |n: i32| w - f - 48 * n - 24;
         assert_eq!(at(button(0), 20), HTCLIENT);
         assert_eq!(at(button(1), 20), HTMAXBUTTON);
         assert_eq!(at(button(2), 20), HTCLIENT);
-        assert_eq!(at(button(3), 20), HTCLIENT);
-        assert_eq!(at(button(4), 20), HTCAPTION);
+        assert_eq!(at(button(3), 20), HTCAPTION);
         assert_eq!(at(button(1), 43), HTMAXBUTTON);
         assert_eq!(at(button(1), 44), HTCLIENT);
     }
@@ -2954,7 +2964,7 @@ mod tests {
         fn over(&mut self, part: f32) {
             let graph = self.win.ui.widgets.iter().find(|w| w.id == 0x100);
             let mut graph = graph.expect("the graph").rect;
-            graph.w = self.size.0 - 2.0 * graph.x; // also what is under a panel
+            graph.w = self.size.0 + RAIL_W - 2.0 * graph.x; // also what is under a panel
             let plot = plot_rect(graph);
             self.win.mouse_move(plot.x + plot.w * part, plot.y + 20.0);
         }
@@ -3257,9 +3267,12 @@ mod tests {
                 }
             });
         }
-        picture("light-150-cog", MINIMUM, 150, Mode::Light, |w| {
-            w.activate(COG)
-        });
+        for (mode, m) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
+            picture(&format!("{m}-150-min"), MINIMUM, 150, mode, |_| {});
+            picture(&format!("{m}-150-cog"), MINIMUM, 150, mode, |w| {
+                w.activate(COG)
+            });
+        }
         picture("light-sort", DEFAULT, 100, Mode::Light, |w| {
             w.activate(SORT);
         });

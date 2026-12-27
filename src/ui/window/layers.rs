@@ -464,13 +464,13 @@ fn tab_goes_through_what_can_be_seen() {
         }
     };
     let mut b = Bench::new();
-    let bars = [NAV, COG, MIN, MAX, CLOSE];
+    let bars = [MIN, MAX, CLOSE, NAV, COG];
     // One stop for all rows, although each has a menu button.
     let page = [SEARCH_ID, id(0, ROWS), id(0, PUSH)];
-    assert_eq!(round(&mut b), [&page[..], &bars].concat());
+    assert_eq!(round(&mut b), [&bars[..], &page].concat());
     b.cmd(0, Cmd::Open(Panel::App(1)));
     let panel = [PANEL_CLOSE, id(4, ROWS), id(4, PUSH)];
-    assert_eq!(round(&mut b), [&page[..], &panel, &bars].concat());
+    assert_eq!(round(&mut b), [&bars[..], &page, &panel].concat());
     // The page with only its right part covered keeps what can be seen of it.
     let edge = b.win.panel_rect(b.size).unwrap().x;
     for w in b.win.ui.widgets.iter().filter(|w| owner(w.id) == Some(0)) {
