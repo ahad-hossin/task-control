@@ -2,7 +2,7 @@
 
 A light Windows 11 task manager with permanent history, written in Rust.
 
-**Status:** in design. There is nothing to run yet.
+**Status:** in build. Phase 1 is on `main`; phases 2 to 5 are being built. There is no release yet.
 
 ## What it will do
 
