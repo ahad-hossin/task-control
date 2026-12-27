@@ -751,14 +751,16 @@ pub(super) mod tests {
         }
 
         fn scan(&mut self, ctx: &mut Ctx) -> Result<Vec<Event>> {
-            self.1.scans.fetch_add(1, Relaxed);
             let list = lock(&self.1.list)
                 .iter()
                 .map(|k| (k.clone(), "1".into()))
                 .collect();
+            let fail = self.1.fail.load(Relaxed);
+            // Counted last: a test that waits for the count changes the list and `fail` after it.
+            self.1.scans.fetch_add(1, Relaxed);
             let d = ctx.diff(self.0, list);
             // Half way: `ctx` has been changed already.
-            if self.1.fail.load(Relaxed) {
+            if fail {
                 return Err(windows::Win32::Foundation::E_FAIL.into());
             }
             Ok(d.added.iter().map(|(key, _)| event(key)).collect())
