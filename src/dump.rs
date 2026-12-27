@@ -1,6 +1,4 @@
 //! Full memory dumps of one process, one at a time for the whole program.
-// The caller is the process menu, which comes with `control.rs`.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::ffi::c_void;
 use std::fs;

@@ -362,7 +362,7 @@ pub enum Job {
         keep: bool,
     },
     Look(u32),
-    /// Saves the memory of a process of the app; `Report::note` is the file. `dump::now` tells
+    /// Saves the memory of a process of the app; `Report::note` is the file, and maybe a second line about it. `dump::now` tells
     /// how far it is, and `dump::cancel` stops it.
     Dump {
         app: u32,
@@ -613,8 +613,12 @@ fn dump_of(
         let free = db::free_bytes(dir).ok_or("Windows does not say how much space is free")?;
         Ok(format!("{needed}|{free}"))
     } else {
-        let file = t.dump(dir, &meta.name)?;
-        Ok(file.display().to_string())
+        let saved = t.dump(dir, &meta.name)?;
+        let mut note = saved.file.display().to_string();
+        if saved.without_dotnet {
+            note += "\nIt has no details about its .NET code.";
+        }
+        Ok(note)
     }
 }
 
@@ -1716,7 +1720,10 @@ impl Worker {
         let donors: Vec<u32> = real.map(|k| k.pid).collect();
         let explorer = format!("\"{win}\\explorer.exe\"");
         self.shared.work(id, move || {
-            let start = || launch::run(&explorer, false, &donors).map(|(_, rights)| rights);
+            let start = || {
+                let explorer = launch::find(&explorer)?;
+                launch::run(&explorer, false, &donors).map(|(_, rights)| rights)
+            };
             let waits = [SHELL_BACK, SHELL_UP];
             let report = restart_with(launch::shell_pid, end_shell, start, waits);
             BUSY.store(false, SeqCst);
@@ -1877,7 +1884,7 @@ impl Watch {
 mod target {
     use std::ffi::c_void;
     use std::fmt;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::time::Duration;
 
     use windows::core::{Error, Owned, BOOL, HSTRING, PWSTR};
@@ -2274,7 +2281,7 @@ mod target {
 
         /// `dir` is the data folder, which only administrators can write to. The process stands
         /// still until it is saved.
-        pub fn dump(&self, dir: &Path, name: &str) -> Result<PathBuf, String> {
+        pub fn dump(&self, dir: &Path, name: &str) -> Result<crate::dump::Saved, String> {
             let h = self.memory().map_err(|e| e.to_string())?;
             crate::dump::write(h, self.pid(), dir, name)
         }
@@ -2707,7 +2714,10 @@ mod tests {
         let right = PROCESS_QUERY_INFORMATION | PROCESS_VM_READ;
         let t = Target::open(key, &app(&p.path), true, right).unwrap();
         assert_eq!(t.dump_size(), Err("not a test program".into()));
-        assert_eq!(t.dump(&p.dir, "x"), Err("not a test program".into()));
+        assert_eq!(
+            t.dump(&p.dir, "x").map(|saved| saved.file),
+            Err("not a test program".into())
+        );
         assert!(!p.dir.join("dumps").exists());
         assert_eq!(base(key), 13);
         assert!(p.lives(key));
