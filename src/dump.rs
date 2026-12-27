@@ -119,7 +119,15 @@ struct Part(PathBuf);
 
 impl Drop for Part {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        // An antivirus program may hold it for a moment. After that, the next start deletes it.
+        for _ in 0..100 {
+            match fs::remove_file(&self.0) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                _ => return,
+            }
+        }
     }
 }
 
@@ -808,6 +816,23 @@ mod tests {
         ours.wait().unwrap();
         wait("the file stays", &|| files(&dir).is_empty());
         assert!(target.goes_on());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_unfinished_file_goes_also_when_it_is_held_for_a_moment() {
+        let dir = test_dir("dump held");
+        let path = dir.join("x.dmp.part");
+        fs::write(&path, "half").unwrap();
+        // Without the right for others to delete it.
+        let held = fs::File::options().read(true).share_mode(1).open(&path);
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held.unwrap());
+        });
+        drop(Part(path.clone()));
+        assert!(!path.exists());
+        other.join().unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
 
