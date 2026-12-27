@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use windows::core::{w, Owned, Result};
+use windows::core::{w, Owned, Result, BOOL};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -32,6 +32,7 @@ use crate::ui::actions::Flow;
 use crate::ui::dialog::{self, Dialog};
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::kit::{self, edge, font, rect};
+use crate::ui::motion::{self, Animated};
 use crate::ui::screens::{self, owner, Cmd, Page, Panel, Screen, TitleIcon};
 use crate::ui::scroll::Scroll;
 use crate::ui::theme::{self, Accent, Color, Mode, Theme};
@@ -254,6 +255,15 @@ pub struct Window {
     /// The others that were shown before.
     hidden: Vec<(Page, Box<dyn Screen>)>,
     panel: Option<Side>,
+    /// A closed panel on its way out. It is only drawn.
+    leaving: Option<Side>,
+    /// How far the panel is in: 0 outside, 1 in its place.
+    slide: Animated,
+    /// How far a menu, card or dialog has appeared, and whether one was there last frame.
+    pop: Animated,
+    popped: bool,
+    /// Top of the mark of the chosen page in the rail.
+    mark: Animated,
     /// Menu and questions of `actions.rs`.
     flow: Flow,
     /// Open dialogs. The first one is shown.
@@ -344,6 +354,11 @@ impl Window {
             screen: screen.expect("Monitor is always there"),
             hidden: Vec::new(),
             panel: None,
+            leaving: None,
+            slide: Animated::new(0.0),
+            pop: Animated::new(1.0),
+            popped: false,
+            mark: Animated::new(0.0),
             dialogs: VecDeque::new(),
             checked: false,
             before: None,
@@ -722,6 +737,13 @@ impl Window {
             if old.is_some() && self.in_panel() {
                 self.ui.focus = None; // that widget is gone
             }
+            // From outside, or from where the last one has got to on its way out.
+            if old.is_none() {
+                if self.leaving.take().is_none() {
+                    self.slide.set(0.0);
+                }
+                self.slide.go(1.0, motion::PANEL);
+            }
             self.panel = Some(Side {
                 what,
                 screen,
@@ -748,6 +770,8 @@ impl Window {
             self.ui.focus = side.back;
             self.restore = true;
         }
+        self.leaving = Some(side);
+        self.slide.go(0.0, motion::RETREAT);
         self.ui.hot = None;
         self.dirty = true;
     }
@@ -885,10 +909,7 @@ impl Window {
 
     /// Outline of the open panel in a window of `size` DIPs.
     fn panel_rect(&self, size: (f32, f32)) -> Option<Rect> {
-        let r = content(size);
-        let w = (r.w - 140.0).clamp(0.0, 500.0);
-        self.panel.as_ref()?;
-        Some(rect(r.x + r.w - w, r.y, w, r.h))
+        self.panel.as_ref().map(|_| panel_area(size))
     }
 
     /// What is at a point: the panel, the page, or neither.
@@ -958,7 +979,7 @@ impl Window {
 
     fn mouse_down(&mut self, x: f32, y: f32) {
         let hit = self.ui.hit(x, y);
-        self.dirty |= take(&mut self.ui.keyboard);
+        self.dirty |= take(&mut self.ui.keyboard) || hit.is_some();
         self.press = hit;
         if self.popup_open() {
             if !self.ui.in_front(x, y) {
@@ -986,6 +1007,7 @@ impl Window {
             self.dirty |= self.send(place, &Event::MouseUp { x, y });
         }
         if let Some(id) = self.press.take() {
+            self.dirty = true;
             if self.ui.hit(x, y) == Some(id) {
                 self.activate(id);
             }
@@ -1155,6 +1177,8 @@ impl Window {
         };
         let size = (client.right as f32 / scale, client.bottom as f32 / scale);
         let zoomed = self.zoomed();
+        motion::set_on(animations_allowed());
+        let start = Instant::now();
         self.draw(&mut gfx, size, zoomed);
         if gfx.end() {
             // Built again on the next paint. A target that is lost at once waits for new input.
@@ -1164,6 +1188,11 @@ impl Window {
             self.lost = 0;
             self.gfx = Some(gfx);
             self.ui.icons.load(&self.shared);
+            // The next frame of a movement; none, and no timer, when all is at rest.
+            if motion::moving() {
+                in_step(start.elapsed());
+                self.dirty = true;
+            }
         }
         self.tell_focus();
     }
@@ -1172,6 +1201,7 @@ impl Window {
     fn draw(&mut self, g: &mut Gfx, size: (f32, f32), zoomed: bool) -> bool {
         let all = take(&mut self.dirty);
         self.moved = false;
+        motion::frame();
         let over = !all && self.frame_over(g, size);
         if !over {
             self.frame(g, size, zoomed);
@@ -1183,35 +1213,43 @@ impl Window {
     fn frame(&mut self, g: &mut Gfx, size: (f32, f32), zoomed: bool) {
         self.size = size;
         let t = self.theme.clone();
-        let (w, h) = size;
         g.begin(t.bg_bottom);
-        if t.bg_top != t.bg_bottom {
-            let all = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
-            g.gradient_fill(&all, t.bg_top, t.bg_bottom);
-        }
-        self.ui.begin();
-        // In the order of the Tab key: title bar, rail, page.
-        self.draw_title(g, w, zoomed, &t);
-        self.draw_rail(g, h, &t);
-        let page = self.ui.widgets.len();
+        self.ui.down = self.press;
+        let page = self.draw_page(g, size, zoomed, &t);
         let r = content(size);
-        g.push_clip(r);
-        self.screen.draw(g, &mut self.ui, r, &t);
-        g.pop_clip();
         let panel = self.panel_rect(size);
         if let Some(p) = panel {
             self.ui.cover(page, p);
         }
         let first = self.ui.widgets.len();
+        let slide = self.slide.value();
+        // How far right of its place the panel is drawn. Its widgets are where it will be.
+        let aside = (1.0 - slide) * panel_area(size).w;
         if let Some(p) = panel {
+            g.moved((aside, 0.0), 1.0);
             self.draw_panel(g, p, r, &t);
+            g.moved((0.0, 0.0), 1.0);
         }
         // The panel is part of the picture under the top layer, which stays beside it.
         g.keep(self.top_layer(beside(r, panel)), r);
         self.on_top = first..first;
         self.draw_top(g, beside(r, panel), &t);
-        if self.popup_open() {
+        self.draw_leaving(g, size, slide, aside, &t);
+        let popup = self.popup_open();
+        if popup {
             self.leave_screen();
+            if !self.popped {
+                self.pop.set(0.0);
+                self.pop.go(1.0, motion::FEEDBACK);
+            }
+        }
+        self.popped = popup;
+        // What appears in front fades in and rises a little.
+        let (mut shift, mut alpha) = ((0.0, 0.0), 1.0);
+        if popup {
+            alpha = self.pop.value();
+            shift = (0.0, (1.0 - alpha) * 6.0);
+            g.moved(shift, alpha);
         }
         if let Some(menu) = self.ui.menu.take() {
             menu.draw(g, &mut self.ui, size, &t);
@@ -1226,7 +1264,49 @@ impl Window {
             let row = row.reduce(|a, b| if b.selected && !a.selected { b } else { a });
             self.ui.focus = row.map(|w| w.id);
         }
+        if !popup && self.ui.focus.is_some_and(of_panel) {
+            g.moved((aside, 0.0), 1.0);
+        } else {
+            g.moved(shift, alpha);
+        }
         self.draw_focus(g, size, &t);
+        g.moved((0.0, 0.0), 1.0);
+    }
+
+    /// The background and what lies under everything in front. Returns how many of the widgets
+    /// are those of the title bar and the rail.
+    fn draw_page(&mut self, g: &mut Gfx, size: (f32, f32), zoomed: bool, t: &Theme) -> usize {
+        let (w, h) = size;
+        if t.bg_top != t.bg_bottom {
+            let all = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
+            g.gradient_fill(&all, t.bg_top, t.bg_bottom);
+        }
+        self.ui.begin();
+        // In the order of the Tab key: title bar, rail, page.
+        self.draw_title(g, w, zoomed, t);
+        self.draw_rail(g, h, t);
+        let page = self.ui.widgets.len();
+        let r = content(size);
+        g.push_clip(r);
+        self.screen.draw(g, &mut self.ui, r, t);
+        g.pop_clip();
+        page
+    }
+
+    /// The closed panel on its way out. It takes no input: its widgets are thrown away.
+    fn draw_leaving(&mut self, g: &mut Gfx, size: (f32, f32), slide: f32, aside: f32, t: &Theme) {
+        if self.panel.is_some() || slide <= 0.0 {
+            self.leaving = None;
+            return;
+        }
+        self.panel = self.leaving.take();
+        let (from, reveal) = (self.ui.widgets.len(), take(&mut self.reveal));
+        g.moved((aside, 0.0), 1.0);
+        self.draw_panel(g, panel_area(size), content(size), t);
+        g.moved((0.0, 0.0), 1.0);
+        self.ui.widgets.truncate(from);
+        self.reveal = reveal;
+        self.leaving = self.panel.take();
     }
 
     /// Draws the open panel into `p`, a part of the screen `r`.
@@ -1383,6 +1463,17 @@ impl Window {
             .as_ref()
             .is_some_and(|p| p.what == Panel::Settings);
         let menu = self.ui.menu.as_ref().is_some_and(|m| m.owner == COG);
+        // The mark of the chosen page glides to it.
+        if let Some(i) = self.make.ready.iter().position(|p| *p == self.page) {
+            let y = TITLE_H + 8.0 + i as f32 * RAIL_ITEM.1;
+            if self.mark.target() == 0.0 {
+                self.mark.set(y);
+            } else if self.mark.target() != y {
+                self.mark.go(y, motion::FOLLOW);
+            }
+            let at = rect(6.0, self.mark.value(), RAIL_W - 12.0, RAIL_ITEM.0);
+            g.rrect(at, 10.0, Some(t.nav_pill), edge(t));
+        }
         let pages = self.make.ready.clone().into_iter().map(Some);
         for (i, page) in pages.chain([None]).enumerate() {
             let (id, icon, name) = match page {
@@ -1395,10 +1486,12 @@ impl Window {
                 None => h - 8.0 - RAIL_ITEM.0,
             };
             let r = rect(6.0, y, RAIL_W - 12.0, RAIL_ITEM.0);
-            if on {
+            let heat = self.ui.heat(id);
+            if on && page.is_none() {
                 g.rrect(r, 10.0, Some(t.nav_pill), edge(t));
-            } else if self.ui.hot == Some(id) {
-                let fill = kit::mix(t.panel, t.nav_pill, 0.5);
+            } else if !on && heat > 0.0 {
+                let half = kit::mix(t.panel, t.nav_pill, 0.5);
+                let fill = kit::hover(&self.ui, id, t.panel, half, t);
                 g.rrect(r, 10.0, Some(fill), edge(t));
             }
             let at = rect(RAIL_W / 2.0 - 10.0, y + 8.0, 20.0, 20.0);
@@ -1435,7 +1528,7 @@ impl Window {
     }
 
     fn draw_about(&mut self, g: &mut Gfx, (w, h): (f32, f32), t: &Theme) {
-        const LINES: [(&str, bool); 9] = [
+        const LINES: [(&str, bool); 12] = [
             (concat!("Version ", env!("CARGO_PKG_VERSION")), false),
             ("Icons", true),
             ("Solar by 480 Design, CC BY 4.0, recolored", false),
@@ -1445,9 +1538,12 @@ impl Window {
             ("Copyright 2011 The Roboto Project Authors", false),
             ("Database", true),
             ("SQLite, public domain", false),
+            ("Motion", true),
+            ("Springs from Smooth, MIT License", false),
+            ("Copyright (c) 2026 Smooth contributors", false),
         ];
         g.rrect(rect(0.0, 0.0, w, h), 0.0, Some(Color(0x5A00_0000)), None);
-        let (cw, ch) = (400.0f32.min(w - 16.0), 332.0f32.min(h - 16.0));
+        let (cw, ch) = (400.0f32.min(w - 16.0), 410.0f32.min(h - 16.0));
         let card = rect(((w - cw) / 2.0).round(), ((h - ch) / 2.0).round(), cw, ch);
         self.ui.begin_modal(card);
         popup(g, card, 12.0, t);
@@ -1731,6 +1827,49 @@ fn content((w, h): (f32, f32)) -> Rect {
         (w - RAIL_W).max(0.0),
         (h - TITLE_H).max(0.0),
     )
+}
+
+/// Where an open panel is, in a window of `size` DIPs.
+fn panel_area(size: (f32, f32)) -> Rect {
+    let r = content(size);
+    let w = (r.w - 140.0).clamp(0.0, 500.0);
+    rect(r.x + r.w - w, r.y, w, r.h)
+}
+
+/// Windows' animations are on, and this is not a remote session.
+fn animations_allowed() -> bool {
+    let mut on = BOOL(0);
+    let none = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
+    let out = Some(std::ptr::from_mut(&mut on).cast());
+    // SAFETY: plain calls; `on` is the BOOL this action fills.
+    unsafe {
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, out, none).is_ok()
+            && on.as_bool()
+            && GetSystemMetrics(SM_REMOTESESSION) == 0
+    }
+}
+
+/// Waits for the screen's next refresh, or for the second one when drawing took more than half
+/// the time between two.
+fn in_step(drawing: Duration) {
+    let mut info = DWM_TIMING_INFO {
+        cbSize: size_of::<DWM_TIMING_INFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` outlives the call.
+    let known = unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut info) }.is_ok();
+    let rate = info.rateRefresh;
+    let (num, den) = (rate.uiNumerator, rate.uiDenominator);
+    let period = match known && num > 0 && den > 0 {
+        true => Duration::from_secs_f64(f64::from(den) / f64::from(num)),
+        false => Duration::from_secs(1) / 60,
+    };
+    for _ in 0..1 + u8::from(drawing > period / 2) {
+        // SAFETY: plain call.
+        if unsafe { DwmFlush() }.is_err() {
+            std::thread::sleep(period);
+        }
+    }
 }
 
 /// The navigation rail in a window `h` DIPs high.
@@ -3365,6 +3504,7 @@ mod tests {
     fn panel_memory() {
         aware();
         reset();
+        motion::hold_still();
         let shared = Shared::new(None);
         lock(&shared.live)
             .ring

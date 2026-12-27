@@ -17,6 +17,7 @@ pub mod keys;
 pub mod kit;
 pub mod list;
 pub mod monitor;
+pub mod motion;
 pub mod power;
 pub mod screens;
 pub mod scroll;
