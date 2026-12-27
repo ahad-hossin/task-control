@@ -4,19 +4,30 @@
 
 use std::ffi::c_void;
 use std::fs;
-use std::os::windows::io::AsRawHandle;
+use std::io::{PipeWriter, Read, Write as _};
+use std::os::windows::fs::{FileExt, OpenOptionsExt};
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
+use std::ptr::null;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
-use windows::core::{s, w, BOOL, HRESULT, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{ERROR_CANCELLED, HANDLE, STILL_ACTIVE};
-use windows::Win32::Storage::FileSystem::{GetFileSizeEx, MoveFileW};
+use windows::core::{s, w, Error, Owned, BOOL, HRESULT, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{
+    DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_CANCELLED, E_INVALIDARG, FILETIME, GENERIC_WRITE,
+    HANDLE, S_FALSE, S_OK, UNICODE_STRING, WAIT_TIMEOUT,
+};
+use windows::Win32::Storage::FileSystem::{
+    FileDispositionInfo, GetFileType, MoveFileW, SetFileInformationByHandle, DELETE,
+    FILE_DISPOSITION_INFO, FILE_TYPE_DISK,
+};
 use windows::Win32::System::Diagnostics::Debug::{
-    CancelCallback, MiniDumpWithFullMemory, MiniDumpWithFullMemoryInfo, MiniDumpWithThreadInfo,
-    MiniDumpWithUnloadedModules, MINIDUMP_CALLBACK_INFORMATION, MINIDUMP_CALLBACK_INPUT,
-    MINIDUMP_CALLBACK_OUTPUT, MINIDUMP_EXCEPTION_INFORMATION, MINIDUMP_TYPE,
-    MINIDUMP_USER_STREAM_INFORMATION,
+    CancelCallback, IoFinishCallback, IoStartCallback, IoWriteAllCallback, MiniDumpWithFullMemory,
+    MiniDumpWithFullMemoryInfo, MiniDumpWithThreadInfo, MiniDumpWithUnloadedModules,
+    MiniDumpWithoutAuxiliaryState, ModuleCallback, MINIDUMP_CALLBACK_INFORMATION,
+    MINIDUMP_CALLBACK_INPUT, MINIDUMP_CALLBACK_OUTPUT, MINIDUMP_CALLBACK_TYPE,
+    MINIDUMP_EXCEPTION_INFORMATION, MINIDUMP_TYPE, MINIDUMP_USER_STREAM_INFORMATION,
 };
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
@@ -25,9 +36,27 @@ use windows::Win32::System::ProcessStatus::{
     GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::System::Threading::GetExitCodeProcess;
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetExitCodeProcess, GetProcessId, GetProcessTimes, WaitForSingleObject,
+    CREATE_NO_WINDOW, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+    STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES, STARTUPINFOW,
+};
+
+use crate::single::{join_args, wide};
 
 const GIB: u64 = 1 << 30;
+const POLL: Duration = Duration::from_millis(20);
+/// The argument for the process that writes the dump.
+pub(crate) const CHILD: &str = "--write-dump";
+
+/// A finished dump.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Saved {
+    pub file: PathBuf,
+    /// It is a .NET program, and the data that helps to read its objects is not in the file. All
+    /// of its memory is.
+    pub without_dotnet: bool,
+}
 
 /// The dump that is being saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +67,7 @@ pub struct Status {
 }
 
 static NOW: Mutex<Option<Status>> = Mutex::new(None);
+/// Set by `cancel`, and in the process that writes when our program cancels or is gone.
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
 fn running() -> MutexGuard<'static, Option<Status>> {
@@ -53,6 +83,15 @@ pub fn cancel() {
     let now = running();
     if now.is_some() {
         CANCEL.store(true, Ordering::SeqCst);
+    }
+}
+
+/// For the end of the program: cancels, and waits up to 3 seconds for the file to be gone.
+pub fn stop() {
+    cancel();
+    let begun = Instant::now();
+    while now().is_some() && begun.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(POLL);
     }
 }
 
@@ -128,9 +167,14 @@ fn file_name(name: &str, pid: u32, time: &str) -> String {
     format!("{clean}-{pid}-{time}.dmp")
 }
 
-/// Unfinished files that an earlier dump left, for example at a power cut.
-fn remove_old_parts(folder: &Path) {
-    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+/// Deletes unfinished files below the data folder `dir` that an earlier dump left, for example at
+/// a power cut. They can hold passwords.
+pub(crate) fn remove_old_parts(dir: &Path) {
+    for entry in fs::read_dir(dir.join("dumps"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
         if entry.file_name().to_string_lossy().ends_with(".dmp.part") {
             let _ = fs::remove_file(entry.path());
         }
@@ -148,52 +192,285 @@ type Write = unsafe extern "system" fn(
 ) -> BOOL;
 
 /// Loaded on first use, from the system folder only.
-fn writer() -> Result<Write, String> {
-    let failed = || "Windows' dump library did not load".to_string();
+fn writer() -> Option<Write> {
     // SAFETY: the type is that of the function.
     unsafe {
-        let dll = LoadLibraryExW(w!("dbghelp.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
-            .map_err(|_| failed())?;
-        let f = GetProcAddress(dll, s!("MiniDumpWriteDump")).ok_or_else(failed)?;
-        Ok(std::mem::transmute::<
+        let dll = LoadLibraryExW(w!("dbghelp.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+        let f = GetProcAddress(dll, s!("MiniDumpWriteDump"))?;
+        Some(std::mem::transmute::<
             unsafe extern "system" fn() -> isize,
             Write,
         >(f))
     }
 }
 
-/// Asked by `MiniDumpWriteDump` while it writes. `param` is the file.
+/// The program that is saved runs .NET.
+// shortcut: not seen in a program with .NET inside its own file, whose modules do not tell.
+static RUNTIME: AtomicBool = AtomicBool::new(false);
+/// The library of .NET that adds the data about its objects was loaded. Windows goes on without
+/// saying so if it cannot be.
+static HELPER: AtomicBool = AtomicBool::new(false);
+
+/// Sets `HELPER` from now on.
+fn note_dotnet() {
+    /// `LDR_DLL_LOADED_NOTIFICATION_DATA`
+    #[repr(C)]
+    struct Library {
+        flags: u32,
+        path: *const UNICODE_STRING,
+        name: *const UNICODE_STRING,
+        base: *const c_void,
+        size: u32,
+    }
+    type Told = unsafe extern "system" fn(u32, *const Library, *const c_void);
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    extern "system" {
+        fn LdrRegisterDllNotification(
+            flags: u32,
+            told: Told,
+            context: *const c_void,
+            cookie: *mut *const c_void,
+        ) -> i32;
+    }
+    unsafe extern "system" fn told(what: u32, library: *const Library, _: *const c_void) {
+        // SAFETY: Windows gives valid pointers; the length is in bytes.
+        let name = unsafe {
+            let name = &*(*library).name;
+            std::slice::from_raw_parts(name.Buffer.0, usize::from(name.Length) / 2)
+        };
+        let name = String::from_utf16_lossy(name).to_ascii_lowercase();
+        // `mscordaccore.dll` and, in the .NET that is part of Windows, `mscordacwks.dll`.
+        if what == 1 && name.starts_with("mscordac") {
+            HELPER.store(true, Ordering::SeqCst);
+        }
+    }
+    let mut cookie = null();
+    // SAFETY: the types are those of the function, and `told` lives as long as the process.
+    unsafe { LdrRegisterDllNotification(0, told, null(), &mut cookie) };
+}
+
+/// Asked by `MiniDumpWriteDump`, which leaves the writing to it: Windows itself asks about a cancel
+/// only before each block of memory, and one can have many GB. A cancel lets the program that is
+/// saved go on; ending this process would leave it standing still for good. `file` is a `File`.
+#[allow(non_upper_case_globals)] // names of Windows
 unsafe extern "system" fn progress(
-    param: *mut c_void,
+    file: *mut c_void,
     input: *const MINIDUMP_CALLBACK_INPUT,
     output: *mut MINIDUMP_CALLBACK_OUTPUT,
 ) -> BOOL {
+    let cancelled = CANCEL.load(Ordering::SeqCst);
     // SAFETY: Windows gives valid pointers; the structures are packed, so nothing is referenced.
     unsafe {
-        if (*input).CallbackType == CancelCallback.0 as u32 {
-            let mut size = 0i64;
-            if GetFileSizeEx(HANDLE(param), &mut size).is_ok() {
-                if let Some(now) = running().as_mut() {
-                    now.written = size as u64;
+        let status = &raw mut (*output).Anonymous.Status;
+        match MINIDUMP_CALLBACK_TYPE((*input).CallbackType as i32) {
+            CancelCallback => {
+                (*output).Anonymous.Anonymous2.CheckCancel = true.into();
+                (*output).Anonymous.Anonymous2.Cancel = cancelled.into();
+            }
+            IoStartCallback => status.write_unaligned(S_FALSE), // we write
+            IoWriteAllCallback if cancelled => {
+                status.write_unaligned(ERROR_CANCELLED.to_hresult());
+            }
+            IoWriteAllCallback => {
+                let io = (*input).Anonymous.Io;
+                let bytes = std::slice::from_raw_parts(io.Buffer.cast(), io.BufferBytes as usize);
+                let done = write_at(&*file.cast(), bytes, io.Offset);
+                status.write_unaligned(done.map_or_else(|e| Error::from(e).code(), |()| S_OK));
+            }
+            IoFinishCallback => status.write_unaligned(S_OK),
+            ModuleCallback => {
+                let path = (*input).Anonymous.Module.FullPath;
+                let path = String::from_utf16_lossy(path.as_wide()).to_ascii_lowercase();
+                let name = path.rsplit('\\').next().unwrap_or_default();
+                if ["coreclr.dll", "clr.dll", "mscorwks.dll"].contains(&name) {
+                    RUNTIME.store(true, Ordering::SeqCst);
                 }
             }
-            (*output).Anonymous.Anonymous2.CheckCancel = true.into();
-            (*output).Anonymous.Anonymous2.Cancel = CANCEL.load(Ordering::SeqCst).into();
+            _ => {}
         }
     }
     true.into()
 }
 
+fn write_at(file: &fs::File, mut bytes: &[u8], mut offset: u64) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        let n = file.seek_write(bytes, offset)?;
+        bytes = &bytes[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}
+
 fn ended(process: HANDLE) -> bool {
-    let mut code = 0;
-    // SAFETY: `code` outlives the call.
-    unsafe { GetExitCodeProcess(process, &mut code) }.is_ok() && code != STILL_ACTIVE.0 as u32
+    let mut times = [FILETIME::default(); 4];
+    let [made, exit, kernel, user] = &mut times;
+    // SAFETY: the times outlive the call. The exit code would not do: 259 also means "running".
+    unsafe { GetProcessTimes(process, made, exit, kernel, user) }.is_ok()
+        && *exit != FILETIME::default()
+}
+
+/// Starts our own program to write the dump of `process` into `file`: for a .NET program Windows
+/// loads a library from that program's folder into the process that writes. That one gets
+/// libraries of Microsoft only, and it inherits nothing but these two handles and a pipe. Closing
+/// the pipe cancels it, which also happens when this process ends in any way.
+fn start_writer(
+    process: HANDLE,
+    file: &fs::File,
+) -> windows::core::Result<(Owned<HANDLE>, PipeWriter)> {
+    // PROCESS_CREATION_MITIGATION_POLICY_BLOCK_NON_MICROSOFT_BINARIES_ALWAYS_ON
+    let microsoft_only: u64 = 1 << 44;
+    let exe = wide(std::env::current_exe()?);
+    let (theirs, mut ours) = std::io::pipe()?;
+    let given = [
+        inheritable(HANDLE(theirs.as_raw_handle()))?,
+        inheritable(process)?,
+        inheritable(HANDLE(file.as_raw_handle()))?,
+    ];
+    let handles = given.each_ref().map(|h| **h);
+    let startup = STARTUPINFOW {
+        dwFlags: STARTF_USESTDHANDLES | STARTF_FORCEOFFFEEDBACK,
+        hStdInput: handles[0],
+        ..Default::default()
+    };
+    let attributes = [
+        (
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            handles.as_ptr().cast(),
+            size_of_val(&handles),
+        ),
+        (
+            PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+            (&raw const microsoft_only).cast(),
+            size_of_val(&microsoft_only),
+        ),
+    ];
+    #[cfg(not(test))]
+    let args = [CHILD];
+    #[cfg(test)]
+    let args = tests::WRITER;
+    let name = std::iter::once("taskcontrol");
+    let mut line = join_args(name.chain(args).map(Into::into));
+    // SAFETY: the attributes and the texts outlive the call; the handles are new and ours.
+    let child = unsafe {
+        let made = crate::launch::create_with(
+            &attributes,
+            startup,
+            PCWSTR(exe.as_ptr()),
+            &mut line,
+            CREATE_NO_WINDOW,
+            None,
+            PCWSTR::null(),
+        )?;
+        drop(Owned::new(made.hThread));
+        Owned::new(made.hProcess)
+    };
+    // Inherited handles keep their numbers.
+    for handle in &handles[1..] {
+        ours.write_all(&(handle.0 as u64).to_le_bytes())?;
+    }
+    Ok((child, ours))
+}
+
+fn inheritable(handle: HANDLE) -> windows::core::Result<Owned<HANDLE>> {
+    let mut copy = HANDLE::default();
+    // SAFETY: `copy` outlives the call and is new and ours after it.
+    unsafe {
+        let own = GetCurrentProcess();
+        DuplicateHandle(own, handle, own, &mut copy, 0, true, DUPLICATE_SAME_ACCESS)?;
+        Ok(Owned::new(copy))
+    }
+}
+
+/// The process that `start_writer` starts. Returns its exit code: 0 for a whole dump, 1 for one
+/// without the data for .NET, or the `HRESULT` of the failure. Without its handles it does nothing.
+pub(crate) fn write_child() -> i32 {
+    let mut numbers = [[0u8; 8]; 2];
+    let mut pipe = std::io::stdin();
+    if pipe.read_exact(numbers.as_flattened_mut()).is_err() {
+        return E_INVALIDARG.0;
+    }
+    let [process, file] = numbers.map(|n| HANDLE(u64::from_le_bytes(n) as *mut c_void));
+    // SAFETY: plain calls; a number that is no handle of the right kind fails.
+    if unsafe { GetProcessId(process) == 0 || GetFileType(file) != FILE_TYPE_DISK } {
+        return E_INVALIDARG.0;
+    }
+    // SAFETY: the handle is open, was given to this process, and nothing else here closes it.
+    let file = unsafe { fs::File::from_raw_handle(file.0) };
+    std::thread::spawn(move || {
+        let _ = pipe.read(&mut [0]);
+        CANCEL.store(true, Ordering::SeqCst);
+    });
+    note_dotnet();
+    let error = match write_to(process, &file, MINIDUMP_TYPE(0)) {
+        // Cancelled only now, perhaps by the end of our program: then nobody will rename the file.
+        Ok(()) if CANCEL.load(Ordering::SeqCst) => ERROR_CANCELLED.to_hresult(),
+        Ok(()) => {
+            return i32::from(RUNTIME.load(Ordering::SeqCst) && !HELPER.load(Ordering::SeqCst))
+        }
+        Err(e) => e,
+    };
+    if RUNTIME.load(Ordering::SeqCst)
+        && !CANCEL.load(Ordering::SeqCst)
+        && !ended(process)
+        && file.set_len(0).is_ok()
+        && write_to(process, &file, MiniDumpWithoutAuxiliaryState).is_ok()
+    {
+        return 1;
+    }
+    // Our program does it too, unless it is gone.
+    let gone = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+    // SAFETY: the size is that of the structure.
+    let _ = unsafe {
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileDispositionInfo,
+            (&raw const gone).cast(),
+            size_of_val(&gone) as u32,
+        )
+    };
+    error.0
+}
+
+fn write_to(process: HANDLE, file: &fs::File, also: MINIDUMP_TYPE) -> Result<(), HRESULT> {
+    let write = writer().ok_or(Error::from_thread().code())?;
+    let callback = MINIDUMP_CALLBACK_INFORMATION {
+        CallbackRoutine: Some(progress),
+        CallbackParam: (file as *const fs::File as *mut fs::File).cast(),
+    };
+    let kind = MINIDUMP_TYPE(
+        MiniDumpWithFullMemory.0
+            | MiniDumpWithFullMemoryInfo.0
+            | MiniDumpWithThreadInfo.0
+            | MiniDumpWithUnloadedModules.0
+            | also.0,
+    );
+    let file = HANDLE(file.as_raw_handle());
+    // SAFETY: the file and the callback's record outlive the call.
+    unsafe {
+        let pid = GetProcessId(process);
+        if write(process, pid, file, kind, null(), null(), &callback).as_bool() {
+            return Ok(());
+        }
+    }
+    // `MiniDumpWriteDump` leaves an HRESULT, not a Win32 error, as the last error.
+    Err(Error::from_thread().code())
 }
 
 /// Saves the memory of `process` below `dir`, which must be a folder that only administrators can
 /// write to, and returns the file. The process stands still meanwhile. It needs
 /// `PROCESS_QUERY_INFORMATION` and `PROCESS_VM_READ`. A dump that fails leaves no file.
-pub(crate) fn write(process: HANDLE, pid: u32, dir: &Path, name: &str) -> Result<PathBuf, String> {
+pub(crate) fn write(process: HANDLE, pid: u32, dir: &Path, name: &str) -> Result<Saved, String> {
+    write_while(process, pid, dir, name, crate::db::free_bytes)
+}
+
+/// `free` says how much space the disk of a folder has.
+fn write_while(
+    process: HANDLE,
+    pid: u32,
+    dir: &Path,
+    name: &str,
+    free: impl Fn(&Path) -> Option<u64>,
+) -> Result<Saved, String> {
     let expected = expected(process)?;
     let _claim = Claim::take(Status {
         pid,
@@ -207,9 +484,8 @@ pub(crate) fn write(process: HANDLE, pid: u32, dir: &Path, name: &str) -> Result
             return Err(format!("Could not make the dumps folder: {e}"));
         }
     }
-    remove_old_parts(&folder);
-    room(expected, crate::db::free_bytes(&folder))?;
-    let write = writer()?;
+    remove_old_parts(dir);
+    room(expected, free(&folder))?;
 
     // SAFETY: plain call.
     let t = unsafe { GetLocalTime() };
@@ -219,49 +495,53 @@ pub(crate) fn write(process: HANDLE, pid: u32, dir: &Path, name: &str) -> Result
     );
     let done = folder.join(file_name(name, pid, &time));
     let part = done.with_extension("dmp.part");
-    let file = fs::File::create_new(&part).map_err(|e| format!("Could not make the file: {e}"))?;
+    let file = fs::File::options()
+        .write(true)
+        .access_mode(GENERIC_WRITE.0 | DELETE.0)
+        .create_new(true)
+        .open(&part)
+        .map_err(|e| format!("Could not make the file: {e}"))?;
     let part = Part(part);
-    let handle = HANDLE(file.as_raw_handle());
-    let callback = MINIDUMP_CALLBACK_INFORMATION {
-        CallbackRoutine: Some(progress),
-        CallbackParam: handle.0,
+    let failed = |why: &dyn std::fmt::Display| format!("Could not save it: {why}");
+    let (child, pipe) = start_writer(process, &file).map_err(|e| failed(&e.message()))?;
+    let (mut pipe, mut full, mut code) = (Some(pipe), false, 0);
+    // SAFETY: the handle is open.
+    while unsafe { WaitForSingleObject(*child, POLL.as_millis() as u32) } == WAIT_TIMEOUT {
+        if let (Ok(so_far), Some(now)) = (file.metadata(), running().as_mut()) {
+            now.written = so_far.len();
+        }
+        // The size is a guess: mapped files are saved too.
+        full |= free(&folder).is_some_and(|free| free < GIB);
+        if full || CANCEL.load(Ordering::SeqCst) {
+            pipe = None;
+        }
+    }
+    // SAFETY: `code` outlives the call.
+    unsafe { GetExitCodeProcess(*child, &mut code) }.map_err(|e| failed(&e.message()))?;
+    // Writing a file to the disk that is deleted next would only take time.
+    let flushed = match pipe {
+        Some(_) if code <= 1 => file.sync_all(),
+        _ => Ok(()),
     };
-    let kind = MINIDUMP_TYPE(
-        MiniDumpWithFullMemory.0
-            | MiniDumpWithFullMemoryInfo.0
-            | MiniDumpWithThreadInfo.0
-            | MiniDumpWithUnloadedModules.0,
-    );
-    // SAFETY: the file and the callback's record outlive the call.
-    let written = unsafe {
-        let none = std::ptr::null();
-        write(
-            process,
-            pid,
-            handle,
-            kind,
-            none,
-            std::ptr::null(),
-            &callback,
-        )
-        .as_bool()
-    };
-    // Read at once, before another call replaces it.
-    let error = windows::core::Error::from_thread();
-    let flushed = file.sync_all();
-    drop(file);
+    drop((file, pipe));
     // Each of these also after a reported success: the file could be cut short.
-    if CANCEL.load(Ordering::SeqCst) || error.code() == cancelled() && !written {
+    if CANCEL.load(Ordering::SeqCst) {
         return Err("Cancelled".into());
+    }
+    if full {
+        return Err("Not enough free space".into());
     }
     if ended(process) {
         return Err("The program ended while it was being saved".into());
     }
-    if !written {
-        // `MiniDumpWriteDump` leaves an HRESULT, not a Win32 error, as the last error.
-        return Err(format!("Could not save it: {}", error.message()));
+    if code > 1 {
+        let error = Error::from_hresult(HRESULT(code as i32));
+        return Err(match error.message() {
+            text if text.is_empty() => failed(&error.code()),
+            text => failed(&text),
+        });
     }
-    flushed.map_err(|e| format!("Could not save it: {e}"))?;
+    flushed.map_err(|e| failed(&e))?;
     // Never over a file that is there.
     // SAFETY: both texts end in NUL.
     unsafe {
@@ -270,23 +550,32 @@ pub(crate) fn write(process: HANDLE, pid: u32, dir: &Path, name: &str) -> Result
             PCWSTR(HSTRING::from(done.as_os_str()).as_ptr()),
         )
     }
-    .map_err(|e| format!("Could not save it: {}", e.message()))?;
-    Ok(done)
-}
-
-fn cancelled() -> HRESULT {
-    ERROR_CANCELLED.to_hresult()
+    .map_err(|e| failed(&e.message()))?;
+    Ok(Saved {
+        file: done,
+        without_dotnet: code == 1,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::recorder::test_dir;
-    use std::io::Read;
     use std::os::windows::process::CommandExt;
     use std::process::{Child, Command, Stdio};
-    use std::time::{Duration, Instant};
-    use windows::Win32::System::Threading::{TerminateProcess, CREATE_NO_WINDOW};
+    use windows::Win32::System::Threading::{
+        GetProcessMitigationPolicy, OpenProcess, ProcessSignaturePolicy, TerminateProcess,
+        PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
+    };
+
+    /// The arguments by which this test program becomes the process that writes.
+    pub(super) const WRITER: [&str; 3] = ["--exact", "dump::tests::writing_child", "--ignored"];
+
+    #[test]
+    #[ignore = "started by other tests"]
+    fn writing_child() {
+        std::process::exit(write_child());
+    }
 
     static ONE: Mutex<()> = Mutex::new(());
 
@@ -302,6 +591,10 @@ mod tests {
         let Ok(mb) = std::env::var("TC_DUMP_MB") else {
             return;
         };
+        let library = std::env::var("TC_DUMP_LOAD").map(HSTRING::from);
+        // SAFETY: a library of Windows under another name.
+        let _library =
+            library.map(|l| unsafe { LoadLibraryExW(&l, None, Default::default()) }.unwrap());
         let held = vec![7u8; mb.parse::<usize>().unwrap() << 20];
         fs::write(std::env::var("TC_DUMP_READY").unwrap(), "").unwrap();
         let _ = std::io::stdin().read(&mut [0]);
@@ -313,8 +606,12 @@ mod tests {
 
     impl Target {
         fn new(dir: &Path, mb: usize) -> Target {
+            Target::with(Command::new(std::env::current_exe().unwrap()), dir, mb)
+        }
+
+        fn with(mut command: Command, dir: &Path, mb: usize) -> Target {
             let ready = dir.join("ready");
-            let child = Command::new(std::env::current_exe().unwrap())
+            let child = command
                 .args(["--exact", "dump::tests::child", "--ignored"])
                 .env("TC_DUMP_MB", mb.to_string())
                 .env("TC_DUMP_READY", &ready)
@@ -337,7 +634,20 @@ mod tests {
             HANDLE(self.0.as_raw_handle())
         }
 
-        fn dump(&self, dir: &Path) -> Result<PathBuf, String> {
+        /// It was not left standing still: it still sees that its input is closed, and ends.
+        fn goes_on(mut self) -> bool {
+            drop(self.0.stdin.take());
+            let begun = Instant::now();
+            while begun.elapsed() < Duration::from_secs(10) {
+                if let Some(code) = self.0.try_wait().unwrap() {
+                    return code.success();
+                }
+                std::thread::sleep(POLL);
+            }
+            false
+        }
+
+        fn dump(&self, dir: &Path) -> Result<Saved, String> {
             write(self.process(), self.0.id(), dir, "tc test")
         }
     }
@@ -363,7 +673,7 @@ mod tests {
         target: &Target,
         dir: &Path,
         act: impl FnOnce() + Send,
-    ) -> (Result<PathBuf, String>, Duration) {
+    ) -> (Result<Saved, String>, Duration) {
         std::thread::scope(|scope| {
             let acted = scope.spawn(move || {
                 let begun = Instant::now();
@@ -401,7 +711,9 @@ mod tests {
         fs::write(dir.join("dumps").join("old-1-t.dmp.part"), "half").unwrap();
         let target = Target::new(&dir, 64);
         let expected = expected(target.process()).unwrap();
-        let file = target.dump(&dir).unwrap();
+        let saved = target.dump(&dir).unwrap();
+        assert!(!saved.without_dotnet);
+        let file = saved.file;
         assert!(file.starts_with(dir.join("dumps")));
         assert_eq!(files(&dir).len(), 1, "{:?}", files(&dir));
         let mut head = [0; 4];
@@ -435,7 +747,171 @@ mod tests {
         assert!(took < Duration::from_secs(5), "{took:?}");
         assert_eq!(files(&dir), Vec::<String>::new());
         assert_eq!(now(), None);
+        assert!(target.goes_on());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_end_of_our_program_leaves_no_file() {
+        let _one = one();
+        let dir = test_dir("dump stop");
+        let target = Target::new(&dir, 512);
+        let (answer, _) = during(&target, &dir, || {
+            stop();
+            assert_eq!(now(), None);
+            assert_eq!(files(&dir), Vec::<String>::new());
+        });
+        assert_eq!(answer.unwrap_err(), "Cancelled");
         drop(target);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Not a test of its own: our program, which the next test ends while it saves.
+    #[test]
+    #[ignore = "started by other tests"]
+    fn saving_child() {
+        let Ok(pid) = std::env::var("TC_DUMP_OF") else {
+            return;
+        };
+        let pid = pid.parse().unwrap();
+        let rights = PROCESS_QUERY_INFORMATION | PROCESS_VM_READ;
+        // SAFETY: the handle is new and ours.
+        let process = unsafe { Owned::new(OpenProcess(rights, false, pid).unwrap()) };
+        let dir = PathBuf::from(std::env::var("TC_DUMP_DIR").unwrap());
+        let _ = write(*process, pid, &dir, "tc test");
+    }
+
+    #[test]
+    fn when_our_program_is_killed_the_dump_stops_and_its_file_goes() {
+        let dir = test_dir("dump orphan");
+        let target = Target::new(&dir, 512);
+        let mut ours = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "dump::tests::saving_child", "--ignored"])
+            .env("TC_DUMP_OF", target.0.id().to_string())
+            .env("TC_DUMP_DIR", &dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .spawn()
+            .unwrap();
+        let wait = |what: &str, done: &dyn Fn() -> bool| {
+            let begun = Instant::now();
+            while !done() {
+                assert!(begun.elapsed() < Duration::from_secs(30), "{what}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let size =
+            |name: &String| fs::metadata(dir.join("dumps").join(name)).map_or(0, |m| m.len());
+        wait("nothing written", &|| {
+            files(&dir).iter().any(|f| size(f) > 1 << 20)
+        });
+        ours.kill().unwrap();
+        ours.wait().unwrap();
+        wait("the file stays", &|| files(&dir).is_empty());
+        assert!(target.goes_on());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_disk_that_fills_up_stops_it() {
+        let _one = one();
+        let dir = test_dir("dump full");
+        let target = Target::new(&dir, 512);
+        let free = |_: &Path| {
+            let begun = now().is_some_and(|s| s.written > 0);
+            Some(if begun { GIB - 1 } else { 100 * GIB })
+        };
+        let answer = write_while(target.process(), target.0.id(), &dir, "tc test", free);
+        assert_eq!(answer.unwrap_err(), "Not enough free space");
+        assert_eq!(files(&dir), Vec::<String>::new());
+        assert!(target.goes_on());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_code_of_a_running_program_does_not_hide_the_end() {
+        let dir = test_dir("dump 259");
+        let mut target = Target::new(&dir, 1);
+        assert!(!ended(target.process()));
+        // SAFETY: the handle of our own child.
+        unsafe { TerminateProcess(target.process(), 259) }.unwrap();
+        target.0.wait().unwrap();
+        assert!(ended(target.process()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_writer_takes_libraries_of_microsoft_only() {
+        let dir = test_dir("dump writer");
+        let target = Target::new(&dir, 64);
+        let file = fs::File::create(dir.join("file")).unwrap();
+        let (child, _pipe) = start_writer(target.process(), &file).unwrap();
+        let (mut policy, mut code) = (0u32, 1);
+        let mut memory = PROCESS_MEMORY_COUNTERS::default();
+        // SAFETY: the sizes are those of the values, which outlive the calls.
+        unsafe {
+            let to = (&raw mut policy).cast();
+            GetProcessMitigationPolicy(*child, ProcessSignaturePolicy, to, 4).unwrap();
+            WaitForSingleObject(*child, 30_000);
+            GetExitCodeProcess(*child, &mut code).unwrap();
+            let size = size_of_val(&memory) as u32;
+            GetProcessMemoryInfo(*child, &mut memory, size).unwrap();
+        }
+        assert_eq!((policy & 1, code), (1, 0));
+        println!(
+            "writer: at most {} KiB private, {} KiB in all",
+            memory.PeakPagefileUsage >> 10,
+            memory.PeakWorkingSetSize >> 10
+        );
+        drop((file, target));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_writer_started_by_hand_does_nothing() {
+        for input in [&b""[..], &[255; 16], &[0; 100]] {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(WRITER)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW.0)
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(input).unwrap();
+            assert_eq!(child.wait().unwrap().code(), Some(E_INVALIDARG.0));
+        }
+    }
+
+    #[test]
+    fn data_for_dotnet_is_there_or_missed() {
+        let _one = one();
+        let dir = test_dir("dump dotnet");
+        // The name of the .NET runtime, and no library that knows it.
+        let system = Path::new(crate::apps::windows_dir()).join("System32");
+        fs::copy(system.join("version.dll"), dir.join("coreclr.dll")).unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.env("TC_DUMP_LOAD", dir.join("coreclr.dll"));
+        let target = Target::with(command, &dir, 1);
+        assert!(target.dump(&dir).unwrap().without_dotnet);
+        assert!(target.goes_on());
+
+        // A real one, made by the compiler that is part of Windows.
+        let source = dir.join("a.cs");
+        fs::write(&source, "class A { static void Main() { System.IO.File.WriteAllText(System.Environment.GetEnvironmentVariable(\"TC_DUMP_READY\"), \"\"); System.Console.In.Read(); } }").unwrap();
+        let net =
+            Path::new(crate::apps::windows_dir()).join(r"Microsoft.NET\Framework64\v4.0.30319");
+        let made = Command::new(net.join("csc.exe"))
+            .args(["/nologo", "/platform:x64", "/out:a.exe", "a.cs"])
+            .current_dir(&dir)
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        fs::remove_file(dir.join("ready")).unwrap();
+        let target = Target::with(Command::new(dir.join("a.exe")), &dir, 1);
+        assert!(!target.dump(&dir).unwrap().without_dotnet);
+        assert!(target.goes_on());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -482,7 +958,7 @@ mod tests {
             .unwrap();
         let scratch = test_dir("dump admin ready");
         let target = Target::new(&scratch, 1);
-        let file = target.dump(&dir).unwrap();
+        let file = target.dump(&dir).unwrap().file;
         let open = fs::File::open(&file).unwrap();
         let rights = describe_handle(HANDLE(open.as_raw_handle()), SE_FILE_OBJECT).unwrap();
         assert!(matches!(rights.owner, Who::Admins), "owner");
