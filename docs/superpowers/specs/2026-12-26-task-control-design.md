@@ -31,7 +31,16 @@ advanced features in section 18.
 **Out:** remote PCs, AI/MCP, online insights and threat checks, licensing, auto-update, other languages,
 mascot, external widgets, drag-and-drop customization, custom alert popups, Do Not Disturb, first network
 connection event, disabling or blocking a whole publisher, tray gauges, graph pins, idle shading,
-Admin Lock, command line view, process tree, battery monitoring.
+Admin Lock, battery monitoring.
+
+**Added on 2026-12-28, in work (not yet in the program):**
+
+- **Run new task:** start a program or command with arguments, optionally as administrator.
+- **Restart Explorer:** restart the taskbar and the desktop when they hang. Open folder windows close, so it asks first.
+- **Single processes with their IDs:** an app's processes, each with its ID, share and memory, and actions on one of them.
+- **Process tree:** the parent and child processes of an app, in order, with their command lines where Windows allows.
+- **CPU cores for an app:** limit an app to chosen logical processors, optionally kept each time it starts.
+- **Memory dump:** save a process's memory to a file. The file may hold passwords, so the program warns first.
 
 The app makes no network requests.
 
@@ -164,13 +173,30 @@ SQLite in WAL mode. The writer commits every 10 seconds, so a crash loses at mos
 
 ## 7. Screens
 
-Layout, sizes and behavior follow `ui-notes.md`. The name, logo, icons and default accent are our own.
+Sizes, fonts and colors follow `ui-notes.md`. The arrangement below is the one approved on 2026-12-28. The
+name, logo, icons and default accent are our own.
 
-**Monitor.** Tabs: CPU, Memory, Disk, GPU, Net, Processes, Temp, Power. Memory-style used/total bar on GPU
-for VRAM. Event badges above the graph. Hover popup, click for a past moment, drag to zoom, range slider.
-App list with search, sort (current measure, publisher, app type, CPU priority) and Ctrl to pause. Clicking
-an app row opens its details.
-Disk and GPU tabs total all devices, with a selector when there are several.
+**Window.** A rail at the left, 68 wide, holds Monitor, Apps, System and Events, with Run (once it exists) and
+Settings at the bottom. The chosen item has a rounded fill, and unread events show as a count on Events. There
+is no bottom bar and no cog: About and Exit are in Settings.
+
+**Glass.** Each piece of glass is one rounded shape built from layers: the blurred view behind it, stronger
+color saturation, a tint from top to bottom, a thin light rim and a soft shadow. It is used for the window
+ground and the rail, the side panel, menus, dialogs and tooltips, but not for the graph or the lists, and never
+on top of other glass. The look follows the MIT-licensed parts of the Smooth shell, and screens leave the page
+without a solid fill so that the glass shows what is behind it. Without transparency in Windows, or in high
+contrast, every surface is solid.
+
+**Motion.** Panels, menus, dialogs, hover and scrolling move on short springs that can be interrupted at any
+point. Graphs and numbers do not move, nothing is drawn at rest, and nothing moves when Windows' animations are off.
+
+**Monitor.** Tabs in one row: CPU, Memory, Disk, GPU, Net, Processes, Temp, Power. Each page has one headline,
+the value of the chosen tab with one plain sentence beside it, then the graph, a line of facts and the range
+buttons. Memory-style used/total bar on GPU for VRAM. Event marks are small dots on the graph's bottom line.
+Hover popup, click for a past moment, drag to zoom, and a range slider when the graph is not live. App list
+with search, sort (current measure, publisher, app type, CPU priority) and Ctrl to pause. A row opens in place
+with its actions and processes; Details opens the side panel. Disk and GPU tabs total all devices, with a
+selector when there are several.
 
 **Apps.** Publisher cards with unsigned apps first, search, and filters for activity, disabled, network
 blocked and CPU priority.
