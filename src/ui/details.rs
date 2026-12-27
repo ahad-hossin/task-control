@@ -24,11 +24,12 @@ use crate::facts::Sign;
 use crate::model::*;
 use crate::pack;
 use crate::recorder::{lock, Reply, Shared};
-use crate::ui::actions::Verb;
-use crate::ui::apps::{draw_marks, prio_name, state_marks, unix_now, used, Used, ACTIVITIES};
+use crate::ui::actions::{prio_name, Verb};
+use crate::ui::apps::{unix_now, used, Used, ACTIVITIES};
 use crate::ui::fmt;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::kit::{self, edge, font, rect, Look};
+use crate::ui::list::{draw_marks, state_marks};
 use crate::ui::screens::{Cmd, Screen, Title, TitleIcon};
 use crate::ui::theme::Theme;
 use crate::ui::timebar::{app_text, app_value};
@@ -435,9 +436,8 @@ enum Tag {
 const TEXT: Font = font(14, 400);
 const STRONG: Font = font(14, 500);
 const SMALL: Font = font(13, 400);
-const PAD: f32 = 16.0;
-/// Between two cards.
-const GAP: f32 = 12.0;
+/// Between two sections, which have headings and no boxes.
+const GAP: f32 = 20.0;
 /// Where the values of `Field` begin.
 const VALUES: f32 = 130.0;
 const TILE_H: f32 = 50.0;
@@ -843,7 +843,7 @@ impl Details {
             t.text,
             Align::Left,
         );
-        draw_marks(g, r.x + text_w + 4.0, y + 14.0, &marks, t);
+        draw_marks(g, (r.x + text_w + 10.0, y + 14.0), r.x + r.w, &marks, t);
         let said = marks
             .iter()
             .fold(text.to_string(), |s, m| format!("{s}, {m}"));
@@ -872,16 +872,14 @@ impl Details {
 impl Screen for Details {
     fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         let mut y = self.draw_top(g, ui, r, t);
-        let w = r.w - 2.0 * PAD;
         for (card, parts) in self.cards() {
-            let heights: Vec<f32> = parts.iter().map(|p| p.height(g, w)).collect();
+            let heights: Vec<f32> = parts.iter().map(|p| p.height(g, r.w)).collect();
             // Every part ends with the gap to the next one.
-            let h = heights.iter().sum::<f32>() + 2.0 * PAD - 6.0;
-            kit::card(g, rect(r.x, y, r.w, h), t);
-            let mut at = y + PAD;
+            let h = heights.iter().sum::<f32>() - 6.0;
+            let mut at = y;
             for (i, (part, h)) in parts.iter().zip(heights).enumerate() {
                 let id = TEXTS + card * CARD + i as u32 * 8;
-                part.draw(g, ui, id, rect(r.x + PAD, at, w, h), t);
+                part.draw(g, ui, id, rect(r.x, at, r.w, h), t);
                 at += h;
             }
             y += h + GAP;
@@ -1245,7 +1243,7 @@ mod tests {
     fn buttons_ask_for_actions() {
         let shared = pc(PATH, &[100, 104]);
         let mut d = Details::new(&shared, 1);
-        let mut run = |d: &mut Details, a| {
+        let run = |d: &mut Details, a| {
             assert!(d.on_event(&Event::Action(a)));
             match d.commands()[..] {
                 [Cmd::Act(1, verb)] => verb,
