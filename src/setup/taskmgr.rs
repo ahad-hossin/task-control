@@ -624,8 +624,9 @@ mod tests {
         // Switched on by a copy after the uninstallation had switched it off.
         reg::delete_key(Machine, &key).unwrap();
         on().unwrap();
-        take_out().map(drop).unwrap();
-        assert_eq!((look().unwrap(), stored().unwrap()), (Key::None, Some(OFF)));
+        let out = take_out(false, &|_| Ok(())).unwrap().1;
+        assert!(out.removed && out.failed.is_empty(), "{out:?}");
+        assert_eq!((look().unwrap(), stored().unwrap()), (Key::None, None));
     }
 
     /// Not a test of its own: what the test above runs as a normal program.

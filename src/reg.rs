@@ -14,7 +14,7 @@ use windows::Win32::System::Registry::{
     KEY_READ, KEY_WOW64_64KEY, KEY_WRITE, REG_BINARY, REG_CREATED_NEW_KEY, REG_DWORD,
     REG_OPTION_NON_VOLATILE, REG_OPTION_VOLATILE, REG_ROUTINE_FLAGS, REG_SAM_FLAGS, REG_SZ,
     REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
-    RRF_RT_REG_SZ,
+    RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
 };
 
 use crate::single::{describe_handle, wide, Sd};
@@ -72,6 +72,17 @@ pub fn text(r: Root, key: &str, name: &str) -> Result<Option<String>> {
         let units = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
         String::from_utf16_lossy(&units.take_while(|&u| u != 0).collect::<Vec<_>>())
     }))
+}
+
+/// The lines of a `REG_MULTI_SZ`, with the empty ones between them.
+pub fn texts(r: Root, key: &str, name: &str) -> Result<Vec<String>> {
+    let bytes = get(r, key, name, RRF_RT_REG_MULTI_SZ)?.unwrap_or_default();
+    let units = bytes.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b));
+    let units: Vec<_> = units.collect();
+    Ok(units
+        .split(|&u| u == 0)
+        .map(String::from_utf16_lossy)
+        .collect())
 }
 
 pub fn number(r: Root, key: &str, name: &str) -> Result<Option<u32>> {

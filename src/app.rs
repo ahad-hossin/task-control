@@ -36,6 +36,7 @@ const CRASH_MAX: u64 = 256 * 1024;
 
 const USAGE: &str = "usage: taskcontrol [--headless | --dbinfo] [--data <dir>] [--dpi <n>]
        taskcontrol --install | --uninstall | --restore [--quiet]
+       taskcontrol --uninstall --quiet --all   (deletes the history and all other data too)
        taskcontrol --version";
 
 #[derive(PartialEq)]
@@ -65,7 +66,7 @@ pub fn run() -> i32 {
 pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
     trust_only_windows();
     let (mut mode, mut data, mut dpi) = (Mode::Tray, None::<PathBuf>, None::<u32>);
-    let (mut quiet, mut crashed) = (false, None::<u32>);
+    let (mut quiet, mut all, mut crashed) = (false, false, None::<u32>);
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         let known = match arg.to_str() {
@@ -101,6 +102,10 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
                 quiet = true;
                 true
             }
+            Some("--all") => {
+                all = true;
+                true
+            }
             Some(setup::APART) => true,
             Some("--after-crash") => {
                 crashed = args.next().and_then(|v| v.to_str()?.parse().ok());
@@ -131,6 +136,11 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
         eprintln!("--data does not go with --install, --uninstall or --restore, and only they take --quiet.\n{USAGE}");
         return 2;
     }
+    if all && !(quiet && mode == Mode::Uninstall) {
+        use_console(false);
+        eprintln!("--all goes only with --uninstall --quiet.\n{USAGE}");
+        return 2;
+    }
     // Before anything that asks Windows for a size. Failing leaves a blurry window.
     // SAFETY: plain call.
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
@@ -139,7 +149,7 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
     }
     match mode {
         Mode::Install => return setup::install(quiet),
-        Mode::Uninstall => return setup::uninstall(quiet),
+        Mode::Uninstall => return setup::uninstall(quiet, all),
         Mode::Restore => return setup::restore(quiet),
         _ => {}
     }
