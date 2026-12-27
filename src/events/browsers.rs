@@ -10,21 +10,25 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
-use std::ffi::OsStr;
+use std::ffi::{c_void, OsStr};
 use std::fs::{symlink_metadata, File};
-use std::io::{ErrorKind, Read};
+use std::io::{Error, ErrorKind, Read};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use windows::core::{Result, GUID, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows::core::{Result, GUID, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{HANDLE, NTSTATUS, UNICODE_STRING, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{
     FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
-    FILE_NOTIFY_CHANGE, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
+    GetFileType, GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED, FILE_NOTIFY_CHANGE,
+    FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_TYPE_DISK,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Threading::WaitForSingleObject;
+use windows::Win32::System::IO::IO_STATUS_BLOCK;
 use windows::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_RoamingAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
 };
@@ -45,6 +49,11 @@ const MAX_LIST: u64 = 4 << 20;
 /// An extension that wants more than this counts as one whose permissions cannot be read.
 const MAX_PERMISSIONS: usize = 1000;
 const MAX_PERMISSION_TEXT: usize = 32 << 10;
+/// Bytes read in one scan, and permission text kept for one profile. Past them it is unknown.
+const MAX_SCAN: u64 = 32 << 20;
+const MAX_PROFILE_TEXT: usize = 1 << 20;
+/// The `src` in `baseline` that lists the profiles.
+const PROFILES: &str = "ext-profiles";
 /// Web sites named in one event.
 const MAX_SITES: usize = 10;
 /// Stands in the baseline for permissions that could not be read.
@@ -69,6 +78,8 @@ struct Root {
 struct Profile {
     browser: &'static str,
     dir: PathBuf,
+    /// Where `dir` has to end up: what is read elsewhere came through a link.
+    real: PathBuf,
     firefox: bool,
 }
 
@@ -77,6 +88,7 @@ pub fn sources(_shared: &Arc<Shared>) -> Sources {
     vec![Box::new(Browsers {
         roots: roots(),
         watches: HashMap::new(),
+        reads: Reads::default(),
     })]
 }
 
@@ -130,8 +142,90 @@ fn known_folder(id: &GUID) -> Option<PathBuf> {
     }
 }
 
+windows::core::link!("ntdll.dll" "system" fn NtCreateFile(handle: *mut HANDLE, access: u32,
+    attributes: *const Attributes, io: *mut IO_STATUS_BLOCK, size: *const i64, flags: u32,
+    share: u32, disposition: u32, options: u32, ea: *const c_void, ea_len: u32) -> NTSTATUS);
+
+/// `OBJECT_ATTRIBUTES`, which the crate has only with a feature that is off.
+#[repr(C)]
+struct Attributes {
+    length: u32,
+    root: HANDLE,
+    name: *const UNICODE_STRING,
+    attributes: u32,
+    security: *const c_void,
+    quality: *const c_void,
+}
+
+/// Opens to read, and fails where `File::open` would wait: any program can hold an oplock on a
+/// file of its own for ever. Once this is open nobody can take one that makes a later open wait.
+/// A link is opened itself.
+fn open(path: &Path, folder: bool) -> std::io::Result<File> {
+    let full: Vec<u16> = std::path::absolute(path)?
+        .as_os_str()
+        .encode_wide()
+        .collect();
+    let text = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+    let rest = |start: &str| full.strip_prefix(text(start).as_slice());
+    let mut wide = match (rest(r"\\?\"), rest(r"\\")) {
+        (Some(rest), _) => [text(r"\??\"), rest.to_vec()].concat(),
+        (None, Some(share)) => [text(r"\??\UNC\"), share.to_vec()].concat(),
+        (None, None) => [text(r"\??\"), full.clone()].concat(),
+    };
+    let length = u16::try_from(wide.len() * 2).map_err(|_| Error::from(ErrorKind::Other))?;
+    let name = UNICODE_STRING {
+        Length: length,
+        MaximumLength: length,
+        Buffer: PWSTR(wide.as_mut_ptr()),
+    };
+    let attributes = Attributes {
+        length: size_of::<Attributes>() as u32,
+        root: HANDLE::default(),
+        name: &name,
+        attributes: 0x40, // any case
+        security: std::ptr::null(),
+        quality: std::ptr::null(),
+    };
+    let mut handle = HANDLE::default();
+    let mut io = IO_STATUS_BLOCK::default();
+    // Synchronous, a folder or not one, complete if oplocked, open the link itself.
+    let options = 0x20 | if folder { 1 } else { 0x40 } | 0x100 | 0x20_0000;
+    // SAFETY: the name and attributes live until the call returns.
+    let status = unsafe {
+        NtCreateFile(
+            &mut handle,
+            0x10_0081, // wait on it, attributes, read or list
+            &attributes,
+            &mut io,
+            std::ptr::null(),
+            0,
+            7, // others may read, write and delete
+            1, // only what is there
+            options,
+            std::ptr::null(),
+            0,
+        )
+    };
+    // SAFETY: opened just now where the status is no error.
+    let file = (status.0 >= 0).then(|| unsafe { File::from_raw_handle(handle.0) });
+    // Above 0: it is oplocked, and reading would wait.
+    file.filter(|_| status.0 == 0)
+        .ok_or_else(|| ErrorKind::Other.into())
+}
+
+/// Where an open file is, with all links resolved.
+fn final_path(file: &File) -> Option<String> {
+    let mut out = vec![0; 1 << 15];
+    let handle = HANDLE(file.as_raw_handle());
+    // SAFETY: the handle is open, and the buffer is as long as it says.
+    let n = unsafe { GetFinalPathNameByHandleW(handle, &mut out, FILE_NAME_NORMALIZED) };
+    String::from_utf16(out.get(..n as usize).filter(|p| !p.is_empty())?).ok()
+}
+
 /// Folders in `dir`. Links are none.
 fn folders(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    // Listing waits as long as another program holds an oplock on the folder; not while we do.
+    let _held = open(dir, true)?;
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir)?.take(MAX_ENTRIES) {
         let entry = entry?;
@@ -154,17 +248,27 @@ fn name_of(path: &Path) -> String {
 fn profiles(roots: &[Root]) -> Vec<Profile> {
     let mut out = Vec::new();
     for root in roots {
+        // Not through a link. `canonicalize` resolves those above it, which may be meant so.
+        if !is_folder(&root.dir) {
+            continue;
+        }
+        let Ok(real) = std::fs::canonicalize(&root.dir) else {
+            continue;
+        };
         let all = folders(&root.dir).unwrap_or_default();
         let mut add = |browser, dir: PathBuf| {
             let firefox = root.layout == Layout::Firefox;
             let name = name_of(&dir);
             // Guests cannot have extensions, and the system profile has no user.
             let used = !matches!(name.as_str(), "Guest Profile" | "System Profile")
-                && (dir.join("Preferences").exists() || is_folder(&dir.join("Extensions")));
-            if firefox || used {
+                && (symlink_metadata(dir.join("Preferences")).is_ok_and(|m| m.is_file())
+                    || is_folder(&dir.join("Extensions")));
+            let below = dir.strip_prefix(&root.dir).map(|below| real.join(below));
+            if let Some(real) = below.ok().filter(|_| firefox || used) {
                 out.push(Profile {
                     browser,
                     dir,
+                    real,
                     firefox,
                 });
             }
@@ -221,6 +325,8 @@ impl Drop for FolderWatch {
 
 impl FolderWatch {
     fn new(dir: &Path, below: bool, what: FILE_NOTIFY_CHANGE) -> Option<FolderWatch> {
+        // It opens the folder too, which an oplock could make wait.
+        let _held = open(dir, true).ok()?;
         let dir = HSTRING::from(dir);
         // SAFETY: the path lives until the call returns.
         let handle = unsafe { FindFirstChangeNotificationW(PCWSTR(dir.as_ptr()), below, what) };
@@ -240,6 +346,29 @@ impl FolderWatch {
 struct Browsers {
     roots: Vec<Root>,
     watches: HashMap<PathBuf, FolderWatch>,
+    reads: Reads,
+}
+
+#[derive(Default)]
+struct Reads {
+    /// Bytes read in this scan.
+    bytes: u64,
+    /// Broken files, with the time and size they had: not read again until those change.
+    broken: HashMap<PathBuf, (Option<SystemTime>, u64)>,
+}
+
+/// Removes what is kept of profiles that are gone for good. One that is only out of reach keeps
+/// it; one that comes back after it was removed is silent, as a new one.
+fn forget_gone(ctx: &mut Ctx, profiles: &[Profile]) {
+    let now = profiles.iter().map(|p| (p.src(), ".".into())).collect();
+    // Two scans 10 seconds apart did not find these.
+    for (src, value) in ctx.diff(PROFILES, now).removed {
+        let dir = Path::new(src.strip_prefix("ext:").unwrap_or(&src));
+        match symlink_metadata(dir) {
+            Err(e) if e.kind() == ErrorKind::NotFound => ctx.forget(&src),
+            _ => ctx.set(PROFILES, &src, value),
+        }
+    }
 }
 
 impl Source for Browsers {
@@ -262,10 +391,13 @@ impl Source for Browsers {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let now = now.map_or(0, |d| d.as_secs() as i64);
         let (mut added, mut more) = (Vec::new(), Vec::new());
-        for profile in profiles(&self.roots) {
+        self.reads.bytes = 0;
+        let all = profiles(&self.roots);
+        forget_gone(ctx, &all);
+        for profile in all {
             // A profile that cannot be read must not hold up the others: nothing has changed in
             // it, and the next signal or hour tries again.
-            if let Some(found) = profile.extensions(ctx) {
+            if let Some(found) = profile.extensions(ctx, &mut self.reads) {
                 compare(ctx, &profile, found, now, &mut added, &mut more);
             }
         }
@@ -281,12 +413,22 @@ impl Source for Browsers {
 fn compare(
     ctx: &mut Ctx,
     profile: &Profile,
-    found: Vec<Found>,
+    mut found: Vec<Found>,
     now: i64,
     added: &mut Vec<Event>,
     more: &mut Vec<Event>,
 ) {
     let src = profile.src();
+    // Known ones first: past the limit it is new ones whose permissions are not kept.
+    found.sort_by_cached_key(|f| ctx.get(&src, &f.id).is_none());
+    let mut text = 0;
+    for f in &mut found {
+        text += f.value.len();
+        if text > MAX_PROFILE_TEXT {
+            let (stamp, version, _) = parts(&f.value);
+            f.value = value(stamp, version, None);
+        }
+    }
     let mut names: HashMap<_, _> = found
         .iter()
         .map(|f| (f.id.clone(), f.name.clone()))
@@ -311,8 +453,8 @@ fn compare(
         }
     };
     let nothing = BTreeSet::new();
-    for (id, value) in diff.added {
-        let (_, version, perms) = parts(&value);
+    for (id, new) in diff.added {
+        let (_, version, perms) = parts(&new);
         let lines = match perms.map(|p| new_asks("May", &asks(p), &nothing)) {
             None => vec!["Permissions: could not be read".into()],
             Some(lines) if lines.is_empty() => {
@@ -323,9 +465,27 @@ fn compare(
         added.push(event(Kind::ExtAdded, &id, version, lines));
     }
     for (id, was, is) in diff.changed {
-        let (_, version, is) = parts(&is);
+        let (stamp, version, is) = parts(&is);
+        let (was_stamp, _, was_perms) = parts(&was);
+        let Some(is) = is else {
+            // What it could do before stays, until it can be read again.
+            if newest(stamp) == newest(was_stamp) {
+                ctx.set(&src, &id, was);
+                continue;
+            }
+            // The `!` has it read again, and is no version folder.
+            let kept = was_perms.map(|p| p.into_iter().map(str::to_owned).collect());
+            ctx.set(
+                &src,
+                &id,
+                value(&format!("!{stamp}"), version, kept.as_ref()),
+            );
+            let lines = vec!["Permissions: could not be read".into()];
+            more.push(event(Kind::ExtPermissions, &id, version, lines));
+            continue;
+        };
         // What was not known before cannot be called new.
-        let (Some(was), Some(is)) = (parts(&was).2, is) else {
+        let Some(was) = was_perms else {
             continue;
         };
         let lines = new_asks("New", &asks(is), &asks(was));
@@ -353,6 +513,12 @@ fn value(stamp: &str, version: &str, perms: Option<&BTreeSet<String>>) -> String
     out
 }
 
+/// The newest version folder in a stamp.
+fn newest(stamp: &str) -> &str {
+    let all = stamp.trim_start_matches('!');
+    all.split('|').next().unwrap_or(all)
+}
+
 /// `1.10.2_0` as numbers, to find the newest.
 fn numbers(version: &str) -> Vec<u64> {
     let all = version.split(['.', '_']);
@@ -370,10 +536,10 @@ fn parts(value: &str) -> (&str, &str, Option<Vec<&str>>) {
 
 impl Profile {
     /// `None`: that cannot be told now.
-    fn extensions(&self, ctx: &Ctx) -> Option<Vec<Found>> {
+    fn extensions(&self, ctx: &Ctx, reads: &mut Reads) -> Option<Vec<Found>> {
         if self.firefox {
-            return match self.read("extensions.json", MAX_LIST) {
-                Ok(text) => firefox(&text),
+            return match self.read(reads, "extensions.json", MAX_LIST, firefox) {
+                Ok(found) => Some(found),
                 // A new profile has no list yet.
                 Err(ErrorKind::NotFound) if is_folder(&self.dir) => Some(Vec::new()),
                 Err(_) => None,
@@ -416,13 +582,13 @@ impl Profile {
                     };
                     if old.as_ref().is_some_and(known) {
                         same(old.unwrap_or_default())
-                    } else if let Some(m) = self.manifest(&id, newest) {
+                    } else if let Some(m) = self.manifest(reads, &id, newest) {
                         let version = clean(&m.version, 64);
                         (m.name, value(&stamp, &version, m.perms.as_ref()))
                     } else {
-                        // What it may do is not known now, but maybe it was.
+                        // What it may do is not known now. `compare` keeps what was.
                         let version = newest.split('_').next().unwrap_or(newest);
-                        same(old.unwrap_or_else(|| value(&stamp, version, None)))
+                        same(value(&stamp, version, None))
                     }
                 }
             };
@@ -431,12 +597,10 @@ impl Profile {
         Some(out)
     }
 
-    fn manifest(&self, id: &str, version: &str) -> Option<Manifest> {
+    fn manifest(&self, reads: &mut Reads, id: &str, version: &str) -> Option<Manifest> {
         let dir = format!(r"Extensions\{id}\{version}");
-        let text = self
-            .read(&format!(r"{dir}\manifest.json"), MAX_MANIFEST)
-            .ok()?;
-        let mut m = manifest(&text)?;
+        let path = format!(r"{dir}\manifest.json");
+        let mut m = self.read(reads, &path, MAX_MANIFEST, manifest).ok()?;
         if let Some(key) = m
             .name
             .strip_prefix("__MSG_")
@@ -446,14 +610,24 @@ impl Profile {
             let fine = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
             let ok = !m.locale.is_empty() && m.locale.len() <= 32 && m.locale.bytes().all(fine);
             let path = format!(r"{dir}\_locales\{}\messages.json", m.locale);
-            let text = ok.then(|| self.read(&path, MAX_MANIFEST).ok()).flatten();
-            m.name = text.and_then(|t| message(&t, key)).unwrap_or_default();
+            let parse = |t: &[u8]| message(t, key);
+            let text = ok.then(|| self.read(reads, &path, MAX_MANIFEST, parse).ok());
+            m.name = text.flatten().unwrap_or_default();
         }
+        // Up to 1 MB as written, and held for each extension.
+        m.name = clean(&m.name, MAX_NAME);
         Some(m)
     }
 
-    /// Reads a file below the profile, through no link and at most `max` bytes.
-    fn read(&self, path: &str, max: u64) -> std::result::Result<Vec<u8>, ErrorKind> {
+    /// Reads and parses a file below the profile, through no link, without waiting and at most
+    /// `max` bytes.
+    fn read<T>(
+        &self,
+        reads: &mut Reads,
+        path: &str,
+        max: u64,
+        parse: impl FnOnce(&[u8]) -> Option<T>,
+    ) -> std::result::Result<T, ErrorKind> {
         let mut at = self.dir.clone();
         let mut meta = None;
         for part in path.split('\\') {
@@ -464,19 +638,42 @@ impl Profile {
             }
             meta = Some(m);
         }
-        if !meta.is_some_and(|m| m.is_file()) {
+        let meta = meta.filter(|m| m.is_file()).ok_or(ErrorKind::Other)?;
+        let stamp = (meta.modified().ok(), meta.len());
+        if reads.broken.get(&at) == Some(&stamp)
+            || meta.len() > max
+            || reads.bytes + meta.len() > MAX_SCAN
+        {
             return Err(ErrorKind::Other);
         }
-        // Others may write, rename and delete it meanwhile.
-        let file = File::open(&at).map_err(|e| e.kind())?;
+        let file = open(&at, false).map_err(|e| e.kind())?;
+        // A part of the path can have become a link since it was looked at.
+        let want = self.real.join(path);
+        let there = final_path(&file);
+        // SAFETY: the handle is open.
+        let kind = unsafe { GetFileType(HANDLE(file.as_raw_handle())) };
+        if kind != FILE_TYPE_DISK
+            || !file.metadata().is_ok_and(|m| m.is_file())
+            || there.map(|p| p.to_lowercase()) != want.to_str().map(str::to_lowercase)
+        {
+            return Err(ErrorKind::Other);
+        }
         let mut out = Vec::new();
         file.take(max + 1)
             .read_to_end(&mut out)
             .map_err(|e| e.kind())?;
+        reads.bytes += out.len() as u64;
         if out.len() as u64 > max {
             return Err(ErrorKind::Other);
         }
-        Ok(out)
+        let parsed = parse(&out);
+        if parsed.is_none() {
+            if reads.broken.len() >= 10_000 {
+                reads.broken.clear();
+            }
+            reads.broken.insert(at, stamp);
+        }
+        parsed.ok_or(ErrorKind::Other)
     }
 }
 
@@ -582,7 +779,7 @@ fn firefox(text: &[u8]) -> Option<Vec<Found>> {
                 let value = value(&m.version, &m.version, permissions(&perms).as_ref());
                 out.push(Found {
                     id,
-                    name: m.name,
+                    name: clean(&m.name, MAX_NAME),
                     value,
                 });
             }
@@ -1041,10 +1238,14 @@ mod tests {
                 root("Firefox", "Firefox/Profiles", Layout::Firefox),
             ];
             create_dir_all(base.join("Chrome/User Data/Default/Extensions")).unwrap();
-            let watches = HashMap::new();
+            let (watches, reads) = Default::default();
             Fake {
                 base,
-                browsers: Browsers { roots, watches },
+                browsers: Browsers {
+                    roots,
+                    watches,
+                    reads,
+                },
                 ctx: Ctx::default(),
             }
         }
@@ -1284,8 +1485,11 @@ mod tests {
             let known = f.add(1, &format!("2.{n}"), text);
             f.add(10 + n, "7.5", text);
             let news = f.news();
-            assert_eq!(news.len(), 1, "{n}");
+            // The new one, and the update of the known one.
+            assert_eq!(news.len(), 2, "{n}");
             assert_eq!(news[0].1, id(10 + n));
+            assert_eq!(news[1].0, Kind::ExtPermissions);
+            assert!(news[1].2.ends_with("Permissions: could not be read"));
             assert!(news[0]
                 .2
                 .contains("Version: 7.5\nPermissions: could not be read"));
@@ -1426,8 +1630,12 @@ mod tests {
                     dir: base,
                     layout: Layout::Chromium,
                 };
-                let (roots, watches) = (vec![root], HashMap::new());
-                vec![Box::new(Browsers { roots, watches })]
+                let (roots, (watches, reads)) = (vec![root], Default::default());
+                vec![Box::new(Browsers {
+                    roots,
+                    watches,
+                    reads,
+                })]
             })
         };
         let count = |sql: &'static str| {
@@ -1436,7 +1644,7 @@ mod tests {
             })
             .unwrap()
         };
-        let seen = || count("SELECT count(*) FROM baseline WHERE key<>''");
+        let seen = || count("SELECT count(*) FROM baseline WHERE key<>'' AND src<>'ext-profiles'");
         let watcher = run();
         until(|| seen() == 1);
         watcher.stop();
@@ -1598,6 +1806,210 @@ mod tests {
         );
     }
 
+    /// Holds an oplock on `path` in another thread, for 5 seconds or until the sender goes.
+    fn oplock(path: PathBuf, folder: bool) -> impl Drop {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::sync::mpsc::{channel, Sender};
+        use windows::Win32::System::Ioctl::*;
+        use windows::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
+
+        struct Held(Option<Sender<()>>, Option<std::thread::JoinHandle<()>>);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.0.take();
+                self.1.take().unwrap().join().unwrap();
+            }
+        }
+        let (stop, stopped) = channel::<()>();
+        let (ready, is_ready) = channel();
+        let thread = std::thread::spawn(move || {
+            let mut ov = Box::new(OVERLAPPED::default());
+            let mut out = REQUEST_OPLOCK_OUTPUT_BUFFER::default();
+            let input = REQUEST_OPLOCK_INPUT_BUFFER {
+                StructureVersion: 1,
+                StructureLength: size_of::<REQUEST_OPLOCK_INPUT_BUFFER>() as u16,
+                RequestedOplockLevel: 3,
+                Flags: 1,
+            };
+            // Overlapped, and a folder shares nothing: listing it would break that.
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(if folder { 0 } else { 7 })
+                .custom_flags(0x4200_0000)
+                .open(path)
+                .unwrap();
+            let handle = HANDLE(file.as_raw_handle());
+            // SAFETY: the buffers outlive the handle, which ends the request.
+            let pending = unsafe {
+                if folder {
+                    DeviceIoControl(
+                        handle,
+                        FSCTL_REQUEST_OPLOCK,
+                        Some(&input as *const _ as _),
+                        size_of_val(&input) as u32,
+                        Some(&mut out as *mut _ as _),
+                        size_of_val(&out) as u32,
+                        None,
+                        Some(&mut *ov),
+                    )
+                } else {
+                    let code = FSCTL_REQUEST_OPLOCK_LEVEL_1;
+                    DeviceIoControl(handle, code, None, 0, None, 0, None, Some(&mut *ov))
+                }
+            };
+            assert_eq!(pending.unwrap_err().code().0 as u32, 0x8007_03E5);
+            ready.send(()).unwrap();
+            let _ = stopped.recv_timeout(Duration::from_secs(5));
+            drop(file);
+        });
+        is_ready.recv().unwrap();
+        Held(Some(stop), Some(thread))
+    }
+
+    #[test]
+    fn an_oplock_holds_up_no_scan() {
+        let mut f = Fake::new("ext-oplock");
+        assert!(f.scan().is_empty());
+        let dir = f.add(1, "1", &json("One", "1", ""));
+        let other = f.profile().join("Extensions").join(id(2));
+        create_dir_all(other.join("1_0")).unwrap();
+        let _file = oplock(dir.join("manifest.json"), false);
+        let _folder = oplock(other, true);
+        let begun = Instant::now();
+        f.browsers.arm();
+        let news = f.news();
+        assert!(begun.elapsed() < Duration::from_secs(4), "it waited");
+        assert_eq!(news.len(), 1);
+        assert!(news[0].2.ends_with("Permissions: could not be read"));
+    }
+
+    #[test]
+    fn long_names_are_cut() {
+        let name = "n".repeat(100_000);
+        let mut f = Fake::new("ext-long");
+        f.add(1, "1", &json(&name, "1", ""));
+        let all = &profiles(&f.browsers.roots)[0];
+        let found = all.extensions(&f.ctx, &mut f.browsers.reads).unwrap();
+        assert_eq!(found[0].name.len(), MAX_NAME);
+        let list = format!(
+            r#"{{"addons":[{{"id":"a@m","type":"extension","defaultLocale":{{"name":"{name}"}}}}]}}"#
+        );
+        assert_eq!(firefox(list.as_bytes()).unwrap()[0].name.len(), MAX_NAME);
+    }
+
+    #[test]
+    fn reading_and_keeping_are_limited() {
+        let mut f = Fake::new("ext-budget");
+        assert!(f.scan().is_empty());
+        let dir = f.add(1, "1", &json("One", "1", ""));
+        let profile = &profiles(&f.browsers.roots)[0];
+        let mut reads = Reads {
+            bytes: MAX_SCAN,
+            ..Reads::default()
+        };
+        let found = profile.extensions(&f.ctx, &mut reads).unwrap();
+        assert_eq!(parts(&found[0].value).2, None);
+        // A broken one is read once, until it changes.
+        write(dir.join("manifest.json"), "{").unwrap();
+        for want in [1, 0] {
+            reads.bytes = 0;
+            profile.extensions(&f.ctx, &mut reads).unwrap();
+            assert_eq!(reads.bytes, want);
+        }
+        // About 30 KB of permissions each: not all 40 are kept.
+        let many: Vec<_> = (0..1000)
+            .map(|n| format!(r#""permission-{n:020}""#))
+            .collect();
+        for n in 0..40 {
+            f.add(n, "2", &json("x", "2", &many.join(",")));
+        }
+        f.scan();
+        let src = profile.src();
+        let value = |n| f.ctx.get(&src, &id(n)).unwrap();
+        let unknown = (0..40).filter(|n| parts(value(*n)).2.is_none()).count();
+        assert!((1..40).contains(&unknown), "{unknown}");
+    }
+
+    #[test]
+    fn an_unreadable_update_keeps_what_it_could() {
+        let mut f = Fake::new("ext-update");
+        f.add(1, "1", &json("One", "1", r#""tabs""#));
+        assert!(f.scan().is_empty());
+        let dir = f.add(1, "2", "{");
+        let news = f.news();
+        assert_eq!((news.len(), news[0].0), (1, Kind::ExtPermissions));
+        assert!(news[0]
+            .2
+            .ends_with("Version: 2\nPermissions: could not be read"));
+        assert!(f.scan().is_empty());
+        let perms = r#""tabs","bookmarks""#;
+        write(dir.join("manifest.json"), json("One", "2", perms)).unwrap();
+        let news = f.news();
+        assert_eq!(news.len(), 1);
+        assert!(news[0]
+            .2
+            .ends_with("2\nNew: Read and change your bookmarks"));
+    }
+
+    #[test]
+    fn a_profile_that_is_gone_is_forgotten() {
+        let mut f = Fake::new("ext-gone");
+        f.add(1, "1", &json("One", "1", ""));
+        assert!(f.scan().is_empty());
+        let src = profiles(&f.browsers.roots)[0].src();
+        let away = f.base.join("away");
+        // Out of reach for a moment.
+        rename(f.profile(), &away).unwrap();
+        assert!(f.scan().is_empty());
+        rename(&away, f.profile()).unwrap();
+        f.ctx.now += Duration::from_secs(10);
+        assert!(f.scan().is_empty());
+        assert!(f.ctx.get(&src, &id(1)).is_some());
+        // Gone.
+        rename(f.profile(), &away).unwrap();
+        assert!(f.scan().is_empty());
+        f.ctx.now += Duration::from_secs(10);
+        assert!(f.scan().is_empty());
+        assert!(f.ctx.get(&src, "").is_none() && f.ctx.get(&src, &id(1)).is_none());
+        rename(&away, f.profile()).unwrap();
+        assert!(f.scan().is_empty());
+    }
+
+    #[test]
+    fn nothing_is_read_through_a_link() {
+        let f = Fake::new("ext-final");
+        f.add(1, "1", &json("One", "1", ""));
+        let link = |to: &Path, at: &Path| {
+            let done = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([at, to])
+                .output()
+                .unwrap();
+            assert!(done.status.success());
+        };
+        // The file is not where it was looked for.
+        let mut profile = profiles(&f.browsers.roots).remove(0);
+        let real = profile.real.clone();
+        let path = format!(r"Extensions\{}\1_0\manifest.json", id(1));
+        let mut reads = Reads::default();
+        assert!(profile
+            .read(&mut reads, &path, MAX_MANIFEST, manifest)
+            .is_ok());
+        profile.real = real.with_file_name("Elsewhere");
+        assert!(profile
+            .read(&mut reads, &path, MAX_MANIFEST, manifest)
+            .is_err());
+        // `Preferences` that is a link.
+        let other = f.base.join("Chrome/User Data/Profile 1");
+        create_dir_all(&other).unwrap();
+        link(&f.base, &other.join("Preferences"));
+        assert_eq!(profiles(&f.browsers.roots).len(), 1);
+        // The folder of a browser that is a link.
+        rename(f.base.join("Chrome/User Data"), f.base.join("moved")).unwrap();
+        link(&f.base.join("moved"), &f.base.join("Chrome/User Data"));
+        assert!(profiles(&f.browsers.roots).is_empty());
+    }
+
     fn soon(handles: &[HANDLE]) -> bool {
         let one = |h: &HANDLE| unsafe { WaitForSingleObject(*h, 0) } == WAIT_OBJECT_0;
         (0..500).any(|_| {
@@ -1682,6 +2094,7 @@ mod tests {
         let mut b = Browsers {
             roots: roots(),
             watches: HashMap::new(),
+            reads: Reads::default(),
         };
         let mut ctx = Ctx::default();
         let begun = Instant::now();
@@ -1692,7 +2105,8 @@ mod tests {
         assert!(b.scan(&mut ctx).unwrap().is_empty());
         println!("second scan {:?}", begun.elapsed());
         for p in profiles(&b.roots) {
-            let all = p.extensions(&Ctx::default()).unwrap();
+            let all = p.extensions(&Ctx::default(), &mut Reads::default());
+            let all = all.unwrap();
             let named = all.iter().filter(|f| !f.name.is_empty()).count();
             let raw = all.iter().filter(|f| f.name.starts_with("__MSG_")).count();
             let read = all.iter().filter(|f| parts(&f.value).2.is_some()).count();
