@@ -190,6 +190,8 @@ pub struct State {
     /// The cores of the kept rule, one bit for each logical processor.
     pub cores: Option<u64>,
     pub paused: bool,
+    /// Not all of its processes were paused when that was last changed.
+    pub partly: bool,
     /// The processes that are paused, one by one or with their whole app.
     pub frozen: Vec<ProcKey>,
     /// What only a look at its processes can tell. `guard_of` tells the rest.
@@ -887,6 +889,7 @@ impl Worker {
         for (app, list) in &self.frozen {
             let state = new.apps.entry(*app).or_default();
             state.paused = true;
+            state.partly = self.running(*app).len() > list.len();
             state.frozen = list.iter().map(|(t, _)| t.key()).collect();
             state.frozen.sort_by_key(|k| (k.pid, k.start));
         }
@@ -1081,7 +1084,7 @@ impl Worker {
         };
         let held = self.frozen.get(&app);
         if held.is_some_and(|l| l.iter().any(|(t, _)| t.key() == key)) {
-            r.note = Some("It is paused already".into());
+            r.note = Some("It is suspended already".into());
             return r;
         }
         let right = PROCESS_SUSPEND_RESUME | PROCESS_SET_INFORMATION;
@@ -1114,7 +1117,7 @@ impl Worker {
             }
         }
         if r.done == 0 {
-            r.note = Some("It was not paused".into());
+            r.note = Some("It was not suspended".into());
         }
         r
     }
@@ -1188,7 +1191,7 @@ impl Worker {
             let why = if list.is_empty() {
                 "It is not running"
             } else {
-                "It is paused already"
+                "It is suspended already"
             };
             r.note = Some(why.into());
         }
@@ -1208,7 +1211,7 @@ impl Worker {
             app,
             done,
             failed: Vec::new(),
-            note: (done == 0).then(|| "It was not paused".into()),
+            note: (done == 0).then(|| "It was not suspended".into()),
         }
     }
 
@@ -3061,7 +3064,7 @@ mod tests {
         let r = do_job(&mut w, Job::Suspend(a));
         assert_eq!(
             (r.done, r.note.as_deref()),
-            (0, Some("It is paused already"))
+            (0, Some("It is suspended already"))
         );
 
         // One resume is enough, also after two suspends.
@@ -3347,7 +3350,7 @@ mod tests {
         assert!(do_job(&mut w, Job::SuspendOne(a, one)).note.is_some());
         assert!(p.stands_still(one) && p.runs(two));
         let s = state(&w.shared, a);
-        assert_eq!((s.paused, s.frozen), (true, vec![one]));
+        assert_eq!((s.paused, s.partly, s.frozen), (true, true, vec![one]));
         assert_eq!(do_job(&mut w, Job::ResumeOne(a, one)).done, 1);
         assert!(p.runs(one));
         assert_eq!(state(&w.shared, a), State::default());

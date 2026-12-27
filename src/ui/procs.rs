@@ -1,0 +1,225 @@
+//! The processes of an app, as lines: in the open row of a list and in the details.
+//!
+//! What an app has started stands below it, indented, also when it is of another app. A line of
+//! the app itself has a menu; one of another app leads to the details of that app.
+
+use std::cmp::Reverse;
+
+use crate::model::{self, Measure, ProcKey};
+use crate::recorder::{lock, Shared};
+use crate::ui::actions::Verb;
+use crate::ui::gfx::{Align, Gfx, Rect};
+use crate::ui::kit::{edge, faded, rect};
+use crate::ui::list::draw_marks;
+use crate::ui::parts::{COUNT, SMALL};
+use crate::ui::screens::{Cmd, Panel};
+use crate::ui::theme::Theme;
+use crate::ui::timebar::app_text;
+use crate::ui::widgets::{Role, Ui, Widget};
+
+/// Height of a line.
+pub const LINE_H: f32 = 24.0;
+/// So many are shown until all are asked for.
+pub const FEW: usize = 5;
+const INDENT: f32 = 16.0;
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Proc {
+    pub key: ProcKey,
+    pub app: u32,
+    pub name: String,
+    pub depth: u8,
+    /// It is of the app whose processes these are.
+    pub own: bool,
+    cpu: u16,
+    mem_kb: u64,
+    suspended: bool,
+    /// It has ended while the lines had to stay where they are.
+    ended: bool,
+}
+
+#[derive(Default)]
+pub struct Procs {
+    pub lines: Vec<Proc>,
+}
+
+impl Procs {
+    /// Takes the values of now. With `hold`, every line stays where it is. True when something
+    /// has changed.
+    pub fn update(&mut self, shared: &Shared, app: u32, hold: bool) -> bool {
+        let mut now = lock(&shared.live).proc_now.clone();
+        let old = std::mem::take(&mut self.lines);
+        if hold && !old.is_empty() {
+            self.lines = old.clone();
+            for line in &mut self.lines {
+                let found = now.iter().find(|p| p.key == line.key);
+                line.ended = found.is_none();
+                if let Some(p) = found {
+                    (line.cpu, line.mem_kb) = (p.cpu, p.mem_kb);
+                }
+            }
+        } else {
+            // What uses much comes first. In coarse steps, or the lines would never rest.
+            now.sort_by_key(|p| (Reverse((p.cpu / 100, p.mem_kb >> 14)), p.key.pid));
+            let apps = lock(&shared.apps);
+            let line = |l: model::TreeLine| {
+                let p = &now[l.at];
+                Proc {
+                    key: p.key,
+                    app: p.app,
+                    name: apps.meta(p.app).map_or(String::new(), |m| m.name.clone()),
+                    depth: l.depth,
+                    own: l.own,
+                    cpu: p.cpu,
+                    mem_kb: p.mem_kb,
+                    suspended: false,
+                    ended: false,
+                }
+            };
+            self.lines = model::tree(&now, app).into_iter().map(line).collect();
+        }
+        self.mark(shared);
+        self.lines != old
+    }
+
+    /// Takes which of them are suspended.
+    pub fn mark(&mut self, shared: &Shared) {
+        let rules = lock(&shared.rules);
+        for line in &mut self.lines {
+            let state = rules.apps.get(&line.app);
+            line.suspended = state.is_some_and(|s| s.frozen.contains(&line.key));
+        }
+    }
+
+    /// Places in `lines` and depths. What has started the app is only in the list of all.
+    pub fn shown(&self, all: bool) -> Vec<(usize, u8)> {
+        let mut up = 0;
+        let mut out = Vec::with_capacity(self.lines.len());
+        for (i, line) in self.lines.iter().enumerate() {
+            if line.depth == 0 {
+                up = u8::from(!line.own && !all);
+                if up > 0 {
+                    continue;
+                }
+            }
+            out.push((i, line.depth - up));
+        }
+        out
+    }
+
+    pub fn find(&self, pid: u32) -> Option<&Proc> {
+        self.lines.iter().find(|p| p.key.pid == pid)
+    }
+}
+
+impl Proc {
+    /// What a click on the line does, or its menu key.
+    pub fn open(&self, owner: u32, anchor: Rect) -> Option<Cmd> {
+        match (self.ended, self.own) {
+            (true, _) => None,
+            (_, false) => Some(Cmd::Open(Panel::App(self.app))),
+            _ => Some(Cmd::ProcMenu {
+                app: self.app,
+                key: self.key,
+                owner,
+                anchor,
+            }),
+        }
+    }
+
+    /// What the Delete key does: with Shift, for everything it has started too.
+    pub fn end(&self, shift: bool) -> Option<Cmd> {
+        let verb = match shift {
+            true => Verb::KillTree(self.key),
+            false => Verb::KillOne(self.key),
+        };
+        (self.own && !self.ended).then_some(Cmd::Act(self.app, verb))
+    }
+}
+
+/// Where the button of a line is, below which its menu opens. `r` is what `draw` gets.
+pub fn button(r: Rect) -> Rect {
+    rect(r.x + r.w - 220.0, r.y, 28.0, LINE_H)
+}
+
+/// Draws a line into `r`, of which `seen` is in view. `last` is the measure the list is about:
+/// its values stand at the right end. `admin`: the process has administrator rights.
+#[allow(clippy::too_many_arguments)]
+pub fn draw(
+    g: &mut Gfx,
+    ui: &mut Ui,
+    id: u32,
+    (r, seen): (Rect, Rect),
+    (p, depth): (&Proc, u8),
+    (last, admin): (Measure, bool),
+    t: &Theme,
+) {
+    let lit = !p.ended && (ui.hot == Some(id) || ui.focus == Some(id));
+    if lit {
+        let ground = rect(r.x - 8.0, r.y, r.w + 16.0, r.h);
+        g.rrect(ground, 6.0, Some(faded(t.text, 0.06)), edge(t));
+    }
+    let end = r.x + r.w;
+    let (cpu, mem) = (
+        app_text(Measure::Cpu, p.cpu.into()),
+        app_text(Measure::Mem, p.mem_kb),
+    );
+    let quiet = t.text_secondary;
+    if p.ended {
+        let at = rect(end - 160.0, r.y, 160.0, r.h);
+        g.text("Ended", at, SMALL, quiet, Align::Right);
+    } else {
+        let two = match last {
+            Measure::Mem => [&mem, &cpu],
+            _ => [&cpu, &mem],
+        };
+        for (text, right) in two.into_iter().zip([end, end - 60.0]) {
+            let at = rect(right - 56.0, r.y, 56.0, r.h);
+            g.text(text, at, SMALL, quiet, Align::Right);
+        }
+    }
+    let number = format!("ID {}", p.key.pid);
+    let at = rect(end - 192.0, r.y, 72.0, r.h);
+    g.text(&number, at, COUNT, quiet, Align::Right);
+
+    let button = button(r);
+    if lit && p.own {
+        let at = rect(button.x + 6.0, r.y + 4.0, 16.0, 16.0);
+        g.icon("menu_dots", at, t.text);
+    }
+    let marks: Vec<&str> = [
+        p.suspended.then_some("Suspended"),
+        admin.then_some("Administrator"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let x = r.x + f32::from(depth) * INDENT;
+    let room = button.x - 4.0 - x;
+    let marks_w = match marks.len() {
+        0 => 0.0,
+        _ => (crate::ui::list::marks_width(g, &marks) + 8.0).min(room * 0.6),
+    };
+    let ink = if p.own && !p.ended { t.text } else { quiet };
+    let w = (g.text_width(&p.name, SMALL).ceil() + 1.0).min((room - marks_w).max(0.0));
+    g.text(&p.name, rect(x, r.y, w, r.h), SMALL, ink, Align::Left);
+    draw_marks(g, (x + w + 8.0, r.y + r.h / 2.0), button.x, &marks, t);
+
+    let mut value = match p.ended {
+        true => "ended".into(),
+        false => format!("CPU {cpu}, memory {mem}"),
+    };
+    for mark in marks {
+        value = format!("{value}, {}", mark.to_lowercase());
+    }
+    if !p.own {
+        value += ", of another app: opens its details";
+    }
+    ui.add(Widget {
+        action: if p.ended { 0 } else { id },
+        enabled: !p.ended,
+        value,
+        expanded: p.own.then_some(false),
+        ..Widget::new(id, Role::ListItem, seen, format!("{}, {number}", p.name))
+    });
+}

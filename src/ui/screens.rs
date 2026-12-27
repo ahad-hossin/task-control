@@ -20,7 +20,7 @@
 
 use std::sync::Arc;
 
-use crate::model::Measure;
+use crate::model::{Measure, ProcKey};
 use crate::recorder::{Reply, Shared};
 use crate::ui::actions::Verb;
 use crate::ui::dialog::Dialog;
@@ -175,6 +175,13 @@ pub enum Cmd {
     /// Opens the menu of an app for the widget `owner`, whose place is `anchor`.
     AppMenu {
         app: u32,
+        owner: u32,
+        anchor: Rect,
+    },
+    /// The same for one process of an app.
+    ProcMenu {
+        app: u32,
+        key: ProcKey,
         owner: u32,
         anchor: Rect,
     },

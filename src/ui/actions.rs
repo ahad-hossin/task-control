@@ -16,12 +16,16 @@
 //! Widget IDs and actions from `0x8000_0000`, requests with `OWNER`.
 
 use std::mem::take;
+use std::ptr::null_mut;
 use std::sync::Arc;
+
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 
 use crate::apps::{self, AppKind, AppMeta};
 use crate::control::{self, guard_of, Guard, Job, Prio, Report, State};
 use crate::facts::Sign;
-use crate::model::ProcKey;
+use crate::model::{self, ProcKey};
 use crate::recorder::{lock, Reply, Shared, WriterMsg};
 use crate::ui::dialog::{Dialog, Look};
 use crate::ui::gfx::{Gfx, Rect};
@@ -36,6 +40,8 @@ pub const OWNER: u8 = 8;
 const PICK: u32 = (OWNER as u32) << 28;
 /// Most reasons a dialog lists.
 const REASONS: usize = 6;
+/// Most characters of a command line that are shown.
+const MOST_LINE: usize = 900;
 /// Settings that are "0" once the user does not want to be asked again.
 const CONFIRM_KILL: &str = "confirm_kill";
 const CONFIRM_DISABLE: &str = "confirm_disable";
@@ -63,8 +69,14 @@ pub enum Verb {
     /// All processes of the app.
     Kill,
     KillOne(ProcKey),
+    /// The process and everything it has started.
+    KillTree(ProcKey),
     Suspend,
     Resume,
+    SuspendOne(ProcKey),
+    ResumeOne(ProcKey),
+    /// Shows the command line it was started with.
+    CommandLine(ProcKey),
     Disable,
     Enable,
     /// Its network.
@@ -83,8 +95,10 @@ impl Verb {
     fn label(self) -> &'static str {
         match self {
             Verb::Kill | Verb::KillOne(_) => "End",
-            Verb::Suspend => "Suspend",
-            Verb::Resume => "Resume",
+            Verb::KillTree(_) => "End with everything it started",
+            Verb::Suspend | Verb::SuspendOne(_) => "Suspend",
+            Verb::Resume | Verb::ResumeOne(_) => "Resume",
+            Verb::CommandLine(_) => "Command line",
             Verb::Disable => "Disable",
             Verb::Enable => "Enable",
             Verb::Block => "Block network",
@@ -99,8 +113,10 @@ impl Verb {
     fn icon(self) -> &'static str {
         match self {
             Verb::Kill | Verb::KillOne(_) => "close_square",
-            Verb::Suspend => "pause",
-            Verb::Resume | Verb::Enable => "play",
+            Verb::KillTree(_) => "close_circle",
+            Verb::Suspend | Verb::SuspendOne(_) => "pause",
+            Verb::Resume | Verb::ResumeOne(_) | Verb::Enable => "play",
+            Verb::CommandLine(_) => "file",
             Verb::Disable => "forbidden_circle",
             Verb::Block => "wi_fi_off",
             Verb::Unblock => "global",
@@ -114,16 +130,21 @@ impl Verb {
     /// What it is done to, and what that then is: "Notes", "ended".
     fn outcome(self, name: &str) -> (String, &'static str) {
         let what = match self {
-            Verb::KillOne(_) => format!("A process of {name}"),
+            Verb::KillOne(_) | Verb::SuspendOne(_) | Verb::ResumeOne(_) => {
+                format!("A process of {name}")
+            }
+            Verb::KillTree(_) => format!("A process of {name} and what it started"),
+            Verb::CommandLine(_) => format!("The command line of {name}"),
             Verb::Block | Verb::Unblock => format!("The network of {name}"),
             Verb::Priority(_) => format!("The priority of {name}"),
             Verb::RestartShell => "Explorer".into(),
             _ => name.to_string(),
         };
         let done = match self {
-            Verb::Kill | Verb::KillOne(_) => "ended",
-            Verb::Suspend => "suspended",
-            Verb::Resume => "resumed",
+            Verb::Kill | Verb::KillOne(_) | Verb::KillTree(_) => "ended",
+            Verb::Suspend | Verb::SuspendOne(_) => "suspended",
+            Verb::Resume | Verb::ResumeOne(_) => "resumed",
+            Verb::CommandLine(_) => "read",
             Verb::Disable => "disabled",
             Verb::Enable => "enabled",
             Verb::Block => "blocked",
@@ -170,11 +191,11 @@ impl Subject {
         let idle = || self.procs.is_empty().then(|| "It is not running".into());
         match verb {
             Verb::Kill | Verb::Suspend => self.guard(false).or_else(idle),
-            Verb::KillOne(key) => {
-                let gone = !self.procs.contains(&key);
-                let gone = gone.then(|| "This process has ended already".into());
-                self.guard(false).or(gone)
+            Verb::KillOne(key) | Verb::KillTree(key) | Verb::SuspendOne(key) => {
+                self.guard(false).or_else(|| self.gone(key))
             }
+            // It only reads.
+            Verb::CommandLine(key) => self.gone(key),
             Verb::Disable | Verb::Block => self.guard(true),
             Verb::Priority(Some(_)) => {
                 // The rule is for a path.
@@ -183,10 +204,19 @@ impl Subject {
                     .or_else(|| self.guard(true).filter(|_| bare))
             }
             // What was done can be taken back whatever the app is now.
-            Verb::Resume | Verb::Enable | Verb::Unblock | Verb::Priority(None) => None,
+            Verb::Resume
+            | Verb::ResumeOne(_)
+            | Verb::Enable
+            | Verb::Unblock
+            | Verb::Priority(None) => None,
             Verb::Events => (!ready(Page::Events)).then(|| "There is no such page".into()),
             Verb::Details | Verb::RestartShell => None,
         }
+    }
+
+    fn gone(&self, key: ProcKey) -> Option<String> {
+        let gone = !self.procs.contains(&key);
+        gone.then(|| "This process has ended already".into())
     }
 
     /// True for what may belong to Windows: that is always asked about.
@@ -195,7 +225,13 @@ impl Subject {
     }
 
     /// The question before `verb` and the setting that turns it off, if it can be turned off.
-    fn question(&self, verb: Verb, tag: u32) -> Option<(Dialog, Option<&'static str>)> {
+    /// `started` is for `KillTree`.
+    fn question(
+        &self,
+        verb: Verb,
+        tag: u32,
+        started: &[Started],
+    ) -> Option<(Dialog, Option<&'static str>)> {
         let name = &self.meta.name;
         let windows = self.windows();
         let ends = format!("{} will be ended", count(self.procs.len()));
@@ -211,6 +247,19 @@ impl Subject {
                 format!("Process {} will be ended. {lost}", key.pid),
                 CONFIRM_KILL,
             ),
+            Verb::KillTree(key) => {
+                let (left, end): (Vec<_>, Vec<_>) = started.iter().partition(|s| s.guarded);
+                let title = format!("End {name} and {} it started?", count(end.len()));
+                let mut text = format!("Process {} of {name} will be ended", key.pid);
+                if !end.is_empty() {
+                    text += &format!(", with what it started: {}", names(&end));
+                }
+                text += &format!(". {lost}");
+                if !left.is_empty() {
+                    text += &format!(" Protected and left alone: {}.", names(&left));
+                }
+                (title, text, "")
+            }
             Verb::Disable => {
                 let mut text = "It cannot start until you enable it again.".to_string();
                 if !self.procs.is_empty() {
@@ -241,7 +290,7 @@ impl Subject {
         if let Some(about) = about {
             text += &format!("\n\n{about}\n{path}");
         }
-        let key = (!windows).then_some(key);
+        let key = Some(key).filter(|k| !windows && !k.is_empty());
         let dialog = Dialog {
             owner: OWNER,
             tag,
@@ -250,11 +299,67 @@ impl Subject {
             check: key.map(|_| "Don't ask again"),
             buttons: vec![
                 ("Cancel".into(), Look::Plain),
-                (verb.label().into(), Look::Danger),
+                (
+                    match verb {
+                        Verb::KillTree(_) => "End all".into(),
+                        _ => verb.label().into(),
+                    },
+                    Look::Danger,
+                ),
             ],
         };
         Some((dialog, key))
     }
+}
+
+/// A process that another one has started.
+struct Started {
+    name: String,
+    guarded: bool,
+}
+
+/// What runs of all that `key` and its children have started.
+fn started(shared: &Shared, key: ProcKey) -> Vec<Started> {
+    let all = lock(&shared.live).proc_now.clone();
+    let below = model::below(&all, key).into_iter().skip(1);
+    let apps: Vec<u32> = below
+        .filter_map(|k| all.iter().find(|p| p.key == k).map(|p| p.app))
+        .collect();
+    let reg = lock(&shared.apps);
+    let rules = lock(&shared.rules);
+    let one = |app: &u32| {
+        let meta = reg.meta(*app).cloned().unwrap_or_default();
+        let live = rules.apps.get(app).and_then(|s| s.guard);
+        Started {
+            guarded: guard_of(&meta, false).or(live).is_some(),
+            name: meta.name,
+        }
+    };
+    apps.iter().map(one).collect()
+}
+
+/// "Notes, Paint (3) and 2 more".
+fn names(of: &[&Started]) -> String {
+    let mut all: Vec<(&str, usize)> = Vec::new();
+    for s in of {
+        match all.iter_mut().find(|a| a.0 == s.name) {
+            Some(a) => a.1 += 1,
+            None => all.push((&s.name, 1)),
+        }
+    }
+    let one = |(name, n): &(&str, usize)| match n {
+        1 => short(name),
+        n => format!("{} ({n})", short(name)),
+    };
+    let mut out: Vec<String> = all.iter().take(REASONS).map(one).collect();
+    let more: usize = all.iter().skip(REASONS).map(|a| a.1).sum();
+    let last = match more {
+        0 if out.len() > 1 => out.pop(),
+        0 => None,
+        n => Some(format!("{n} more")),
+    };
+    let out = out.join(", ");
+    last.map_or(out.clone(), |last| format!("{out} and {last}"))
 }
 
 /// Why `verb` cannot be done with `app` now, for a button that is gray then.
@@ -312,6 +417,8 @@ pub struct Flow {
     asked: Vec<Asked>,
     /// Requests to the control thread.
     sent: Vec<(u64, u32, Verb)>,
+    /// Texts to copy when the dialog with this tag says so.
+    copies: Vec<(u32, String)>,
 }
 
 impl Flow {
@@ -323,6 +430,7 @@ impl Flow {
             menu: None,
             asked: Vec::new(),
             sent: Vec::new(),
+            copies: Vec::new(),
         }
     }
 
@@ -381,6 +489,53 @@ impl Flow {
                 Some(why) => item.disabled(why),
                 None => item,
             });
+        }
+        Some(Menu {
+            owner,
+            anchor,
+            items,
+        })
+    }
+
+    /// The menu of one process of `app`.
+    pub fn process_menu(
+        &mut self,
+        app: u32,
+        key: ProcKey,
+        owner: u32,
+        anchor: Rect,
+    ) -> Option<Menu> {
+        let s = Subject::of(&self.shared, app)?;
+        let title = format!("{}, ID {}", short(&s.meta.name), key.pid);
+        let mut items = vec![MenuItem::note(title)];
+        let guard = s.guard(false);
+        let free = guard.is_none();
+        items.extend(guard.map(MenuItem::note));
+        let verbs = [
+            Verb::KillOne(key),
+            Verb::KillTree(key),
+            match s.state.frozen.contains(&key) {
+                true => Verb::ResumeOne(key),
+                false => Verb::SuspendOne(key),
+            },
+            Verb::CommandLine(key),
+        ];
+        let first = self.open(app, owner, anchor, verbs.map(Pick::Do).to_vec());
+        for (verb, action) in verbs.into_iter().zip(first..) {
+            if matches!(verb, Verb::CommandLine(_)) {
+                items.push(MenuItem::separator());
+            }
+            let alone = matches!(verb, Verb::KillTree(_)) && started(&self.shared, key).is_empty();
+            let why = s.why_not(verb);
+            let why = why.or_else(|| alone.then(|| "It has started nothing that runs".into()));
+            let item = MenuItem::new(verb.label(), action).icon(verb.icon());
+            items.push(match why {
+                Some(why) => item.disabled(why),
+                None => item,
+            });
+        }
+        if free {
+            items.push(MenuItem::note("The Delete key ends it too"));
         }
         Some(Menu {
             owner,
@@ -468,12 +623,20 @@ impl Flow {
         if verb == Verb::Priority(None) && s.state.prio.is_none() {
             return;
         }
+        let started = match verb {
+            Verb::KillTree(key) => started(&self.shared, key),
+            _ => Vec::new(),
+        };
+        let verb = match verb {
+            Verb::KillTree(key) if started.is_empty() => Verb::KillOne(key),
+            verb => verb,
+        };
         let tag = self.next();
         let off = |key: &str| {
             let settings = lock(&self.shared.settings);
             settings.get(key).is_some_and(|v| v == "0")
         };
-        match s.question(verb, tag) {
+        match s.question(verb, tag, &started) {
             Some((dialog, key)) if !key.is_some_and(off) => {
                 self.asked.push(Asked {
                     tag,
@@ -511,6 +674,14 @@ impl Flow {
     }
 
     fn answered(&mut self, tag: u32, yes: bool, checked: bool) {
+        if let Some(at) = self.copies.iter().position(|c| c.0 == tag) {
+            let (_, text) = self.copies.swap_remove(at);
+            if yes && !copy(&text) {
+                let why = "Another program is using the clipboard. Try again.";
+                self.tell("It was not copied".into(), why.into());
+            }
+            return;
+        }
         let Some(at) = self.asked.iter().position(|a| a.tag == tag) else {
             return; // what only tells something
         };
@@ -531,8 +702,12 @@ impl Flow {
                 app,
                 only: Some(key),
             },
+            Verb::KillTree(root) => Job::KillTree { app, root },
             Verb::Suspend => Job::Suspend(app),
             Verb::Resume => Job::Resume(app),
+            Verb::SuspendOne(key) => Job::SuspendOne(app, key),
+            Verb::ResumeOne(key) => Job::ResumeOne(app, key),
+            Verb::CommandLine(key) => Job::CommandLine(app, key),
             Verb::Disable => Job::Disable(app, true),
             Verb::Enable => Job::Disable(app, false),
             Verb::Block => Job::Network(app, true),
@@ -559,6 +734,31 @@ impl Flow {
             text,
             check: None,
             buttons: vec![("Close".into(), Look::Plain)],
+        }));
+    }
+
+    /// Shows a command line, which can be copied as a whole.
+    fn show_line(&mut self, app: u32, key: ProcKey, line: String) {
+        let name = lock(&self.shared.apps)
+            .meta(app)
+            .map_or(String::new(), |m| short(&m.name));
+        let title = format!("Command line of {name}, ID {}", key.pid);
+        let mut text: String = line.chars().take(MOST_LINE).collect();
+        if text.len() < line.len() {
+            text += "\u{2026}\n\nCopy takes all of it.";
+        }
+        if line.trim().is_empty() {
+            return self.tell(title, "It was started without one.".into());
+        }
+        let tag = self.next();
+        self.copies.push((tag, line));
+        self.out.push(Cmd::Ask(Dialog {
+            owner: OWNER,
+            tag,
+            title,
+            text,
+            check: None,
+            buttons: vec![("Close".into(), Look::Plain), ("Copy".into(), Look::Main)],
         }));
     }
 
@@ -619,6 +819,57 @@ impl Flow {
     }
 }
 
+/// Puts text on the clipboard. False when another program holds it.
+fn copy(text: &str) -> bool {
+    if cfg!(test) {
+        return true; // the clipboard is the user's
+    }
+    // Declared here because the `windows` crate's clipboard and memory features are not enabled.
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(owner: HWND) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn CloseClipboard() -> i32;
+        fn SetClipboardData(format: u32, mem: isize) -> isize;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> isize;
+        fn GlobalLock(mem: isize) -> *const u16;
+        fn GlobalUnlock(mem: isize) -> i32;
+        fn GlobalFree(mem: isize) -> isize;
+    }
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 2;
+    let text = crate::single::wide(text);
+    // SAFETY: `mem` has room for all of `text`. It belongs to the clipboard once that took it,
+    // and is freed here if not.
+    unsafe {
+        let mem = GlobalAlloc(GMEM_MOVEABLE, size_of_val(&text[..]));
+        let to = if mem == 0 {
+            null_mut()
+        } else {
+            GlobalLock(mem).cast_mut()
+        };
+        if to.is_null() {
+            GlobalFree(mem);
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(text.as_ptr(), to, text.len());
+        GlobalUnlock(mem);
+        // The window that is used now is ours: a click on "Copy" came from it.
+        let open = OpenClipboard(GetActiveWindow()) != 0;
+        let taken = open && EmptyClipboard() != 0 && SetClipboardData(CF_UNICODETEXT, mem) != 0;
+        if open {
+            CloseClipboard();
+        }
+        if !taken {
+            GlobalFree(mem);
+        }
+        taken
+    }
+}
+
 impl Screen for Flow {
     fn draw(&mut self, _g: &mut Gfx, _ui: &mut Ui, _r: Rect, _t: &Theme) {}
 
@@ -644,6 +895,13 @@ impl Screen for Flow {
         };
         let (_, app, verb) = self.sent.swap_remove(at);
         match reply {
+            Reply::Action(Report {
+                note: Some(line), ..
+            }) if matches!(verb, Verb::CommandLine(_)) => {
+                if let Verb::CommandLine(key) = verb {
+                    self.show_line(app, key, line);
+                }
+            }
             Reply::Action(report) => self.result(app, verb, report),
             _ => self.tell(
                 verb.label().into(),
@@ -665,6 +923,7 @@ mod tests {
 
     use super::*;
     use crate::facts::Facts;
+    use crate::model::ProcNow;
     use crate::recorder::{spawn_writer, test_dir};
 
     const AT: Rect = Rect {
@@ -727,6 +986,16 @@ mod tests {
         let mut live = lock(&shared.live);
         for app in [NOTES, PAINT, CALC, CORE, BARE] {
             live.procs.extend([(key(app, 1), app), (key(app, 2), app)]);
+            // The first process of each has started the second one.
+            for n in [1, 2] {
+                live.proc_now.push(ProcNow {
+                    key: key(app, n),
+                    parent: if n == 1 { 0 } else { key(app, 1).pid },
+                    app,
+                    cpu: 0,
+                    mem_kb: 0,
+                });
+            }
         }
     }
 
@@ -844,6 +1113,100 @@ mod tests {
         let named = |m: Menu| line(&m, "Details").is_some();
         assert!(named(f.menu(app, ROW, AT).unwrap()));
         assert!(!named(f.menu(app, 0x4000_0004, AT).unwrap()));
+    }
+
+    fn process_menu(f: &mut Flow, key: ProcKey, app: u32) -> Menu {
+        f.process_menu(app, key, ROW, AT).unwrap()
+    }
+
+    #[test]
+    fn one_process_gets_what_is_chosen_for_it() {
+        let (mut f, rx) = flow();
+        let one = key(NOTES, 2);
+        let choose = |f: &mut Flow, label| {
+            let menu = process_menu(f, one, NOTES);
+            let (action, why) = line(&menu, label).expect(label);
+            assert_eq!(why, None, "{label}");
+            assert!(f.on_event(&Event::Action(action)));
+        };
+        choose(&mut f, "Suspend");
+        assert_eq!(job(&rx).1, Job::SuspendOne(NOTES, one));
+        let frozen = State {
+            paused: true,
+            frozen: vec![one],
+            ..State::default()
+        };
+        state(&f, NOTES, frozen);
+        choose(&mut f, "Resume");
+        assert_eq!(job(&rx).1, Job::ResumeOne(NOTES, one));
+        // Another one of the app still runs.
+        let menu = process_menu(&mut f, key(NOTES, 1), NOTES);
+        assert!(line(&menu, "Suspend").is_some());
+
+        // It has started nothing.
+        let all = Verb::KillTree(one).label();
+        let menu = process_menu(&mut f, one, NOTES);
+        assert!(line(&menu, all).unwrap().1.is_some());
+        f.act(NOTES, Verb::KillTree(one));
+        assert_eq!(dialog(&mut f).title, "End one process of Notes?");
+
+        choose(&mut f, "Command line");
+        let (id, asked) = job(&rx);
+        assert_eq!(asked, Job::CommandLine(NOTES, one));
+        let long = format!("notes.exe {}", "a".repeat(5000));
+        let report = Report {
+            done: 1,
+            note: Some(long.clone()),
+            ..Report::default()
+        };
+        assert!(f.on_reply(id, Reply::Action(report)));
+        let d = dialog(&mut f);
+        assert_eq!(d.title, "Command line of Notes, ID 102");
+        assert!(d.text.len() < 1000 && d.text.ends_with("Copy takes all of it."));
+        assert_eq!(f.copies, [(d.tag, long)]);
+        answer(&mut f, d.tag, 1, false);
+        assert!(f.copies.is_empty() && f.commands().is_empty());
+        idle(&rx);
+    }
+
+    #[test]
+    fn a_tree_is_named_before_it_is_ended() {
+        let (mut f, rx) = flow();
+        let root = key(NOTES, 1);
+        let add = |n: u32, app| {
+            lock(&f.shared.live).proc_now.push(ProcNow {
+                key: ProcKey { pid: n, start: 9 },
+                parent: root.pid,
+                app,
+                cpu: 0,
+                mem_kb: 0,
+            });
+        };
+        for n in 901..904 {
+            add(n, PAINT);
+        }
+        add(904, CORE);
+        f.act(NOTES, Verb::KillTree(root));
+        let d = dialog(&mut f);
+        assert_eq!(d.title, "End Notes and 4 processes it started?");
+        assert_eq!(
+            d.text,
+            "Process 101 of Notes will be ended, with what it started: Notes and Paint (3). Work \
+             that is not saved is lost. Protected and left alone: Core."
+        );
+        assert_eq!(d.check, None, "it is always asked about");
+        idle(&rx);
+        answer(&mut f, d.tag, 1, false);
+        let want = Job::KillTree { app: NOTES, root };
+        assert_eq!(job(&rx).1, want);
+
+        // A protected process: only its command line can be had.
+        let menu = process_menu(&mut f, key(CORE, 1), CORE);
+        for label in ["End", Verb::KillTree(root).label(), "Suspend"] {
+            assert!(line(&menu, label).unwrap().1.is_some(), "{label}");
+        }
+        assert_eq!(line(&menu, "Command line").unwrap().1, None);
+        assert_eq!(menu.items[1], MenuItem::note(Guard::Core.to_string()));
     }
 
     #[test]

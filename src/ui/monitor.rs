@@ -67,8 +67,8 @@ pub const POWER_IDS: Ids<u32> = 0x6_0000..0x7_0000;
 /// More of the list: the row of an app has this plus the app's ID, wherever it is in the list, so
 /// that a screen reader stays with the app when the order changes.
 pub const LIST_ROWS: Ids<u32> = 0x10_0000..0x800_0000;
-/// The menu button of a row, in the same way.
-pub const LIST_MENUS: Ids<u32> = 0x800_0000..0x1000_0000;
+/// The processes in the open row: this plus the ID of the process.
+pub const LIST_PROCS: Ids<u32> = 0x800_0000..0x1000_0000;
 
 /// The graph. Its widget is there unless the per-core view is open.
 pub const GRAPH: u32 = 0x100;
@@ -1625,7 +1625,7 @@ fn end_of(p: &Pt) -> i64 {
 
 /// The part that has this widget ID or action. `None` for those of this file.
 fn part_of(id: u32) -> Option<Part> {
-    let list = [LIST_IDS, LIST_ROWS, LIST_MENUS];
+    let list = [LIST_IDS, LIST_ROWS, LIST_PROCS];
     match id {
         _ if id == SEARCH_ID || list.iter().any(|ids| ids.contains(&id)) => Some(Part::List),
         _ if TIMEBAR_IDS.contains(&id) => Some(Part::Timebar),

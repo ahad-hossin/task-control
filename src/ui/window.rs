@@ -697,6 +697,16 @@ impl Window {
                     self.ui.open_menu(menu);
                 }
             }
+            Cmd::ProcMenu {
+                app,
+                key,
+                owner,
+                anchor,
+            } => {
+                if let Some(menu) = self.flow.process_menu(app, key, owner, anchor) {
+                    self.ui.open_menu(menu);
+                }
+            }
             Cmd::Act(app, verb) => self.flow.act(app, verb),
         }
     }

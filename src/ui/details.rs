@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rusqlite::OptionalExtension;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_DELETE;
 
 use crate::apps::{fold, is_file_path, AppMeta};
 use crate::control::{self, guard_of, Guard, Job, Look as FileLook, RuleKind, State};
@@ -31,6 +32,7 @@ use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::kit::{self, faded, font, rect, Look};
 use crate::ui::list::{draw_marks, state_marks};
 use crate::ui::parts::{self, NAME, SMALL, TEXT};
+use crate::ui::procs::{self, Proc, Procs, FEW, LINE_H};
 use crate::ui::screens::{Cmd, Screen, Title, TitleIcon};
 use crate::ui::theme::Theme;
 use crate::ui::timebar::{app_text, app_value};
@@ -45,16 +47,16 @@ const DISABLE: u32 = KILL + 1;
 const BLOCK: u32 = KILL + 2;
 const MORE: u32 = KILL + 3;
 const FOLDER: u32 = KILL + 4;
-const SEE_ALL: u32 = KILL + 5;
+pub const SEE_ALL: u32 = KILL + 5;
 /// Plus the `RuleKind`.
 const REMOVE: u32 = KILL + 0x10;
 const AGAIN: u32 = KILL + 0x20;
 /// What is only text, numbered in each card. A card has `CARD` numbers.
 const TEXTS: u32 = 0x4100_0000;
 const CARD: u32 = 0x1_0000;
-/// "End" of a process, plus its ID.
-const END: u32 = 0x4800_0000;
-const END_MASK: u32 = 0x07FF_FFFF;
+/// The line of a process, plus its ID.
+const PROCS: u32 = 0x4800_0000;
+const PROC_MASK: u32 = 0x07FF_FFFF;
 
 /// The database is asked again this long after it gave no answer.
 const RETRY: Duration = Duration::from_secs(3);
@@ -117,6 +119,13 @@ struct Details {
     activity: [i64; 4],
     /// Running processes.
     procs: Vec<ProcKey>,
+    /// The same, with what has started them and what they have started.
+    tree: Procs,
+    /// The pointer or the focus is on one of their lines, so these keep their place.
+    hold: bool,
+    /// Where each of the lines was last drawn, by its ID.
+    places: Vec<(u32, Rect)>,
+    focus: Option<u32>,
 
     look: Option<Box<FileLook>>,
     /// Request ID of a look, and whether the processes have changed since it was sent.
@@ -155,6 +164,10 @@ impl Details {
             gpu: [false; 2],
             activity: [0; 4],
             procs: Vec::new(),
+            tree: Procs::default(),
+            hold: false,
+            places: Vec::new(),
+            focus: None,
             look: None,
             asked: None,
             ask_again: false,
@@ -212,6 +225,7 @@ impl Details {
             }
             new = true;
         }
+        new |= self.tree.update(&self.shared, self.app, self.hold);
         let entry = entry.filter(|_| !self.procs.is_empty());
         if let Some(e) = &entry {
             self.gpu[0] |= e.v[A_GPU] > 0;
@@ -325,6 +339,12 @@ impl Details {
         self.stored_asked.is_some() && self.stored_failed.is_none()
     }
 
+    fn is_admin(&self, key: &ProcKey) -> bool {
+        let look = self.look.as_ref();
+        let known = look.and_then(|l| l.procs.iter().find(|p| p.key == *key));
+        known.is_some_and(|p| p.elevated == Some(true))
+    }
+
     fn user_of(&self, key: &ProcKey) -> &str {
         let look = self.look.as_ref();
         let known = look.and_then(|l| l.procs.iter().find(|p| p.key == *key));
@@ -410,6 +430,9 @@ enum Part {
     Line(&'static str, String, Result<String, Vec<Press>>),
     /// Names and values, three in a row.
     Numbers(Vec<(&'static str, String)>),
+    /// A process, how far it is indented, and whether it has administrator rights.
+    Process(Proc, u8, bool),
+    Space(f32),
 }
 
 /// A word after a value: good, bad or neither.
@@ -458,6 +481,8 @@ impl Part {
             }
             Part::Line(..) => 36.0,
             Part::Numbers(all) => all.len().div_ceil(3) as f32 * NUMBER_H + 4.0,
+            Part::Process(..) => LINE_H,
+            Part::Space(h) => *h,
         }
     }
 
@@ -534,6 +559,11 @@ impl Part {
                     }
                 }
             }
+            Part::Process(p, depth, admin) => {
+                let what = (Measure::Cpu, *admin);
+                procs::draw(g, ui, proc_id(p.key.pid), (r, r), (p, *depth), what, t);
+            }
+            Part::Space(_) => {}
             Part::Numbers(all) => {
                 let w = r.w / 3.0;
                 for (i, (name, value)) in all.iter().enumerate() {
@@ -554,6 +584,10 @@ impl Part {
             }
         }
     }
+}
+
+fn proc_id(pid: u32) -> u32 {
+    PROCS + (pid & PROC_MASK)
 }
 
 impl Press {
@@ -715,23 +749,26 @@ impl Details {
         };
         let label = if self.all { "Show fewer" } else { "Show all" };
         let press = Press::new(SEE_ALL, label, format!("{label}: processes"), true);
-        let mut out = vec![Part::Head(many(n), Some(press))];
-        if self.all {
-            let free = self.guards().0.is_none();
-            for key in &self.procs {
-                let text = format!("ID {}, {}", key.pid, self.user_of(key));
-                let name = format!("End process {}", key.pid);
-                let end = Press::new(END + (key.pid & END_MASK), "End", name, free);
-                out.push(Part::Line("user", text, Err(vec![end])));
-            }
-            return out;
+        // Those of other apps, which they have started, count for the button.
+        let more = self.tree.shown(false).len() > FEW;
+        let mut out = vec![Part::Head(many(n), more.then_some(press))];
+        let shown = self.tree.shown(self.all).into_iter();
+        for (i, depth) in shown.take(if self.all { usize::MAX } else { FEW }) {
+            let p = &self.tree.lines[i];
+            out.push(Part::Process(p.clone(), depth, self.is_admin(&p.key)));
         }
+        out.push(Part::Space(8.0));
         let mut users: BTreeMap<&str, usize> = BTreeMap::new();
         for key in &self.procs {
             *users.entry(self.user_of(key)).or_default() += 1;
         }
-        let line = |(user, n): (&str, usize)| Part::Line("user", user.into(), Ok(many(n)));
-        out.extend(users.into_iter().map(line));
+        let alone = users.len() == 1;
+        let one = |(user, n): (&str, usize)| match alone {
+            true => user.to_string(),
+            false => format!("{user} ({n})"),
+        };
+        let users: Vec<String> = users.into_iter().map(one).collect();
+        out.push(Part::Field("Runs as", users.join(", "), None));
         out
     }
 
@@ -823,6 +860,11 @@ impl Details {
 
 impl Screen for Details {
     fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
+        let line = |id: Option<u32>| id.is_some_and(|id| (PROCS..=PROCS + PROC_MASK).contains(&id));
+        self.hold = line(ui.hot)
+            || ui.keyboard && line(ui.focus)
+            || line(ui.menu.as_ref().map(|m| m.owner));
+        self.places.clear();
         let mut y = self.draw_top(g, ui, r, t);
         for (card, parts) in self.cards() {
             let heights: Vec<f32> = parts.iter().map(|p| p.height(g, r.w)).collect();
@@ -832,6 +874,10 @@ impl Screen for Details {
             for (i, (part, h)) in parts.iter().zip(heights).enumerate() {
                 let id = TEXTS + card * CARD + i as u32 * 8;
                 part.draw(g, ui, id, rect(r.x, at, r.w, h), t);
+                if let Part::Process(p, ..) = part {
+                    let place = rect(r.x, at, r.w, h);
+                    self.places.push((proc_id(p.key.pid), place));
+                }
                 at += h;
             }
             y += h + GAP;
@@ -844,6 +890,24 @@ impl Screen for Details {
             Event::Tick | Event::QueryDone => self.update(),
             Event::Action(a) => self.action(a),
             Event::Context { id: MORE, .. } => self.action(MORE),
+            Event::Context { id, x, y } => {
+                let cmd = self
+                    .line_of(id)
+                    .and_then(|p| p.open(id, rect(x, y, 0.0, 0.0)));
+                self.commands.extend(cmd);
+                self.line_of(id).is_some()
+            }
+            Event::Focus(id) => {
+                self.focus = id;
+                false
+            }
+            Event::Key { vk, shift, .. } if vk == VK_DELETE.0 => {
+                let line = self.focus.and_then(|id| self.line_of(id));
+                let cmd = line.and_then(|p| p.end(shift));
+                let used = cmd.is_some();
+                self.commands.extend(cmd);
+                used
+            }
             _ => false,
         }
     }
@@ -901,6 +965,11 @@ impl Screen for Details {
 }
 
 impl Details {
+    /// The process of a line.
+    fn line_of(&self, id: u32) -> Option<&Proc> {
+        self.tree.find(id.checked_sub(PROCS)?)
+    }
+
     fn action(&mut self, a: u32) -> bool {
         let act = |s: &mut Self, verb| s.commands.push(Cmd::Act(s.app, verb));
         const DISABLED: u32 = RuleKind::Disable as u32;
@@ -930,12 +999,14 @@ impl Details {
             _ if a == REMOVE + PRIORITY => act(self, Verb::Priority(None)),
             _ if a == AGAIN + DISABLED => act(self, Verb::Disable),
             _ if a == AGAIN + NETWORK => act(self, Verb::Block),
-            _ if a >= END => {
-                let key = self.procs.iter().find(|k| END + (k.pid & END_MASK) == a);
-                let Some(key) = key.copied() else {
+            _ if a >= PROCS => {
+                let place = self.places.iter().find(|p| p.0 == a);
+                let place = place.map_or(self.more, |p| procs::button(p.1));
+                let Some(line) = self.line_of(a) else {
                     return false;
                 };
-                act(self, Verb::KillOne(key));
+                let cmd = line.open(a, place);
+                self.commands.extend(cmd);
             }
             _ => return false,
         }
@@ -969,6 +1040,17 @@ mod tests {
         ProcKey { pid, start: 1 }
     }
 
+    /// The first process has ID 100 and has started the others.
+    fn now(pid: u32) -> ProcNow {
+        ProcNow {
+            key: key(pid),
+            parent: if pid == 100 { 4 } else { 100 },
+            app: 1,
+            cpu: 310,
+            mem_kb: 120 << 10,
+        }
+    }
+
     /// A PC with one app, ID 1, that runs with these processes.
     fn pc(path: &str, pids: &[u32]) -> Arc<Shared> {
         let shared = Shared::new(None);
@@ -976,6 +1058,7 @@ mod tests {
         lock(&shared.apps).set_facts(1, &facts(Sign::Valid, "Harbor Labs LLC"));
         let mut live = lock(&shared.live);
         live.procs = pids.iter().map(|p| (key(*p), 1)).collect();
+        live.proc_now = pids.iter().map(|p| now(*p)).collect();
         let mut e = Entry {
             id: 1,
             ..Entry::default()
@@ -1059,7 +1142,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("PC\\Me: 1 process\nUnknown user: 1 process"),
+            text.contains("Runs as: PC\\Me (1), Unknown user (1)"),
             "{text}"
         );
         assert!(!text.contains("Reading"), "{text}");
@@ -1073,6 +1156,7 @@ mod tests {
         let id = look_asked(&jobs).unwrap();
         for pid in [108, 112] {
             lock(&shared.live).procs.insert(key(pid), 1);
+            lock(&shared.live).proc_now.push(now(pid));
             assert!(d.on_event(&Event::Tick));
         }
         assert_eq!(look_asked(&jobs), None);
@@ -1137,6 +1221,7 @@ mod tests {
             .contains("Download: Not known\nUpload: Not known\nGPU: Not known\nVRAM: Not known"));
         // It ends while the panel is open, and the last second still has it.
         lock(&shared.live).procs.clear();
+        lock(&shared.live).proc_now.clear();
         assert!(d.on_event(&Event::Tick));
         let text = said(&mut d);
         assert!(!text.contains("CPU") && !text.contains("GPU"), "{text}");
@@ -1211,8 +1296,31 @@ mod tests {
         assert_eq!(run(&mut d, KILL), Verb::Kill);
         assert_eq!(run(&mut d, DISABLE), Verb::Disable);
         assert_eq!(run(&mut d, BLOCK), Verb::Block);
-        assert_eq!(run(&mut d, END + 104), Verb::KillOne(key(104)));
-        assert!(!d.on_event(&Event::Action(END + 7)), "it is gone");
+        // The menu of a process opens below its button, and the Delete key works on its line.
+        said(&mut d);
+        assert!(d.on_event(&Event::Action(PROCS + 104)));
+        let place = procs::button(d.places.iter().find(|p| p.0 == PROCS + 104).unwrap().1);
+        let menu = Cmd::ProcMenu {
+            app: 1,
+            key: key(104),
+            owner: PROCS + 104,
+            anchor: place,
+        };
+        assert_eq!(d.commands(), [menu]);
+        d.on_event(&Event::Focus(Some(PROCS + 104)));
+        for (shift, verb) in [
+            (false, Verb::KillOne(key(104))),
+            (true, Verb::KillTree(key(104))),
+        ] {
+            let vk = VK_DELETE.0;
+            assert!(d.on_event(&Event::Key {
+                vk,
+                ctrl: false,
+                shift
+            }));
+            assert_eq!(d.commands(), [Cmd::Act(1, verb)]);
+        }
+        assert!(!d.on_event(&Event::Action(PROCS + 7)), "it is gone");
         d.on_event(&Event::Action(MORE));
         assert!(matches!(
             d.commands()[..],
