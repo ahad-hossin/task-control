@@ -270,7 +270,7 @@ impl Signal {
     }
 }
 
-fn signalled(h: HANDLE) -> bool {
+pub(super) fn signalled(h: HANDLE) -> bool {
     // SAFETY: a wait of no time. A handle that is not one makes it fail.
     unsafe { WaitForSingleObject(h, 0) == WAIT_OBJECT_0 }
 }
