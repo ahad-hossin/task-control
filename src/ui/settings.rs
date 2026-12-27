@@ -42,7 +42,7 @@ use crate::ui::{fmt, window, WM_KEYS};
 /// `taskmgr::state` and `set`: S3.
 const TASKMGR: bool = true;
 /// Whoever reads `tabs_hidden`: S12.
-const TABS: bool = false;
+const TABS: bool = true;
 /// Whoever reads `hotkey_show` and `hotkey_pause`, and `keys.rs`: S10.
 const SHORTCUTS: bool = true;
 /// Whoever reads `confirm_kill`: A6.
@@ -206,7 +206,7 @@ const FIELDS: [Field; 7] = [
 ];
 
 /// Setting and name of what `tabs_hidden` can have.
-const TAB_NAMES: [(&str, &str); 8] = [
+pub const TAB_NAMES: [(&str, &str); 8] = [
     ("cpu", "CPU"),
     ("memory", "Memory"),
     ("disk", "Disk"),
@@ -1604,6 +1604,7 @@ mod tests {
             Row::Theme,
             Row::Accent,
             Row::TempUnit,
+            Row::Tabs,
             Row::Shortcuts,
             Row::AskKill,
             Row::AskDisable,

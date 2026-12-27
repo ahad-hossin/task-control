@@ -55,7 +55,7 @@ use crate::ui::screens::{Cmd, Page};
 use crate::ui::theme::Theme;
 use crate::ui::timebar::{app_value, from_ring, point_at, Range};
 use crate::ui::widgets::{Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID};
-use crate::ui::{badges, fmt, list, power, strip, timebar};
+use crate::ui::{badges, fmt, list, power, settings, strip, timebar};
 
 /// Widget IDs and action numbers of this file, and of each part.
 pub const MONITOR_IDS: Ids<u32> = 0x100..0x1_0000;
@@ -204,6 +204,8 @@ pub struct Monitor {
     drawn: bool,
     /// An arrow key was just pressed on a tab: the tab it moves to is opened.
     arrow: bool,
+    /// The setting `tabs_hidden` as it was last seen.
+    tabs_hidden: String,
     closed: Vec<Notice>,
     /// Ticks in a row without network use per app.
     net_off: u8,
@@ -252,6 +254,7 @@ impl Monitor {
             arrow: false,
             closed: Vec::new(),
             net_off: GONE,
+            tabs_hidden: String::new(),
             asked: Vec::new(),
             commands: Vec::new(),
         };
@@ -828,6 +831,7 @@ impl Monitor {
     /// Draws the screen into `r` and adds its widgets to `ui`. `draw_over` comes next.
     pub fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         self.drawn = true;
+        self.hide_tabs();
         self.stale = false;
         self.want_cores(true);
         let banners = self.banners();
@@ -875,11 +879,35 @@ impl Monitor {
         timebar::over(self, r).filter(|_| !self.stale)
     }
 
+    /// The user does not want this tab.
+    fn hidden(&self, measure: Measure) -> bool {
+        let key = settings::TAB_NAMES[measure as usize].0;
+        self.tabs_hidden.split(',').any(|h| h == key)
+    }
+
+    /// Takes the choice of tabs. The open one gives way to the first that is left.
+    fn hide_tabs(&mut self) {
+        let hidden = lock(&self.shared.settings).get("tabs_hidden").cloned();
+        let hidden = hidden.unwrap_or_default();
+        if hidden == self.tabs_hidden {
+            return;
+        }
+        self.tabs_hidden = hidden;
+        if self.hidden(self.view.measure) {
+            let left = TABS.iter().find(|(m, _)| shown(*m) && !self.hidden(*m));
+            self.open_tab(left.map_or(Measure::Cpu, |t| t.0));
+        }
+    }
+
     fn draw_tabs(&mut self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
         let r = self.layout.tabs;
         let mut tabs: Vec<Tab> = Vec::new();
         for compact in [false, true] {
-            let all = TABS.iter().filter(|(m, _)| shown(*m));
+            // One that is hidden shows while it is open: an event can lead there.
+            let open = self.view.measure;
+            let all = TABS
+                .iter()
+                .filter(|(m, _)| *m == open || shown(*m) && !self.hidden(*m));
             tabs = all
                 .map(|&(measure, name)| Tab::new(g, measure, name, &self.sys, compact))
                 .collect();
@@ -2314,6 +2342,42 @@ pub(crate) mod tests {
         let all = all.map(|&(m, name)| Tab::new(&mut g, m, name, &sys, true));
         let tabs: Vec<Tab> = all.collect();
         assert!(row_width(&tabs) <= 640.0 - 68.0 - 2.0 * MARGIN);
+    }
+
+    #[test]
+    fn hidden_tabs_are_gone_and_one_always_stays() {
+        for (i, (m, name)) in TABS.into_iter().enumerate() {
+            assert_eq!((m as usize, settings::TAB_NAMES[i].1), (i, name));
+        }
+        let shared = shared([row(T0, 100)]);
+        let mut m = Monitor::new(shared.clone());
+        let mut g = Gfx::offscreen(853, 959, 96.0).unwrap();
+        let mut ui = Ui::default();
+        let t = resolve(Mode::Light, Accent::Teal);
+        let mut tabs = |m: &mut Monitor, hidden: &str| -> Vec<String> {
+            let key = "tabs_hidden".to_string();
+            lock(&shared.settings).insert(key, hidden.into());
+            g.begin(t.bg_bottom);
+            ui.begin();
+            m.draw(&mut g, &mut ui, rect(0.0, 44.0, 853.0, 843.0), &t);
+            g.end();
+            let tabs = ui.widgets.iter().filter(|w| w.role == Role::Tab);
+            tabs.map(|w| w.name.clone()).collect()
+        };
+        assert!(tabs(&mut m, "").len() >= 6);
+        let some = tabs(&mut m, "cpu,disk,net");
+        assert_eq!(some[..2], ["Memory", "GPU"]);
+        assert_eq!(m.view.measure, Measure::Mem, "the open one was hidden");
+        // An event leads to one that is hidden: it is there until another is opened.
+        m.open_tab(Measure::Disk);
+        assert!(tabs(&mut m, "cpu,disk,net").contains(&"Disk".into()));
+        m.open_tab(Measure::Gpu);
+        assert_eq!(tabs(&mut m, "cpu,disk,net")[..2], ["Memory", "GPU"]);
+        // What is left has no values on this PC.
+        SEEN.set([false; 8]);
+        m.open_tab(Measure::Mem);
+        let all = "memory,disk,gpu,net,processes,temp,cpu";
+        assert_eq!(tabs(&mut m, all), ["CPU"]);
     }
 
     #[test]

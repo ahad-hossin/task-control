@@ -51,8 +51,6 @@ const SERVICES: bool = true;
 const DISKS: bool = true;
 /// `locks::find` and `pick`: S7.
 const LOCKS: bool = true;
-/// "End" for a program that holds a file. `actions::Flow::act` with `Verb::KillOne`: A6.
-const END: bool = false;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tab {
@@ -713,11 +711,11 @@ impl System {
                 Some(View {
                     name: &h.name,
                     by: format!("Process {}", h.key.pid),
-                    word: "",
+                    word: if h.critical { "Needed by Windows" } else { "" },
                     text: text.join(" "),
-                    control: match END {
-                        true => Control::Button("End", !h.critical),
-                        false => Control::None,
+                    control: match h.critical {
+                        true => Control::None,
+                        false => Control::Button("End", true),
                     },
                     dim: h.critical,
                 })
@@ -915,7 +913,7 @@ impl System {
         let Some(Ok(found)) = &self.found else {
             return false;
         };
-        if self.tab != Tab::Locks || !END || self.asked.iter().any(|a| a.1 == Ask::List(self.tab)) {
+        if self.tab != Tab::Locks || self.asked.iter().any(|a| a.1 == Ask::List(self.tab)) {
             return false;
         }
         let gone = {
@@ -1453,8 +1451,9 @@ impl System {
             Control::Button(text, enabled) => {
                 let w = wide;
                 let at = rect(end - w, r.y + (ROW_H - 28.0) / 2.0, w, 28.0);
-                // Seen on the row under the mouse or with the focus; always there to be used.
-                if shown {
+                // Seen on the row under the mouse or with the focus; always there to be used. To
+                // end what holds a file is why somebody is on that tab.
+                if shown || self.tab == Tab::Locks {
                     kit::button(g, ui, button, at, text, Look::Plain, enabled, t);
                 } else {
                     ui.add(Widget {
@@ -2167,6 +2166,34 @@ mod tests {
         );
         p.build();
         assert_eq!(control(&p), Control::Switch(true, true));
+    }
+
+    #[test]
+    fn a_program_that_holds_a_file_can_be_ended() {
+        let mut p = filled(Tab::Locks);
+        let press = |p: &mut System, name: &str| {
+            let n = number_of(p, name);
+            p.on_event(&Event::Action(BUTTONS + n));
+            p.commands()
+        };
+        let key = ProcKey {
+            pid: 4120,
+            start: 1,
+        };
+        // One that nobody knows, and one that Windows needs.
+        assert_eq!(press(&mut p, "Text Editor"), []);
+        assert!(p.messages[Tab::Locks as usize].contains("has ended"));
+        assert_eq!(press(&mut p, "System"), []);
+        lock(&p.shared.live).procs.insert(key, 7);
+        let end = Cmd::Act(7, Verb::KillOne(key));
+        assert_eq!(press(&mut p, "Text Editor"), [end]);
+        // It has ended, and so has the other one: the file is searched for again.
+        lock(&p.shared.live).procs.clear();
+        lock(&p.shared.live)
+            .procs
+            .insert(ProcKey { pid: 1, start: 1 }, 1);
+        assert!(p.on_event(&Event::Tick));
+        assert!(p.asked.iter().any(|a| a.1 == Ask::List(Tab::Locks)));
     }
 
     #[test]
