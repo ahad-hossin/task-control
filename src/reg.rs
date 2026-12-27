@@ -37,6 +37,10 @@ impl Root {
     }
 }
 
+pub fn exists(r: Root, key: &str) -> Result<bool> {
+    Ok(open(r, key, KEY_READ)?.is_some())
+}
+
 /// `REG_EXPAND_SZ` is returned as it is, not expanded.
 pub fn text(r: Root, key: &str, name: &str) -> Result<Option<String>> {
     let types = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
@@ -234,10 +238,12 @@ mod tests {
         let key = format!(r"{top}\a");
         let u = Root::User;
         assert_eq!(text(u, &key, "t").unwrap(), None);
+        assert!(!exists(u, &key).unwrap());
         assert!(values(u, &key).unwrap().is_empty());
         assert!(set_text(u, &key, "t", "x").is_err());
         assert!(create(u, &key, true).unwrap());
         assert!(!create(u, &key, true).unwrap());
+        assert!(exists(u, &key).unwrap());
 
         let long = "long ".repeat(500);
         for v in ["", "%windir% ünï", &long] {
