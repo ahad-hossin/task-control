@@ -23,6 +23,7 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 
+use crate::dump;
 use crate::model::Level;
 use crate::recorder::{self, Notice, Shared};
 use crate::setup;
@@ -112,6 +113,8 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
             }
             // Our own copy asks for a file or folder: see `system::locks::pick`.
             Some("--pick") => return locks::pick_child(args.next().is_some_and(|k| k == "folder")),
+            // Our own copy saves a memory dump: see `dump::start_writer`.
+            Some(dump::CHILD) => return dump::write_child(),
             // Ends here: what follows `--taskmgr` comes from any program and is never read.
             Some("--taskmgr") => return setup::taskmgr::answer_redirect(),
             _ => false,
@@ -166,6 +169,7 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
     let dir = guard.data_dir().map(Path::to_path_buf);
     if let Some(dir) = &dir {
         log_crashes(dir);
+        dump::remove_old_parts(dir);
         // Only from the folder nobody else can write to: the new copy gets our rights.
         if mode == Mode::Tray && !own_folder && setup::installed() {
             start_again_after_crash();
@@ -191,7 +195,9 @@ fn record(copy: Copy) -> i32 {
     let threads = recorder::start(copy.shared.clone());
     let stop = move || {
         setup::ended();
+        dump::cancel();
         threads.stop();
+        dump::stop();
     };
     if copy.headless {
         wait_for_ctrl_c();

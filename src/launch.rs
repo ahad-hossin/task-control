@@ -1,15 +1,28 @@
 //! Starts programs. Nothing gets administrator rights from us unless the caller asks for them.
 
 use std::ffi::c_void;
-use std::ptr::null_mut;
+use std::path::{Component, Path, Prefix};
+use std::ptr::{addr_of, null_mut};
 
 use windows::core::{s, w, Owned, BOOL, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{
+    LocalFree, ERROR_SUCCESS, GENERIC_ALL, GENERIC_WRITE, HANDLE, HLOCAL,
+};
+use windows::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT,
+};
 use windows::Win32::Security::{
-    CreateRestrictedToken, CreateWellKnownSid, GetSidSubAuthority, GetSidSubAuthorityCount,
+    CreateRestrictedToken, CreateWellKnownSid, GetAce, GetSidSubAuthority, GetSidSubAuthorityCount,
     GetTokenInformation, SetTokenInformation, TokenElevation, TokenIntegrityLevel,
-    WinMediumLabelSid, LUA_TOKEN, PSID, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT,
-    TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    WinMediumLabelSid, ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE,
+    LUA_TOKEN, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SID_AND_ATTRIBUTES,
+    TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, GetDriveTypeW, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_DELETE_CHILD,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_EXISTING, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::LibraryLoader::{
@@ -22,16 +35,30 @@ use windows::Win32::System::Threading::{
     TerminateProcess, UpdateProcThreadAttribute, CREATE_NEW_CONSOLE, CREATE_SUSPENDED,
     CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
     PROCESS_CREATE_PROCESS, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, STARTUPINFOEXW,
-    STARTUPINFOW,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, STARTUPINFOW,
 };
+use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows::Win32::UI::Shell::SHEvaluateSystemCommandTemplate;
 use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
 
-use crate::single::{own_token, token_value, user_name};
+use crate::reg::{self, Root};
+use crate::single::{own_token, token_value, user_name, wide};
 
 const NOT_A_PROGRAM: &str = "Type the name or path of a program";
 const HIGH_INTEGRITY: u32 = 0x3000;
+
+/// What a command means, to be shown before it is started. `run` starts exactly this.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    /// The full path of the program.
+    pub path: String,
+    /// The command line it gets: the quoted path and the arguments.
+    pub line: String,
+    /// An ordinary program may have put the file there, or may have said that this name means it.
+    /// With administrator rights it could then do anything.
+    pub writable: bool,
+}
 
 /// The rights a started program got.
 #[derive(Debug, PartialEq, Eq)]
@@ -43,10 +70,10 @@ pub enum Rights {
     Admin,
 }
 
-/// Starts a program with its arguments and returns its process ID. `donors`: process IDs to borrow
+/// Starts a program that `find` found and returns its process ID. `donors`: process IDs to borrow
 /// the user's rights from, best first. Without `admin` the program never gets administrator rights.
-pub fn run(command: &str, admin: bool, donors: &[u32]) -> Result<(u32, Rights), String> {
-    start(command, admin, donors, CREATE_NEW_CONSOLE)
+pub fn run(found: &Found, admin: bool, donors: &[u32]) -> Result<(u32, Rights), String> {
+    start(found, admin, donors, CREATE_NEW_CONSOLE)
 }
 
 /// The process of the taskbar and desktop. `None` when no shell runs.
@@ -71,59 +98,223 @@ pub fn browse() -> Option<String> {
     })
 }
 
-/// The program file and the command line for it, both ending in NUL.
-fn resolve(command: &str) -> Result<(Vec<u16>, Vec<u16>), String> {
+/// Says what a typed command starts: a program of Windows, one with that name in "App Paths", or
+/// the file at a full path. Blocks while a slow drive answers.
+pub fn find(command: &str) -> Result<Found, String> {
     let refused = || NOT_A_PROGRAM.to_string();
+    let command = command.trim();
+    let (name, rest) = match command.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"').ok_or_else(refused)?,
+        None if existing(command).is_some() => (command, ""),
+        None => match (split_path(command), command.split_once(' ')) {
+            (Some(split), _) => split,
+            // Not the first word with ".exe" behind it: that is the planted `C:\My.exe`.
+            (None, Some((word, _))) if is_path(word) => return Err(refused()),
+            (None, split) => split.unwrap_or((command, "")),
+        },
+    };
+    let (path, by_user) = if is_path(name) {
+        (existing(name).ok_or_else(refused)?, false)
+    } else {
+        by_name(name).ok_or_else(refused)?
+    };
+    let lower = path.to_ascii_lowercase();
+    // No scripts: `cmd` would be found through our own, elevated, environment.
+    if !(lower.ends_with(".exe") || lower.ends_with(".com")) || !Path::new(&path).is_absolute() {
+        return Err(refused());
+    }
+    Ok(Found {
+        line: format!("\"{path}\" {}", rest.trim_start())
+            .trim_end()
+            .into(),
+        writable: by_user || others_can_change(Path::new(&path)),
+        path,
+    })
+}
+
+/// An unquoted path and its arguments. The path is the longest beginning that is a file: Windows
+/// takes the shortest, so that `C:\My.exe` would start instead of `C:\My Tools\x.exe`.
+fn split_path(command: &str) -> Option<(&str, &str)> {
+    command
+        .rmatch_indices(' ')
+        .map(|(at, _)| command.split_at(at))
+        .find(|(path, _)| Path::new(path).is_absolute() && is_file(path))
+}
+
+fn is_path(name: &str) -> bool {
+    name.contains(['\\', '/', ':'])
+}
+
+/// Not a folder. A link counts as a file: an app of the Store is one that cannot be followed.
+fn is_file(path: &str) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_dir())
+}
+
+/// The normal form of a full path if a file is there, also without its `.exe`.
+fn existing(path: &str) -> Option<String> {
+    let path = Path::new(path.trim_end());
+    if !path.is_absolute() {
+        return None;
+    }
+    let path = std::path::absolute(path).ok()?.into_os_string();
+    let path = path.into_string().ok()?;
+    [path.clone(), path + ".exe"]
+        .into_iter()
+        .find(|p| is_file(p))
+}
+
+/// The file that a bare name means, and whether an ordinary program can have chosen it. A program
+/// of Windows comes first, whatever the user's own "App Paths" say.
+fn by_name(name: &str) -> Option<(String, bool)> {
+    let exe = format!("{name}.exe");
+    let windows = crate::apps::windows_dir();
+    let in_windows = [format!(r"{windows}\System32"), windows.into()]
+        .into_iter()
+        .flat_map(|dir| [format!(r"{dir}\{name}"), format!(r"{dir}\{exe}")])
+        .find(|path| !name.is_empty() && !windows.is_empty() && Path::new(path).is_file());
+    if let Some(path) = in_windows {
+        return Some((path, false));
+    }
     let (mut app, mut line) = (PWSTR::null(), PWSTR::null());
     // SAFETY: both texts are read while they live and freed once.
+    let path = unsafe {
+        let template = HSTRING::from(format!("\"{name}\""));
+        SHEvaluateSystemCommandTemplate(&template, &mut app, Some(&mut line), None).ok()?;
+        let path = app.to_string();
+        CoTaskMemFree(Some(app.0.cast()));
+        CoTaskMemFree(Some(line.0.cast()));
+        path.ok()?
+    };
+    let by_user = [name, &exe].iter().any(|name| {
+        let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{name}");
+        reg::exists(Root::User, &key).unwrap_or(true)
+    });
+    Some((path, by_user))
+}
+
+/// Whether a program without administrator rights may change the file, put another in its place or
+/// a library beside it. Also true if Windows does not say, and on a drive that is not fixed.
+fn others_can_change(path: &Path) -> bool {
+    let Ok(real) = std::fs::canonicalize(path) else {
+        return true;
+    };
+    let fixed = match real.components().next() {
+        Some(Component::Prefix(p)) => match p.kind() {
+            Prefix::VerbatimDisk(d) => {
+                let root = wide(format!(r"{}:\", d as char));
+                // SAFETY: the text ends in NUL and outlives the call.
+                unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) == DRIVE_FIXED }
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    // The path as given too: a link in it could be pointed elsewhere.
+    !fixed
+        || [path, &real].into_iter().any(|path| {
+            path.ancestors().enumerate().any(|(above, part)| {
+                let mut rights = FILE_DELETE_CHILD.0
+                    | (DELETE | WRITE_DAC | WRITE_OWNER).0
+                    | (GENERIC_ALL | GENERIC_WRITE).0;
+                if above < 2 {
+                    // The file and its own folder. For a file these mean writing and appending.
+                    rights |= (FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY).0;
+                }
+                others_have(part, rights)
+            })
+        })
+}
+
+/// Whether anyone but Administrators, SYSTEM and Windows' installer owns the file or folder or has
+/// one of `rights` to it. Rules that deny do not count, so it is rather true than false.
+fn others_have(path: &Path, rights: u32) -> bool {
+    const ALLOW: [u8; 2] = [0, 9]; // plain, and with a condition
+    const DENY: [u8; 2] = [1, 10];
+    let path = wide(path);
+    let (mut owner, mut acl) = (PSID::default(), null_mut::<ACL>());
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `owner` and `acl` point into `sd`, which is freed after their last use.
     unsafe {
-        let template = HSTRING::from(system_first(command.trim()));
-        SHEvaluateSystemCommandTemplate(&template, &mut app, Some(&mut line), None)
-            .map_err(|_| refused())?;
-        let take = |p: PWSTR| {
-            let text: Vec<u16> = p.as_wide().iter().copied().chain(Some(0)).collect();
-            CoTaskMemFree(Some(p.0.cast()));
-            text
+        let Ok(file) = CreateFileW(
+            PCWSTR(path.as_ptr()),
+            READ_CONTROL.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        ) else {
+            return true;
         };
-        let (app, line) = (take(app), take(line));
-        let name = String::from_utf16_lossy(&app[..app.len() - 1]).to_ascii_lowercase();
-        // No scripts: `cmd` would be found through our own, elevated, environment.
-        if !(name.ends_with(".exe") || name.ends_with(".com")) {
-            return Err(refused());
+        let file = Owned::new(file);
+        let info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+        let (owner_to, acl_to) = (Some(&raw mut owner), Some(&raw mut acl));
+        let to = Some(&raw mut sd);
+        if GetSecurityInfo(
+            *file,
+            SE_FILE_OBJECT,
+            info,
+            owner_to,
+            None,
+            acl_to,
+            None,
+            to,
+        ) != ERROR_SUCCESS
+        {
+            return true;
         }
-        Ok((app, line))
+        let have = !trusted(owner)
+            || acl.is_null()
+            || (0..u32::from((*acl).AceCount)).any(|i| {
+                let mut ace = null_mut();
+                if GetAce(acl, i, &mut ace).is_err() {
+                    return true;
+                }
+                let ace = ace as *const ACCESS_ALLOWED_ACE;
+                let head = (*ace).Header;
+                if u32::from(head.AceFlags) & INHERIT_ONLY_ACE.0 != 0
+                    || DENY.contains(&head.AceType)
+                {
+                    return false;
+                }
+                !ALLOW.contains(&head.AceType)
+                    || (*ace).Mask & rights != 0
+                        && !trusted(PSID(addr_of!((*ace).SidStart) as *mut c_void))
+            });
+        LocalFree(Some(HLOCAL(sd.0)));
+        have
     }
 }
 
-/// A bare name of a program of Windows means that one, whatever the user's own "App Paths" or
-/// PATH say: with `admin` they would decide what gets administrator rights.
-fn system_first(command: &str) -> String {
-    let (name, rest) = command.split_once(' ').unwrap_or((command, ""));
-    let windows = std::env::var("SystemRoot").unwrap_or_default();
-    if windows.is_empty() || name.is_empty() || name.contains(['\\', '/', ':', '"', '%']) {
-        return command.into();
+/// # Safety
+/// `sid` must be null or a valid SID.
+unsafe fn trusted(sid: PSID) -> bool {
+    const TRUSTED: [&str; 3] = [
+        "S-1-5-32-544",
+        "S-1-5-18",
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+    ];
+    let mut text = PWSTR::null();
+    // SAFETY: as promised above; the text is freed after its last use.
+    unsafe {
+        if sid.is_invalid() || ConvertSidToStringSidW(sid, &mut text).is_err() {
+            return false;
+        }
+        let known = text
+            .to_string()
+            .is_ok_and(|t| TRUSTED.contains(&t.as_str()));
+        LocalFree(Some(HLOCAL(text.0.cast())));
+        known
     }
-    let exe = if name.contains('.') {
-        name.to_string()
-    } else {
-        format!("{name}.exe")
-    };
-    [
-        format!(r"{windows}\System32\{exe}"),
-        format!(r"{windows}\{exe}"),
-    ]
-    .into_iter()
-    .find(|path| std::path::Path::new(path).is_file())
-    .map_or_else(|| command.into(), |path| format!("\"{path}\" {rest}"))
 }
 
 fn start(
-    command: &str,
+    found: &Found,
     admin: bool,
     donors: &[u32],
     flags: PROCESS_CREATION_FLAGS,
 ) -> Result<(u32, Rights), String> {
-    let (app, mut line) = resolve(command)?;
+    let (app, mut line) = (wide(&found.path), wide(&found.line));
     let app = PCWSTR(app.as_ptr());
     let failed = |e: windows::core::Error| e.message();
     if admin {
@@ -185,10 +376,11 @@ fn donor(pid: u32) -> Option<Owned<HANDLE>> {
     let (mut theirs, mut ours) = (0, 0);
     // SAFETY: the numbers outlive the calls; the handle is new.
     unsafe {
+        let right = PROCESS_CREATE_PROCESS | PROCESS_QUERY_LIMITED_INFORMATION;
+        // First, since no other process can get this ID while the handle is open.
+        let process = Owned::new(OpenProcess(right, false, pid).ok()?);
         ProcessIdToSessionId(pid, &mut theirs).ok()?;
         ProcessIdToSessionId(GetCurrentProcessId(), &mut ours).ok()?;
-        let right = PROCESS_CREATE_PROCESS | PROCESS_QUERY_LIMITED_INFORMATION;
-        let process = Owned::new(OpenProcess(right, false, pid).ok()?);
         (theirs == ours && limited(*process)).then_some(process)
     }
 }
@@ -232,49 +424,81 @@ fn start_child_of(
     let env = environment(**parent)?;
     let dir = variable(&env, "USERPROFILE");
     let dir = dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr()));
-    let failed = |e: windows::core::Error| e.message();
+    let startup = STARTUPINFOW::default();
+    let parent = (
+        PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
+        (&**parent as *const HANDLE).cast(),
+        size_of::<HANDLE>(),
+    );
+    // SAFETY: `parent`, `env` and the texts outlive the call.
+    unsafe {
+        create_with(
+            &[parent],
+            startup,
+            app,
+            line,
+            flags,
+            Some(env.as_ptr().cast()),
+            dir,
+        )
+    }
+    .map_err(|e| e.message())
+}
 
-    let mut size = 0;
+/// `CreateProcessW` with more attributes, each as its kind, its value and the size of that. The new
+/// process inherits handles only if `startup` has some; name them in the attributes too. The caller
+/// owns the two handles.
+///
+/// # Safety
+/// The attributes, the texts, which end in NUL, and the environment must live until it returns.
+pub(crate) unsafe fn create_with(
+    attributes: &[(u32, *const c_void, usize)],
+    startup: STARTUPINFOW,
+    app: PCWSTR,
+    line: &mut [u16],
+    flags: PROCESS_CREATION_FLAGS,
+    env: Option<*const c_void>,
+    dir: PCWSTR,
+) -> windows::core::Result<PROCESS_INFORMATION> {
+    let (count, mut size) = (attributes.len() as u32, 0);
     // SAFETY: asks for the size only, and fails by design.
-    let _ = unsafe { InitializeProcThreadAttributeList(None, 1, None, &mut size) };
+    let _ = unsafe { InitializeProcThreadAttributeList(None, count, None, &mut size) };
     let mut buf = vec![0u64; size.div_ceil(8)];
     let list = LPPROC_THREAD_ATTRIBUTE_LIST(buf.as_mut_ptr().cast());
+    let inherit = startup.dwFlags.contains(STARTF_USESTDHANDLES);
+    let startup = STARTUPINFOEXW {
+        StartupInfo: STARTUPINFOW {
+            cb: size_of::<STARTUPINFOEXW>() as u32,
+            ..startup
+        },
+        lpAttributeList: list,
+    };
     let mut made = PROCESS_INFORMATION::default();
-    // SAFETY: the list lies in `buf`; `parent`, `env` and the texts outlive the calls.
+    // SAFETY: the list lies in `buf`; the rest is the caller's promise.
     unsafe {
-        InitializeProcThreadAttributeList(Some(list), 1, None, &mut size).map_err(failed)?;
-        let result = UpdateProcThreadAttribute(
-            list,
-            0,
-            PROC_THREAD_ATTRIBUTE_PARENT_PROCESS as usize,
-            Some((&**parent as *const HANDLE).cast()),
-            size_of::<HANDLE>(),
-            None,
-            None,
-        )
-        .and_then(|()| {
-            let startup = STARTUPINFOEXW {
-                StartupInfo: STARTUPINFOW {
-                    cb: size_of::<STARTUPINFOEXW>() as u32,
-                    ..Default::default()
-                },
-                lpAttributeList: list,
-            };
-            CreateProcessW(
-                app,
-                Some(PWSTR(line.as_mut_ptr())),
-                None,
-                None,
-                false,
-                flags | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
-                Some(env.as_ptr().cast()),
-                dir,
-                &startup.StartupInfo,
-                &mut made,
-            )
-        });
+        InitializeProcThreadAttributeList(Some(list), count, None, &mut size)?;
+        let result = attributes
+            .iter()
+            .try_for_each(|&(kind, value, size)| {
+                let value = Some(value);
+                UpdateProcThreadAttribute(list, 0, kind as usize, value, size, None, None)
+            })
+            .and_then(|()| {
+                CreateProcessW(
+                    app,
+                    Some(PWSTR(line.as_mut_ptr())),
+                    None,
+                    None,
+                    inherit,
+                    flags | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                    env,
+                    dir,
+                    &startup.StartupInfo,
+                    &mut made,
+                )
+            });
         DeleteProcThreadAttributeList(list);
-        result.map_err(failed)?;
+        result?;
     }
     Ok(made)
 }
@@ -379,7 +603,7 @@ pub(crate) fn start_restricted(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::time::{Duration, Instant};
     use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -420,12 +644,13 @@ mod tests {
         }
     }
 
-    fn command(file: &Path) -> String {
-        format!(
+    fn command(file: &Path) -> Found {
+        find(&format!(
             "\"{}\" --exact launch::tests::child --ignored \"job:{}\"",
             std::env::current_exe().unwrap().display(),
             file.display()
-        )
+        ))
+        .unwrap()
     }
 
     /// Waits for the report of a `child`: whether it is limited, elevated, and its profile.
@@ -455,38 +680,84 @@ mod tests {
 
     #[test]
     fn a_command_becomes_a_program_and_its_line() {
-        let windows = std::env::var("SystemRoot").unwrap().to_ascii_lowercase();
-        let (app, _) = resolve("notepad").unwrap();
-        assert_eq!(
-            text(&app).to_ascii_lowercase(),
-            format!(r"{windows}\system32\notepad.exe")
-        );
+        let notepad = format!(r"{}\System32\notepad.exe", crate::apps::windows_dir());
+        // Also when "App Paths" of the user has the name, as on a PC with the Notepad of the Store.
+        for (command, rest) in [
+            ("notepad", ""),
+            (" \"notepad\" ", ""),
+            ("notepad.exe  a \"b c\"", " a \"b c\""),
+            ("\"notepad\" a", " a"),
+            (notepad.trim_end_matches(".exe"), ""),
+        ] {
+            let found = find(command).unwrap();
+            assert_eq!(found.path, notepad, "{command}");
+            assert_eq!(found.line, format!("\"{notepad}\"{rest}"));
+            assert!(!found.writable, "{command}");
+        }
 
-        let exe = std::env::current_exe().unwrap();
         let dir = folder("a folder with spaces");
         let copy = dir.join("my program.exe");
-        std::fs::copy(&exe, &copy).unwrap();
-        let (app, line) = resolve(&format!("\"{}\" one \"two words\"", copy.display())).unwrap();
-        assert!(text(&app).ends_with("my program.exe"), "{}", text(&app));
-        assert!(
-            text(&line).ends_with("one \"two words\""),
-            "{}",
-            text(&line)
-        );
-        assert!(text(&line).starts_with('"'), "{}", text(&line));
+        std::fs::copy(std::env::current_exe().unwrap(), &copy).unwrap();
+        let copy = copy.display().to_string();
+        let found = find(&format!("\"{copy}\" one \"two words\"")).unwrap();
+        assert_eq!(found.line, format!("\"{copy}\" one \"two words\""));
+        assert!(found.path == copy && found.writable);
 
-        std::fs::write(dir.join("notes.txt"), "x").unwrap();
-        std::fs::write(dir.join("script.bat"), "x").unwrap();
+        for name in ["notes.txt", "script.bat"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
         for refused in [
             format!("\"{}\"", dir.join("notes.txt").display()),
             format!("\"{}\"", dir.join("script.bat").display()),
+            format!("\"{copy}"),
             "https://example.com".into(),
             "no such program 4711".into(),
+            r"windows\notepad.exe".into(),
+            "\"\"".into(),
             "".into(),
         ] {
-            assert_eq!(resolve(&refused).unwrap_err(), NOT_A_PROGRAM, "{refused}");
+            assert_eq!(find(&refused).unwrap_err(), NOT_A_PROGRAM, "{refused}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_planted_file_is_not_taken_for_an_unquoted_path() {
+        let dir = folder("planted");
+        std::fs::create_dir(dir.join("My Tools")).unwrap();
+        std::fs::write(dir.join("My.exe"), "planted").unwrap();
+        let wanted = dir.join(r"My Tools\x y.exe").display().to_string();
+        // Not there: refused, and not the planted one.
+        assert_eq!(find(&wanted).unwrap_err(), NOT_A_PROGRAM);
+        std::fs::write(&wanted, "wanted").unwrap();
+        for (command, rest) in [
+            (wanted.clone(), ""),
+            (wanted.replace('\\', "/"), ""),
+            (wanted.trim_end_matches(".exe").into(), ""),
+            (format!(r"{wanted} C:\a\b.exe -c"), r" C:\a\b.exe -c"),
+        ] {
+            let found = find(&command).unwrap();
+            assert_eq!(found.path, wanted, "{command}");
+            assert_eq!(found.line, format!("\"{wanted}\"{rest}"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The user's "App Paths" are such a place, even if they lead to a program of Windows.
+    #[test]
+    fn a_name_that_the_user_registered_is_told() {
+        let name = format!("tc-test-{}", std::process::id());
+        let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{name}.exe");
+        let notepad = format!(r"{}\System32\notepad.exe", crate::apps::windows_dir());
+        reg::create(Root::User, &key, true).unwrap();
+        reg::set_text(Root::User, &key, "", &notepad).unwrap();
+        let found = [find(&name), find(&format!("\"{name}\" a"))];
+        reg::delete_key(Root::User, &key).unwrap();
+        for found in found {
+            let found = found.unwrap();
+            assert!(found.writable && found.path.eq_ignore_ascii_case(&notepad));
+        }
+        assert!(find(&name).is_err());
     }
 
     #[test]
@@ -526,8 +797,9 @@ mod tests {
         assert!(is_elevated());
         let dir = folder("admin donor");
         let stays = dir.join("donor");
-        let line = format!("{} job-stays", command(&stays));
-        let (donor_pid, _) = start(&line, false, &[], CREATE_NO_WINDOW).unwrap();
+        let mut stay = command(&stays);
+        stay.line += " job-stays";
+        let (donor_pid, _) = start(&stay, false, &[], CREATE_NO_WINDOW).unwrap();
         assert!(report(&stays).0);
         let (rights, (limited, elevated, profile)) = started("admin child", false, &[donor_pid]);
         std::fs::remove_file(&stays).unwrap();
