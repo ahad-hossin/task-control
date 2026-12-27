@@ -309,9 +309,12 @@ pub fn rollup(rows: &[Row], bucket_t: i64, carry: bool) -> Row {
     }
 }
 
+/// Seconds known, and what each app read and wrote.
+type Used = (u32, BTreeMap<u32, (u64, u64)>);
+
 /// Adds up packed `DevUse` lists. One that is not known or cannot be decoded adds no seconds.
 pub fn roll_use<'a>(lists: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
-    let mut all: BTreeMap<u32, (u32, BTreeMap<u32, (u64, u64)>)> = BTreeMap::new();
+    let mut all: BTreeMap<u32, Used> = BTreeMap::new();
     for d in lists.filter_map(|l| pack::decode_use(l).ok()).flatten() {
         let (secs, apps) = all.entry(d.dev).or_default();
         *secs = secs.saturating_add(d.secs);
@@ -320,7 +323,7 @@ pub fn roll_use<'a>(lists: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
             *sum = (sum.0.saturating_add(a), sum.1.saturating_add(b));
         }
     }
-    let one = |(dev, (secs, apps)): (u32, (u32, BTreeMap<u32, (u64, u64)>))| DevUse {
+    let one = |(dev, (secs, apps)): (u32, Used)| DevUse {
         dev,
         secs,
         apps: apps.into_iter().map(|(app, (a, b))| (app, a, b)).collect(),

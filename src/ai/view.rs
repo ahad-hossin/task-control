@@ -1344,6 +1344,7 @@ mod tests {
             },
             dev: Vec::new(),
             apps,
+            by_dev: Vec::new(),
         };
         let rows = [
             row(now - 600, pack::encode(&[e], true)),
