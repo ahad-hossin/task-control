@@ -39,6 +39,8 @@ const FONTS: [(&[u8], PCWSTR); 3] = [
 
 /// Text longer than this is cut before layout, so a huge string cannot stall a paint.
 const MAX_TEXT_CHARS: usize = 512;
+/// The same for `Gfx::paragraph`.
+const MAX_PARAGRAPH_CHARS: usize = 4096;
 /// Largest bitmap side `Gfx::bitmap` accepts.
 const MAX_BITMAP_PX: u32 = 1024;
 /// Most bitmaps kept, more than are in view at once.
@@ -643,6 +645,54 @@ impl Gfx {
         }
     }
 
+    /// Text of any length, wrapped at `w`, with `\n` as a new line. Returns its height; with `None`
+    /// as the color it is only measured. Words longer than a line, such as paths, are broken.
+    pub fn paragraph(
+        &mut self,
+        s: &str,
+        (x, y): (f32, f32),
+        w: f32,
+        font: Font,
+        color: Option<Color>,
+    ) -> f32 {
+        if s.is_empty() || !finite((x, y)) || !w.is_finite() || w < 1.0 {
+            return 0.0;
+        }
+        let Some(format) = self.format(font) else {
+            return 0.0;
+        };
+        let text: String = s.chars().take(MAX_PARAGRAPH_CHARS).collect();
+        let lines = text.lines().map(utf16_line);
+        let text: Vec<u16> = lines.collect::<Vec<_>>().join(&u16::from(b'\n'));
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        // SAFETY: `text`, `metrics` and the color outlive the calls.
+        let done = unsafe {
+            let _ = format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            self.dwrite
+                .CreateTextLayout(&text, &format, w, MAX_COORD)
+                .and_then(|layout| {
+                    layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+                    layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+                    // As the descriptions in the panels of `docs/ui-notes.md`.
+                    let line = (f32::from(font.size) * 1.4).round();
+                    let base = (line * 0.75).round();
+                    layout.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line, base)?;
+                    if let Some(color) = color.filter(|_| self.drawing) {
+                        self.brush.SetColor(&color_f(color));
+                        let options = D2D1_DRAW_TEXT_OPTIONS_NONE;
+                        self.rt
+                            .DrawTextLayout(v2!(x, y), &layout, &self.brush, options);
+                    }
+                    layout.GetMetrics(&mut metrics)
+                })
+        };
+        if done.is_ok() && metrics.height.is_finite() {
+            metrics.height.max(0.0)
+        } else {
+            0.0
+        }
+    }
+
     /// Rounded rectangle. `stroke` is color and width.
     pub fn rrect(
         &mut self,
@@ -1113,10 +1163,15 @@ impl Gfx {
 
 /// UTF-16 for one line of text: cut to `MAX_TEXT_CHARS`, control characters as spaces.
 fn utf16(s: &str) -> Vec<u16> {
-    let mut out = Vec::with_capacity(s.len().min(MAX_TEXT_CHARS));
+    let cut = s.char_indices().nth(MAX_TEXT_CHARS);
+    utf16_line(cut.map_or(s, |(end, _)| &s[..end]))
+}
+
+fn utf16_line(s: &str) -> Vec<u16> {
+    let plain = |c: char| if c.is_control() { ' ' } else { c };
+    let mut out = Vec::with_capacity(s.len());
     let mut buf = [0u16; 2];
-    for c in s.chars().take(MAX_TEXT_CHARS) {
-        let c = if c.is_control() { ' ' } else { c };
+    for c in s.chars().map(plain) {
         out.extend_from_slice(c.encode_utf16(&mut buf));
     }
     out
