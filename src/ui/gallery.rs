@@ -10,7 +10,7 @@ use crate::recorder::{lock, Shared};
 use crate::ui::appicons::ICON;
 use crate::ui::gfx::testutil::out_dir;
 use crate::ui::gfx::{Align, Gfx};
-use crate::ui::kit::{faded, font, rect};
+use crate::ui::kit::{font, rect};
 use crate::ui::monitor::tests::{busy_rows, entry, shared, T0};
 use crate::ui::screens::{Page, Screen, TitleIcon};
 use crate::ui::theme::{resolve, Accent, Mode, Theme};
@@ -197,10 +197,12 @@ fn icons(ui: &mut Ui, zoom: u32) {
 }
 
 /// A screen, and a panel beside it, in a window as `window.rs` draws it.
+#[allow(clippy::too_many_arguments)]
 pub fn frame(
     name: &str,
-    page: (Page, &mut dyn Screen),
-    mut panel: Option<&mut dyn Screen>,
+    page: Page,
+    screen: &mut dyn Screen,
+    mut panel: Option<&mut Box<dyn Screen>>,
     (w, h): (f32, f32),
     zoom: u32,
     t: &Theme,
@@ -209,7 +211,6 @@ pub fn frame(
     let mut g = Gfx::offscreen((w * s) as u32, (h * s) as u32, 96.0 * s).expect("gfx");
     let mut ui = Ui::default();
     icons(&mut ui, zoom);
-    let (page, screen) = page;
     let r = rect(68.0, 44.0, w - 68.0, h - 44.0);
     for _ in 0..3 {
         g.begin(t.bg_bottom);
@@ -243,26 +244,28 @@ pub fn frame(
         screen.draw_over(&mut g, &mut ui, r, t);
         g.pop_clip();
         if let Some(panel) = &mut panel {
-            let at = rect(w - 400.0, 44.0, 400.0, h - 44.0);
-            g.rrect(
-                rect(at.x - 6.0, at.y, 6.0, at.h),
-                0.0,
-                Some(faded(t.text, 0.06)),
-                None,
-            );
-            g.rrect(at, 0.0, Some(t.panel), None);
+            // As `window::panel_area` and `draw_panel`.
+            let wide = (r.w - 140.0).clamp(0.0, 500.0);
+            let at = rect(w - wide, 44.0, wide, h - 44.0);
+            crate::ui::widgets::popup(&mut g, rect(at.x, at.y, wide + 20.0, at.h + 20.0), 12.0, t);
             let title = panel.title();
-            let icon = rect(at.x + 16.0, at.y + 18.0, 20.0, 20.0);
+            let icon = rect(at.x + 16.0, at.y + 20.0, 20.0, 20.0);
             match &title.icon {
                 TitleIcon::Icon(name) => g.icon(name, icon, t.text),
                 TitleIcon::App { app, path } => ui.icons.draw(&mut g, *app, path, icon, t),
                 TitleIcon::None => {}
             }
-            let line = rect(at.x + 46.0, at.y + 14.0, 300.0, 28.0);
-            g.text(&title.text, line, font(16, 600), t.text, Align::Left);
-            g.icon("close", rect(at.x + 368.0, at.y + 20.0, 16.0, 16.0), t.text);
-            let body = rect(at.x + 16.0, at.y + 56.0, 368.0, at.h - 56.0);
-            g.push_clip(rect(at.x, body.y, at.w, body.h));
+            let line = rect(at.x + 46.0, at.y, wide - 100.0, 60.0);
+            g.text(&title.text, line, font(16, 700), t.text, Align::Left);
+            g.icon(
+                "close",
+                rect(at.x + wide - 41.0, at.y + 21.0, 18.0, 18.0),
+                t.text,
+            );
+            let y = at.y + 59.5;
+            g.line((at.x, y), (w, y), crate::ui::widgets::rule(t), 1.0, false);
+            let body = rect(at.x + 16.0, at.y + 60.0, wide - 32.0, at.h - 60.0);
+            g.push_clip(rect(at.x, body.y, wide, body.h));
             panel.draw(&mut g, &mut ui, body, t);
             g.pop_clip();
         }
@@ -295,7 +298,8 @@ fn gallery_monitor_visual() {
             m.on_event(&Event::Tick);
             frame(
                 &format!("{name}-{theme}"),
-                (Page::Monitor, m),
+                Page::Monitor,
+                m,
                 None,
                 size,
                 zoom,
@@ -336,5 +340,25 @@ fn gallery_monitor_visual() {
         }
         let mut m = Monitor::new(desk(false));
         shot("idle", &mut m, DEFAULT, 100);
+    }
+}
+
+#[test]
+#[ignore = "writes pictures to the temp folder"]
+fn gallery_apps_visual() {
+    use crate::ui::{apps, details};
+    for (theme, t) in themes() {
+        let shared = desk(true);
+        let mut page = apps::open(&shared).unwrap();
+        page.on_event(&Event::Tick);
+        let mut shot = |name: &str, panel: Option<&mut Box<dyn Screen>>, size, zoom| {
+            let name = format!("{name}-{theme}");
+            frame(&name, Page::Apps, &mut *page, panel, size, zoom, &t);
+        };
+        shot("apps", None, DEFAULT, 100);
+        shot("apps-small", None, SMALLEST, 150);
+        let mut panel = details::open(&shared, 1).unwrap();
+        shot("details", Some(&mut panel), DEFAULT, 100);
+        shot("details-small", Some(&mut panel), SMALLEST, 150);
     }
 }

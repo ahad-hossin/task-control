@@ -1255,15 +1255,15 @@ fn sort_name(by: SortBy, measure: Measure) -> &'static str {
     match by {
         SortBy::Measure => measure_name(measure),
         SortBy::Publisher => "Publisher",
-        SortBy::AppType => "App Type",
-        SortBy::Priority => "CPU Priority",
+        SortBy::AppType => "App type",
+        SortBy::Priority => "CPU priority",
     }
 }
 
 fn group_name(kind: AppKind) -> &'static str {
     match kind {
         AppKind::App => "Apps",
-        AppKind::Background => "Background Processes",
+        AppKind::Background => "Background processes",
         AppKind::Windows => "Windows",
     }
 }

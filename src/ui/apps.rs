@@ -22,12 +22,13 @@ use crate::apps::{self, AppMeta};
 use crate::control::State;
 use crate::facts::Sign;
 use crate::recorder::{lock, Shared};
-use crate::ui::gfx::{Align, Font, Gfx, Rect};
-use crate::ui::kit::{self, edge, font, mix, rect, AppLine};
+use crate::ui::gfx::{Align, Gfx, Rect};
+use crate::ui::kit::{self, edge, faded, rect};
 use crate::ui::list::{
     activity_icons, activity_width, draw_activity, draw_marks, filter, marks_width, spoken_marks,
     state_marks, RowVm, Use, ROW_H,
 };
+use crate::ui::parts::{self, BLEED, INDENT, MARGIN, NAME, SMALL};
 use crate::ui::screens::{Cmd, Panel, Screen};
 use crate::ui::scroll::Scroll;
 use crate::ui::theme::Theme;
@@ -51,6 +52,8 @@ const ONLY_IDS: u32 = CLEAR + 8;
 const ACTIVITY_BY: u32 = CLEAR + 0x10;
 const EXPAND: u32 = CLEAR + 0x20;
 const COLLAPSE: u32 = CLEAR + 0x21;
+/// The button in place of the rows when nothing is found.
+const RESET: u32 = CLEAR + 0x23;
 const OLDER: u32 = CLEAR + 0x22;
 /// Chips of the filters that are on: the activity, then those of `ONLY`.
 const CHIPS: u32 = CLEAR + 0x30;
@@ -62,16 +65,12 @@ const MENUS: u32 = 0x1800_0000;
 /// Apps from this ID on have no widget ID.
 const MOST: u32 = MENUS - ROWS;
 
-const ONLY: [&str; 3] = ["Disabled", "Network blocked", "CPU Priority"];
+const ONLY: [&str; 3] = ["Disabled", "Network blocked", "CPU priority set"];
 
 /// Apps that were not seen for longer are "older".
 const OLD: i64 = 30 * 86_400;
 /// Between two cards.
 const GAP: f32 = 12.0;
-
-const TEXT: Font = font(14, 400);
-const LABEL: Font = font(13, 500);
-const COUNT: Font = font(12, 500);
 
 pub fn unix_now() -> i64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
@@ -526,7 +525,7 @@ impl Apps {
         }
         items.push(MenuItem::separator());
         for (i, name) in ONLY.into_iter().enumerate() {
-            let only = MenuItem::new(format!("Only {name}"), ONLY_IDS + i as u32);
+            let only = MenuItem::new(name, ONLY_IDS + i as u32);
             items.push(only.checked(self.only[i]));
         }
         let mut expand = MenuItem::new("Expand all", EXPAND);
@@ -556,6 +555,15 @@ impl Apps {
         match a {
             CLEAR => {
                 self.grab = Some(SEARCH_ID);
+                self.clear_search();
+            }
+            RESET => {
+                self.grab = Some(SEARCH_ID);
+                if self.rows.is_empty() {
+                    self.activity = None;
+                    self.only = Default::default();
+                    self.refilter();
+                }
                 self.clear_search();
             }
             FILTER => self.commands.push(Cmd::Menu(self.filter_menu())),
@@ -622,7 +630,7 @@ fn app_of(id: u32) -> Option<u32> {
 
 /// Place of the menu button in the row `r`.
 fn menu_button(r: Rect) -> Rect {
-    rect(r.x + r.w - 40.0, r.y + (r.h - 28.0) / 2.0, 32.0, 28.0)
+    rect(r.x + r.w - 28.0, r.y + (r.h - 28.0) / 2.0, 28.0, 28.0)
 }
 
 impl Screen for Apps {
@@ -634,15 +642,17 @@ impl Screen for Apps {
             ui.focus = Some(id);
             ui.keyboard |= id != SEARCH_ID;
         }
-        let (x, w) = (r.x + 16.0, (r.w - 32.0).max(0.0));
+        let (x, w) = (r.x + MARGIN, (r.w - 2.0 * MARGIN).max(0.0));
         let filter = kit::choice_width(g, "Filter");
-        let search = (w - filter - 8.0).max(0.0);
-        self.draw_search(g, ui, rect(x, r.y + 12.0, search, 32.0), t);
-        self.anchor = rect(x + w - filter, r.y + 14.0, filter, 28.0);
+        let search = (w - filter - parts::GAP).max(0.0);
+        let field = rect(x, r.y + parts::TOP, search, parts::SEARCH_H);
+        let words = ("magnifier", "Search", "Search apps");
+        parts::field(g, ui, SEARCH_ID, field, &self.search, words, CLEAR, t);
+        self.anchor = rect(x + w - filter, field.y + 2.0, filter, 28.0);
         kit::choice(g, ui, FILTER, self.anchor, "Filter", "Filter", t);
-        let mut top = 54.0;
+        let mut top = parts::TOP + parts::SEARCH_H + 8.0;
         if self.activity.is_some() || self.only.contains(&true) {
-            self.draw_chips(g, ui, (x, r.y + top), t);
+            self.draw_chips(g, ui, rect(x, r.y + top, w, 28.0), t);
             top += 36.0;
         }
         self.list = rect(x, r.y + top, w, (r.h - top).max(0.0));
@@ -654,17 +664,18 @@ impl Screen for Apps {
         }
         if self.lines.is_empty() {
             let filtered = self.activity.is_some() || self.only.contains(&true);
-            let text = if !self.rows.is_empty() {
-                let what = self.search.text.trim();
-                format!("No app matches \u{201C}{what}\u{201D}")
+            let query = format!("No app matches \u{201C}{}\u{201D}", self.search.text.trim());
+            let (what, button) = if !self.rows.is_empty() {
+                ((query.as_str(), ""), Some((RESET, "Clear search")))
             } else if filtered {
-                "No app matches these filters".into()
+                (
+                    ("No app matches this filter", ""),
+                    Some((RESET, "Show all apps")),
+                )
             } else {
-                "Waiting for values from Windows".into()
+                (("Waiting for values from Windows", ""), None)
             };
-            let at = rect(x + 8.0, self.list.y, w - 16.0, ROW_H);
-            g.text(&text, at, TEXT, t.text_secondary, Align::Left);
-            ui.add(Widget::new(NOTE, Role::Text, at, text));
+            parts::say(g, ui, NOTE, self.list, what, button, t);
             return;
         }
         self.draw_lines(g, ui, t);
@@ -726,67 +737,30 @@ impl Screen for Apps {
 // --- Drawing ---
 
 impl Apps {
-    fn draw_search(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
-        let focused = ui.focus == Some(SEARCH_ID);
-        g.rrect(r, r.h / 2.0, Some(t.search), edge(t));
-        let icon = rect(r.x + 12.0, r.y + 8.0, 16.0, 16.0);
-        g.icon("magnifier", icon, t.text_secondary);
-        let clear = !self.search.text.is_empty();
-        let mut field = r;
-        if clear {
-            field.w -= 36.0;
-        }
-        let line = rect(r.x + 36.0, r.y, (field.w - 48.0).max(0.0), r.h);
-        self.search.draw(g, line, "Search", focused, t);
-        ui.add(Widget {
-            value: self.search.text.clone(),
-            ..Widget::new(SEARCH_ID, Role::Edit, field, "Search apps")
-        });
-        if clear {
-            let at = rect(r.x + r.w - 32.0, r.y + 4.0, 24.0, 24.0);
-            kit::icon_button(g, ui, CLEAR, at, ("close", 14.0), "Clear search", t);
-        }
-    }
-
     /// A chip for each filter that is on. A click takes it away.
-    fn draw_chips(&self, g: &mut Gfx, ui: &mut Ui, (mut x, y): (f32, f32), t: &Theme) {
+    fn draw_chips(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         let activity = self.activity.map(|a| {
             let text = a.map_or("Any activity", |i| ACTIVITIES[i].1);
             (CHIPS, ACTIVITY_BY, text)
         });
         let only = (0..ONLY.len()).filter(|i| self.only[*i]);
         let only = only.map(|i| (CHIPS + 1 + i as u32, ONLY_IDS + i as u32, ONLY[i]));
+        let mut x = r.x;
         for (id, action, text) in activity.into_iter().chain(only) {
-            let text_w = g.text_width(text, LABEL).ceil() + 1.0;
-            let at = rect(x, y, text_w + 42.0, 28.0);
-            kit::pill(g, ui, id, at, t);
-            g.text(
-                text,
-                rect(x + 12.0, y, text_w, 28.0),
-                LABEL,
-                t.text,
-                Align::Left,
-            );
-            g.icon("close", rect(x + at.w - 24.0, y + 8.0, 12.0, 12.0), t.text);
-            ui.add(Widget {
-                action,
-                ..Widget::new(id, Role::Button, at, format!("Remove filter: {text}"))
-            });
-            x += at.w + 8.0;
+            let at = (x, r.y, r.x + r.w);
+            x = parts::chip(g, ui, (id, action), at, text, t) + parts::GAP;
         }
     }
 
     fn draw_lines(&self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
         let r = self.list;
-        // On whole pixels, or icons and thin lines get soft.
-        let snap = |g: &Gfx, y: f32| (y * g.scale()).round() / g.scale();
         let base = r.y - self.scroll.y;
         let bottom = r.y + r.h;
         let now = unix_now();
-        g.push_clip(r);
+        g.push_clip(rect(r.x - BLEED, r.y, r.w + 2.0 * BLEED, r.h));
         let first = self.lines.partition_point(|l| base + l.y + ROW_H <= r.y);
         for line in &self.lines[first..] {
-            let y = snap(g, base + line.y);
+            let y = parts::snap(g, base + line.y);
             if y >= bottom {
                 break;
             }
@@ -795,18 +769,16 @@ impl Apps {
                 let top = a.y.max(r.y);
                 rect(a.x, top, a.w, (a.y + a.h).min(bottom) - top)
             };
-            let seen = cut(all);
+            let seen = cut(parts::row(all));
             if seen.h <= 0.0 {
                 continue;
             }
             let id = line.id;
             let menu = app_of(id).map(|app| MENUS + app);
             let hot = ui.hot.is_some_and(|h| h == id || Some(h) == menu);
-            if hot || ui.focus == Some(id) {
-                let fill = rect(r.x, y + 1.0, r.w, ROW_H - 2.0);
-                let color = mix(t.bg_bottom, t.tab_idle, 0.5);
-                g.rrect(fill, 8.0, Some(color), edge(t));
-            }
+            // The pointer on the button is on the row too.
+            let under = ui.hot.filter(|h| Some(*h) == menu).unwrap_or(id);
+            parts::ground(g, ui, under, all, ui.focus == Some(id), t);
             let widget = Widget {
                 action: id,
                 selected: self.selected == Some(id),
@@ -860,24 +832,13 @@ fn draw_head(g: &mut Gfx, r: Rect, c: &Card, t: &Theme) {
     } else {
         "alt_arrow_right"
     };
-    let mid = r.y + r.h / 2.0;
-    g.icon(
-        icon,
-        rect(r.x + 12.0, mid - 7.0, 14.0, 14.0),
-        t.text_secondary,
-    );
-    let count = c.count.to_string();
-    let count_w = g.text_width(&count, COUNT).ceil() + 1.0;
-    let name = c.group.name();
-    let bold = font(13, 700);
-    let room = (r.w - 36.0 - 16.0 - count_w - 10.0).max(0.0);
-    let w = (g.text_width(name, bold).ceil() + 1.0).min(room);
-    let at = rect(r.x + 36.0, r.y, w, r.h);
-    g.text(name, at, bold, t.text_secondary, Align::Left);
-    let at = rect(at.x + w + 10.0, r.y, count_w, r.h);
-    g.text(&count, at, COUNT, t.text_secondary, Align::Left);
+    let at = rect(r.x + 3.0, r.y + r.h / 2.0 - 7.0, 14.0, 14.0);
+    g.icon(icon, at, t.text_secondary);
+    let at = rect(r.x + INDENT, r.y, (r.w - INDENT).max(0.0), r.h);
+    parts::group(g, at, c.group.name(), &c.count.to_string(), t);
 }
 
+/// Icon, name, what is in force, and at the right what it uses and whether it runs.
 fn draw_row(
     g: &mut Gfx,
     ui: &mut Ui,
@@ -892,45 +853,40 @@ fn draw_row(
         let button = menu_button(r);
         let id = MENUS + row.app;
         if ui.hot == Some(id) || ui.menu.as_ref().is_some_and(|m| m.owner == id) {
-            g.rrect(button, 14.0, Some(t.nav_pill), edge(t));
+            g.rrect(button, 14.0, Some(faded(t.text, 0.10)), edge(t));
         }
-        let at = rect(button.x + 8.0, button.y + 6.0, 16.0, 16.0);
+        let at = rect(button.x + 6.0, button.y + 6.0, 16.0, 16.0);
         g.icon("menu_dots", at, t.text);
     }
 
     // Room for the button is kept, so that nothing jumps.
-    let mut end = r.x + r.w - 48.0;
+    let mut end = r.x + r.w - 40.0;
+    let state = match row.procs {
+        _ if !row.running => "Not running".to_string(),
+        n if n > 1 => format!("{n} processes"),
+        _ => String::new(),
+    };
+    let room = if r.w < 600.0 { 84.0 } else { 100.0 };
+    let at = rect(end - room, r.y, room, r.h);
+    g.text(&state, at, SMALL, t.text_secondary, Align::Right);
+    end -= room + 12.0;
     if !uses.is_empty() {
         draw_activity(g, (end, mid), uses, t);
         end -= activity_width(uses) + 8.0;
     }
-    let x = r.x + 12.0;
     // The name gives way to the marks, but keeps half of the room.
     let words = state_marks(&row.state);
-    let marks = marks_width(g, &words).min((end - x) * 0.5);
-    let hollow = if row.running { 0.0 } else { 14.0 };
-    let app = AppLine {
-        app: row.app,
-        name: &row.name,
-        path: &row.path,
-        by: "",
-        procs: row.procs,
-        running: row.running,
+    let gap = if words.is_empty() { 0.0 } else { 10.0 };
+    let marks = marks_width(g, &words).min((end - r.x) * 0.5);
+    let at = rect(r.x, r.y, (end - r.x - marks - gap).max(0.0), r.h);
+    let ink = if row.running {
+        t.text
+    } else {
+        t.text_secondary
     };
-    let at = rect(x, r.y, (end - x - marks - hollow - 10.0).max(0.0), r.h);
-    let mut x = kit::app_name(g, ui, at, &app, t);
-    if !row.running {
-        let left = x + 8.0;
-        let shape = [
-            (left, mid - 3.5),
-            (left + 5.5, mid),
-            (left, mid + 3.5),
-            (left, mid - 3.5),
-        ];
-        g.polyline(&shape, t.text_secondary, 1.0);
-        x += hollow;
-    }
-    draw_marks(g, (x + 10.0, mid), end, &words, t);
+    let app = (row.app, row.path.as_str(), row.name.as_str());
+    let x = parts::app(g, ui, at, app, (NAME, ink), t);
+    draw_marks(g, (x + gap, mid), end, &words, t);
 }
 
 /// What a screen reader says after the name.
@@ -1298,7 +1254,7 @@ pub(super) mod tests {
         else {
             panic!()
         };
-        assert_eq!((owner, anchor.w), (MENUS + 2, 32.0));
+        assert_eq!((owner, anchor.w), (MENUS + 2, 28.0));
         for id in [ROWS + 2, MENUS + 2] {
             assert!(p.on_event(&Event::Context { id, x: 5.0, y: 6.0 }));
             let [Cmd::AppMenu { app: 2, owner, .. }] = p.commands()[..] else {
