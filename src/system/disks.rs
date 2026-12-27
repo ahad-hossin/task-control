@@ -12,7 +12,13 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, Row};
-use windows::core::{Owned, BOOL, HSTRING};
+use windows::core::{Owned, BOOL, HSTRING, PCWSTR};
+use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_Get_DevNode_Registry_PropertyW, CM_Get_Device_ID_ListW, CM_Get_Device_ID_List_SizeW,
+    CM_Get_Device_Interface_ListW, CM_Get_Parent, CM_Locate_DevNodeW, CM_DRP_SERVICE,
+    CM_GETIDLIST_FILTER_CLASS, CM_GETIDLIST_FILTER_PRESENT, CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+    CM_LOCATE_DEVNODE_NORMAL, CR_SUCCESS,
+};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     BusTypeAta, BusTypeNvme, BusTypeRAID, BusTypeSas, BusTypeSata, BusTypeScsi, CreateFileW,
@@ -23,8 +29,9 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::Storage::Nvme::NVME_HEALTH_INFO_LOG;
 use windows::Win32::System::Ioctl::{
     NVMeDataTypeLogPage, ProtocolTypeNvme, StorageDeviceEnduranceProperty, StorageDeviceProperty,
-    StorageDeviceProtocolSpecificProperty, DISK_EXTENT, IOCTL_STORAGE_PREDICT_FAILURE,
-    IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_DEVICE_DESCRIPTOR, VOLUME_DISK_EXTENTS,
+    StorageDeviceProtocolSpecificProperty, DISK_EXTENT, GUID_DEVINTERFACE_DISK,
+    IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_PREDICT_FAILURE, IOCTL_STORAGE_QUERY_PROPERTY,
+    STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER, VOLUME_DISK_EXTENTS,
 };
 use windows::Win32::System::Power::GetDevicePowerState;
 use windows::Win32::System::Threading::{
@@ -239,8 +246,85 @@ fn who(h: HANDLE, index: u32) -> (String, String, Vec<u8>) {
     (key, name, d)
 }
 
-/// Asks a drive that is awake.
-fn ask_health(h: HANDLE, bus: STORAGE_BUS_TYPE) -> Health {
+/// Whether a drive may be asked for its temperature and health, by the driver of its controller
+/// as `driver` gives it. Those questions go straight to that driver, and some of other makers
+/// (RAID, the makers' own NVMe ones) hang or crash Windows on them. So only Windows' own two are
+/// asked, and a driver that is not known counts as another maker's.
+pub fn may_ask(driver: Option<&str>) -> bool {
+    driver.is_some_and(|d| {
+        ["stornvme", "storahci"]
+            .iter()
+            .any(|own| d.eq_ignore_ascii_case(own))
+    })
+}
+
+/// The lists of the Configuration Manager: strings that end with 0, and one more 0 at the end.
+fn strings(buf: &[u16]) -> impl Iterator<Item = &[u16]> {
+    buf.split(|&c| c == 0).filter(|s| !s.is_empty())
+}
+
+/// The driver of the controller of drive number `index`: the service of the device above the drive
+/// in the device tree. A USB drive has the driver of its case there, and a storage space
+/// `spaceport`. `None`: not found. Windows answers from its device list, so no drive is touched.
+pub fn driver(index: u32) -> Option<String> {
+    /// Of the class "Disk drives".
+    const DRIVES: &str = "{4d36e967-e325-11ce-bfc1-08002be10318}";
+    const FILE_DEVICE_DISK: u32 = 7;
+    let (class, flags) = (
+        HSTRING::from(DRIVES),
+        CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT,
+    );
+    let mut len = 0;
+    // SAFETY: the buffer is passed with its length.
+    let ids = unsafe {
+        if CM_Get_Device_ID_List_SizeW(&mut len, &class, flags) != CR_SUCCESS {
+            return None;
+        }
+        let mut ids = vec![0u16; len as usize];
+        (CM_Get_Device_ID_ListW(&class, &mut ids, flags) == CR_SUCCESS).then_some(ids)?
+    };
+    let number = |id: &[u16]| {
+        // One path is some 100 characters; a longer list than this is not a drive's.
+        let (mut paths, id) = ([0u16; 1024], HSTRING::from_wide(id));
+        let flags = CM_GET_DEVICE_INTERFACE_LIST_PRESENT;
+        // SAFETY: as above.
+        let found = unsafe {
+            CM_Get_Device_Interface_ListW(&GUID_DEVINTERFACE_DISK, &id, &mut paths, flags)
+        };
+        let path = strings(&paths).next().filter(|_| found == CR_SUCCESS)?;
+        let h = open(&String::from_utf16_lossy(path)).ok()?;
+        let n = control(
+            *h,
+            IOCTL_STORAGE_GET_DEVICE_NUMBER,
+            &[],
+            size_of::<STORAGE_DEVICE_NUMBER>(),
+        );
+        let n = n.ok()?;
+        (u32_at(&n, 0)? == FILE_DEVICE_DISK).then_some(u32_at(&n, 4)?)
+    };
+    let id = strings(&ids).find(|id| number(id) == Some(index))?;
+    let (mut drive, mut above, mut name, mut bytes) = (0, 0, [0u16; 256], 512);
+    // SAFETY: `id` is copied with a 0 at its end; `name` is passed with its length in bytes.
+    unsafe {
+        let id = HSTRING::from_wide(id);
+        let found = CM_Locate_DevNodeW(&mut drive, PCWSTR(id.as_ptr()), CM_LOCATE_DEVNODE_NORMAL);
+        if found != CR_SUCCESS || CM_Get_Parent(&mut above, drive, 0) != CR_SUCCESS {
+            return None;
+        }
+        let name = Some(name.as_mut_ptr().cast());
+        let got =
+            CM_Get_DevNode_Registry_PropertyW(above, CM_DRP_SERVICE, None, name, &mut bytes, 0);
+        (got == CR_SUCCESS).then_some(())?;
+    }
+    let name = String::from_utf16_lossy(strings(&name).next()?);
+    Some(name)
+}
+
+/// Asks a drive that is awake, if `driver` is one that `may_ask` allows.
+fn ask_health(h: HANDLE, bus: STORAGE_BUS_TYPE, driver: Option<&str>) -> Health {
+    if !may_ask(driver) {
+        return Health::default();
+    }
     // Not USB and the like: there is no telling whether the drive in the case is asleep, and the
     // answers are the case's own inventions as often as not.
     let asked = [
@@ -299,7 +383,8 @@ fn look(index: u32) -> windows::core::Result<Option<Look>> {
     };
     let (key, name, d) = who(*h, index);
     let bus = u32_at(&d, offset_of!(STORAGE_DEVICE_DESCRIPTOR, BusType)).unwrap_or(0);
-    let health = (awake(*h) == Some(true)).then(|| ask_health(*h, STORAGE_BUS_TYPE(bus as i32)));
+    let health = (awake(*h) == Some(true))
+        .then(|| ask_health(*h, STORAGE_BUS_TYPE(bus as i32), driver(index).as_deref()));
     Ok(Some(Look {
         index,
         key,
@@ -1111,6 +1196,49 @@ mod tests {
                 "{}",
                 s.name
             );
+        }
+    }
+
+    #[test]
+    fn only_drivers_of_windows_are_asked() {
+        for own in ["stornvme", "storahci", "StorAHCI"] {
+            assert!(may_ask(Some(own)), "{own}");
+        }
+        // Intel RST and VMD, makers' NVMe, USB cases, storage spaces, Hyper-V, and a prefix.
+        for other in [
+            "iaStorVD",
+            "iaStorAC",
+            "iaVROC",
+            "vmd",
+            "secnvme",
+            "nvme",
+            "USBSTOR",
+            "UASPStor",
+            "spaceport",
+            "storvsc",
+            "stornvme2",
+            "",
+        ] {
+            assert!(!may_ask(Some(other)), "{other}");
+        }
+        assert!(!may_ask(None), "not known");
+        // What such a drive gives is unknown, not a healthy drive.
+        let nobody = HANDLE::default();
+        assert!(!ask_health(nobody, BusTypeNvme, Some("iaStorVD")).known);
+        assert!(!ask_health(nobody, BusTypeNvme, None).known);
+    }
+
+    #[test]
+    fn live_drivers() {
+        assert_eq!(driver(999), None);
+        for i in 0..MAX_DRIVES {
+            let Ok(h) = open_drive(i) else { continue };
+            let (driver, name) = (driver(i), who(*h, i).1);
+            println!(
+                "{i} {name}: driver {driver:?}, asked {}",
+                may_ask(driver.as_deref())
+            );
+            assert_ne!(driver.as_deref(), Some(""), "{name}");
         }
     }
 
