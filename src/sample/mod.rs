@@ -4,6 +4,7 @@
 //! rule about time and identity is tested without a live system; `Sampler` does the reading; the
 //! probe thread reads disks and GPUs, the two sources that can hang on a driver.
 
+mod by_dev;
 pub mod delta;
 pub mod disk;
 pub mod gpu;
@@ -29,7 +30,7 @@ use windows::Win32::System::Threading::{
 };
 
 use crate::control;
-use crate::etw::NetTrace;
+use crate::etw::{self, Source};
 use crate::events::slow::Slow;
 use crate::model::{
     Entry, ProcKey, ProcNow, Row, SysVals, A_CPU, A_DISK_R, A_DISK_W, A_GPU, A_MEM, A_NET_RX,
@@ -44,6 +45,7 @@ use crate::sensors::{self, split::Power, Sensors};
 use crate::system::pagefile;
 use crate::ui::WM_TICK;
 
+use by_dev::ByDev;
 use delta::{clamp_cpu, diff, ProcState};
 use disk::{DiskRaw, Disks};
 use gpu::{GpuRaw, Gpus, ProcGpu, ProcGpuUse};
@@ -237,6 +239,8 @@ pub(crate) struct ProbeOut {
     pub gpus: Vec<GpuRaw>,
     /// Processes with GPU use or dedicated memory. Every other asked process used none.
     pub procs: Vec<(ProcKey, ProcGpuUse)>,
+    /// With more than one adapter: process, place of the adapter in `gpus`, and use in 0.01%.
+    pub cards: Vec<(ProcKey, usize, u64)>,
     /// False when no adapter could be asked about processes.
     pub procs_known: bool,
 }
@@ -381,9 +385,12 @@ fn probe_thread(sh: &ProbeShared, _shared: &Shared, done: Sender<()>) {
         out.disks = disks.read();
         out.gpus = gpus.read_total();
         out.procs.clear();
+        out.cards.clear();
         out.procs_known = true;
         for (key, handle, state) in &mut procs {
-            match gpus.read_process(handle.0, state) {
+            let cards = &mut out.cards;
+            let each = |at, part| cards.push((*key, at, part));
+            match gpus.read_process_by(handle.0, state, each) {
                 Some(u) if u.gpu.unwrap_or(0) > 0 || u.vram > 0 => out.procs.push((*key, u)),
                 Some(_) => {}
                 None => {
@@ -430,20 +437,23 @@ impl Stand {
     }
 }
 
-/// The network trace and its restarts.
-struct Net {
-    trace: Option<NetTrace>,
+/// A trace session and its restarts.
+struct Trace<S: Source> {
+    trace: Option<etw::Trace<S>>,
+    /// `Notice::SourceOff` to give when it does not work.
+    name: Option<&'static str>,
     retry_at: Instant,
     delay: Duration,
     up_since: Instant,
     told: bool,
 }
 
-impl Net {
-    fn new() -> Net {
+impl<S: Source> Trace<S> {
+    fn new(name: Option<&'static str>) -> Trace<S> {
         let now = Instant::now();
-        Net {
+        Trace {
             trace: None,
+            name,
             retry_at: now,
             delay: NET_RETRY,
             up_since: now,
@@ -451,9 +461,18 @@ impl Net {
         }
     }
 
-    /// Bytes per process ID since the last call. `None` when they are not known for this
+    fn running(&self) -> bool {
+        self.trace.is_some()
+    }
+
+    /// Events since the last call.
+    fn events(&self) -> u32 {
+        self.trace.as_ref().map_or(0, |t| t.events())
+    }
+
+    /// Bytes per key since the last call. `None` when they are not known for this
     /// interval: no trace, a trace that started or ended inside it, or events that Windows dropped.
-    fn drain(&mut self, shared: &Shared) -> Option<Vec<(u32, u64, u64)>> {
+    fn drain(&mut self, shared: &Shared) -> Option<Vec<(S::Key, u64, u64)>> {
         let now = Instant::now();
         if let Some(t) = &self.trace {
             let bytes = t.drain();
@@ -470,7 +489,7 @@ impl Net {
             }
             self.wait(now);
         } else if now >= self.retry_at {
-            match NetTrace::start() {
+            match etw::Trace::start() {
                 Ok(t) => {
                     self.trace = Some(t);
                     self.up_since = now;
@@ -492,7 +511,9 @@ impl Net {
 
     fn tell(&mut self, shared: &Shared) {
         if !std::mem::replace(&mut self.told, true) {
-            shared.notify(Notice::SourceOff("net"));
+            if let Some(name) = self.name {
+                shared.notify(Notice::SourceOff(name));
+            }
         }
     }
 }
@@ -798,7 +819,8 @@ struct Sampler {
     probe: Probe,
     out: ProbeOut,
     sensors: Sensors,
-    net: Net,
+    net: Trace<etw::Net>,
+    by_dev: ByDev,
     watch: control::Watch,
     /// The app of each process while paused; the engine's own list stands still then.
     idle: HashMap<ProcKey, u32>,
@@ -834,7 +856,8 @@ impl Sampler {
             probe: Probe::start(shared.clone()),
             out: ProbeOut::default(),
             sensors: sensors::start(&shared),
-            net: Net::new(),
+            net: Trace::new(Some("net")),
+            by_dev: ByDev::new(),
             watch: control::Watch::default(),
             idle: HashMap::new(),
             slow: Slow::default(),
@@ -877,7 +900,8 @@ impl Sampler {
                 }
                 Some(SamplerCmd::ClockChanged) => reset = true,
                 Some(SamplerCmd::Pause { .. }) => {
-                    self.net = Net::new(); // ends the trace session
+                    self.net = Trace::new(Some("net")); // ends the trace session
+                    self.by_dev.stop();
                     self.idle = self.engine.procs.clone();
                 }
                 None => {
@@ -892,6 +916,7 @@ impl Sampler {
         }
         // Stop order: the trace session ends here, before the writer is told to stop.
         drop(self.net.trace.take());
+        self.by_dev.stop();
         self.probe.stop();
         self.sensors.stop();
         // What runs now was seen until now.
@@ -933,7 +958,8 @@ impl Sampler {
         let mono = self.start.elapsed().as_secs_f64();
         let wall = wall_now();
         let prev_time = self.snap.time();
-        let procs = self.snap.take().ok();
+        let taken = self.snap.take().is_ok();
+        let procs = taken.then(|| self.snap.procs());
 
         let mut changed = false;
         self.started.clear();
@@ -978,7 +1004,12 @@ impl Sampler {
             let devs = live.details.devices.iter();
             self.engine.devs = devs.map(|d| (d.kind, d.key.clone(), d.id)).collect();
         }
-        let row = self.engine.tick(&Input {
+        // Before `Engine::tick`, which forgets the processes that have ended.
+        let probed = probe_ok.then_some(&self.out);
+        let (apps, devs) = (&self.engine.procs, &self.engine.devs);
+        let threads = (&self.snap, procs);
+        let uses = (self.by_dev).tick(&self.shared, threads, apps, probed, devs);
+        let mut row = self.engine.tick(&Input {
             mono,
             wall,
             reset,
@@ -988,6 +1019,9 @@ impl Sampler {
             net: net.as_deref(),
             sensors: sensed.as_ref(),
         });
+        if let Some(row) = &mut row {
+            row.by_dev = pack::encode_use(&uses);
+        }
         // Without it these are the values of another second.
         let cur = if self.engine.listed {
             &self.engine.cur[..]
@@ -1048,6 +1082,7 @@ impl Sampler {
             }
             live.unknown.net = net.is_none();
             live.unknown.gpu = !(probe_ok && self.out.procs_known);
+            live.unknown.disks_busy = self.by_dev.busy;
             live.unknown.energy = self.engine.sys.v[S_E_CPU].is_none();
             let d = &mut live.details;
             d.uptime_s = sys.uptime_s;

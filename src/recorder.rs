@@ -101,6 +101,8 @@ pub struct Unknown {
     pub gpu: bool,
     /// Apps with a process that may not be asked about its GPU use.
     pub gpu_apps: HashSet<u32>,
+    /// Which app uses which disk: there is too much disk activity to tell.
+    pub disks_busy: bool,
     /// Energy of every app: the watts of the CPU are not known.
     pub energy: bool,
 }
