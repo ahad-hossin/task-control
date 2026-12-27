@@ -3,7 +3,7 @@
 //! The time bar (`timebar.rs`) and the app list (`list.rs`) are parts of this screen with a file
 //! of their own. What they share is here:
 //!
-//! - **State.** `Monitor::timebar` and `Monitor::list` hold what each part keeps between frames.
+//! - **State.** `Monitor::timebar`, `list` and `badges` hold what each part keeps between frames.
 //! - **View.** `Monitor::view` says what is shown. Change it with `set_view` only: that loads the
 //!   points again and then calls `timebar::view_changed` and `list::view_changed`.
 //! - **Points.** `points` are the ones on the graph, kept up to date from the live ring at each
@@ -156,6 +156,7 @@ pub struct Monitor {
     pub view: View,
     pub timebar: timebar::State,
     pub list: list::State,
+    pub badges: badges::State,
     /// Rectangles of this frame, in the window's DIPs.
     pub layout: Layout,
     /// The widget with the keyboard focus.
@@ -212,6 +213,7 @@ impl Monitor {
             },
             timebar: Default::default(),
             list: Default::default(),
+            badges: Default::default(),
             layout: layout(853.0, 843.0, 0),
             focus: None,
             sys: SysVals::default(),
