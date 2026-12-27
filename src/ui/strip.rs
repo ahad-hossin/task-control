@@ -4,7 +4,9 @@
 //! points of the graph: from the live ring where that is enough, and else it asks the database
 //! whenever the time bar has got new points, for the same range and level.
 
-use crate::model::{Level, Measure};
+use std::mem::take;
+
+use crate::model::{Level, Measure, Row};
 use crate::recorder::{lock, Query, Reply, DEV_GPU};
 use crate::ui::fmt;
 use crate::ui::gfx::{Align, Gfx, Rect};
@@ -15,23 +17,115 @@ use crate::ui::theme::{Color, Theme};
 use crate::ui::timebar::{point_at, Range};
 use crate::ui::widgets::{Event, Role, Ui, Widget};
 
+/// Points that are drawn beside those of the graph, `N` for each time, over the same range.
+pub struct Track<const N: usize> {
+    pub pts: [Vec<Pt>; N],
+    /// Seconds per database row of `pts`.
+    pub step: i64,
+    /// Newest row taken from the ring, and its values.
+    seen: Option<i64>,
+    pub last: [Option<f64>; N],
+    /// Request ID and level of the question that is on its way.
+    pub asked: Option<(u64, Level)>,
+    /// `pts` are those of a range before. They stay for as long as those on the graph do.
+    pub old: bool,
+}
+
+impl<const N: usize> Default for Track<N> {
+    fn default() -> Track<N> {
+        Track {
+            pts: [const { Vec::new() }; N],
+            step: 1,
+            seen: None,
+            last: [None; N],
+            asked: None,
+            old: false,
+        }
+    }
+}
+
+impl<const N: usize> Track<N> {
+    /// Adds what the ring has from the time `have` on, where `pts` end.
+    fn add_rows(&mut self, m: &Monitor, have: i64, values: impl Fn(&Row) -> [Option<f64>; N]) {
+        for row in lock(&m.shared.live).ring.iter().filter(|r| r.t >= have) {
+            self.last = values(row);
+            self.seen = Some(row.t);
+            for (pts, v) in self.pts.iter_mut().zip(self.last) {
+                m.add_to(pts, self.step, row.t, v);
+            }
+        }
+        let from = m.visible().0;
+        for pts in &mut self.pts {
+            pts.retain(|p| end_of(p, self.step) > from);
+        }
+    }
+
+    /// Only what the ring has.
+    pub fn restart(&mut self, m: &Monitor, values: impl Fn(&Row) -> [Option<f64>; N]) {
+        *self = Track::default();
+        self.add_rows(m, i64::MIN, values);
+    }
+
+    /// True when the screen must be redrawn also without a new row.
+    pub fn tick(&mut self, m: &Monitor, values: impl Fn(&Row) -> [Option<f64>; N]) -> bool {
+        if m.timebar.waiting() || self.asked.is_some() {
+            return false;
+        }
+        let back = self.seen.is_some_and(|t| t >= m.now()); // the clock has moved back
+        if self.old || back {
+            self.restart(m, values);
+            return true;
+        }
+        self.add_rows(m, self.seen.map_or(i64::MIN, |t| t + 1), values);
+        false
+    }
+
+    /// The answer of the database, to which the newest rows are added.
+    pub fn answer(
+        &mut self,
+        m: &Monitor,
+        pts: [Vec<Pt>; N],
+        level: Level,
+        values: impl Fn(&Row) -> [Option<f64>; N],
+    ) {
+        let ends = pts.iter().filter_map(|p| p.last());
+        let have = ends.map(|p| p.t + i64::from(p.n)).max();
+        (self.pts, self.step) = (pts, level.secs());
+        (self.asked, self.old) = (None, false);
+        self.add_rows(m, have.unwrap_or(i64::MIN), values);
+    }
+}
+
+fn end_of(p: &Pt, step: i64) -> i64 {
+    p.t.saturating_add(i64::from(p.n).max(step))
+}
+
+/// Left and right edge on the graph of each point that can be seen there. As with `graph::draw`, a
+/// point holds until the next one unless a gap comes first.
+pub fn spans(m: &Monitor, pts: &[Pt], step: i64) -> Vec<(f32, f32, f64)> {
+    let plot = plot_rect(m.layout.graph);
+    let x = |t: i64| m.x_at(t).clamp(plot.x, plot.x + plot.w);
+    let mut out = Vec::with_capacity(pts.len());
+    for (i, p) in pts.iter().enumerate() {
+        let end = match (end_of(p, step), pts.get(i + 1)) {
+            (end, Some(next)) if next.t.saturating_sub(end) <= step => next.t,
+            (end, _) => end,
+        };
+        let (a, b) = (x(p.t), x(end));
+        if b > a {
+            out.push((a, b, p.avg));
+        }
+    }
+    out
+}
+
 /// The tab, and the device whose temperature belongs to it: `None` is the CPU.
 type Source = (Measure, Option<u32>);
 
 #[derive(Default)]
 pub struct State {
     of: Option<Source>,
-    pts: Vec<Pt>,
-    /// Seconds per database row of `pts`.
-    step: i64,
-    /// Newest row taken from the ring, and its value.
-    seen: Option<i64>,
-    last: Option<u64>,
-    /// Request ID and level of the question that is on its way.
-    asked: Option<(u64, Level)>,
-    /// `pts` are those of a range before.
-    old: bool,
-    shown: bool,
+    track: Track<1>,
 }
 
 fn source(m: &Monitor) -> Option<Source> {
@@ -50,58 +144,36 @@ fn source(m: &Monitor) -> Option<Source> {
     }
 }
 
-/// The view with the temperature that belongs to `of`.
-fn view_of(m: &Monitor, (_, device): Source) -> View {
-    View {
+/// What a row says about the source.
+fn values(m: &Monitor) -> impl Fn(&Row) -> [Option<f64>; 1] {
+    let view = View {
         measure: Measure::Temp,
-        device,
+        device: m.strip.of.and_then(|of| of.1),
         ..m.view
-    }
+    };
+    move |row| [monitor::value(&view, row)]
 }
 
-/// Adds what the ring has from the time `have` on. `m.strip.pts` end before that.
-fn add_rows(m: &mut Monitor, have: i64) {
-    let Some(of) = m.strip.of else { return };
-    let view = view_of(m, of);
-    let mut st = std::mem::take(&mut m.strip);
-    let shared = m.shared.clone();
-    for row in lock(&shared.live).ring.iter().filter(|r| r.t >= have) {
-        let v = monitor::value(&view, row);
-        m.add_to(&mut st.pts, st.step, row.t, v);
-        (st.seen, st.last) = (Some(row.t), v.map(|v| v as u64));
-    }
-    let from = m.visible().0;
-    st.pts.retain(|p| end_of(p, st.step) > from);
-    st.shown = st.last.is_some() || !st.pts.is_empty();
-    m.strip = st;
-}
-
-fn from_ring(m: &mut Monitor) {
-    let st = &mut m.strip;
-    (st.step, st.old, st.last) = (1, false, None);
-    st.pts.clear();
-    add_rows(m, i64::MIN);
-}
-
-fn end_of(p: &Pt, step: i64) -> i64 {
-    p.t.saturating_add(i64::from(p.n).max(step))
+fn restart(m: &mut Monitor) {
+    let mut track = take(&mut m.strip.track);
+    track.restart(m, values(m));
+    m.strip.track = track;
 }
 
 /// `m.view` has changed from `old`.
 pub fn view_changed(m: &mut Monitor, old: &View) {
     let of = source(m);
-    if of == m.strip.of && m.view.range == old.range {
+    let same = of == m.strip.of;
+    if same && m.view.range == old.range {
         return;
     }
-    m.strip.asked = None;
-    let same = of == m.strip.of;
     m.strip.of = of;
     if of.is_none() {
         m.strip = State::default();
     } else if same && m.timebar.waiting() {
-        m.strip.old = true; // they stay for as long as those on the graph do
+        (m.strip.track.asked, m.strip.track.old) = (None, true);
     } else {
-        from_ring(m);
+        restart(m);
     }
 }
 
@@ -120,50 +192,48 @@ pub fn points_changed(m: &mut Monitor, level: Level) {
         measure: Measure::Temp,
         device: of.1,
     };
-    m.strip.asked = m.ask(Part::Strip, query).map(|id| (id, level));
-    if m.strip.asked.is_none() {
-        from_ring(m);
+    match m.ask(Part::Strip, query) {
+        Some(id) => m.strip.track.asked = Some((id, level)),
+        None => restart(m),
     }
 }
 
 /// True when the screen must be redrawn. For a `Key`, also that nobody else shall use it.
 pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
-    if *ev != Event::Tick || m.timebar.waiting() {
+    if *ev != Event::Tick {
         return false;
     }
     let of = source(m);
-    let back = m.strip.seen.is_some_and(|t| t >= m.now()); // the clock has moved back
-    let again = of != m.strip.of || m.strip.asked.is_none() && (m.strip.old || back);
-    if again {
+    if of != m.strip.of && !m.timebar.waiting() {
         m.strip.of = of;
-        from_ring(m);
-    } else if m.strip.asked.is_none() {
-        let have = m.strip.seen.map_or(i64::MIN, |t| t + 1);
-        add_rows(m, have);
+        restart(m);
+        return true;
     }
-    again // new rows redraw the screen anyway
+    let mut track = take(&mut m.strip.track);
+    let redraw = of.is_some() && track.tick(m, values(m));
+    m.strip.track = track;
+    redraw
 }
 
 /// The answer to a request of this file. True when the screen must be redrawn.
 pub fn on_reply(m: &mut Monitor, id: u64, reply: Reply) -> bool {
-    let Some((_, level)) = m.strip.asked.filter(|q| q.0 == id) else {
+    let Some((_, level)) = m.strip.track.asked.filter(|q| q.0 == id) else {
         return false; // a later question has taken its place
     };
-    m.strip.asked = None;
     let Reply::Graph(pts) = reply else {
-        from_ring(m);
+        restart(m);
         return true;
     };
-    let st = &mut m.strip;
-    let have = pts.last().map_or(i64::MIN, |p| p.t + i64::from(p.n));
-    (st.pts, st.step, st.old) = (pts, level.secs(), false);
-    add_rows(m, have);
+    let mut track = take(&mut m.strip.track);
+    track.answer(m, [pts], level, values(m));
+    m.strip.track = track;
     true
 }
 
 /// Whether the row has a place on the screen: on the CPU and GPU tabs, once there is a temperature.
 pub fn shown(m: &Monitor) -> bool {
-    m.strip.of.is_some() && m.strip.shown
+    let track = &m.strip.track;
+    m.strip.of.is_some() && (track.last[0].is_some() || !track.pts[0].is_empty())
 }
 
 fn name(of: Source) -> &'static str {
@@ -175,7 +245,8 @@ fn name(of: Source) -> &'static str {
 
 /// For the tooltip and the screen reader: name and temperature at a time on the graph.
 pub fn line(m: &Monitor, t: i64) -> Option<(&'static str, String)> {
-    let p = point_at(&m.strip.pts, m.strip.step, t).filter(|_| !m.strip.old)?;
+    let track = &m.strip.track;
+    let p = point_at(&track.pts[0], track.step, t).filter(|_| !track.old)?;
     Some((name(m.strip.of?), fmt::temp(p.avg.round() as u64)))
 }
 
@@ -218,22 +289,13 @@ fn look(heat: u32, t: &Theme) -> (f32, Color) {
 
 /// Left and right edge of each stretch without a gap or a change, and its heat.
 fn stretches(m: &Monitor, critical: f64) -> Vec<(f32, f32, u32)> {
-    let plot = plot_rect(m.layout.graph);
-    let x = |t: i64| m.x_at(t).clamp(plot.x, plot.x + plot.w);
+    let track = &m.strip.track;
     let mut out: Vec<(f32, f32, u32)> = Vec::new();
-    let mut pts = m.strip.pts.iter().filter(|p| p.n > 0).peekable();
-    while let Some(p) = pts.next() {
-        let end = end_of(p, m.strip.step);
-        // As `graph::draw`: a point holds until the next one unless a gap comes first.
-        let end = match pts.peek() {
-            Some(next) if next.t.saturating_sub(end) <= m.strip.step => next.t,
-            _ => end,
-        };
-        let (a, b, heat) = (x(p.t), x(end), heat(p.avg, critical));
+    for (a, b, v) in spans(m, &track.pts[0], track.step) {
+        let heat = heat(v, critical);
         match out.last_mut() {
             Some(last) if last.2 == heat && a <= last.1 => last.1 = b,
-            _ if b > a => out.push((a, b, heat)),
-            _ => {}
+            _ => out.push((a, b, heat)),
         }
     }
     out
@@ -241,7 +303,7 @@ fn stretches(m: &Monitor, critical: f64) -> Vec<(f32, f32, u32)> {
 
 /// Draws into `Layout::strip`, after the graph and not in the per-core view.
 pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
-    let Some(of) = m.strip.of.filter(|_| m.strip.shown) else {
+    let Some(of) = m.strip.of.filter(|_| shown(m)) else {
         return;
     };
     // A little below the middle: the label of the graph is close above.
@@ -252,10 +314,10 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         g.rrect(bar, 0.0, Some(mix(t.bg_bottom, color, 0.65)), None);
     }
     let value = match m.view.range {
-        Range::Live(_) => m.strip.last,
-        Range::Fixed(..) => m.strip.pts.last().map(|p| p.avg.round() as u64),
+        Range::Live(_) => m.strip.track.last[0],
+        Range::Fixed(..) => m.strip.track.pts[0].last().map(|p| p.avg),
     };
-    let value = value.map(fmt::temp);
+    let value = value.map(|v| fmt::temp(v.round() as u64));
     let plot = plot_rect(m.layout.graph);
     let x = plot.x + plot.w + 8.0;
     let at = rect(x, mid - 8.0, r.x + r.w - x, 16.0);
@@ -322,20 +384,24 @@ mod tests {
         assert!(!shown(&m));
         open(&mut m, Measure::Cpu);
         assert!(shown(&m));
-        assert_eq!(m.strip.pts.len(), 9, "a gap for the one not known");
+        assert_eq!(m.strip.track.pts[0].len(), 9, "a gap for the one not known");
         assert_eq!(line(&m, T0 + 3), Some(("CPU temperature", fmt::temp(403))));
         tick(&mut m, warm(T0 + 10, Some(620), 700));
-        assert_eq!(m.strip.last, Some(620));
+        assert_eq!(m.strip.track.last[0], Some(620.0));
         let fresh = Monitor::new(m.shared.clone());
-        assert_eq!(fresh.strip.pts, m.strip.pts);
+        assert_eq!(fresh.strip.pts, m.strip.track.pts[0]);
         // The first GPU that has a temperature.
         open(&mut m, Measure::Gpu);
         assert_eq!(
-            (m.strip.of, m.strip.last),
-            (Some((Measure::Gpu, Some(3))), Some(700))
+            (m.strip.of, m.strip.track.last[0]),
+            (Some((Measure::Gpu, Some(3))), Some(700.0))
         );
         tick(&mut m, warm(T0 + 11, Some(620), 0));
-        assert_eq!((m.strip.last, m.strip.pts.len()), (None, 1), "missed once");
+        assert_eq!(
+            (m.strip.track.last[0], m.strip.track.pts[0].len()),
+            (None, 1),
+            "missed once"
+        );
         assert!(shown(&m));
         // No temperature at all: no row.
         let mut m = Monitor::new(shared([warm(T0, None, 0)]));
@@ -361,7 +427,7 @@ mod tests {
             range: Range::Live(10_800),
             ..m.view
         });
-        assert_eq!(m.strip.pts.len(), 10, "those from before stay");
+        assert_eq!(m.strip.track.pts[0].len(), 10, "those from before stay");
         assert_eq!(line(&m, T0 + 3), None, "but are not of this range");
         let (_, id) = next();
         m.on_reply(id, Reply::Bounds([Some((T0 - 90_000, T0)); 3]));
@@ -389,12 +455,12 @@ mod tests {
             n: 15,
         };
         assert!(m.on_reply(id, Reply::Graph(vec![old])));
-        assert_eq!(m.strip.pts.first(), Some(&old));
+        assert_eq!(m.strip.track.pts[0].first(), Some(&old));
         assert_eq!(line(&m, T0 - 4990).unwrap().1, fmt::temp(800));
         assert_eq!(line(&m, T0 + 3).unwrap().1, fmt::temp(450), "from the ring");
         // An answer that comes too late is not used.
         assert!(!on_reply(&mut m, id, Reply::Graph(Vec::new())));
-        assert_eq!(m.strip.pts.first(), Some(&old));
+        assert_eq!(m.strip.track.pts[0].first(), Some(&old));
     }
 
     #[test]
