@@ -627,6 +627,7 @@ impl Engine {
                 sys: self.sys.clone(),
                 dev,
                 apps: Vec::new(),
+                by_dev: Vec::new(),
             });
         };
 
@@ -701,6 +702,7 @@ impl Engine {
             sys: self.sys.clone(),
             dev,
             apps: pack::encode(&out, full),
+            by_dev: Vec::new(),
         })
     }
 

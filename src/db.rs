@@ -27,13 +27,13 @@ use crate::model::{
     D_TEMP_PK, NS, SYS_COLS,
 };
 use crate::pack;
-use crate::rollup::{dev_peak, reconstruct, rollup};
+use crate::rollup::{dev_peak, reconstruct, roll_use, rollup};
 use crate::ui::graph::Pt;
 
 const FILE: &str = "history.db";
 const APP_ID: i64 = 0x5443_4C31;
-const VERSION: i64 = 2;
-/// Tables and indexes that version 1 made and version 2 added. A file of ours must have those of its version.
+const VERSION: i64 = 3;
+/// Tables and indexes that version 1 made and each later one added. A file of ours must have those of its version.
 const OBJECTS: [&[&str]; VERSION as usize] = [
     &[
         "meta", "app", "device", "s1", "m1", "m5", "m1_sys", "m5_sys",
@@ -49,6 +49,7 @@ const OBJECTS: [&[&str]; VERSION as usize] = [
         "disk_health",
         "space",
     ],
+    &["s1_dev", "m1_dev", "m5_dev"],
 ];
 /// System columns of version 1, and those that version 2 added. `SYS_COLS` is what there is now.
 const COLS_1: [&str; 23] = [
@@ -315,6 +316,15 @@ fn migrate(conn: &Connection, from: i64) -> Result<()> {
         // new one is made.
         set_meta(&tx, "events_from", unix_now() as i64 + 60)?;
     }
+    if from < 3 {
+        // `Row::by_dev`. No row is "unknown". Tables of their own, as a column would make a look at a
+        // long time read all app lists.
+        tx.execute_batch(
+            "CREATE TABLE s1_dev(t INTEGER PRIMARY KEY, apps BLOB NOT NULL);
+             CREATE TABLE m1_dev(t INTEGER PRIMARY KEY, apps BLOB NOT NULL);
+             CREATE TABLE m5_dev(t INTEGER PRIMARY KEY, apps BLOB NOT NULL);",
+        )?;
+    }
     tx.execute_batch(&format!("PRAGMA user_version={VERSION}"))?;
     tx.commit()
 }
@@ -576,10 +586,11 @@ pub(crate) fn graph_source(level: Level) -> String {
 /// Reads a row without trusting the file: a value of the wrong type reads as unknown, never as an error,
 /// so one bad row cannot stop a rollup or a query.
 fn read_rows(conn: &Connection, level: Level, from: i64, to: i64, limit: i64) -> Result<Vec<Row>> {
+    let table = level.table();
     let sql = format!(
-        "SELECT {} FROM {} WHERE t>=?1 AND t<?2 ORDER BY t LIMIT ?3",
-        cols(),
-        level.table()
+        "SELECT {},(SELECT d.apps FROM {table}_dev d WHERE d.t={table}.t) FROM {table}
+         WHERE t>=?1 AND t<?2 ORDER BY t LIMIT ?3",
+        cols()
     );
     let mut stmt = conn.prepare_cached(&sql)?;
     let mut rows = stmt.query((from, to, limit))?;
@@ -598,6 +609,7 @@ fn read_rows(conn: &Connection, level: Level, from: i64, to: i64, limit: i64) ->
             sys,
             dev: blob(r, 2 + NS),
             apps: blob(r, 3 + NS),
+            by_dev: blob(r, 4 + NS),
         });
     }
     Ok(out)
@@ -623,6 +635,9 @@ fn put_rows(conn: &Connection, level: Level, rows: &[Row], keep_larger: bool) ->
         format!("INSERT OR REPLACE INTO {table}({}) VALUES({marks})", cols())
     };
     let mut stmt = conn.prepare_cached(&sql)?;
+    let sql = format!("INSERT OR REPLACE INTO {table}_dev(t,apps) VALUES(?1,?2)");
+    let mut by_dev = conn.prepare_cached(&sql)?;
+    let mut no_dev = conn.prepare_cached(&format!("DELETE FROM {table}_dev WHERE t=?1"))?;
     for row in rows {
         stmt.raw_bind_parameter(1, row.t)?;
         stmt.raw_bind_parameter(2, row.sys.n)?;
@@ -632,7 +647,14 @@ fn put_rows(conn: &Connection, level: Level, rows: &[Row], keep_larger: bool) ->
         }
         stmt.raw_bind_parameter(3 + NS, &row.dev)?;
         stmt.raw_bind_parameter(4 + NS, &row.apps)?;
-        stmt.raw_execute()?;
+        if stmt.raw_execute()? == 0 {
+            continue; // the stored row was kept
+        }
+        if row.by_dev.is_empty() {
+            no_dev.execute([row.t])?;
+        } else {
+            by_dev.execute((row.t, &row.by_dev))?;
+        }
     }
     Ok(())
 }
@@ -676,6 +698,14 @@ fn roll_level(conn: &Connection, src: Level, dst: Level, limit: i64) -> Result<i
     Ok(new)
 }
 
+/// Puts the sum of `part` into the last row and empties it.
+fn close_part(out: &mut [Row], part: &mut Vec<Vec<u8>>) {
+    if let Some(last) = out.last_mut() {
+        last.by_dev = roll_use(part.iter().map(|p| &p[..]));
+    }
+    part.clear();
+}
+
 /// One stored app: id, path, name, publisher.
 pub type AppRow = (u32, String, Option<String>, Option<String>);
 
@@ -707,7 +737,10 @@ pub fn device_id(c: &Connection, kind: u8, key: &str, name: &str) -> Result<u32>
 /// smaller. Apps, devices, events, disk health, rules and settings stay. Not inside a transaction.
 pub fn clear_history(c: &Connection) -> Result<()> {
     let tx = c.unchecked_transaction()?;
-    tx.execute_batch("DELETE FROM s1; DELETE FROM m1; DELETE FROM m5; DELETE FROM space;")?;
+    tx.execute_batch(
+        "DELETE FROM s1; DELETE FROM m1; DELETE FROM m5; DELETE FROM space;
+         DELETE FROM s1_dev; DELETE FROM m1_dev; DELETE FROM m5_dev;",
+    )?;
     tx.commit()?;
     if let Some(path) = c.path().map(Path::new) {
         for version in 1..VERSION {
@@ -882,6 +915,7 @@ impl Db {
                 .min(done)
                 .min(oldest.saturating_add(span));
             tx.execute(&format!("DELETE FROM {table} WHERE t<?1"), [bound])?;
+            tx.execute(&format!("DELETE FROM {table}_dev WHERE t<?1"), [bound])?;
         }
         tx.commit()
     }
@@ -1079,6 +1113,45 @@ impl Db {
         Ok(out)
     }
 
+    /// What apps did with one device: a row for each `width` seconds in which that is known, which is the
+    /// sum of all rows of `level` in them and has the time of the last one. Only `by_dev` is filled.
+    pub fn dev_rows(
+        &self,
+        level: Level,
+        from: i64,
+        to: i64,
+        dev: u32,
+        width: i64,
+    ) -> Result<Vec<Row>> {
+        let sql = format!(
+            "SELECT t,apps FROM {}_dev WHERE t>=?1 AND t<?2 ORDER BY t",
+            level.table()
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut rows = stmt.query((from, to))?;
+        let mut out: Vec<Row> = Vec::new();
+        let mut part: Vec<Vec<u8>> = Vec::new();
+        let width = width.max(1);
+        while let Some(r) = rows.next()? {
+            let (Some(t), Some(one)) = (int(r, 0), pack::use_of(&blob(r, 1), dev)) else {
+                continue;
+            };
+            match out.last_mut() {
+                Some(last) if last.t.div_euclid(width) == t.div_euclid(width) => last.t = t,
+                _ => {
+                    close_part(&mut out, &mut part);
+                    out.push(Row {
+                        t,
+                        ..Row::default()
+                    });
+                }
+            }
+            part.push(pack::encode_use(&[one]));
+        }
+        close_part(&mut out, &mut part);
+        Ok(out)
+    }
+
     /// The row whose step holds `t`, with its complete app list. The list is empty if it cannot be decoded.
     pub fn moment(&self, level: Level, t: i64) -> Result<Option<(Row, Vec<Entry>)>> {
         if level != Level::S1 {
@@ -1208,7 +1281,7 @@ mod tests {
 
     use super::*;
     use crate::model::{
-        A_CPU, A_CPU_PK, A_DISK_R, A_DISK_W, A_ENERGY, A_GPU, A_MEM, A_MEM_PK, A_NET_RX, A_NET_TX,
+        DevUse, A_CPU, A_CPU_PK, A_DISK_R, A_DISK_W, A_ENERGY, A_GPU, A_MEM, A_MEM_PK, A_NET_RX, A_NET_TX,
         A_PROCS, A_VRAM, S_CPU, S_CPU_PK, S_CPU_TEMP, S_DISK_R, S_DISK_W, S_E_CPU, S_E_GPU,
         S_E_LOSS, S_MEM, S_POWER_PK,
     };
@@ -2499,8 +2572,96 @@ mod tests {
         let (db, outcome) = d.open();
         assert_eq!(outcome, OpenOutcome::Opened);
         drop(db);
-        assert_eq!(version_of(&d.file()), 2);
+        assert_eq!(version_of(&d.file()), VERSION);
         assert!(contents(&d.file()) == before);
+    }
+
+    fn uses(row: &Row, dev: u32) -> Option<(u32, Vec<(u32, u64, u64)>)> {
+        pack::use_of(&row.by_dev, dev).map(|d| (d.secs, d.apps))
+    }
+
+    fn with_use(t: i64, apps: &[(u32, u64, u64)]) -> Row {
+        let one = |dev, apps: &[(u32, u64, u64)]| DevUse {
+            dev,
+            secs: 1,
+            apps: apps.to_vec(),
+        };
+        Row {
+            by_dev: pack::encode_use(&[one(3, apps), one(4, &[(9, 1, 1)])]),
+            ..s1(t, 100)
+        }
+    }
+
+    #[test]
+    fn a_version_2_file_opens_and_records_on() {
+        let tmp = Temp::new("version-2");
+        version_1(&tmp, true);
+        let conn = Connection::open(tmp.file()).unwrap();
+        conn.execute_batch(&version_2()).unwrap();
+        conn.execute_batch("PRAGMA user_version=2").unwrap();
+        drop(conn);
+        let before = contents(&tmp.file());
+
+        let (mut db, outcome) = tmp.open();
+        assert_eq!(outcome, OpenOutcome::Opened);
+        assert_eq!(version_of(&tmp.file()), VERSION);
+        assert!(contents(&tmp.file()) == before);
+        assert!(backup_path(&tmp.file(), 2, "bak").exists());
+
+        // Nothing is known for the old rows, and what is new goes through all levels.
+        let old = read_rows(&db.conn, Level::S1, END - 1, END, 1).unwrap();
+        assert!(old[0].by_dev.is_empty() && !old[0].apps.is_empty());
+        let rows: Vec<Row> = (0..600).map(|i| with_use(END + i, &[(7, 10, 1)])).collect();
+        db.write_rows(Level::S1, &rows).unwrap();
+        for _ in 0..3 {
+            db.roll_and_prune(END + 700).unwrap();
+        }
+        for (level, secs) in [(Level::S1, 1), (Level::M1, 60), (Level::M5, 300)] {
+            let row = db.moment(level, END + 300).unwrap().unwrap().0;
+            let want = (secs, vec![(7, 10 * u64::from(secs), u64::from(secs))]);
+            assert_eq!(uses(&row, 3), Some(want), "{level:?}");
+            let row = db.moment(level, END - 600).unwrap().unwrap().0;
+            assert_eq!(uses(&row, 3), None, "{level:?}");
+        }
+    }
+
+    #[test]
+    fn use_of_a_device_is_stored_rolled_up_and_deleted() {
+        let tmp = Temp::new("by-dev");
+        let (mut db, _) = tmp.open();
+        // In this minute the use is known for 40 seconds, and the disk came in its second half.
+        let rows: Vec<Row> = (0..60)
+            .map(|i| match i {
+                0..20 => s1(600 + i, 1),
+                20..30 => with_use(600 + i, &[]),
+                _ => with_use(600 + i, &[(0, 1, 0), (7, 100, 0)]),
+            })
+            .collect();
+        db.write_rows(Level::S1, &rows).unwrap();
+        db.roll_and_prune(700).unwrap();
+        let minute = db.moment(Level::M1, 630).unwrap().unwrap().0;
+        assert_eq!(uses(&minute, 3), Some((40, vec![(0, 30, 0), (7, 3000, 0)])));
+        assert_eq!(uses(&minute, 5), None);
+
+        // In parts of 20 seconds: the first is not known, which is no row.
+        let parts = db.dev_rows(Level::S1, 600, 660, 3, 20).unwrap();
+        let parts: Vec<_> = parts.iter().map(|r| (r.t, uses(r, 3).unwrap())).collect();
+        assert_eq!(parts[0], (639, (20, vec![(0, 10, 0), (7, 1000, 0)])));
+        assert_eq!(parts[1], (659, (20, vec![(0, 20, 0), (7, 2000, 0)])));
+        assert_eq!(parts.len(), 2);
+        assert!(db.dev_rows(Level::S1, 600, 660, 5, 20).unwrap().is_empty());
+
+        // Written again without it: what was there is no longer true.
+        db.write_rows(Level::S1, &[s1(659, 1)]).unwrap();
+        assert_eq!(uses(&db.moment(Level::S1, 659).unwrap().unwrap().0, 3), None);
+
+        // It goes with its row, and with the history.
+        let count = |db: &Db, t: &str| one::<i64>(db, &format!("SELECT count(*) FROM {t}"));
+        db.roll_and_prune(700 + KEEP_S1).unwrap();
+        assert_eq!((count(&db, "s1"), count(&db, "s1_dev")), (0, 0));
+        assert_eq!(count(&db, "m1_dev"), 1);
+        clear_history(&db.conn).unwrap();
+        assert_eq!((count(&db, "m1_dev"), count(&db, "m5_dev")), (0, 0));
     }
 
     #[test]
@@ -2940,6 +3101,7 @@ mod tests {
             sys: bench_sys(g, n),
             dev: bench_dev(g, u64::from(n)),
             apps: pack::encode(&apps, true),
+            by_dev: Vec::new(),
         }
     }
 
@@ -2985,6 +3147,7 @@ mod tests {
             sys: bench_sys(g, 1),
             dev: bench_dev(g, 1),
             apps: pack::encode(&apps, full),
+            by_dev: Vec::new(),
         }
     }
 

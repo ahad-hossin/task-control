@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::model::{
-    Entry, Kind, Row, SysVals, A_CPU, A_CPU_PK, A_DISK_PK, A_DISK_R, A_DISK_W, A_ENERGY, A_GPU,
+    DevUse, Entry, Kind, Row, SysVals, A_CPU, A_CPU_PK, A_DISK_PK, A_DISK_R, A_DISK_W, A_ENERGY, A_GPU,
     A_GPU_PK, A_MEM, A_MEM_PK, A_NET_PK, A_NET_RX, A_NET_TX, A_PROCS, A_VRAM, A_VRAM_PK,
     D_DISK_ACT_PK, D_DISK_PK, D_DISK_R, D_DISK_W, D_GPU_PK, D_TEMP, D_TEMP_PK, D_VRAM_PK, NF, NS,
     SYS_KIND, S_DISK_PK, S_DISK_R, S_DISK_W, S_E_CPU, S_E_EST, S_E_GPU, S_E_LOSS, S_NET_PK,
@@ -299,6 +299,7 @@ pub fn rollup(rows: &[Row], bucket_t: i64, carry: bool) -> Row {
 
     Row {
         t: bucket_t,
+        by_dev: roll_use(rows.iter().map(|r| &r.by_dev[..])),
         sys: SysVals {
             n: u32::try_from(n_total).unwrap_or(u32::MAX),
             v: roll_sys(rows),
@@ -306,6 +307,25 @@ pub fn rollup(rows: &[Row], bucket_t: i64, carry: bool) -> Row {
         dev: finish_all(&devs, n_total, &DEV_KIND, &DEV_RATE),
         apps: finish_all(&apps, n_total, &APP_KIND, &APP_RATE),
     }
+}
+
+/// Adds up packed `DevUse` lists. One that is not known or cannot be decoded adds no seconds.
+pub fn roll_use<'a>(lists: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
+    let mut all: BTreeMap<u32, (u32, BTreeMap<u32, (u64, u64)>)> = BTreeMap::new();
+    for d in lists.filter_map(|l| pack::decode_use(l).ok()).flatten() {
+        let (secs, apps) = all.entry(d.dev).or_default();
+        *secs = secs.saturating_add(d.secs);
+        for (app, a, b) in d.apps {
+            let sum = apps.entry(app).or_default();
+            *sum = (sum.0.saturating_add(a), sum.1.saturating_add(b));
+        }
+    }
+    let one = |(dev, (secs, apps)): (u32, (u32, BTreeMap<u32, (u64, u64)>))| DevUse {
+        dev,
+        secs,
+        apps: apps.into_iter().map(|(app, (a, b))| (app, a, b)).collect(),
+    };
+    pack::encode_use(&all.into_iter().map(one).collect::<Vec<_>>())
 }
 
 fn roll_sys(rows: &[Row]) -> [Option<u64>; NS] {
@@ -434,6 +454,7 @@ mod tests {
             },
             dev: pack::encode(&[], true),
             apps: pack::encode(apps, full),
+            by_dev: Vec::new(),
         }
     }
 
