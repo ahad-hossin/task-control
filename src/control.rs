@@ -29,8 +29,8 @@ use windows::Win32::Storage::FileSystem::GetLongPathNameW;
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::{
     GetActiveProcessorGroupCount, GetCurrentProcess, GetProcessAffinityMask, PROCESS_ACCESS_RIGHTS,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SUSPEND_RESUME,
-    PROCESS_TERMINATE,
+    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
+    PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE, PROCESS_VM_READ,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_ProgramData, FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
@@ -38,7 +38,7 @@ use windows::Win32::UI::Shell::{
 
 use crate::apps::{fold, is_file_path, under, wide, windows_dir, AppMeta};
 use crate::block::{self, Firewall};
-use crate::db::Db;
+use crate::db::{self, Db};
 use crate::facts::{self, Sign};
 use crate::launch::{self, Rights};
 use crate::model::{self, Entry, ProcKey, A_NET_RX, A_NET_TX};
@@ -362,6 +362,15 @@ pub enum Job {
         keep: bool,
     },
     Look(u32),
+    /// Saves the memory of a process of the app; `Report::note` is the file. `dump::now` tells
+    /// how far it is, and `dump::cancel` stops it.
+    Dump {
+        app: u32,
+        key: ProcKey,
+    },
+    /// What a dump would take, for the question before it: `Report::note` is
+    /// `bytes needed|bytes free`. Refused as the dump would be.
+    Estimate(u32, ProcKey),
     /// Shows the file in Explorer.
     Reveal(u32),
     /// Ends the Explorer that is the taskbar and desktop, and sees that it is back.
@@ -583,6 +592,29 @@ fn pc_cores() -> (u64, u16) {
     unsafe {
         let _ = GetProcessAffinityMask(GetCurrentProcess(), &mut own, &mut all);
         (all as u64, GetActiveProcessorGroupCount())
+    }
+}
+
+const NO_FOLDER: &str = "There is no safe folder to save it in";
+
+/// The answer to `Job::Dump`, or to `Job::Estimate`. May take minutes.
+fn dump_of(
+    meta: Option<AppMeta>,
+    key: ProcKey,
+    dir: Option<&Path>,
+    estimate: bool,
+) -> Result<String, String> {
+    let meta = meta.ok_or_else(|| No::Gone.to_string())?;
+    let dir = dir.ok_or(NO_FOLDER)?;
+    let right = PROCESS_QUERY_INFORMATION | PROCESS_VM_READ;
+    let t = Target::open(key, &meta, true, right).map_err(|e| e.to_string())?;
+    if estimate {
+        let needed = t.dump_size()?;
+        let free = db::free_bytes(dir).ok_or("Windows does not say how much space is free")?;
+        Ok(format!("{needed}|{free}"))
+    } else {
+        let file = t.dump(dir, &meta.name)?;
+        Ok(file.display().to_string())
     }
 }
 
@@ -808,6 +840,8 @@ impl Worker {
             Job::Priority(app, prio) => self.priority(app, prio),
             Job::Cores { app, mask, keep } => self.cores(app, mask, keep),
             Job::Look(app) => return self.look(id, app),
+            Job::Dump { app, key } => return self.dump(id, app, key, false),
+            Job::Estimate(app, key) => return self.dump(id, app, key, true),
             Job::Reveal(app) => return self.reveal(id, app),
             Job::RestartShell => return self.restart_shell(id),
             job => {
@@ -1650,6 +1684,23 @@ impl Worker {
         });
     }
 
+    /// On a thread of its own: this one stays free to end things, the dumped one too.
+    fn dump(&self, id: u64, app: u32, key: ProcKey, estimate: bool) {
+        let meta = self.meta(app).filter(|_| self.mine(app, key));
+        let shared = self.shared.clone();
+        self.shared.work(id, move || {
+            let mut r = Report {
+                app,
+                ..Report::default()
+            };
+            match dump_of(meta, key, shared.data_dir.as_deref(), estimate) {
+                Ok(text) => (r.done, r.note) = (1, Some(text)),
+                Err(e) => r.failed.push((key.pid, e)),
+            }
+            Reply::Action(r)
+        });
+    }
+
     fn restart_shell(&self, id: u64) {
         static BUSY: AtomicBool = AtomicBool::new(false);
         if BUSY.swap(true, SeqCst) {
@@ -1826,6 +1877,7 @@ impl Watch {
 mod target {
     use std::ffi::c_void;
     use std::fmt;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     use windows::core::{Error, Owned, BOOL, HSTRING, PWSTR};
@@ -1833,8 +1885,9 @@ mod target {
         ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, NTSTATUS, WAIT_OBJECT_0,
     };
     use windows::Win32::Security::{
-        GetTokenInformation, LookupAccountSidW, TokenElevation, TokenUser, SID_NAME_USE,
-        TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+        GetTokenInformation, IsWellKnownSid, LookupAccountSidW, TokenElevation, TokenUser,
+        WinLocalServiceSid, WinLocalSystemSid, WinNetworkServiceSid, SID_NAME_USE, TOKEN_ELEVATION,
+        TOKEN_QUERY, TOKEN_USER,
     };
     use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
     use windows::Win32::System::Threading::*;
@@ -1850,6 +1903,21 @@ mod target {
 
     const PROCESS_STATE_CHANGE_STATE: u32 = 1;
     const PROCESS_STATE_CHANGE_SUSPEND: u32 = 0;
+    pub const NO_DUMP: &str = "Dumps of Windows' own processes are not saved";
+
+    /// Whether the memory of a process is left alone: of SYSTEM and the service accounts, and of
+    /// session 0, where the services run. A session that is not known counts as that.
+    pub fn no_dump(service_account: bool, session: Option<u32>) -> bool {
+        service_account || session.is_none_or(|s| s == 0)
+    }
+
+    fn session(pid: u32) -> Option<u32> {
+        let mut id = 0;
+        // SAFETY: `id` outlives the call.
+        unsafe { ProcessIdToSessionId(pid, &mut id) }
+            .ok()
+            .map(|()| id)
+    }
 
     /// Why nothing was done.
     #[derive(Debug)]
@@ -2030,13 +2098,6 @@ mod target {
             if crate::launch::shell_pid() != Some(pid) {
                 return Err(other);
             }
-            let session = |pid| {
-                let mut id = 0;
-                // SAFETY: `id` outlives the call.
-                unsafe { ProcessIdToSessionId(pid, &mut id) }
-                    .ok()
-                    .map(|()| id)
-            };
             let from = path(*t.h, PROCESS_NAME_NATIVE).and_then(|p| dos_path(&p));
             let ours = session(std::process::id());
             let windows = windows_dir();
@@ -2172,14 +2233,55 @@ mod target {
             }
         }
 
-        /// Whether it has administrator rights. `None` when Windows does not say.
-        pub fn elevated(&self) -> Option<bool> {
+        fn token(&self) -> Option<Owned<HANDLE>> {
             let mut token = HANDLE::default();
             // SAFETY: the handle is closed by `Owned`.
-            let token = unsafe {
+            unsafe {
                 OpenProcessToken(*self.h, TOKEN_QUERY, &mut token).ok()?;
-                Owned::new(token)
-            };
+                Some(Owned::new(token))
+            }
+        }
+
+        /// Whether it runs as SYSTEM or a service account. `None` when Windows does not say.
+        fn service_account(&self) -> Option<bool> {
+            let token = self.token()?;
+            let mut buf = [0u64; 32];
+            let mut len = size_of_val(&buf) as u32;
+            // SAFETY: the buffer is a local of the length passed with it, and aligned.
+            unsafe {
+                let at = buf.as_mut_ptr().cast::<c_void>();
+                GetTokenInformation(*token, TokenUser, Some(at), len, &mut len).ok()?;
+                let sid = (*at.cast::<TOKEN_USER>()).User.Sid;
+                let kinds = [WinLocalSystemSid, WinLocalServiceSid, WinNetworkServiceSid];
+                Some(kinds.into_iter().any(|k| IsWellKnownSid(sid, k).as_bool()))
+            }
+        }
+
+        /// The handle to read its memory with, after the checks that only a dump has.
+        fn memory(&self) -> Result<HANDLE, No> {
+            let h = self.act()?;
+            let service = self.service_account().unwrap_or(true);
+            if no_dump(service, session(self.pid())) {
+                return Err(No::Said(NO_DUMP));
+            }
+            Ok(h)
+        }
+
+        /// The bytes that a dump of it would have, about.
+        pub fn dump_size(&self) -> Result<u64, String> {
+            crate::dump::expected(self.memory().map_err(|e| e.to_string())?)
+        }
+
+        /// `dir` is the data folder, which only administrators can write to. The process stands
+        /// still until it is saved.
+        pub fn dump(&self, dir: &Path, name: &str) -> Result<PathBuf, String> {
+            let h = self.memory().map_err(|e| e.to_string())?;
+            crate::dump::write(h, self.pid(), dir, name)
+        }
+
+        /// Whether it has administrator rights. `None` when Windows does not say.
+        pub fn elevated(&self) -> Option<bool> {
+            let token = self.token()?;
             let elevation =
                 crate::single::token_value::<TOKEN_ELEVATION>(&token, TokenElevation).ok()?;
             Some(elevation.TokenIsElevated != 0)
@@ -2208,7 +2310,7 @@ mod target {
 
         /// Name of the user it runs as. May ask another PC, which can take long.
         pub fn user(&self) -> Option<String> {
-            let mut token = HANDLE::default();
+            let token = self.token()?;
             let mut buf = [0u64; 32];
             let mut len = size_of_val(&buf) as u32;
             let (mut name, mut domain) = ([0u16; 257], [0u16; 257]);
@@ -2216,8 +2318,6 @@ mod target {
             let mut kind = SID_NAME_USE::default();
             // SAFETY: every buffer is a local of the length passed with it, and aligned.
             unsafe {
-                OpenProcessToken(*self.h, TOKEN_QUERY, &mut token).ok()?;
-                let token = Owned::new(token);
                 let at = buf.as_mut_ptr().cast::<c_void>();
                 GetTokenInformation(*token, TokenUser, Some(at), len, &mut len).ok()?;
                 let user = &*at.cast::<TOKEN_USER>();
@@ -2446,6 +2546,8 @@ mod tests {
                 next.spawn().unwrap();
             }
         }
+        // Memory, so that a dump of it takes a while.
+        let _held = (mode == "hold").then(|| std::hint::black_box(vec![7u8; 512 << 20]));
         let file = dir.join(std::process::id().to_string());
         let file = std::fs::File::create(file).unwrap();
         for n in 1u64.. {
@@ -2569,6 +2671,7 @@ mod tests {
             "SetPriorityClass(",
             "SetProcessAffinityMask(",
             "NtChangeProcessState(",
+            "dump::write(",
         ] {
             assert!(!outside.contains(call), "{call}");
             assert_eq!(
@@ -2577,8 +2680,8 @@ mod tests {
             );
         }
         // Each act takes its handle from `act`, which knows the test programs.
-        // End, freeze, priority and cores.
-        assert_eq!(inside.matches("self.act()?").count(), 4);
+        // End, freeze, priority, cores, and reading the memory for a dump.
+        assert_eq!(inside.matches("self.act()?").count(), 5);
         assert_eq!(inside.matches("fn act(").count(), 1);
     }
 
@@ -2601,6 +2704,11 @@ mod tests {
         ] {
             assert_eq!(res, Err("not a test program".into()));
         }
+        let right = PROCESS_QUERY_INFORMATION | PROCESS_VM_READ;
+        let t = Target::open(key, &app(&p.path), true, right).unwrap();
+        assert_eq!(t.dump_size(), Err("not a test program".into()));
+        assert_eq!(t.dump(&p.dir, "x"), Err("not a test program".into()));
+        assert!(!p.dir.join("dumps").exists());
         assert_eq!(base(key), 13);
         assert!(p.lives(key));
         assert!(p.runs(key));
@@ -3343,6 +3451,104 @@ mod tests {
         // Without `keep` it is for what runs now only.
         do_job(&mut w, cores(Some(one), false));
         assert_eq!((has(first), state(&w.shared, a).cores), (Some(one), None));
+    }
+
+    // ---- dumps
+
+    #[test]
+    fn dumps_of_windows_own_processes_are_refused() {
+        assert!(!target::no_dump(false, Some(1)));
+        assert!(target::no_dump(true, Some(1)));
+        assert!(target::no_dump(false, Some(0)));
+        assert!(target::no_dump(false, None));
+    }
+
+    const DUMP_VAR: &str = "TASKCONTROL_CONTROL_DUMP";
+
+    /// In a process of its own: there is one dump at a time for the whole program, and the tests
+    /// of `dump` save theirs in this one.
+    #[test]
+    fn a_dump_does_not_hold_up_end() {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "control::tests::dump_child", "--ignored"])
+            .env(DUMP_VAR, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    #[ignore = "run by a_dump_does_not_hold_up_end"]
+    fn dump_child() {
+        if std::env::var_os(DUMP_VAR).is_none() {
+            return;
+        }
+        let mut p = Program::new("dumped");
+        let (big, other) = (p.run(&p.path.clone(), "hold"), p.start());
+        assert!(p.runs(big) && p.runs(other));
+        let mut w = Worker::new(Shared::new(Some(p.dir.clone())), Fake::default().api());
+        w.load();
+        let a = see(&w.shared, &p.path, &[big, other]);
+        let answer = |w: &mut Worker, id, job| {
+            w.take(Job::Asked(id, Box::new(job)));
+            match wait_reply(&w.shared, id) {
+                Reply::Action(r) => r,
+                other => panic!("{other:?}"),
+            }
+        };
+        let files = || std::fs::read_dir(p.dir.join("dumps")).map_or(0, |d| d.count());
+
+        let asked = answer(&mut w, 1, Job::Estimate(a, big));
+        // Where the tests run in session 0 there is nothing to save.
+        let mut own = 0;
+        // SAFETY: `own` outlives the call.
+        unsafe {
+            windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(
+                std::process::id(),
+                &mut own,
+            )
+        }
+        .unwrap();
+        if own == 0 {
+            assert_eq!(asked.failed, [(big.pid, target::NO_DUMP.to_string())]);
+            return;
+        }
+        let note = asked.note.unwrap();
+        let (needed, free) = note.split_once('|').unwrap();
+        assert!(needed.parse::<u64>().unwrap() > 512 << 20, "{note}");
+        assert!(free.parse::<u64>().unwrap() > 0, "{note}");
+
+        let saved = answer(&mut w, 2, Job::Dump { app: a, key: other });
+        let file = PathBuf::from(saved.note.unwrap());
+        assert!(file.starts_with(p.dir.join("dumps")));
+        assert_eq!(&std::fs::read(&file).unwrap()[..4], b"MDMP");
+        std::fs::remove_file(file).unwrap();
+
+        // While one is saved, ending works: also ending the program that is saved.
+        w.take(Job::Asked(3, Box::new(Job::Dump { app: a, key: big })));
+        let begun = Instant::now();
+        while !crate::dump::now().is_some_and(|s| s.written > 1 << 20) {
+            assert!(begun.elapsed() < Duration::from_secs(30), "nothing written");
+            sleep(Duration::from_millis(1));
+        }
+        for (id, key) in [(4, other), (5, big)] {
+            let end = Job::Kill {
+                app: a,
+                only: Some(key),
+            };
+            assert_eq!(answer(&mut w, id, end).done, 1);
+            if key == other {
+                assert!(crate::dump::now().is_some(), "End waited for the dump");
+            }
+        }
+        let Reply::Action(cut) = wait_reply(&w.shared, 3) else {
+            panic!("no answer");
+        };
+        assert_eq!((cut.done, files()), (0, 0), "{cut:?}");
     }
 
     // ---- the shell
