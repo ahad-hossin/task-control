@@ -148,7 +148,7 @@ pub struct Rule {
     pub id: i64,
     pub kind: RuleKind,
     pub path: String,
-    /// A priority rule: the `Prio`.
+    /// A priority rule: the `Prio`. Others: 0, or `block::PINNED`.
     pub value: i64,
     /// A priority rule: the class before.
     pub undo: Option<i64>,
@@ -954,34 +954,50 @@ impl Worker {
         r
     }
 
-    /// Takes a rule away, and with it those that were made from the same one: the next start of
-    /// the app would bring it back.
+    /// Takes the rule of this path away. Those that would bring it back at the next start of the app
+    /// stay in force, but only for their own paths from now on.
     fn lift(&mut self, app: u32, kind: RuleKind) -> Report {
         let mut r = Report {
             app,
             ..Report::default()
         };
-        let Some(rule) = self.rule(app, kind) else {
+        let Some(rule) = self.rule(app, kind).cloned() else {
             r.note = Some("There was nothing to turn off".into());
             return r;
         };
-        let root = rule.origin.unwrap_or(rule.id);
-        let group = |r: &Rule| r.kind == kind && (r.id == root || r.origin == Some(root));
-        let (mine, rest): (Vec<_>, _) = std::mem::take(&mut self.rules)
-            .into_iter()
-            .partition(|(_, r)| group(r));
-        self.rules = rest;
-        let mut gone = Vec::new();
-        for (app, rule) in mine {
-            match self.unmake(kind, &rule.path) {
-                Ok(()) => gone.push(rule.id),
-                Err(e) => {
-                    r.failed.push((0, format!("{}: {e}", rule.path)));
-                    self.rules.push((app, rule));
-                }
-            }
+        if let Err(e) = self.unmake(kind, &rule.path) {
+            r.failed.push((0, format!("{}: {e}", rule.path)));
+            return r;
         }
-        if !self.forget(gone) {
+        self.rules.retain(|(_, r)| r.id != rule.id);
+        // The package of an app may not be known yet, so the origin counts too.
+        let root = |r: &Rule| r.origin.unwrap_or(r.id);
+        let meta = self.meta(app);
+        let back = |a: u32, r: &Rule| {
+            let old = self.meta(a);
+            r.kind == kind
+                && (root(r) == root(&rule)
+                    || old
+                        .zip(meta.as_ref())
+                        .is_some_and(|(old, new)| block::reaches(&old, new)))
+        };
+        let pin: Vec<i64> = self
+            .rules
+            .iter()
+            .filter(|(a, r)| back(*a, r))
+            .map(|(_, r)| r.id)
+            .collect();
+        for (_, r) in self.rules.iter_mut().filter(|(_, r)| pin.contains(&r.id)) {
+            r.value = block::PINNED;
+        }
+        let save = move |db: &mut Db| {
+            let sql = "UPDATE rule SET value=?2 WHERE id=?1";
+            for id in pin {
+                db.conn().execute(sql, (id, block::PINNED))?;
+            }
+            db.conn().execute("DELETE FROM rule WHERE id=?1", [rule.id])
+        };
+        if self.db(save).is_none() {
             unsaved(&mut r.note);
         }
         r
@@ -1166,7 +1182,11 @@ impl Worker {
     }
 
     fn loaded(&mut self, stored: Option<Stored>) {
-        if let Some((rules, net)) = stored {
+        if let Some((mut rules, net)) = stored {
+            if (self.block.restored)() {
+                // The user took everything back with `--restore`.
+                self.forget(rules.drain(..).map(|r| r.id).collect());
+            }
             let rules = rules.into_iter().map(|r| (self.app_of(&r.path), r));
             self.rules = rules.collect();
             let mut activity = lock(&self.shared.activity);
@@ -1902,6 +1922,7 @@ mod tests {
         fail: Arc<Mutex<Option<String>>>,
         found: Arc<Mutex<Option<Found>>>,
         firewall: Arc<Mutex<Option<Firewall>>>,
+        restored: Arc<Mutex<bool>>,
     }
 
     type Act = Box<dyn Fn(&str) -> Result<(), String> + Send>;
@@ -1920,7 +1941,7 @@ mod tests {
 
         fn api(&self) -> block::Api {
             let (cut, me) = (self.act("cut"), self.clone());
-            let found = self.found.clone();
+            let (found, restored) = (self.found.clone(), self.restored.clone());
             block::Api {
                 disable: self.act("disable"),
                 enable: self.act("enable"),
@@ -1930,6 +1951,7 @@ mod tests {
                 }),
                 uncut: self.act("uncut"),
                 found: Box::new(move || lock(&found).clone().ok_or_else(|| "unknown".into())),
+                restored: Box::new(move || std::mem::take(&mut *lock(&restored))),
             }
         }
 
@@ -2622,7 +2644,7 @@ mod tests {
     }
 
     #[test]
-    fn rules_of_one_origin_go_together_and_what_fails_stays() {
+    fn a_freed_path_stays_free_and_what_fails_stays() {
         let fake = Fake::default();
         let mut w = worker(&fake);
         let old = see(&w.shared, r"C:\App\1.0\a.exe", &[]);
@@ -2641,14 +2663,38 @@ mod tests {
         assert_eq!(lock(&w.shared.notices).len(), 1);
         fake.calls();
 
-        *lock(&fake.fail) = Some("1.0".into());
+        *lock(&fake.fail) = Some("1.1".into());
         let r = do_job(&mut w, Job::Disable(new, false));
         assert_eq!(r.failed.len(), 1);
-        assert_eq!(state(&w.shared, old).disabled, Some(true));
-        assert_eq!(state(&w.shared, new).disabled, None);
+        assert_eq!(state(&w.shared, new).disabled, Some(true));
         *lock(&fake.fail) = None;
+        fake.calls();
+        let facts = facts::Facts {
+            sign: Sign::Valid,
+            signer: "Maker".into(),
+            ..Default::default()
+        };
+        for app in [old, new, other] {
+            lock(&w.shared.apps).set_facts(app, &facts);
+        }
+        // Both when it was extended to the path and when the user made it for the path.
+        for _ in 0..2 {
+            do_job(&mut w, Job::Disable(new, false));
+            assert_eq!(fake.calls(), [r"enable C:\App\1.1\a.exe"]);
+            w.take(Job::Known(new));
+            assert_eq!(state(&w.shared, new).disabled, None);
+            assert_eq!(state(&w.shared, old).disabled, Some(true));
+            let id = w.rule(old, RuleKind::Disable).unwrap().id;
+            for (_, r) in w.rules.iter_mut().filter(|(_, r)| r.id == id) {
+                r.value = 0;
+            }
+            do_job(&mut w, Job::Disable(new, true));
+            fake.calls();
+        }
+        assert_eq!(w.rule(other, RuleKind::Disable).unwrap().value, 0);
         do_job(&mut w, Job::Disable(old, false));
         assert_eq!(state(&w.shared, old).disabled, None);
+        assert_eq!(state(&w.shared, new).disabled, Some(true));
         assert_eq!(state(&w.shared, other).disabled, Some(true));
     }
 
@@ -2666,12 +2712,12 @@ mod tests {
     }
 
     /// A worker with a real history file, and what stops its writer.
-    fn with_history(dir: &Path, fake: &Fake) -> (Worker, Receiver<Job>, impl FnOnce()) {
+    fn with_history(dir: &Path, api: block::Api) -> (Worker, Receiver<Job>, impl FnOnce()) {
         let shared = Shared::new(Some(dir.to_path_buf()));
         let (tx, jobs) = channel();
         shared.control.set(tx).unwrap();
         let (tx, thread) = spawn_writer(shared.clone());
-        let mut w = Worker::new(shared, fake.api());
+        let mut w = Worker::new(shared, api);
         w.load();
         (w, jobs, move || {
             tx.send(WriterMsg::Stop).unwrap();
@@ -2692,7 +2738,7 @@ mod tests {
         *lock(&fake.found) = Some(Found::default());
         let [a, b, c, d] = ["a", "b", "c", "d"].map(|n| format!(r"C:\App\{n}.exe"));
         {
-            let (mut w, jobs, stop) = with_history(&dir, &fake);
+            let (mut w, jobs, stop) = with_history(&dir, fake.api());
             let ids = [&a, &b, &c].map(|p| see(&w.shared, p, &[]));
             // Before the rules are read: it waits, and is answered then.
             w.take(Job::Asked(9, Box::new(Job::Disable(ids[0], true))));
@@ -2735,7 +2781,7 @@ mod tests {
         });
         fake.calls();
         for round in 0..2 {
-            let (mut w, jobs, stop) = with_history(&dir, &fake);
+            let (mut w, jobs, stop) = with_history(&dir, fake.api());
             until_loaded(&mut w, &jobs);
             assert_eq!(fake.calls(), [format!("enable {c}")]);
             let ids = [&a, &b, &c, &d].map(|p| w.app_of(p));
@@ -2761,7 +2807,7 @@ mod tests {
         }
         // Not known is not "gone".
         *lock(&fake.found) = None;
-        let (mut w, jobs, stop) = with_history(&dir, &fake);
+        let (mut w, jobs, stop) = with_history(&dir, fake.api());
         until_loaded(&mut w, &jobs);
         let a = w.app_of(&a);
         assert_eq!(state(&w.shared, a).disabled, Some(true));
@@ -2776,6 +2822,99 @@ mod tests {
         assert_eq!(state(&w.shared, a).disabled, Some(true));
         assert_eq!(w.rules.len(), 4);
         stop();
+
+        // After `--restore` nothing comes back, also not the priority, which Windows does not keep.
+        *lock(&fake.restored) = true;
+        for _ in 0..2 {
+            let (mut w, jobs, stop) = with_history(&dir, fake.api());
+            until_loaded(&mut w, &jobs);
+            assert!(w.rules.is_empty() && lock(&w.shared.rules).apps.is_empty());
+            stop();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// With the real rules in Windows, for a program of this test only.
+    #[test]
+    #[ignore = "needs admin"]
+    fn admin_real_rules_hold_until_restored() {
+        use crate::reg::{self, Root};
+        if !crate::single::is_elevated() {
+            return println!("skipped: no administrator rights, so this proves nothing here");
+        }
+        struct Back;
+        impl Drop for Back {
+            fn drop(&mut self) {
+                println!("left at the end: {:?}", block::remove_all());
+                let _ = reg::delete_key(Root::Machine, crate::setup::STATE_KEY);
+            }
+        }
+        let _back = Back;
+        // The program lists its tests, if it is this one that starts.
+        let starts = |path: &str| {
+            let out = Command::new(path).arg("--list").output().unwrap();
+            !out.stdout.is_empty()
+        };
+        let mut p = Program::new("rules");
+        p.path = p.copy(r"1.0\tc test rules.exe");
+        let (one, moved) = (p.start(), p.copy(r"2.0\tc test rules.exe"));
+        let dir = test_dir("control-real");
+        let start = || {
+            let (mut w, jobs, stop) = with_history(&dir, block::Api::default());
+            until_loaded(&mut w, &jobs);
+            (w, stop)
+        };
+        {
+            let (mut w, stop) = start();
+            let a = see(&w.shared, &p.path, &[one]);
+            assert!(starts(&p.path));
+            for done in [1, 0] {
+                let r = do_job(&mut w, Job::Disable(a, true));
+                assert_eq!((r.done, &r.failed, &r.note), (done, &vec![], &None));
+                assert!(!starts(&p.path) && starts(&moved));
+                lock(&w.shared.live).procs.clear();
+            }
+            let r = do_job(&mut w, Job::Network(a, true));
+            println!("network: {r:?}");
+            assert!(r.failed.is_empty());
+            do_job(&mut w, Job::Priority(a, Some(Prio::Low)));
+            stop();
+        }
+        {
+            let (mut w, stop) = start();
+            let a = w.app_of(&p.path);
+            let now = state(&w.shared, a);
+            assert_eq!((now.disabled, now.blocked), (Some(true), Some(true)));
+
+            // Its next version, in another folder.
+            let b = see(&w.shared, &moved, &[]);
+            let facts = facts::Facts {
+                sign: Sign::Valid,
+                signer: "Maker".into(),
+                ..Default::default()
+            };
+            for app in [a, b] {
+                lock(&w.shared.apps).set_facts(app, &facts);
+            }
+            w.take(Job::Known(b));
+            let now = state(&w.shared, b);
+            assert_eq!((now.disabled, now.blocked), (Some(true), Some(true)));
+            assert!(!starts(&moved));
+            let r = do_job(&mut w, Job::Disable(b, false));
+            assert!(r.failed.is_empty());
+            w.take(Job::Known(b));
+            assert!(starts(&moved) && !starts(&p.path));
+            stop();
+        }
+        assert_eq!(crate::setup::restore(true), 0);
+        assert!(starts(&p.path));
+        assert_eq!(block::found(), Ok(Found::default()));
+        for _ in 0..2 {
+            let (w, stop) = start();
+            assert!(w.rules.is_empty());
+            stop();
+        }
+        assert!(!crate::setup::take_restored());
         let _ = std::fs::remove_dir_all(dir);
     }
 

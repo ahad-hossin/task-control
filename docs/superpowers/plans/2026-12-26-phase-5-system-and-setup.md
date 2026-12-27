@@ -257,17 +257,19 @@ before the guard, the database and the UI. The first three get administrator rig
 - **Steps**
   1. Key `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe`, created volatile with
      `KEY_SDDL`, value `Debugger` = `"<EXE>" --taskmgr`. If the key exists: with our value, it is ours. Empty, it is
-     deleted and made again as volatile. Anything else is `Other`: refused, never overwritten.
+     deleted and made again as volatile. Anything else is `Other`: refused, never overwritten. A key with `UseFilter` or
+     with sub keys is always `Other`, also with our value in it: there the values count for some paths only.
   2. `set(true)` only if `installed()`: stores `Redirect` = 1, then creates the key and reads it back. `set(false)` stores 0 and
      deletes the key only if it is ours.
   3. `started`: if `Redirect` is 1, create the key. If it is `Other`, notify. `ended`: if the key we made is gone, someone
      removed it: store `Redirect` = 2, which means off, and tell the user once at the next start. It is not put back. Else delete it. Settings shows the real state each time it opens.
   4. `open_original`: `<system folder>\Taskmgr.exe` by full path, `CreateProcessW` with `DEBUG_ONLY_THIS_PROCESS`, then
      `DebugSetProcessKillOnExit(false)` and `DebugActiveProcessStop` on the same thread. No administrator prompt is needed: the file is marked `asInvoker` on
-     this PC, so a normal program can start it.
+     this PC, so a normal program can start it. A start that fails with `ERROR_SHARING_VIOLATION` is tried again for up
+     to 3 s: an antivirus program may hold the file for a moment.
   5. `answer_redirect`, small and without database, settings or drawing:
      1. If the mutex `Local\TaskControl.Original` exists, go to step 5 (Task Manager may start itself a second time as
-        administrator, which would land here again).
+        administrator, which would land here again). In safe mode too: it is for repairs, and `started` makes no key there.
      2. `signal` the show event. If that works, wait 4 s for a visible main window of ours that answers
         (`IsHungAppWindow`). Seen: done.
      3. No copy: `task::run`, wait 8 s for the event, signal, then as in 2.
@@ -275,7 +277,11 @@ before the guard, the database and the UI. The first three get administrator rig
      5. Hold the mutex for 15 s and call `open_original`. If that fails, a message box names
         `C:\Program Files\Task Control\restore-task-manager.reg`.
   6. It never becomes the running copy, also when Windows starts it as administrator, and never uses the path it was given.
-  7. "Open Windows Task Manager" in Settings and in the tray menu (S9, S10) calls `open_original` through `Shared::work`.
+  7. Antivirus programs (Kaspersky, Malwarebytes) may report the `Debugger` value. `Redirect::note()` is the line beside the
+     switch for each `state()`; the settings screen shows it always, so the one for `Off` is read before switching on. Our
+     own shortcut works without the redirect.
+  8. `--restore` and `--uninstall` call `set(false)` first: after a crash the key is still there until a restart.
+  9. "Open Windows Task Manager" in Settings and in the tray menu (S9, S10) calls `open_original` through `Shared::work`.
 - **Edge cases:** a hanging or crashing copy (5.2, 5.3); Explorer is not running, where the user needs the original to start it
   again (button in Settings); another tool, such as Process Explorer, holds the setting (`Other`); safe mode has no volatile key, so
   Windows' own opens.

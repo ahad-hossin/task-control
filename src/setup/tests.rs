@@ -213,16 +213,17 @@ fn command_line_refuses_what_it_cannot_do() {
         let out = Command::new(&exe).args(args).output().unwrap();
         (out.status.code(), String::from_utf8(out.stderr).unwrap())
     };
-    for args in [
-        &["--restore"][..],
-        &["--taskmgr", r"C:\Windows\System32\Taskmgr.exe", "--install"],
-    ] {
-        let text = format!("{} is not available in this version.\n", args[0]);
-        assert_eq!(run(args), (Some(1), text));
-    }
+    // What follows `--taskmgr` is not read. No copy to show and, in a test, nothing to open.
+    let (code, text) = run(&["--taskmgr", r"C:\Windows\System32\Taskmgr.exe", "--install"]);
+    assert!(
+        code == Some(1) && text.starts_with("Windows Task Manager could not be opened."),
+        "{text}"
+    );
+    assert!(text.contains(RESTORE) && !Path::new(DIR).exists());
     for args in [
         &["--install", "--data", r"C:\x"][..],
         &["--uninstall", "--data", r"C:\x"],
+        &["--restore", "--data", r"C:\x"],
         &["--quiet"],
         &["--install", "now"],
         &["--after-crash"],
@@ -282,7 +283,7 @@ fn deletes_only_the_program_after_its_end() {
     until("the folder is deleted", || !dir.exists());
 }
 
-fn until(what: &str, done: impl Fn() -> bool) {
+pub(crate) fn until(what: &str, done: impl Fn() -> bool) {
     let end = Instant::now() + Duration::from_secs(20);
     while !done() {
         assert!(Instant::now() < end, "not after 20 s: {what}");
@@ -293,11 +294,11 @@ fn until(what: &str, done: impl Fn() -> bool) {
 // ----- With administrator rights -----
 
 /// Leaves nothing of the test installation behind, also after a failed test.
-struct Clean;
+pub(super) struct Clean;
 
 impl Clean {
     /// `None`, and says so, without administrator rights.
-    fn start() -> Option<Clean> {
+    pub(super) fn start() -> Option<Clean> {
         if !single::is_elevated() {
             println!("skipped: this test needs administrator rights, so it proves nothing here");
             return None;
@@ -310,8 +311,10 @@ impl Clean {
         let _com = Com::new();
         let _ = fs::remove_file(data("hang"));
         let _ = close(copies());
+        let _ = block::remove_all();
         let _ = task::tests::delete_any(task::NAME);
         let _ = reg::delete_key(Root::Machine, ENTRY);
+        let _ = reg::delete_key(Root::Machine, STATE_KEY);
         let _ = remove(programs_dir().unwrap().join(LINK));
         let _ = fs::remove_dir(DIR); // a link: only the link
         let _ = fs::remove_dir_all(DIR);
@@ -424,7 +427,12 @@ fn admin_install_update_remove() {
     );
     fs::remove_file(data("hang")).unwrap();
 
+    // What is disabled or blocked runs again without the program.
+    let app = data("app.exe").display().to_string();
+    block::disable(&app).unwrap();
+    block::cut(&app, "app").unwrap();
     take_out().map(drop).unwrap();
+    assert_eq!(block::found(), Ok(block::Found::default()));
     let nothing = Seen {
         files: Vec::new(),
         task: None,
@@ -448,6 +456,8 @@ fn admin_command_line_installs_and_removes() {
         println!("{what}: {}", String::from_utf8_lossy(&out.stderr));
         out.status.code()
     };
+    assert_eq!(run(&exe, "--restore"), Some(0));
+    assert!(take_restored() && !take_restored());
     assert_eq!(run(&exe, "--install"), Some(0));
     assert!(seen().running);
     assert_eq!(run(Path::new(EXE), "--install"), Some(2));
