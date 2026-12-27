@@ -52,6 +52,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MB_ICONINFORMATION, MB_SETFOREGROUND, WM_CLOSE,
 };
 
+use crate::block;
 use crate::recorder::Shared;
 use crate::reg::{self, Root};
 use crate::single::{self, wide, Sd, Why, DATA_DIR, SHOW_EVENT};
@@ -138,6 +139,15 @@ pub fn uninstall(quiet: bool) -> i32 {
     if !single::is_elevated() {
         return with_rights();
     }
+    // After a crash it is still there, and without the program nothing would open for Task Manager.
+    if let Err(e) = taskmgr::set(false) {
+        tell(
+            quiet,
+            false,
+            &format!("Task Control was not removed.\n\n{e}"),
+        );
+        return 1;
+    }
     match take_out() {
         Ok(_one) => {
             tell(
@@ -167,6 +177,55 @@ pub fn uninstall(quiet: bool) -> i32 {
             code
         }
     }
+}
+
+/// Takes away every rule that Task Control made in Windows, without the history file. 0: done, 1:
+/// something is left, 2: refused, nothing changed.
+///
+/// shortcut: only the stand-in for Task Manager, disabled apps and blocked networks, and a copy
+/// without a window here may go on running, until the complete uninstall is there.
+pub fn restore(quiet: bool) -> i32 {
+    if !single::is_elevated() {
+        return with_rights();
+    }
+    let _com = Com::new();
+    let _ = single::enable_debug_privilege();
+    let mut left = Vec::new();
+    // Before the rules: ended in between, the next start must not count on the stored ones.
+    let noted = reg::create(Root::Machine, STATE_KEY, false)
+        .and_then(|_| reg::set_number(Root::Machine, STATE_KEY, RESTORED, 1));
+    if let Err(e) = noted {
+        left.push(format!("The history could not be told. {}", plain(e)));
+    }
+    // First, and before the copies end: they leave alone what is switched off.
+    let _ = taskmgr::set(false);
+    // A running copy would go on ending disabled apps.
+    left.extend(close(copies()).err());
+    // Again, as a copy may have switched it on until it was closed.
+    left.extend(taskmgr::set(false).err());
+    let rules = block::remove_all();
+    let count = rules.len();
+    for (what, result) in rules {
+        match result {
+            Ok(()) => eprintln!("Removed: {what}"),
+            Err(e) => left.push(format!("{what}: {e}")),
+        }
+    }
+    let text = match (left.is_empty(), count) {
+        (true, 0) => "There was nothing to restore.".into(),
+        (true, _) => "All apps may start and use the network again.".into(),
+        _ => format!("Not everything was restored.\n\n{}", left.join("\n")),
+    };
+    tell(quiet, left.is_empty(), &text);
+    i32::from(!left.is_empty())
+}
+
+const RESTORED: &str = "Restored";
+
+/// `restore` ran since the last call, so the stored rules are void. True only once.
+pub fn take_restored() -> bool {
+    matches!(reg::number(Root::Machine, STATE_KEY, RESTORED), Ok(Some(1)))
+        && reg::delete_value(Root::Machine, STATE_KEY, RESTORED).is_ok()
 }
 
 /// The running copy has the show event.
@@ -602,6 +661,19 @@ fn take_out() -> Result<Owned<HANDLE>, (i32, String)> {
 
     close(copies()).map_err(failed)?;
     let steps = || -> Done {
+        // Again, as a copy may have switched it on until it was closed.
+        taskmgr::set(false)?;
+        // Without the program, nothing could take these back.
+        let left: Vec<_> = block::remove_all()
+            .into_iter()
+            .filter_map(|(what, result)| Some(format!("{what}: {}", result.err()?)))
+            .collect();
+        if !left.is_empty() {
+            return Err(format!(
+                "These apps are still disabled or blocked:\n{}",
+                left.join("\n")
+            ));
+        }
         task::remove()
             .map_err(|e| format!("The scheduled task could not be removed. {}", plain(e)))?;
         remove(programs_dir()?.join(LINK))?;
@@ -843,7 +915,7 @@ fn newer(a: &str, b: &str) -> bool {
     parts(a) > parts(b)
 }
 
-fn plain(e: windows::core::Error) -> String {
+pub(crate) fn plain(e: windows::core::Error) -> String {
     let text = e.message();
     if text.is_empty() {
         format!("Error {:#x}.", e.code().0)
@@ -853,10 +925,10 @@ fn plain(e: windows::core::Error) -> String {
 }
 
 /// COM on this thread, as long as it lives.
-struct Com(bool);
+pub(crate) struct Com(bool);
 
 impl Com {
-    fn new() -> Com {
+    pub fn new() -> Com {
         // SAFETY: undone on drop, on the same thread.
         Com(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
     }
@@ -872,4 +944,4 @@ impl Drop for Com {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
