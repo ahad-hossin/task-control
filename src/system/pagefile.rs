@@ -139,7 +139,7 @@ impl Set {
             Set::Own(all) => all
                 .iter()
                 .map(|(drive, size)| match *size {
-                    Size::Windows => format!("{drive}: Windows chooses the size"),
+                    Size::Windows => format!("{drive}: Windows chooses"),
                     Size::Own { min, max } if min == max => format!("{drive}: {} GB", gb(min)),
                     Size::Own { min, max } => format!("{drive}: {} to {} GB", gb(min), gb(max)),
                 })
@@ -482,7 +482,7 @@ impl State {
         }
         if self.reports && all.iter().all(|a| a.0 != self.windows) {
             out.push(format!(
-                "Without a page file on {}:, where Windows is, Windows may not be able to save a report after a blue screen.",
+                "Without a page file on the Windows drive ({}:), Windows may not be able to save a report after a blue screen.",
                 self.windows
             ));
         }
@@ -531,7 +531,7 @@ pub struct Kept {
     /// `State::boot` at the change.
     boot: i64,
     pub before: Vec<u16>,
-    after: Vec<u16>,
+    pub after: Vec<u16>,
 }
 
 impl Kept {
@@ -619,10 +619,10 @@ fn change_in(key: &str, old: &[u16], new: &[u16]) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn raw(lines: &str) -> Vec<u16> {
+    pub(crate) fn raw(lines: &str) -> Vec<u16> {
         lines.encode_utf16().collect()
     }
 
@@ -644,7 +644,7 @@ mod tests {
         }
     }
 
-    fn state(lines: &str, files: &[(char, u64)]) -> State {
+    pub(crate) fn state(lines: &str, files: &[(char, u64)]) -> State {
         let file = |&(d, mb): &(char, u64)| File {
             path: format!(r"{d}:\pagefile.sys"),
             size: mb * MB,
@@ -807,7 +807,7 @@ mod tests {
         let none = s.hints(&set(""));
         assert!(none[0].contains("crash") && none[1].contains("blue screen"));
         let disk = s.hints(&set(r"d:\pagefile.sys 16 16"));
-        assert!(disk[0].contains("hard disk") && disk[1].contains("on C:"));
+        assert!(disk[0].contains("hard disk") && disk[1].contains("(C:)"));
         assert!(s.hints(&set(r"h:\pagefile.sys 0 0"))[0].contains("little free"));
         s.reports = false;
         assert_eq!(s.hints(&set("")).len(), 1);

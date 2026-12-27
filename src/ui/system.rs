@@ -34,7 +34,7 @@ use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::graph::{self, Pt, Scale};
 use crate::ui::kit::{self, edge, faded, font, rect};
 use crate::ui::parts::{self, BLEED, INDENT, MARGIN, NAME, ROW_H, SMALL};
-use crate::ui::screens::{Cmd, Page, Screen};
+use crate::ui::screens::{Cmd, Page, Panel, Screen};
 use crate::ui::scroll::Scroll;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{Event, Menu, MenuItem, Role, TextBox, Ui, Widget, SEARCH_ID};
@@ -94,6 +94,7 @@ const PATH_CLEAR: u32 = IDS + 22;
 const RESET: u32 = IDS + 23;
 /// The one in place of the rows when they could not be read. It does what `REFRESH` does.
 const RETRY: u32 = IDS + 24;
+const PAGE_FILE: u32 = IDS + 25;
 /// Rows of the menus.
 const SORT_BY: u32 = IDS + 0x40;
 const KIND_IS: u32 = IDS + 0x50;
@@ -845,6 +846,7 @@ impl System {
     fn act(&mut self, a: u32) -> bool {
         match a {
             REFRESH | RETRY => self.load(),
+            PAGE_FILE => self.out.push(Cmd::Open(Panel::PageFile)),
             PATH_CLEAR => {
                 self.grab = Some(PATH);
                 self.path.clear();
@@ -1314,13 +1316,18 @@ impl System {
         at.1 + 28.0
     }
 
-    /// Only while a graph is shown.
+    /// The way to the page file, and the period while a graph is shown.
     fn draw_period(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
         let all = self.disks.as_ref().and_then(|d| d.as_ref().ok());
         let volume = |s: &Stored| s.kind != DEV_DISK && self.open.contains(&s.key);
+        let text = "Virtual memory";
+        let w = kit::button_width(g, text);
+        let at = rect(r.x, r.y, w, 28.0);
+        kit::button(g, ui, PAGE_FILE, at, text, Look::Plain, true, t);
         if !all.is_some_and(|d| d.iter().any(volume)) {
-            return r.y - 8.0;
+            return r.y + r.h + 8.0;
         }
+        let r = rect(r.x + w + 8.0, r.y, r.w - w - 8.0, r.h);
         let names = PERIODS.map(|p| p.0);
         let of = (&names[..], self.period, PERIOD_IS);
         let end = (r.x + r.w, r.y);
@@ -1329,7 +1336,7 @@ impl System {
         let text = "Graphs of used space";
         g.text(text, at, font(13, 400), t.text_secondary, Align::Right);
         ui.add(Widget::new(HELP, Role::Text, at, text));
-        r.y + r.h
+        r.y + r.h + 8.0
     }
 
     /// Path and the buttons that go with it. Returns the lower end.

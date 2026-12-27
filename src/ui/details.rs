@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::OptionalExtension;
 
-use crate::apps::{fold, is_file_path, AppMeta};
+use crate::apps::{fold, is_file_path, AppMeta, COMPRESSED};
 use crate::control::{self, guard_of, Guard, Job, Look as FileLook, RuleKind, State};
 use crate::db::Db;
 use crate::facts::{More, Sign};
@@ -578,6 +578,11 @@ impl Details {
     /// The cards, each with a number of its own that does not depend on which others there are.
     fn cards(&self) -> Vec<(u32, Vec<Part>)> {
         let mut out = Vec::new();
+        if self.meta.path == COMPRESSED {
+            let head = Part::Head("What this is".into(), None);
+            let text = "Windows packs memory that has not been used for a while, so that more fits in. This is that memory, not a program.";
+            out.push((7, vec![head, Part::Words(text.into(), false)]));
+        }
         if !self.procs.is_empty() {
             let head = Part::Head("Uses now".into(), None);
             out.push((0, vec![head, Part::Numbers(self.usage.clone())]));
@@ -590,6 +595,9 @@ impl Details {
             out.push((5, self.procs_card()));
         }
         out.push((6, self.activity_card()));
+        if self.meta.path == COMPRESSED {
+            return out;
+        }
         if is_file_path(&self.meta.path) {
             out.push((3, self.file_card()));
             out.push((4, self.path_card()));
