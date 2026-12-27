@@ -13,8 +13,9 @@ use crate::recorder::{lock, DbJob, Reply, Shared, DEV_GPU};
 use crate::reg::{self, Root};
 use crate::sensors::split::{self, Costs};
 use crate::ui::fmt;
-use crate::ui::gfx::{Align, Font, Gfx, Rect};
-use crate::ui::kit::{self, font, heading, mix, rect, AppLine, Look};
+use crate::ui::gfx::{Align, Gfx, Rect};
+use crate::ui::kit::{self, faded, font, heading, rect, Look};
+use crate::ui::parts::{self, INDENT, NAME, SMALL};
 use crate::ui::screens::{self, Cmd, Panel, Screen, Title, TitleIcon};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{Event, Role, Ui, Widget};
@@ -257,7 +258,6 @@ pub fn without_gpu(shared: &Shared) -> bool {
     card && newest.is_some_and(|v| v[S_E_CPU].is_some() && v[S_E_GPU].is_none())
 }
 
-const SMALL: Font = font(12, 400);
 const GAP: f32 = 8.0;
 const ROW: f32 = 36.0;
 const BARS: f32 = 84.0;
@@ -316,19 +316,25 @@ impl Screen for Cost {
     fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         let price = Price::read(&self.shared);
         let mut y = r.y + 16.0;
-        let text = match &self.got {
-            Got::Nothing => "Reading the history\u{2026}",
-            Got::Failed => "The history cannot be read now. Trying again.",
-            Got::Empty => {
-                "Not measured: there is no record of the watts of the CPU in the last 31 days."
-            }
-            Got::Known(_) => "",
+        let state = match &self.got {
+            Got::Nothing => Some(("Reading the history\u{2026}", "")),
+            Got::Failed => Some((
+                "The history cannot be read now",
+                "It is tried again by itself.",
+            )),
+            Got::Empty => Some((
+                "No cost to show yet",
+                "The watts of the CPU were not recorded in the last 31 days.",
+            )),
+            Got::Known(_) => None,
         };
-        if !text.is_empty() {
-            y += note(g, ui, NOTE, (r.x, y), r.w, text, t);
+        if let Some(state) = state {
+            let at = rect(r.x, y, r.w, 160.0);
+            parts::say(g, ui, NOTE, at, state, None, t);
+            y += at.h;
         }
         if let Got::Known(k) = &self.got {
-            y = tiles(k, price.as_ref(), g, ui, rect(r.x, y, r.w, 72.0), t) + 12.0;
+            y = tiles(k, price.as_ref(), g, ui, rect(r.x, y, r.w, 60.0), t) + 12.0;
             if price.is_none() {
                 let text = "Without an electricity price, only kWh are shown.";
                 if self.settings {
@@ -389,37 +395,20 @@ fn spoken(dj: u64, price: Option<&Price>) -> String {
 
 /// Draws the four periods and returns where they end.
 fn tiles(k: &Known, price: Option<&Price>, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
-    let w = (r.w - 3.0 * GAP) / 4.0;
-    let h = if price.is_some() { r.h } else { r.h - 16.0 };
+    let w = r.w / 4.0;
+    let h = if price.is_some() { r.h } else { r.h - 18.0 };
     for (i, (name, dj)) in PERIODS.iter().zip(k.sums).enumerate() {
-        let at = rect(r.x + i as f32 * (w + GAP), r.y, w, h);
-        let line = |y: f32, h: f32| rect(at.x + 4.0, at.y + y, at.w - 8.0, h);
-        g.text(
-            name,
-            line(8.0, 16.0),
-            SMALL,
-            t.text_secondary,
-            Align::Center,
-        );
-        let (first, second) = match dj.map(|dj| both(dj, price)) {
-            Some((Some(money), energy)) => (money, energy),
-            Some((None, energy)) => (energy, String::new()),
-            None => ("\u{2013}".into(), String::new()),
+        let at = rect(r.x + i as f32 * w, r.y, w, h);
+        let line = |y: f32, h: f32| rect(at.x, at.y + y, at.w - 8.0, h);
+        let gray = t.text_secondary;
+        g.text(name, line(0.0, 16.0), font(12, 400), gray, Align::Left);
+        let (first, second, ink) = match dj.map(|dj| both(dj, price)) {
+            Some((Some(money), energy)) => (money, energy, t.text),
+            Some((None, energy)) => (energy, String::new(), t.text),
+            None => ("Not known".into(), String::new(), gray),
         };
-        g.text(
-            &first,
-            line(26.0, 20.0),
-            font(15, 700),
-            t.text,
-            Align::Center,
-        );
-        g.text(
-            &second,
-            line(47.0, 16.0),
-            SMALL,
-            t.text_secondary,
-            Align::Center,
-        );
+        g.text(&first, line(16.0, 22.0), font(16, 500), ink, Align::Left);
+        g.text(&second, line(38.0, 18.0), SMALL, gray, Align::Left);
         let value = dj.map_or("not recorded".into(), |dj| spoken(dj, price));
         ui.add(Widget {
             value,
@@ -444,10 +433,10 @@ fn days(
     w: f32,
     t: &Theme,
 ) -> f32 {
-    let all = rect(x, y, w, 12.0 + 20.0 + 8.0 + BARS + 4.0 + 16.0 + 8.0);
-    let head = rect(x + 16.0, y + 12.0, 110.0, 20.0);
+    let all = rect(x, y, w, 20.0 + 8.0 + BARS + 4.0 + 16.0);
+    let head = rect(x, y, 110.0, 20.0);
     heading(g, ui, DAYS_HEAD, head, "Per day", t);
-    let plot = rect(x + 16.0, y + 40.0, w - 32.0, BARS);
+    let plot = rect(x, y + 28.0, w, BARS);
     let base = plot.y + plot.h;
     let most = k.days.iter().filter_map(|d| d.1).max().unwrap_or(0).max(1);
     let step = plot.w / k.days.len().max(1) as f32;
@@ -461,11 +450,7 @@ fn days(
             let h = (dj as f64 / most as f64) as f32 * plot.h;
             let h = h.max(2.0);
             let bar = rect(at.x + 1.5, base - h, step - 3.0, h);
-            let color = if hot {
-                mix(t.accent, t.text, 0.35)
-            } else {
-                t.accent
-            };
+            let color = if hot { t.accent } else { faded(t.accent, 0.7) };
             g.rrect(bar, 2.0, Some(color), None);
         } else {
             let (a, b) = (at.x + 1.5, at.x + step - 1.5);
@@ -507,12 +492,12 @@ fn apps(
     t: &Theme,
 ) -> f32 {
     let rows = 1 + k.apps.len() + usize::from(k.others.0 > 0);
-    let all = rect(x, y, w, 12.0 + 20.0 + 4.0 + rows as f32 * ROW + 8.0);
-    let head = rect(x + 16.0, y + 12.0, w - 32.0, 20.0);
+    let all = rect(x, y, w, 20.0 + 4.0 + rows as f32 * ROW);
+    let head = rect(x, y, w, 20.0);
     heading(g, ui, APPS_HEAD, head, "Apps, last 31 days", t);
     let mut y = head.y + head.h + 4.0;
     let mut row = |g: &mut Gfx, ui: &mut Ui, id: u32, app: Option<(u32, &str)>, name: &str, dj| {
-        let r = rect(x + 16.0, y, w - 32.0, ROW);
+        let r = rect(x, y, w, ROW);
         y += ROW;
         let (money, energy) = both(dj, price);
         let money_w = if money.is_some() { 84.0 } else { 0.0 };
@@ -526,19 +511,13 @@ fn apps(
         }
         let room = rect(r.x, r.y, left.x - r.x - GAP, ROW);
         if let Some((app, path)) = app {
-            let line = AppLine {
-                app,
-                name,
-                path,
-                ..AppLine::default()
-            };
-            kit::app_name(g, ui, room, &line, t);
+            parts::app(g, ui, room, (app, path, name), (NAME, t.text), t);
         } else {
             let icon = if id == REST { "monitor" } else { "widget_2" };
-            let at = rect(r.x, r.y + ROW / 2.0 - 8.0, 16.0, 16.0);
+            let at = rect(r.x + 2.0, r.y + ROW / 2.0 - 8.0, 16.0, 16.0);
             g.icon(icon, at, t.text_secondary);
-            let at = rect(r.x + 24.0, r.y, room.w - 24.0, ROW);
-            g.text(name, at, font(14, 500), t.text, Align::Left);
+            let at = rect(r.x + INDENT, r.y, room.w - INDENT, ROW);
+            g.text(name, at, NAME, t.text, Align::Left);
         }
         ui.add(Widget {
             value: spoken(dj, price),
