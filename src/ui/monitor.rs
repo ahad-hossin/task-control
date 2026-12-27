@@ -593,9 +593,15 @@ impl Monitor {
                     self.want_cores(false); // the next frame turns it on again
                 }
                 let before = self.now;
+                // The history was cleared, or no row was taken for longer than the ring is.
+                let ring = |t| lock(&self.shared.live).ring.iter().any(|r| r.t == t);
+                let lost = self.seen.is_some_and(|t| !ring(t));
                 let new = self.take_rows();
                 let (from, to) = self.visible();
-                if self.now < before && to.saturating_sub(from) <= 300 {
+                if lost {
+                    self.reload();
+                    timebar::load(self);
+                } else if self.now < before && to.saturating_sub(from) <= 300 {
                     self.reload(); // what had slid out of the range may be in it again
                 } else if new {
                     self.fit();

@@ -352,8 +352,8 @@ fn needs_db(m: &Monitor) -> bool {
     grows(&m.timebar) || !graph_in_ring(m) || stale.is_some_and(|b| !in_ring(m, b.span.0))
 }
 
-/// Gets the points for a changed view.
-fn load(m: &mut Monitor) {
+/// Gets the points for a changed view, or after what is stored has changed.
+pub fn load(m: &mut Monitor) {
     let st = &mut m.timebar;
     (st.pending, st.mini, st.note, st.retry) = (None, None, None, (0, 0));
     st.missing = true;
