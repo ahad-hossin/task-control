@@ -44,7 +44,7 @@ use crate::ui::theme::{Color, Theme};
 use crate::ui::widgets::{
     high_contrast_theme, inside, popup, Event, Menu, MenuItem, Role, TextBox, Ui, Widget,
 };
-use crate::ui::{fmt, graph::plot_rect, strip};
+use crate::ui::{fmt, graph::plot_rect, power, strip};
 
 /// Visible time range. Times are Unix seconds UTC.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1247,12 +1247,14 @@ pub fn spoken(m: &Monitor) -> String {
 
 /// What the tooltip says under the time, besides the apps: names and values at the time `t`.
 fn lines(m: &Monitor, t: i64) -> Vec<(&'static str, String)> {
-    strip::line(m, t).into_iter().collect()
+    let mut lines = power::lines(m, t);
+    lines.extend(strip::line(m, t));
+    lines
 }
 
 /// The most of them that there can be for this view.
 fn lines_max(m: &Monitor) -> usize {
-    usize::from(strip::shown(m))
+    usize::from(strip::shown(m)) + power::lines_max(m)
 }
 
 fn moment_id(t: i64) -> u32 {
@@ -1662,6 +1664,8 @@ pub fn app_text(measure: Measure, v: u64) -> String {
     match measure {
         Measure::Mem => fmt::bytes(v.saturating_mul(1024)),
         Measure::Temp => value_text(Measure::Cpu, v),
+        // The share of an app is an estimate.
+        Measure::Power => format!("~{}", value_text(measure, v)),
         _ => value_text(measure, v),
     }
 }

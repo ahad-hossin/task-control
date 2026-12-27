@@ -31,6 +31,7 @@
 //! `Action` goes only to the owner of its number. `QueryDone` goes only to the list, whose threads
 //! use it to say that they have a result; answers to queries come to `on_reply`.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::mem::take;
@@ -158,6 +159,7 @@ pub struct Monitor {
     pub list: list::State,
     pub strip: strip::State,
     pub badges: badges::State,
+    pub power: power::State,
     /// Rectangles of this frame, in the window's DIPs.
     pub layout: Layout,
     /// The widget with the keyboard focus.
@@ -216,6 +218,7 @@ impl Monitor {
             list: Default::default(),
             strip: Default::default(),
             badges: Default::default(),
+            power: Default::default(),
             layout: layout(853.0, 843.0, 0),
             focus: None,
             sys: SysVals::default(),
@@ -259,6 +262,13 @@ impl Monitor {
         view.device = view
             .device
             .filter(|id| view.measure == old.measure && there(id));
+        // Without the temperature of the CPU the tab opens with the first part that has one.
+        if view.measure == Measure::Temp
+            && old.measure != Measure::Temp
+            && self.sys.v[S_CPU_TEMP].is_none()
+        {
+            view.device = self.warm.iter().copied().find(there);
+        }
         if view == old {
             return false;
         }
@@ -348,6 +358,7 @@ impl Monitor {
         let levels = [Level::S1, Level::M1, Level::M5];
         let level = levels.into_iter().find(|l| l.secs() >= step);
         strip::points_changed(self, level.unwrap_or(Level::M5));
+        power::points_changed(self, level.unwrap_or(Level::M5));
         let view = self.view;
         let shared = self.shared.clone();
         for row in lock(&shared.live).ring.iter().filter(|r| r.t >= have) {
@@ -398,6 +409,14 @@ impl Monitor {
         let id = self.shared.ask_db(Page::Monitor.owner(), job)?;
         self.asked.push((id, part));
         Some(id)
+    }
+
+    /// Runs what blocks on a thread of its own. Its answer comes as that of a question does.
+    pub fn work(&mut self, part: Part, job: impl FnOnce() -> Reply + Send + 'static) -> u64 {
+        let id = Shared::new_id(Page::Monitor.owner());
+        self.asked.push((id, part));
+        self.shared.work(id, job);
+        id
     }
 
     // --- Values ---
@@ -791,9 +810,10 @@ impl Monitor {
         if self.per_core() {
             self.draw_cores(g, ui, t);
         } else {
-            if self.view.measure != Measure::Power || !power::draw_graph(self, g, ui, l.graph, t) {
-                self.draw_graph(g, ui, t);
+            if self.view.measure == Measure::Power {
+                power::draw_graph(self, g, l.graph, t);
             }
+            self.draw_graph(g, ui, t);
             badges::draw(self, g, ui, l.badges, t);
             strip::draw(self, g, ui, l.strip, t);
         }
@@ -1040,11 +1060,12 @@ impl Monitor {
             let label = if item.label.is_empty() {
                 0.0
             } else {
-                g.text_width(item.label, SMALL).ceil() + 6.0
+                g.text_width(&item.label, SMALL).ceil() + 6.0
             };
             let room = g.text_width(item.room, VALUE);
             let value = g.text_width(&item.value, VALUE).max(room).ceil() + 1.0;
-            let free = line.x + line.w - x;
+            let swatch = if item.tone.is_some() { 13.0 } else { 0.0 };
+            let free = line.x + line.w - x - swatch;
             if free < (label + value).min(label + 40.0) {
                 g.text(
                     "\u{2026}",
@@ -1055,8 +1076,13 @@ impl Monitor {
                 );
                 break;
             }
+            if let Some(tone) = item.tone {
+                let dot = rect(x, line.y + line.h / 2.0 - 4.0, 8.0, 8.0);
+                g.rrect(dot, 2.0, Some(power::tone(tone, t)), edge(t));
+                x += 13.0;
+            }
             let at = rect(x, line.y, label, line.h);
-            g.text(item.label, at, SMALL, t.text_secondary, Align::Left);
+            g.text(&item.label, at, SMALL, t.text_secondary, Align::Left);
             let at = rect(x + label, line.y, value.min(free - label), line.h);
             g.text(&item.value, at, VALUE, t.text, Align::Left);
             x += label + value + 16.0;
@@ -1070,15 +1096,30 @@ impl Monitor {
         }
     }
 
-    /// The button at the left of the details line, if the tab has one. Returns where the rest
+    /// The buttons at the left of the details line, if the tab has any. Returns where the rest
     /// of the line starts.
     fn draw_button(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
-        let devices = self.devices();
+        let x = self.draw_choice(g, ui, r, t);
         let special = matches!(self.view.measure, Measure::Temp | Measure::Power);
-        let button = power::button(self).filter(|_| special);
-        let (id, text, name, opens) = if let Some((id, text)) = button {
-            (id, text.to_string(), text.to_string(), false)
-        } else if self.view.measure == Measure::Cpu {
+        let Some((id, text)) = power::button(self).filter(|_| special) else {
+            return x;
+        };
+        let w = (kit::button_width(g, text) - 8.0).min((r.w * 0.45).max(120.0));
+        let pill = rect(x, r.y + (r.h - 28.0) / 2.0, w, 28.0);
+        kit::pill(g, ui, id, pill, t);
+        let at = rect(pill.x + 12.0, pill.y, w - 24.0, pill.h);
+        g.text(text, at, font(13, 500), t.text, Align::Left);
+        ui.add(Widget {
+            action: id,
+            ..Widget::new(id, Role::Button, pill, text)
+        });
+        pill.x + pill.w + 16.0
+    }
+
+    /// Per-core button or device menu.
+    fn draw_choice(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
+        let devices = self.devices();
+        let (id, text, name, opens) = if self.view.measure == Measure::Cpu {
             let (text, name) = if self.cores_on {
                 ("Whole CPU", "Show the whole CPU")
             } else {
@@ -1148,7 +1189,12 @@ impl Monitor {
         let mut out = Vec::new();
         let mut put = |label, value: Option<String>, room| {
             let value = value.unwrap_or("\u{2013}".into());
-            out.push(Item { label, value, room });
+            out.push(Item {
+                label: Cow::Borrowed(label),
+                value,
+                room,
+                tone: None,
+            });
         };
         let count = |i: usize| v[i].map(|n| n.to_string());
         // Of the selected device, or of all.
@@ -1233,10 +1279,12 @@ impl Drop for Monitor {
 
 /// One entry of the details line.
 pub struct Item {
-    pub label: &'static str,
+    pub label: Cow<'static, str>,
     pub value: String,
     /// A long value of this kind: its width is kept free, so what follows stays in place.
     pub room: &'static str,
+    /// The layer of the Power graph that this is the key of: see `power::tone`.
+    pub tone: Option<usize>,
 }
 
 /// A tab of one frame.

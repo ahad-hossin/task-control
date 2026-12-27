@@ -102,7 +102,7 @@ fn end_of(p: &Pt, step: i64) -> i64 {
 
 /// Left and right edge on the graph of each point that can be seen there. As with `graph::draw`, a
 /// point holds until the next one unless a gap comes first.
-pub fn spans(m: &Monitor, pts: &[Pt], step: i64) -> Vec<(f32, f32, f64)> {
+pub fn spans<'a>(m: &Monitor, pts: &'a [Pt], step: i64) -> Vec<(f32, f32, &'a Pt)> {
     let plot = plot_rect(m.layout.graph);
     let x = |t: i64| m.x_at(t).clamp(plot.x, plot.x + plot.w);
     let mut out = Vec::with_capacity(pts.len());
@@ -113,7 +113,7 @@ pub fn spans(m: &Monitor, pts: &[Pt], step: i64) -> Vec<(f32, f32, f64)> {
         };
         let (a, b) = (x(p.t), x(end));
         if b > a {
-            out.push((a, b, p.avg));
+            out.push((a, b, p));
         }
     }
     out
@@ -291,8 +291,8 @@ fn look(heat: u32, t: &Theme) -> (f32, Color) {
 fn stretches(m: &Monitor, critical: f64) -> Vec<(f32, f32, u32)> {
     let track = &m.strip.track;
     let mut out: Vec<(f32, f32, u32)> = Vec::new();
-    for (a, b, v) in spans(m, &track.pts[0], track.step) {
-        let heat = heat(v, critical);
+    for (a, b, p) in spans(m, &track.pts[0], track.step) {
+        let heat = heat(p.avg, critical);
         match out.last_mut() {
             Some(last) if last.2 == heat && a <= last.1 => last.1 = b,
             _ => out.push((a, b, heat)),
@@ -389,7 +389,7 @@ mod tests {
         tick(&mut m, warm(T0 + 10, Some(620), 700));
         assert_eq!(m.strip.track.last[0], Some(620.0));
         let fresh = Monitor::new(m.shared.clone());
-        assert_eq!(fresh.strip.pts, m.strip.track.pts[0]);
+        assert_eq!(fresh.strip.track.pts[0], m.strip.track.pts[0]);
         // The first GPU that has a temperature.
         open(&mut m, Measure::Gpu);
         assert_eq!(
