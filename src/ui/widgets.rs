@@ -12,6 +12,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use crate::model::Measure;
 use crate::ui::appicons::AppIcons;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
+use crate::ui::kit::faded;
 use crate::ui::motion::{self, Animated};
 use crate::ui::theme::{Color, Theme};
 
@@ -20,7 +21,7 @@ pub const WINDOW_IDS: u32 = 0xFFFF_0000;
 /// ID of a screen's search box: Ctrl+F moves the focus to it.
 pub const SEARCH_ID: u32 = 1;
 /// ID of the first row of the open menu; the others follow.
-const MENU_IDS: u32 = 0xFFFF_1000;
+pub(super) const MENU_IDS: u32 = 0xFFFF_1000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Role {
@@ -163,6 +164,8 @@ pub struct Ui {
     /// Hover of the widget under the pointer now, and of the one it left last.
     glow: (Option<u32>, Animated),
     cool: (Option<u32>, Animated),
+    /// What `eased` was asked for, and whether that was in this frame.
+    pub(super) eased: Vec<(u32, Animated, bool)>,
     /// The keyboard was used last, so the focus mark is shown.
     pub keyboard: bool,
     /// The open menu. Set it with `open_menu`.
@@ -191,6 +194,23 @@ impl Ui {
         part(self.glow).or_else(|| part(self.cool)).unwrap_or(0.0)
     }
 
+    /// `to`, or on the way there from what it was: for a switch, a mark, or a row that opens. `id`
+    /// says whose number it is, and is any that is used for one number only. The first time it is
+    /// there at once.
+    pub fn eased(&mut self, id: u32, to: f32) -> f32 {
+        let at = self.eased.iter().position(|e| e.0 == id);
+        let at = at.unwrap_or_else(|| {
+            self.eased.push((id, Animated::new(to), true));
+            self.eased.len() - 1
+        });
+        let (_, value, seen) = &mut self.eased[at];
+        *seen = true;
+        if value.target() != to {
+            value.go(to, motion::FOLLOW);
+        }
+        value.value()
+    }
+
     /// Takes over what is under the pointer now, for `heat`.
     fn warm(&mut self) {
         if self.hot != self.glow.0 {
@@ -213,10 +233,21 @@ impl Ui {
     /// Starts a new frame. Focus and the open menu stay.
     pub fn begin(&mut self) {
         self.warm();
+        self.eased.retain_mut(|e| std::mem::take(&mut e.2));
         self.widgets.clear();
         self.icons.begin();
         self.dialog.clear();
         self.modal = 0;
+    }
+
+    /// Runs `draw` for something that is only seen any more: its widgets are thrown away, and what
+    /// lies behind it can be used.
+    pub(super) fn only_drawn(&mut self, draw: impl FnOnce(&mut Ui)) {
+        let (len, modal, front) = (self.widgets.len(), self.modal, self.front);
+        draw(self);
+        self.widgets.truncate(len);
+        self.dialog.clear();
+        (self.modal, self.front) = (modal, front);
     }
 
     /// Everything added from here on is in front, inside `r`, and takes all input until the
@@ -526,7 +557,7 @@ impl Menu {
         }
         let (r, squeeze) = self.place(w.ceil() + 88.0, win);
         ui.begin_modal(r);
-        popup(g, r, 6.0, t);
+        popup(g, r, 10.0, t);
         let mut y = r.y + MENU_PAD;
         for (i, item) in self.items.iter().enumerate() {
             let row = Rect {
@@ -550,11 +581,20 @@ impl Menu {
                 (false, _) => (16.0, NOTE_FONT, t.text_secondary),
             };
             let marked = usable && ui.focus == Some(id);
+            // The mark lies inside the round outline.
+            let mark = Rect {
+                x: row.x + 5.0,
+                y: row.y + 1.0,
+                w: row.w - 10.0,
+                h: (row.h - 2.0).max(1.0),
+            };
             if marked && high_contrast_theme(t) {
-                g.rrect(row, 0.0, Some(t.accent), None);
+                g.rrect(mark, 6.0, Some(t.accent), None);
                 color = t.on_accent;
             } else if marked {
-                g.rrect(row, 0.0, Some(t.nav_pill), None);
+                let pressed = ui.down == Some(id) && ui.hot == ui.down;
+                let part = if pressed { 0.16 } else { 0.1 };
+                g.rrect(mark, 6.0, Some(faded(t.text, part)), None);
             }
             if item.checked {
                 let cx = r.x + 24.0;
@@ -619,19 +659,22 @@ pub fn rule(t: &Theme) -> Color {
     }
 }
 
-/// Panel with a soft shadow, for menus and cards in front of the rest.
+/// The surface of something in front of the rest, with its shadow: glass where the page behind it
+/// is at hand, else solid. The shadow of a tooltip, `radius` 8, ends 10 beside, 7 above and 13
+/// below it.
 pub fn popup(g: &mut Gfx, r: Rect, radius: f32, t: &Theme) {
-    for i in (1..=6u8).rev() {
-        let d = f32::from(i) * 1.5;
-        let shade = Rect {
-            x: r.x - d,
-            y: r.y - d + 3.0,
-            w: r.w + 2.0 * d,
-            h: r.h + 2.0 * d,
-        };
-        g.rrect(shade, radius + d, Some(Color(0x0500_0000)), None);
+    if high_contrast_theme(t) {
+        g.rrect(r, radius, Some(t.panel), Some((t.text, 1.0)));
+        return;
     }
-    g.rrect(r, radius, Some(t.panel), Some((rule(t), 1.0)));
+    // A tooltip lies close to the page, the others far in front.
+    let reach = if radius <= 8.0 { 10.0 } else { 34.0 };
+    g.shadow(r, radius, reach, t.shadow());
+    if g.glass(r, radius) {
+        g.shaded(r, radius, t.front_tint(), t.rim());
+    } else {
+        g.shaded(r, radius, (t.panel, t.panel), (rule(t), rule(t)));
+    }
 }
 
 /// Most characters a `TextBox` holds.
@@ -850,6 +893,21 @@ mod tests {
             ctrl: true,
             shift: false,
         }
+    }
+
+    #[test]
+    fn eased_numbers_start_in_place_and_are_forgotten() {
+        let mut ui = Ui::default();
+        motion::set_on(true);
+        assert_eq!(ui.eased(1, 5.0), 5.0);
+        let on_its_way = ui.eased(1, 9.0);
+        assert!((5.0..9.0).contains(&on_its_way));
+        ui.begin();
+        assert_eq!(ui.eased.len(), 1, "it was used in the last frame");
+        ui.begin();
+        assert!(ui.eased.is_empty());
+        motion::set_on(false);
+        assert_eq!((ui.eased(1, 5.0), ui.eased(1, 9.0)), (5.0, 9.0));
     }
 
     #[test]
