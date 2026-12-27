@@ -11,7 +11,7 @@ use crate::recorder::{lock, Query, Reply, DEV_GPU};
 use crate::ui::fmt;
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::graph::{self, plot_rect, Pt};
-use crate::ui::kit::{font, mix, rect};
+use crate::ui::kit::{faded, font, mix, rect};
 use crate::ui::monitor::{self, Monitor, Part, View, STRIP_IDS};
 use crate::ui::theme::{Color, Theme};
 use crate::ui::timebar::{point_at, Range};
@@ -251,7 +251,7 @@ pub fn line(m: &Monitor, t: i64) -> Option<(&'static str, String)> {
 }
 
 /// Up to here the strip is thin and has the accent color. 0.1 °C.
-const WARM: f64 = 600.0;
+const WARM: f64 = 800.0;
 /// Steps from there to the critical temperature, so that small changes need no rectangle each.
 const STEPS: u32 = 10;
 
@@ -311,7 +311,7 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     for (a, b, heat) in stretches(m, critical(m, of)) {
         let (h, color) = look(heat, t);
         let bar = rect(a, mid - h / 2.0, b - a, h);
-        g.rrect(bar, 0.0, Some(mix(t.bg_bottom, color, 0.65)), None);
+        g.rrect(bar, 0.0, Some(faded(color, 0.65)), None);
     }
     let value = match m.view.range {
         Range::Live(_) => m.strip.track.last[0],
@@ -322,7 +322,7 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     let x = plot.x + plot.w + 8.0;
     let at = rect(x, mid - 8.0, r.x + r.w - x, 16.0);
     let text = value.as_deref().unwrap_or("\u{2013}");
-    g.text(text, at, font(12, 400), t.text_secondary, Align::Left);
+    g.text(text, at, font(12, 400), t.text_secondary, Align::Right);
     let said = value.as_deref().unwrap_or("unknown");
     let said = format!("{}: {said}", name(of));
     ui.add(Widget::new(STRIP_IDS.start, Role::Image, r, said));
@@ -367,7 +367,7 @@ mod tests {
             };
             assert_eq!(at(950.0), (8.0, red));
             assert_eq!(at(1100.0), (8.0, red));
-            assert!((3.1..7.9).contains(&at(780.0).0));
+            assert!((3.1..7.9).contains(&at(880.0).0));
         }
         // A limit below 60 degrees still leaves room for the way to it.
         assert_eq!((heat(300.0, 500.0), heat(500.0, 500.0)), (0, STEPS));

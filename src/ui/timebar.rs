@@ -38,8 +38,9 @@ use crate::recorder::{lock, Query, Reply};
 use crate::rollup::reconstruct;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::graph::{self, Pt};
-use crate::ui::kit::{edge, faded, font, rect};
+use crate::ui::kit::{self, edge, faded, font, rect, Look};
 use crate::ui::monitor::{value, value_text, Monitor, Part, View, GRAPH, LIVE, TIMEBAR_IDS};
+use crate::ui::parts;
 use crate::ui::theme::{Color, Theme};
 use crate::ui::widgets::{
     high_contrast_theme, inside, popup, Event, Menu, MenuItem, Role, TextBox, Ui, Widget,
@@ -1331,7 +1332,7 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f3
     }
 
     if past {
-        draw_return(m, g, ui, m.layout.headline, t);
+        draw_return(g, ui, m.layout.headline, t);
     }
     let left = draw_ranges(m, g, ui, r, zoomed, t);
     m.timebar.slider = Rect::default();
@@ -1358,38 +1359,28 @@ fn draw_ranges(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, zoomed: bool,
         buttons.push((PICK + i, text, *p == period));
     }
     if zoomed {
-        buttons.push((ZOOM_OUT, "Zoom Out", false));
+        buttons.push((ZOOM_OUT, "Zoom out", false));
     }
-    let mut x = r.x + r.w;
+    // The text of the last one ends where everything else does.
+    let mut x = r.x + r.w + 8.0;
     let mut placed = Vec::new();
     for (id, text, on) in buttons {
-        let w = g.text_width(text, SMALL).ceil() + 13.0;
+        let w = parts::plain_width(g, text);
         x -= w;
         placed.push((id, text, on, rect(x, r.y, w, r.h)));
     }
     // Added from the left, so Tab goes the way the eye does.
     for (id, text, on, at) in placed.into_iter().rev() {
-        if on || ui.hot == Some(id) {
-            g.rrect(at, 6.0, Some(t.nav_pill), edge(t));
-        }
-        let ink = if on { t.text } else { t.text_secondary };
-        g.text(text, at, SMALL, ink, Align::Center);
         let name = match id {
             PERIOD => "Time period",
-            ZOOM_OUT => "Zoom Out",
+            ZOOM_OUT => "Zoom out",
             _ => PERIODS[(id - PICK) as usize].1,
         };
-        ui.add(Widget {
-            action: id,
-            selected: on,
-            expanded: (id == PERIOD).then_some(false),
-            value: if id == PERIOD {
-                period.label().into()
-            } else {
-                String::new()
-            },
-            ..Widget::new(id, Role::Button, at, name)
-        });
+        parts::plain(g, ui, id, at, text, Some(on), name, t);
+        if let Some(widget) = ui.widgets.last_mut().filter(|w| w.id == PERIOD) {
+            widget.expanded = Some(false);
+            widget.value = period.label().into();
+        }
         if id == PERIOD && take(&mut m.timebar.menu) {
             let item = |(i, (p, label)): (usize, &(Period, &str))| {
                 MenuItem::new(*label, PICK + i as u32).checked(*p == period)
@@ -1405,33 +1396,18 @@ fn draw_ranges(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, zoomed: bool,
     x
 }
 
-/// At the right end of the headline.
-fn draw_return(m: &Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
-    let text = match m.view.pinned {
-        Some(p) if (m.now() - p).abs() < DAY => fmt::axis_time(p, 600),
-        Some(p) => fmt::axis_time(p, 30 * DAY),
-        None => "Live".into(),
-    };
-    let text_w = g.text_width(&text, TEXT).ceil() + 1.0;
-    let (w, h) = (text_w + 46.0, 28.0);
-    let end = r.x + r.w;
-    let y = r.y + (r.h - h) / 2.0;
-    let at = rect(end - w, y, w, h);
-    g.rrect(at, h / 2.0, Some(t.return_live), None);
-    if ui.hot == Some(RETURN) {
-        let ring = rect(at.x + 2.0, at.y + 2.0, w - 4.0, h - 4.0);
-        g.rrect(ring, h / 2.0 - 2.0, None, Some((t.on_return_live, 1.0)));
-    }
-    let label = rect(at.x + 12.0, at.y, text_w, h);
-    g.text(&text, label, TEXT, t.on_return_live, Align::Left);
-    let dot = rect(end - 25.0, at.y + 4.0, 20.0, 20.0);
-    g.rrect(dot, 10.0, Some(t.on_return_live), None);
-    let icon = rect(dot.x + 3.0, dot.y + 3.0, 14.0, 14.0);
-    g.icon("double_alt_arrow_right", icon, t.return_live);
-    ui.add(Widget {
-        action: RETURN,
-        ..Widget::new(RETURN, Role::Button, at, "Return to live")
-    });
+const BACK: &str = "Return to live";
+
+/// Width of the button that `draw` puts at the right end of the headline.
+pub fn return_width(g: &mut Gfx) -> f32 {
+    kit::button_width(g, BACK)
+}
+
+/// At the right end of the headline, which says what time is shown.
+fn draw_return(g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
+    let w = return_width(g);
+    let at = rect(r.x + r.w - w, r.y + (r.h - 28.0) / 2.0, w, 28.0);
+    kit::button(g, ui, RETURN, at, BACK, Look::Main, true, t);
 }
 
 /// Left and right edge of the frame around `part`, never too thin to be grabbed.
@@ -1462,24 +1438,16 @@ fn draw_slider(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     };
     let ends = [from, to].map(|at| fmt::axis_time(at, shown));
     let texts = ends.each_ref().map(|s| g.text_width(s, SMALL).ceil() + 1.0);
-    let side = texts[0].max(texts[1]) + 25.0;
+    let side = texts[0].max(texts[1]) + 12.0;
     let track = rect(r.x + side, r.y, (r.w - 2.0 * side).max(24.0), r.h);
-    let line = if high_contrast_theme(t) {
-        t.text
-    } else {
-        t.period_button
-    };
-    g.rrect(
-        r,
-        r.h / 2.0,
-        Some(faded(t.tab_idle, 0.5)),
-        Some((line, 1.0)),
-    );
-    for (text, x) in ends.iter().zip([r.x, r.x + r.w - side]) {
-        g.text(text, rect(x, r.y, side, r.h), SMALL, t.text, Align::Center);
+    for (text, x, align) in [
+        (&ends[0], r.x, Align::Left),
+        (&ends[1], r.x + r.w - side, Align::Right),
+    ] {
+        let at = rect(x, r.y, side, r.h);
+        g.text(text, at, SMALL, t.text_secondary, align);
     }
-    let bed = rect(track.x, track.y + 1.0, track.w, track.h - 2.0);
-    g.rrect(bed, 0.0, Some(faded(t.accent, 0.06)), None);
+    g.rrect(track, 6.0, Some(faded(t.text, 0.05)), edge(t));
     let (pts, step, measure) = match &m.timebar.back {
         Some(b) => (&b.pts[..], b.step, b.measure),
         None => (m.points(), m.timebar.level.secs(), m.view.measure),
@@ -1488,7 +1456,7 @@ fn draw_slider(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     let flat = |p: &Pt| Pt { peak: p.avg, ..*p };
     let pts: Vec<Pt> = pts.iter().map(flat).collect();
     let scale = graph::scale(&pts, measure);
-    let at = rect(track.x, track.y + 4.0, track.w, track.h - 6.0);
+    let at = rect(track.x, track.y + 6.0, track.w, track.h - 9.0);
     // Paler than the graph itself, so that the frame stands out.
     let pale = Theme {
         accent: if high_contrast_theme(t) {
@@ -1506,16 +1474,19 @@ fn draw_slider(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         _ => m.visible(),
     };
     let (a, b) = frame_px(m, part);
-    let frame = rect(a - 1.0, r.y - 3.0, b - a + 2.0, r.h + 6.0);
+    let held = ui.hot == Some(SLIDER + m.timebar.moves % 2) || m.timebar.drag.is_some();
+    let frame = rect(a, r.y + 0.75, b - a, r.h - 1.5);
+    let (fill, line) = if held { (0.16, 2.0) } else { (0.10, 1.5) };
     g.rrect(
         frame,
         6.0,
-        Some(faded(t.accent, 0.08)),
-        Some((t.accent, 2.0)),
+        Some(faded(t.accent, fill)),
+        Some((t.accent, line)),
     );
-    for x in [frame.x + 1.0, frame.x + frame.w - 1.0] {
-        let (y0, y1) = (frame.y + 6.0, frame.y + frame.h - 6.0);
-        g.line((x, y0), (x, y1), t.accent, 4.0, false);
+    // The two ends can be taken.
+    for x in [a, b] {
+        let grip = rect(x - 3.0, r.y + r.h / 2.0 - 8.0, 6.0, 16.0);
+        g.rrect(grip, 3.0, Some(t.accent), None);
     }
     if let Some(note) = m.timebar.note {
         let w = g.text_width(note, SMALL).ceil() + 17.0;
@@ -1659,11 +1630,14 @@ pub fn draw_over(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
         g.line((x, plot.y), (x, bottom + 6.0), t.text_secondary, 1.0, false);
     }
     if let Some((at, x)) = m.view.pinned.and_then(|p| Some((p, place(p)?))) {
-        let color = t.return_live;
-        g.line((x, plot.y), (x, bottom), color, 1.5, false);
-        for y in [plot.y, bottom] {
-            g.rrect(rect(x - 3.0, y - 3.0, 6.0, 6.0), 3.0, Some(color), None);
-        }
+        g.line((x, plot.y), (x, bottom), t.text, 1.5, false);
+        // Where it is on the graph is what the headline and the list are about.
+        g.rrect(
+            rect(x - 4.0, plot.y - 4.0, 8.0, 8.0),
+            4.0,
+            Some(t.text),
+            None,
+        );
         let mark = rect(x - 4.0, plot.y - 4.0, 8.0, plot.h + 8.0);
         ui.add(Widget {
             action: PIN,
@@ -1698,8 +1672,6 @@ pub fn app_text(measure: Measure, v: u64) -> String {
     match measure {
         Measure::Mem => fmt::bytes(v.saturating_mul(1024)),
         Measure::Temp => value_text(Measure::Cpu, v),
-        // The share of an app is an estimate.
-        Measure::Power => format!("~{}", value_text(measure, v)),
         _ => value_text(measure, v),
     }
 }
@@ -3449,8 +3421,10 @@ mod tests {
             assert!(data > 100);
         }
         for name in ["3 hours", "30 days"] {
-            press("Time period");
-            pump();
+            if name == "3 hours" {
+                press("Time period");
+                pump();
+            }
             press(name);
             arrive(hwnd);
             hover(name);

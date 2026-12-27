@@ -22,7 +22,7 @@ use crate::ui::dialog::{Dialog, Look};
 use crate::ui::fmt;
 use crate::ui::gfx::{Gfx, Rect};
 use crate::ui::graph::{self, plot_rect, Pt};
-use crate::ui::kit::{mix, rect};
+use crate::ui::kit::{faded, rect};
 use crate::ui::monitor::{Item, Monitor, Part, View, POWER_IDS};
 use crate::ui::screens::{Cmd, Page, Panel};
 use crate::ui::strip::{spans, Track};
@@ -39,8 +39,8 @@ const INSTALL: u32 = POWER_IDS.start + 2;
 const LAYERS: [(&str, usize); 4] = [
     ("CPU", S_E_CPU),
     ("GPU", S_E_GPU),
-    ("Parts", S_E_EST),
-    ("Loss", S_E_LOSS),
+    ("Other parts", S_E_EST),
+    ("Power supply", S_E_LOSS),
 ];
 const ESTIMATED: usize = 2;
 /// Seconds until the energy of today is asked for again.
@@ -65,8 +65,8 @@ pub struct State {
 
 /// Color of a layer.
 pub fn tone(layer: usize, t: &Theme) -> Color {
-    const PARTS: [f32; 4] = [0.95, 0.62, 0.38, 0.2];
-    mix(t.bg_bottom, t.accent, PARTS[layer.min(3)])
+    const PARTS: [f32; 4] = [0.7, 0.46, 0.28, 0.14];
+    faded(t.accent, PARTS[layer.min(3)])
 }
 
 /// `0.1 W`, with the sign of an estimate.
@@ -420,13 +420,18 @@ mod tests {
             [
                 ("CPU", "80.4 W".to_string()),
                 ("GPU", "210 W".into()),
-                ("Parts", "~31.0 W".into()),
-                ("Loss", "~3.6 W".into()),
+                ("Other parts", "~31.0 W".into()),
+                ("Power supply", "~3.6 W".into()),
             ]
         );
         assert_eq!(
             label(&items(&m)),
-            ["CPU 81.9 W", "GPU 210 W", "Parts ~31.0 W", "Loss ~3.6 W"]
+            [
+                "CPU 81.9 W",
+                "GPU 210 W",
+                "Other parts ~31.0 W",
+                "Power supply ~3.6 W"
+            ]
         );
         // On another tab nothing is kept and nothing is said.
         open(&mut m, Measure::Cpu);
@@ -441,7 +446,12 @@ mod tests {
         // There is a graphics card, so its line stays and says that it is not known.
         assert_eq!(
             label(&items(&m)),
-            ["CPU 80.0 W", "GPU \u{2013}", "Parts ~0.0 W", "Loss ~3.6 W"]
+            [
+                "CPU 80.0 W",
+                "GPU \u{2013}",
+                "Other parts ~0.0 W",
+                "Power supply ~3.6 W"
+            ]
         );
         let said = lines(&m, T0 + 2);
         assert_eq!(said.len(), 3, "{said:?}");

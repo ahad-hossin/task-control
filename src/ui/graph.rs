@@ -376,7 +376,7 @@ fn label(measure: Measure, v: f64) -> String {
         Measure::Cpu | Measure::Mem | Measure::Gpu => format!("{}%", whole / 100),
         Measure::Disk | Measure::Net if whole > 0 => fmt::rate(whole),
         Measure::Temp => fmt::temp(whole),
-        Measure::Power => fmt::watts(whole),
+        Measure::Power if whole > 0 => fmt::watts(whole),
         _ => whole.to_string(),
     }
 }
@@ -430,7 +430,7 @@ pub fn draw(
                 w: GUTTER - 8.0,
                 h: 2.0 * PAD,
             };
-            g.text(&label(measure, v), at, font, gray, Align::Left);
+            g.text(&label(measure, v), at, font, gray, Align::Right);
             y
         };
         level(g, scale.top);
@@ -508,7 +508,7 @@ pub fn draw(
             g.gradient_fill_between(&band, &soft, y0, y1);
         }
     }
-    g.gradient_fill_between(&outline(&lines), &paint(0x80, 0x10), y0, y1);
+    g.gradient_fill_between(&outline(&lines), &paint(0x58, 0x08), y0, y1);
     let solid = paint(0xFF, 0xFF);
     for line in &lines {
         g.gradient_line(line, &solid, y0, y1, width_px / px);

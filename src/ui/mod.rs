@@ -10,6 +10,8 @@ pub mod dialog;
 pub mod event_panel;
 pub mod events;
 pub mod fmt;
+#[cfg(test)]
+mod gallery;
 pub mod gfx;
 pub mod graph;
 pub mod icons;
@@ -18,6 +20,7 @@ pub mod kit;
 pub mod list;
 pub mod monitor;
 pub mod motion;
+pub mod parts;
 pub mod power;
 pub mod screens;
 pub mod scroll;

@@ -38,12 +38,12 @@ use crate::model::*;
 use crate::pack;
 use crate::recorder::{lock, Query, Reply, Shared, Unknown};
 use crate::ui::actions::{why_not, Verb};
-use crate::ui::appicons::ICON;
 use crate::ui::dialog;
-use crate::ui::gfx::{Align, Font, Gfx, Rect};
+use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::graph::{self, Pt, Scale};
-use crate::ui::kit::{self, edge, font, mix, rect, Look};
+use crate::ui::kit::{self, edge, faded, font, mix, rect, Look};
 use crate::ui::monitor::{Monitor, Part, View, LIST_IDS, LIST_ROWS};
+use crate::ui::parts::{self, COUNT, HEADING, INDENT, NAME, SMALL, TEXT};
 use crate::ui::screens::{Cmd, Panel};
 use crate::ui::scroll::Scroll;
 use crate::ui::theme::Theme;
@@ -54,7 +54,9 @@ use crate::ui::widgets::{
 use crate::ui::WM_QUERY_DONE;
 
 /// Height of a row at every window size.
-pub const ROW_H: f32 = 36.0;
+pub const ROW_H: f32 = parts::ROW_H;
+/// Height of a process in the open row.
+const PROC_H: f32 = 24.0;
 
 const SORT: u32 = LIST_IDS.start;
 const CLEAR: u32 = SORT + 1;
@@ -73,6 +75,8 @@ const SUSPEND: u32 = SORT + 25;
 pub const PRIORITY: u32 = SORT + 26;
 const DETAILS: u32 = SORT + 27;
 const ALL_PROCS: u32 = SORT + 28;
+/// The button in place of the rows when the search finds nothing.
+const RESET: u32 = SORT + 29;
 /// Processes of the open row, plus their place in it.
 const PROCS: u32 = SORT + 0x100;
 /// Processes that an open row shows at first.
@@ -127,7 +131,7 @@ pub enum SortBy {
     Priority,
 }
 
-/// One line of the list, `ROW_H` high.
+/// One line of the list.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Line {
     Head(AppKind),
@@ -143,6 +147,15 @@ enum Line {
     Quiet(usize),
 }
 
+impl Line {
+    fn height(self) -> f32 {
+        match self {
+            Line::Proc(..) => PROC_H,
+            _ => ROW_H,
+        }
+    }
+}
+
 /// What the list keeps between frames: `Monitor::list`.
 #[derive(Default)]
 pub struct State {
@@ -151,6 +164,8 @@ pub struct State {
     rows: Vec<RowVm>,
     /// What the search leaves of `rows`, with the headings.
     lines: Vec<Line>,
+    /// Where each of `lines` begins, and where the last one ends.
+    tops: Vec<f32>,
     by: SortBy,
     search: TextBox,
     minis: Minis,
@@ -238,10 +253,11 @@ pub fn filter<'a>(rows: &'a [RowVm], query: &str) -> Vec<&'a RowVm> {
 }
 
 /// The lines that are at least partly in view.
-fn visible_rows(scroll: f32, height: f32, count: usize) -> Lines<usize> {
-    let from = (scroll / ROW_H).floor().max(0.0) as usize;
-    let to = ((scroll + height) / ROW_H).ceil().max(0.0) as usize;
-    from.min(count)..to.min(count)
+fn visible_rows(scroll: f32, height: f32, tops: &[f32]) -> Lines<usize> {
+    let count = tops.len().saturating_sub(1);
+    let from = tops.partition_point(|top| *top <= scroll).max(1) - 1;
+    let to = tops.partition_point(|top| *top < scroll + height);
+    from.min(count)..to.clamp(from.min(count), count)
 }
 
 // --- Values ---
@@ -695,6 +711,7 @@ impl State {
             return;
         }
         let before = self.line_of(self.selected).filter(|_| self.follow);
+        let before = before.map(|at| self.top(at));
         let mut old: HashMap<u32, RowVm> = self.rows.drain(..).map(|r| (r.app, r)).collect();
         {
             let reg = lock(&shared.apps);
@@ -733,7 +750,7 @@ impl State {
         sort_rows(&mut self.rows, self.by);
         self.relist();
         if let (Some(from), Some(to)) = (before, self.line_of(self.selected)) {
-            self.scroll.y += (to as f32 - from as f32) * ROW_H;
+            self.scroll.y += self.top(to) - from;
         }
     }
 
@@ -822,6 +839,13 @@ impl State {
         if folded > 0 {
             lines.push(Line::Quiet(folded));
         }
+        self.tops.clear();
+        self.tops.push(0.0);
+        let mut end = 0.0;
+        self.tops.extend(lines.iter().map(|line| {
+            end += line.height();
+            end
+        }));
         self.lines = lines;
         if let Some(at) = self.line_of(self.selected) {
             self.at = at;
@@ -830,6 +854,11 @@ impl State {
 
     fn line_of(&self, app: Option<u32>) -> Option<usize> {
         self.stops().find(|s| Some(s.1) == app).map(|s| s.0)
+    }
+
+    /// Where a line begins.
+    fn top(&self, line: usize) -> f32 {
+        self.tops.get(line).copied().unwrap_or_default()
     }
 
     /// Line and app of each row.
@@ -856,7 +885,7 @@ impl State {
             return false;
         };
         let page = ((list.h / ROW_H) as usize).saturating_sub(1).max(1);
-        let first_seen = (self.scroll.y / ROW_H).ceil() as usize;
+        let first_seen = self.tops.partition_point(|top| *top < self.scroll.y);
         let here = stops.iter().position(|s| Some(s.1) == self.selected);
         // Without a selection a key goes to where the list is, or to where the app was.
         let near = |line: usize| stops.iter().position(|s| s.0 >= line).unwrap_or(last);
@@ -900,7 +929,7 @@ impl State {
 
     /// Height of all lines.
     fn height(&self) -> f32 {
-        self.lines.len() as f32 * ROW_H
+        self.top(self.lines.len())
     }
 
     /// The mouse is dragging the scroll bar.
@@ -928,10 +957,10 @@ fn procs_of(shared: &Shared, app: u32) -> Vec<u32> {
 impl State {
     /// Makes the lines again and keeps the row of `app` where it is on the screen.
     fn relist_around(&mut self, app: u32) {
-        let from = self.line_of(Some(app));
+        let from = self.line_of(Some(app)).map(|at| self.top(at));
         self.relist();
         if let (Some(from), Some(to)) = (from, self.line_of(Some(app))) {
-            self.scroll.y = (self.scroll.y + (to as f32 - from as f32) * ROW_H).max(0.0);
+            self.scroll.y = (self.scroll.y + self.top(to) - from).max(0.0);
         }
         self.used = Some(Instant::now());
     }
@@ -957,7 +986,7 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             s.menu = true;
             true
         }
-        Event::Action(CLEAR) => {
+        Event::Action(CLEAR | RESET) => {
             s.grab = Some(SEARCH_ID);
             s.clear_search()
         }
@@ -1239,12 +1268,8 @@ fn group_name(kind: AppKind) -> &'static str {
     }
 }
 
-const TEXT: Font = font(14, 400);
-const COUNT: Font = font(12, 500);
-/// Between the left edge of the list and the icons, and the right edge and the values.
+/// Between the right edge of the list and the values, where the search line has its own.
 const PAD: f32 = 8.0;
-const NAME: Font = font(14, 500);
-const SMALL: Font = font(13, 400);
 /// Below this width the list saves room.
 const NARROW: f32 = 700.0;
 
@@ -1273,30 +1298,36 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         if let Some(at) = s.line_of(s.selected) {
             // With the heading, if it is the first row.
             let first = s.stops().next().is_some_and(|f| f.0 == at);
-            let top = if first { 0.0 } else { at as f32 * ROW_H };
+            let top = if first { 0.0 } else { s.top(at) };
             s.scroll.set(r, s.height());
-            s.scroll.reveal(top, (at + 1) as f32 * ROW_H);
+            // With its buttons and processes, if it is open.
+            let mut end = at + 1;
+            while (s.lines.get(end)).is_some_and(|l| {
+                matches!(l, Line::Actions(_) | Line::Proc(..) | Line::MoreProcs(_))
+            }) {
+                end += 1;
+            }
+            s.scroll.reveal(top, s.top(end));
         }
     }
     s.scroll.set(r, s.height());
     if s.lines.is_empty() {
-        let text = if !s.rows.is_empty() {
-            format!("No app matches \u{201C}{}\u{201D}", s.search.text.trim())
+        let query = s.search.text.trim();
+        let found_none = format!("No app matches \u{201C}{query}\u{201D}");
+        let (what, button) = if !s.rows.is_empty() {
+            ((found_none.as_str(), ""), Some((RESET, "Clear search")))
         } else if waiting {
-            "Reading history".into()
+            (("Reading history", ""), None)
         } else if view.pinned.is_some() && s.failed.is_some() {
-            "History cannot be read now".into()
+            let more = "Its file cannot be used now. This tries again by itself.";
+            (("The history cannot be read", more), None)
         } else if view.pinned.is_some() {
-            "No apps were recorded at this time".into()
+            let more = "The PC may have been off, or recording was paused.";
+            (("No apps were recorded at this time", more), None)
         } else {
-            "Waiting for values from Windows".into()
+            (("Waiting for values from Windows", ""), None)
         };
-        let h = ROW_H.min(r.h);
-        if h > 0.0 {
-            let at = rect(r.x + PAD, r.y, r.w - 2.0 * PAD, h);
-            g.text(&text, at, TEXT, t.text_secondary, Align::Left);
-            ui.add(Widget::new(NOTE, Role::Text, at, text));
-        }
+        parts::say(g, ui, NOTE, r, what, button, t);
         return;
     }
     let shared = m.shared.clone();
@@ -1321,7 +1352,7 @@ fn columns(g: &mut Gfx, r: Rect, measure: Measure) -> Columns {
         Measure::Mem => "888 MB",
         Measure::Disk | Measure::Net => "888 MB/s",
         Measure::Procs => "888",
-        Measure::Power => "88.8 W",
+        Measure::Power => "~88.8 W",
     };
     let w = if r.w < NARROW { 64.0 } else { 130.0 };
     let right = r.x + r.w - PAD;
@@ -1334,74 +1365,28 @@ fn columns(g: &mut Gfx, r: Rect, measure: Measure) -> Columns {
 
 impl State {
     fn draw_search(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, measure: Measure, t: &Theme) {
-        // Sort control, at the right.
-        let by = sort_name(self.by, measure);
-        let text = format!("Sort by: {by}");
-        let text_w = g.text_width(&text, TEXT).ceil() + 1.0;
-        let w = text_w + 34.0;
-        let sort = rect(r.x + r.w - w + 4.0, r.y, w, r.h);
-        let open = ui.menu.as_ref().is_some_and(|m| m.owner == SORT);
-        let hot = open || ui.hot == Some(SORT);
-        if hot {
-            g.rrect(sort, r.h / 2.0, Some(t.search), edge(t));
-        }
-        let ink = if hot { t.text } else { t.text_secondary };
-        let at = rect(sort.x + 10.0, r.y, text_w, r.h);
-        g.text(&text, at, TEXT, ink, Align::Left);
-        let arrow = rect(at.x + text_w + 5.0, r.y + r.h / 2.0 - 6.0, 12.0, 12.0);
-        g.icon("alt_arrow_down", arrow, ink);
-
-        let mut end = sort.x - 8.0;
+        let text = format!("Sort by: {}", sort_name(self.by, measure));
+        let w = kit::choice_width(g, &text);
+        let sort = rect(r.x + r.w - w, r.y + 2.0, w, 28.0);
+        let mut end = sort.x - parts::GAP;
         let paused = self.paused.then(|| {
-            let w = g.text_width("Paused", COUNT).ceil() + 1.0;
-            let pill = rect(end - w - 34.0, r.y + 3.0, w + 34.0, r.h - 6.0);
-            g.rrect(pill, pill.h / 2.0, Some(t.accent), None);
-            let icon = rect(pill.x + 9.0, pill.y + pill.h / 2.0 - 6.0, 12.0, 12.0);
+            let w = g.text_width("Paused", COUNT).ceil() + 35.0;
+            let pill = rect(end - w, r.y + 4.0, w, 24.0);
+            g.rrect(pill, 12.0, Some(t.accent), None);
+            let icon = rect(pill.x + 9.0, pill.y + 6.0, 12.0, 12.0);
             g.icon("pause", icon, t.on_accent);
-            let at = rect(icon.x + 16.0, pill.y, w, pill.h);
+            let at = rect(icon.x + 16.0, pill.y, w - 25.0, pill.h);
             g.text("Paused", at, COUNT, t.on_accent, Align::Left);
-            end = pill.x - 8.0;
+            end = pill.x - parts::GAP;
             pill
         });
-
-        let mut field = rect(r.x, r.y, (end - r.x).clamp(0.0, 400.0), r.h);
-        let clear = (!self.search.text.is_empty()).then(|| {
-            field.w -= 28.0;
-            let at = rect(field.x + field.w + 5.0, r.y + 3.0, 22.0, 22.0);
-            if ui.hot == Some(CLEAR) {
-                g.rrect(at, 11.0, Some(t.nav_pill), edge(t));
-            }
-            let icon = rect(at.x + 4.0, at.y + 4.0, 14.0, 14.0);
-            g.icon("close", icon, t.text);
-            at
-        });
-        let focused = ui.focus == Some(SEARCH_ID);
-        if focused || ui.hot == Some(SEARCH_ID) {
-            g.rrect(field, r.h / 2.0, Some(t.search), edge(t));
-        }
-        let icon = rect(r.x + PAD, r.y + r.h / 2.0 - 8.0, 16.0, 16.0);
-        g.icon("magnifier", icon, t.text_secondary);
-        let line = rect(r.x + 32.0, r.y, (field.w - 40.0).max(0.0), r.h);
-        self.search.draw(g, line, "Search", focused, t);
-
-        ui.add(Widget {
-            value: self.search.text.clone(),
-            ..Widget::new(SEARCH_ID, Role::Edit, field, "Search apps")
-        });
-        if let Some(at) = clear {
-            ui.add(Widget {
-                action: CLEAR,
-                ..Widget::new(CLEAR, Role::Button, at, "Clear search")
-            });
-        }
+        let field = rect(r.x, r.y, (end - r.x).max(0.0), r.h);
+        let words = ("magnifier", "Search", "Search apps");
+        parts::field(g, ui, SEARCH_ID, field, &self.search, words, CLEAR, t);
         if let Some(at) = paused {
             ui.add(Widget::new(PAUSED, Role::Text, at, "The list is paused"));
         }
-        ui.add(Widget {
-            action: SORT,
-            expanded: Some(false),
-            ..Widget::new(SORT, Role::Button, sort, text)
-        });
+        kit::choice(g, ui, SORT, sort, &text, text.clone(), t);
         if take(&mut self.menu) {
             let item = |(i, by): (usize, &SortBy)| {
                 let action = SORT_BY + i as u32;
@@ -1418,6 +1403,26 @@ impl State {
         }
     }
 
+    /// The open row and what is below it belong together: one ground for all of it.
+    fn draw_open_ground(&self, g: &mut Gfx, r: Rect, t: &Theme) {
+        let Some(at) = self.open.and_then(|app| self.line_of(Some(app))) else {
+            return;
+        };
+        let end = (at + 1..self.lines.len()).find(|i| {
+            let line = self.lines[*i];
+            line.height() == ROW_H && !matches!(line, Line::Actions(_) | Line::MoreProcs(_))
+        });
+        let end = end.unwrap_or(self.lines.len());
+        let y = parts::snap(g, r.y + self.top(at) - self.scroll.y);
+        let ground = rect(
+            r.x - parts::BLEED,
+            y + 1.0,
+            r.w + parts::BLEED + 5.0,
+            self.top(end) - self.top(at) + 6.0,
+        );
+        g.rrect(ground, 8.0, Some(faded(t.text, 0.04)), edge(t));
+    }
+
     /// Draws the lines in view.
     fn draw_rows(
         &mut self,
@@ -1431,15 +1436,16 @@ impl State {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let now = now.map_or(0, |d| d.as_secs() as i64);
         // Below the name of the row.
-        let indent = r.x + PAD + 24.0;
-        g.push_clip(r);
-        for at in visible_rows(self.scroll.y, r.h, self.lines.len()) {
-            // On whole pixels, or icons and thin lines get soft.
-            let y = r.y + at as f32 * ROW_H - self.scroll.y;
-            let y = (y * g.scale()).round() / g.scale();
-            let all = rect(r.x, y, r.w, ROW_H);
+        let indent = r.x + INDENT;
+        g.push_clip(rect(r.x - parts::BLEED, r.y, r.w + 2.0 * parts::BLEED, r.h));
+        self.draw_open_ground(g, r, t);
+        for at in visible_rows(self.scroll.y, r.h, &self.tops) {
+            let line = self.lines[at];
+            let h = line.height();
+            let y = parts::snap(g, r.y + self.top(at) - self.scroll.y);
+            let all = rect(r.x, y, r.w, h);
             let top = y.max(r.y);
-            let seen = rect(r.x, top, r.w, (y + ROW_H).min(r.y + r.h) - top);
+            let seen = parts::row(rect(r.x, top, r.w, (y + h).min(r.y + r.h) - top));
             if seen.h <= 0.0 {
                 continue;
             }
@@ -1448,23 +1454,18 @@ impl State {
                 let top = a.y.max(r.y);
                 rect(a.x, top, a.w, (a.y + a.h).min(r.y + r.h) - top)
             };
-            let ground = rect(all.x, y + 1.0, all.w, ROW_H - 2.0);
-            match self.lines[at] {
+            match line {
                 Line::Head(kind) => {
                     let name = group_name(kind);
-                    let at = rect(r.x + PAD, y, r.w - 2.0 * PAD, ROW_H);
-                    g.text(name, at, font(13, 700), t.text_secondary, Align::Left);
+                    let at = rect(r.x, y, r.w, ROW_H);
+                    g.text(name, at, HEADING, t.text_secondary, Align::Left);
                     ui.add(Widget::new(HEAD + kind as u32, Role::Text, seen, name));
                 }
                 Line::Row(i) => {
                     let row = &self.rows[i];
                     let id = LIST_ROWS.start + row.app;
-                    if ui.focus == Some(id) {
-                        g.rrect(ground, 8.0, Some(t.tab_idle), edge(t));
-                    } else if ui.hot == Some(id) {
-                        let fill = mix(t.bg_bottom, t.tab_idle, 0.5);
-                        g.rrect(ground, 8.0, Some(fill), edge(t));
-                    }
+                    let chosen = ui.focus == Some(id) && self.open != Some(row.app);
+                    parts::ground(g, ui, id, all, chosen, t);
                     let uses = activity_icons(&row.activity, now);
                     let line = (row, &uses[..]);
                     draw_row(g, ui, all, &columns, line, (measure, self.whole), t);
@@ -1525,7 +1526,7 @@ impl State {
                 Line::Proc(pid, k) => {
                     // Its share and its parent come with the engine that reads them.
                     let text = format!("Process {pid}");
-                    let at = rect(indent, y, (columns.right - indent).max(0.0), ROW_H);
+                    let at = rect(indent, y, (columns.right - indent).max(0.0), h);
                     g.text(&text, at, SMALL, t.text_secondary, Align::Left);
                     ui.add(Widget::new(PROCS + k, Role::Text, cut(at), text));
                 }
@@ -1535,18 +1536,16 @@ impl State {
                     } else {
                         format!("Show all {n} processes")
                     };
-                    let w = kit::button_width(g, &text);
-                    let at = rect(indent, y + 4.0, w, 28.0);
-                    kit::button(g, ui, ALL_PROCS, at, &text, Look::Plain, true, t);
+                    let w = parts::plain_width(g, &text);
+                    // Its text begins where those above it do.
+                    let at = rect(indent - 8.0, y + 2.0, w, 28.0);
+                    parts::plain(g, ui, ALL_PROCS, at, &text, None, text.clone(), t);
                     if let Some(widget) = ui.widgets.last_mut() {
                         widget.rect = cut(at);
                     }
                 }
                 Line::Quiet(n) => {
-                    if ui.hot == Some(QUIET) || ui.focus == Some(QUIET) {
-                        let fill = mix(t.bg_bottom, t.tab_idle, 0.5);
-                        g.rrect(ground, 8.0, Some(fill), edge(t));
-                    }
+                    parts::ground(g, ui, QUIET, all, ui.focus == Some(QUIET), t);
                     let many = if n == 1 { "app" } else { "apps" };
                     let verb = if self.show_quiet { "Hide" } else { "Show" };
                     let text = format!("{verb} {n} quiet {many}");
@@ -1555,7 +1554,7 @@ impl State {
                     } else {
                         "alt_arrow_down"
                     };
-                    let at = rect(r.x + PAD + 1.0, y + ROW_H / 2.0 - 7.0, 14.0, 14.0);
+                    let at = rect(r.x + 1.0, y + ROW_H / 2.0 - 7.0, 14.0, 14.0);
                     g.icon(icon, at, t.text_secondary);
                     let at = rect(indent, y, (columns.right - indent).max(0.0), ROW_H);
                     g.text(&text, at, TEXT, t.text_secondary, Align::Left);
@@ -1654,10 +1653,10 @@ pub fn draw_marks(g: &mut Gfx, (x, mid): (f32, f32), end: f32, words: &[&str], t
         let more = format!("+{left}");
         // Room for the number, unless this is the last one.
         let rest = if left > 1 { 34.0 } else { 0.0 };
-        let fits = at + mark_width(g, word) + rest <= end;
+        let fits = at + parts::mark_width(g, word) + rest <= end;
         let text = if fits { word } else { more.as_str() };
-        if fits || at + mark_width(g, text) <= end {
-            at = kit::tag(g, (at, mid), text, (t.value_pill, t.text), t) + MARK_GAP;
+        if fits || at + parts::mark_width(g, text) <= end {
+            at = parts::mark(g, (at, mid), text, t) + MARK_GAP;
         }
         if !fits {
             break;
@@ -1671,11 +1670,6 @@ pub fn draw_marks(g: &mut Gfx, (x, mid): (f32, f32), end: f32, words: &[&str], t
 }
 
 const MARK_GAP: f32 = 6.0;
-
-/// Width of a `kit::tag`.
-fn mark_width(g: &mut Gfx, word: &str) -> f32 {
-    g.text_width(word, COUNT).ceil() + 17.0
-}
 
 /// Width that `draw_activity` needs.
 pub fn activity_width(uses: &[Use]) -> f32 {
@@ -1691,7 +1685,7 @@ pub fn draw_activity(g: &mut Gfx, (right, mid): (f32, f32), uses: &[Use], t: &Th
         let ink = if one.now { t.accent } else { t.text_secondary };
         if one.now {
             let ring = rect(x + 1.0, y - 5.0, 26.0, 26.0);
-            g.rrect(ring, 13.0, Some(mix(t.bg_bottom, t.accent, 0.14)), edge(t));
+            g.rrect(ring, 13.0, Some(faded(t.accent, 0.14)), edge(t));
         }
         g.icon(one.icon, rect(x + 6.0, y, 16.0, 16.0), ink);
         x += 28.0;
@@ -1700,7 +1694,10 @@ pub fn draw_activity(g: &mut Gfx, (right, mid): (f32, f32), uses: &[Use], t: &Th
 
 /// Width that `draw_marks` needs for all of `words`.
 pub fn marks_width(g: &mut Gfx, words: &[&str]) -> f32 {
-    let all: f32 = words.iter().map(|w| mark_width(g, w) + MARK_GAP).sum();
+    let all: f32 = words
+        .iter()
+        .map(|w| parts::mark_width(g, w) + MARK_GAP)
+        .sum();
     (all - MARK_GAP).max(0.0)
 }
 
@@ -1790,7 +1787,7 @@ fn draw_row(
     // Share of the whole. Nothing where one of the two is not known.
     if let (Some(v), Some(whole)) = (row.value, whole) {
         let track = rect(bar_x, snap(mid - 2.0), bar_w, 4.0);
-        g.rrect(track, 2.0, Some(mix(t.bg_bottom, t.text, 0.08)), edge(t));
+        g.rrect(track, 2.0, Some(faded(t.text, 0.08)), edge(t));
         let part = (v as f32 / whole as f32).clamp(0.0, 1.0) * bar_w;
         if v > 0 {
             // What is there is seen.
@@ -1799,12 +1796,9 @@ fn draw_row(
         }
     }
 
-    let at = rect(snap(r.x + PAD), snap(mid - ICON / 2.0), ICON, ICON);
-    ui.icons.draw(g, row.app, &row.path, at, t);
-
     // From the left: the name, then what is in force and "Unsigned". The icons are at the right.
     // In a narrow list they go first when there is no room, then "Unsigned".
-    let x = r.x + PAD + 24.0;
+    let x = r.x + INDENT;
     let mut end = bar_x - 16.0;
     let icons = activity_width(uses);
     let wide = r.w >= NARROW;
@@ -1819,27 +1813,20 @@ fn draw_row(
         _ => (marks_width(g, &words) + 10.0).min((end - x) * 0.5),
     };
     let tag = if row.unsigned {
-        mark_width(g, UNSIGNED) + 10.0
+        parts::mark_width(g, UNSIGNED) + 10.0
     } else {
         0.0
     };
     let room = (end - x - marks - tag).max(0.0);
-    let name_w = (g.text_width(&row.name, NAME).ceil() + 1.0).min(room);
-    g.text(
-        &row.name,
-        rect(x, r.y, name_w, r.h),
-        NAME,
-        t.text,
-        Align::Left,
-    );
-    let mut x = x + name_w;
+    let line = rect(r.x, r.y, INDENT + room, r.h);
+    let app = (row.app, row.path.as_str(), row.name.as_str());
+    let mut x = parts::app(g, ui, line, app, (NAME, t.text), t);
     if !words.is_empty() {
         x = draw_marks(g, (x + 10.0, mid), end, &words, t);
     }
     let tagged = row.unsigned && x + tag <= end;
     if tagged {
-        let ink = (t.unsigned, t.on_unsigned);
-        x = kit::tag(g, (x + 10.0, mid), UNSIGNED, ink, t);
+        x = parts::mark(g, (x + 10.0, mid), UNSIGNED, t);
     }
     let icons_shown = wide || x + 8.0 + icons <= end;
     if !wide && icons_shown {
@@ -2333,11 +2320,12 @@ mod tests {
 
     #[test]
     fn lines_in_view() {
-        assert_eq!(visible_rows(0.0, 400.0, 100), 0..12);
-        assert_eq!(visible_rows(60.0, 400.0, 100), 1..13);
-        assert_eq!(visible_rows(0.0, 400.0, 3), 0..3);
-        assert_eq!(visible_rows(9999.0, 400.0, 3), 3..3);
-        assert_eq!(visible_rows(0.0, 0.0, 3), 0..0);
+        let tops = |n: usize| (0..=n).map(|i| i as f32 * ROW_H).collect::<Vec<_>>();
+        assert_eq!(visible_rows(0.0, 400.0, &tops(100)), 0..12);
+        assert_eq!(visible_rows(60.0, 400.0, &tops(100)), 1..13);
+        assert_eq!(visible_rows(0.0, 400.0, &tops(3)), 0..3);
+        assert_eq!(visible_rows(9999.0, 400.0, &tops(3)), 3..3);
+        assert_eq!(visible_rows(0.0, 0.0, &tops(3)), 0..0);
     }
 
     #[test]
@@ -3028,7 +3016,7 @@ mod tests {
                 if window {
                     m.list.windowed.insert(id);
                 }
-                let px = 16 * scale / 100;
+                let px = 20 * scale / 100;
                 let real = apps::icon_bgra(&format!(r"C:\Windows\{exe}"), px);
                 let color = [id * 90 % 199, id * 50 % 191, id * 140 % 211, 255].map(|c| c as u8);
                 let made = || color.repeat((px * px) as usize);

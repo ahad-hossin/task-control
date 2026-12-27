@@ -50,11 +50,12 @@ use crate::recorder::{lock, DbJob, Details, Notice, Query, Reply, Shared, DEV_DI
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::graph::{self, Pt, Scale};
 use crate::ui::kit::{edge, faded, font, rect};
+use crate::ui::parts::{self, MARGIN};
 use crate::ui::screens::{Cmd, Page};
 use crate::ui::theme::Theme;
 use crate::ui::timebar::{app_value, from_ring, point_at, Range};
 use crate::ui::widgets::{Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID};
-use crate::ui::{badges, fmt, kit, list, power, strip, timebar};
+use crate::ui::{badges, fmt, list, power, strip, timebar};
 
 /// Widget IDs and action numbers of this file, and of each part.
 pub const MONITOR_IDS: Ids<u32> = 0x100..0x1_0000;
@@ -152,8 +153,8 @@ pub enum Part {
     Headline,
 }
 
-/// Number of processors and complete app list.
-type Apps = Option<(u32, Vec<Entry>)>;
+/// System values and complete app list of one moment.
+type Apps = Option<(SysVals, Vec<Entry>)>;
 
 pub struct Monitor {
     pub shared: Arc<Shared>,
@@ -790,7 +791,7 @@ impl Monitor {
             Part::Headline => match self.apps_asked.take_if(|a| a.0 == id) {
                 Some((_, t)) => {
                     let found = match reply {
-                        Reply::Moment(Some((row, apps))) => Some((row.sys.n, apps)),
+                        Reply::Moment(Some((row, apps))) => Some((row.sys, apps)),
                         _ => None,
                     };
                     self.apps_at = Some((t, found));
@@ -886,18 +887,21 @@ impl Monitor {
                 break;
             }
         }
-        let mut x = r.x;
+        // The text of the first one begins where everything else does.
+        let mut x = r.x - tabs.first().map_or(0.0, |t| t.pad);
         for tab in &tabs {
             let id = TAB + tab.measure as u32;
             let on = tab.measure == self.view.measure;
             let at = rect(x, r.y, tab.w, r.h);
-            if ui.hot == Some(id) && !on {
-                g.rrect(at, 6.0, Some(t.nav_pill), edge(t));
+            let heat = ui.heat(id).min(1.0);
+            if heat > 0.0 && !on {
+                g.rrect(at, 8.0, Some(faded(t.text, 0.06 * heat)), edge(t));
             }
-            let name = rect(at.x + tab.pad, at.y + 2.0, at.w - 2.0 * tab.pad, 16.0);
-            g.text(tab.name, name, SMALL, t.text_secondary, Align::Left);
-            let value = rect(name.x, at.y + 18.0, name.w, 18.0);
-            let ink = if on { t.text } else { t.text_secondary };
+            let lit = on || ui.hot == Some(id);
+            let ink = if lit { t.text } else { t.text_secondary };
+            let name = rect(at.x + tab.pad, at.y + 3.0, at.w - 2.0 * tab.pad, 16.0);
+            g.text(tab.name, name, SMALL, ink, Align::Left);
+            let value = rect(name.x, at.y + 19.0, name.w, 18.0);
             g.text(&tab.value, value, VALUE, ink, Align::Left);
             if on {
                 let line = rect(name.x, at.y + at.h - 2.0, name.w, 2.0);
@@ -918,12 +922,12 @@ impl Monitor {
         self.view.pinned.is_some() || matches!(self.view.range, Range::Fixed(..))
     }
 
-    /// The complete app list of `t` and the number of processors, kept for the next frames.
-    fn apps_at(&mut self, t: i64) -> Option<(u32, &[Entry])> {
+    /// The system values and the complete app list of `t`, kept for the next frames.
+    fn apps_at(&mut self, t: i64) -> Option<(&SysVals, &[Entry])> {
         if self.apps_at.as_ref().is_none_or(|a| a.0 != t) {
             let found = from_ring(self, t, true);
             match found {
-                Some((row, apps)) => self.apps_at = Some((t, Some((row.sys.n, apps)))),
+                Some((row, apps)) => self.apps_at = Some((t, Some((row.sys, apps)))),
                 // The ring no longer has it: ask the history, once per moment.
                 None if self.past() => {
                     if self.apps_asked.is_none() {
@@ -936,8 +940,8 @@ impl Monitor {
                 None => self.apps_at = Some((t, None)),
             }
         }
-        let (n, apps) = self.apps_at.as_ref()?.1.as_ref()?;
-        Some((*n, apps))
+        let (sys, apps) = self.apps_at.as_ref()?.1.as_ref()?;
+        Some((sys, apps))
     }
 
     /// The value and the sentence of the headline.
@@ -955,7 +959,7 @@ impl Monitor {
             let v = (n > 0).then(|| (sum / n as f64).round() as u64);
             let long = (to - from).max(601);
             let text = format!(
-                "on average, {} to {}",
+                "on average from {} to {}",
                 fmt::axis_time(from, long),
                 fmt::axis_time(to, long)
             );
@@ -972,8 +976,8 @@ impl Monitor {
         );
         if let (true, None, Some(t)) = (by_app, self.view.device, at) {
             let shared = self.shared.clone();
-            if let Some((n, apps)) = self.apps_at(t) {
-                let each = apps.iter().map(|e| (e.id, app_value(e, measure, n)));
+            if let Some((sys, apps)) = self.apps_at(t) {
+                let each = apps.iter().map(|e| (e.id, app_value(e, measure, sys.n)));
                 sum = Some(each.clone().fold(0, |a: u64, e| a.saturating_add(e.1)));
                 let most = each.max_by_key(|e| e.1).filter(|e| e.1 > 0);
                 let names = lock(&shared.apps);
@@ -982,7 +986,14 @@ impl Monitor {
         }
         let total = self.sys.v[S_MEM_TOTAL].map(|kb| fmt::bytes(kb.saturating_mul(1024)));
         let card = self.details.devices.iter().any(|d| d.kind == DEV_GPU);
-        let watts = [S_E_CPU, S_E_GPU, S_E_EST, S_E_LOSS].map(|i| self.sys.v[i]);
+        let layers = [S_E_CPU, S_E_GPU, S_E_EST, S_E_LOSS];
+        let watts = match at.filter(|_| measure == Measure::Power && self.past()) {
+            // Not those of now.
+            Some(t) => self
+                .apps_at(t)
+                .map_or([None; 4], |(sys, _)| layers.map(|i| sys.v[i])),
+            None => layers.map(|i| self.sys.v[i]),
+        };
         let words = Words {
             measure,
             value,
@@ -993,9 +1004,13 @@ impl Monitor {
             watts,
             card,
             when: when.as_deref(),
+            moment: at.is_some(),
         };
-        let shown = value.map(|v| value_text(measure, v));
-        (shown.unwrap_or("\u{2013}".into()), sentence(&words))
+        let text = sentence(&words);
+        match value {
+            Some(v) => (value_text(measure, v), text),
+            None => (text, String::new()),
+        }
     }
 
     fn draw_headline(&mut self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
@@ -1004,8 +1019,12 @@ impl Monitor {
         let big = font(30, 500);
         let w = g.text_width(&value, big).ceil() + 1.0;
         g.text(&value, rect(r.x, r.y, w, r.h), big, t.text, Align::Left);
-        // Room for "Return to live" at the right.
-        let end = r.w - if self.past() { 130.0 } else { 0.0 };
+        let button = if self.past() {
+            timebar::return_width(g) + 12.0
+        } else {
+            0.0
+        };
+        let end = r.w - button;
         let at = rect(
             r.x + w + 12.0,
             r.y + 4.0,
@@ -1013,7 +1032,20 @@ impl Monitor {
             r.h - 4.0,
         );
         g.text(&text, at, font(14, 400), t.text, Align::Left);
-        let name = format!("{value}. {text}");
+        let name = if text.is_empty() {
+            value
+        } else {
+            format!("{value}. {text}")
+        };
+        // The list goes on showing now, which has to be said where the graph does not.
+        if self.view.pinned.is_none() && matches!(self.view.range, Range::Fixed(..)) {
+            let hint = "The list shows now. Click the graph for an earlier moment.";
+            let used = g.text_width(&text, font(14, 400)).ceil() + 16.0;
+            let at = rect(at.x + used, at.y, at.w - used, at.h);
+            if g.text_width(hint, SMALL).ceil() <= at.w {
+                g.text(hint, at, SMALL, t.text_secondary, Align::Left);
+            }
+        }
         let all = rect(r.x, r.y, end.max(0.0), r.h);
         ui.add(Widget::new(HEADLINE, Role::Text, all, name));
     }
@@ -1046,8 +1078,9 @@ impl Monitor {
         for (at, text) in ticks(from, to, plot.w, ahead) {
             let x = self.x_at(at);
             let half = g.text_width(&text, SMALL).ceil() / 2.0 + 1.0;
-            let seen = ((x - plot.x + 8.0) / 40.0).min((right + 40.0 - x) / 40.0);
-            if seen <= 0.0 || x - half < 2.0 {
+            // Gone before it is left of the graph.
+            let seen = ((x - half - plot.x) / 24.0).min((right + 40.0 - x) / 40.0);
+            if seen <= 0.0 {
                 continue;
             }
             let color = faded(t.text_secondary, seen);
@@ -1111,7 +1144,7 @@ impl Monitor {
             let y = r.y + (i / cols) as f32 * (h + gap);
             let cell = rect(x, y, w, h);
             let whole = (u32::from(v) + 50) / 100;
-            g.rrect(cell, 6.0, Some(t.card), edge(t));
+            g.rrect(cell, 6.0, Some(faded(t.text, 0.04)), edge(t));
             if graphs {
                 let head = rect(x + 6.0, y + 2.0, w - 12.0, 16.0);
                 g.text(&i.to_string(), head, SMALL, t.text_secondary, Align::Left);
@@ -1202,8 +1235,8 @@ impl Monitor {
             } else {
                 g.text_width(&item.label, SMALL).ceil() + 6.0
             };
-            let room = g.text_width(item.room, VALUE);
-            let value = g.text_width(&item.value, VALUE).max(room).ceil() + 1.0;
+            let room = g.text_width(item.room, FACT);
+            let value = g.text_width(&item.value, FACT).max(room).ceil() + 1.0;
             let swatch = if item.tone.is_some() { 13.0 } else { 0.0 };
             // A fact is there as a whole or not at all.
             if x + swatch + label + value > line.x + line.w - more_w {
@@ -1220,8 +1253,8 @@ impl Monitor {
             let at = rect(x, line.y, label, line.h);
             g.text(&item.label, at, SMALL, t.text_secondary, Align::Left);
             let at = rect(x + label, line.y, value, line.h);
-            g.text(&item.value, at, SMALL, t.text_secondary, Align::Left);
-            x += label + value + 14.0;
+            g.text(&item.value, at, FACT, t.text_secondary, Align::Left);
+            x += label + value + 16.0;
         }
         if all.is_empty() {
             return;
@@ -1234,10 +1267,12 @@ impl Monitor {
         }
         let dots = rect(x.min(line.x + line.w - more_w), line.y, more_w, line.h);
         let at = rect(line.x, line.y, dots.x + dots.w - line.x, line.h);
-        if ui.hot == Some(DETAILS) {
-            g.rrect(at, 6.0, None, Some((t.text_secondary, 1.0)));
+        let heat = ui.heat(DETAILS).min(1.0);
+        if heat > 0.0 {
+            let ground = rect(at.x - 8.0, at.y, at.w + 12.0, at.h);
+            g.rrect(ground, 8.0, Some(faded(t.text, 0.06 * heat)), edge(t));
         }
-        g.text("\u{2026}", dots, VALUE, t.text, Align::Center);
+        g.text("\u{2026}", dots, VALUE, t.text_secondary, Align::Center);
         ui.add(Widget {
             action: DETAILS,
             expanded: Some(false),
@@ -1260,16 +1295,10 @@ impl Monitor {
         let Some((id, text)) = power::button(self).filter(|_| special) else {
             return x;
         };
-        let w = (kit::button_width(g, text) - 8.0).min((r.w * 0.45).max(120.0));
-        let pill = rect(x, r.y + (r.h - 28.0) / 2.0, w, 28.0);
-        kit::pill(g, ui, id, pill, t);
-        let at = rect(pill.x + 12.0, pill.y, w - 24.0, pill.h);
-        g.text(text, at, font(13, 500), t.text, Align::Left);
-        ui.add(Widget {
-            action: id,
-            ..Widget::new(id, Role::Button, pill, text)
-        });
-        pill.x + pill.w + 16.0
+        let w = parts::plain_width(g, text).min((r.w * 0.45).max(120.0));
+        let at = rect(x - 8.0, r.y, w, r.h);
+        parts::plain(g, ui, id, at, text, None, text, t);
+        at.x + w + 8.0
     }
 
     /// Per-core button or device menu.
@@ -1296,13 +1325,10 @@ impl Monitor {
         } else {
             return r.x;
         };
-        let w = if opens {
-            kit::choice_width(g, &text)
-        } else {
-            kit::button_width(g, &text) - 8.0
-        };
-        let w = w.min((r.w * 0.3).max(120.0));
-        let pill = rect(r.x, r.y + (r.h - 28.0) / 2.0, w, 28.0);
+        let arrow = if opens { 18.0 } else { 0.0 };
+        let w = (parts::plain_width(g, &text) + arrow).min((r.w * 0.3).max(120.0));
+        // Its text begins where everything else does.
+        let at = rect(r.x - 8.0, r.y, w, r.h);
         let menu = take(&mut self.device_menu).then(|| {
             let devices = self.devices();
             let one = |&(id, name): &(u32, &str)| {
@@ -1315,27 +1341,24 @@ impl Monitor {
             let all = MenuItem::new(all, DEVICE_ALL).checked(self.view.device.is_none());
             Menu {
                 owner: DEVICE,
-                anchor: pill,
+                anchor: at,
                 items: std::iter::once(all)
                     .chain(devices.iter().map(one))
                     .collect(),
             }
         });
+        parts::plain(g, ui, id, at, &text, None, name, t);
         if opens {
-            kit::choice(g, ui, id, pill, &text, name, t);
-        } else {
-            kit::pill(g, ui, id, pill, t);
-            let at = rect(pill.x + 12.0, pill.y, w - 24.0, pill.h);
-            g.text(&text, at, font(13, 500), t.text, Align::Left);
-            ui.add(Widget {
-                action: id,
-                ..Widget::new(id, Role::Button, pill, name)
-            });
+            let icon = rect(at.x + w - 24.0, at.y + at.h / 2.0 - 6.0, 12.0, 12.0);
+            g.icon("alt_arrow_down", icon, t.text_secondary);
+            if let Some(widget) = ui.widgets.last_mut() {
+                widget.expanded = Some(false);
+            }
         }
         if let Some(menu) = menu.filter(|_| opens) {
             ui.open_menu(menu);
         }
-        pill.x + pill.w + 16.0
+        at.x + w + 8.0
     }
 
     /// The details line. What Windows never tells is left out; what is missing now is a dash.
@@ -1455,6 +1478,7 @@ struct Tab {
 const RATE: &str = "888 MB/s";
 const PCT: &str = "88.8%";
 const SMALL: Font = font(12, 400);
+const FACT: Font = font(12, 500);
 const VALUE: Font = font(13, 500);
 
 impl Tab {
@@ -1506,13 +1530,19 @@ struct Words<'a> {
     /// CPU, graphics card, other parts and power supply loss in 0.1 W.
     watts: [Option<u64>; 4],
     card: bool,
-    /// "at 14:32" or "on average, ..." in the past.
+    /// "at 14:32" or "on average from ..." in the past.
     when: Option<&'a str>,
+    /// `when` is one moment.
+    moment: bool,
 }
 
 /// One sentence that says what matters. An app is named only when it clearly is the reason.
 fn sentence(w: &Words) -> String {
     let past = w.when.is_some();
+    // No single moment, so no app can be named.
+    if let Some(when) = w.when.filter(|_| w.value.is_some() && !w.moment) {
+        return when.into();
+    }
     let text = what(w, past);
     match w.when {
         Some(when) => format!("{text} {when}"),
@@ -1547,13 +1577,16 @@ fn what(w: &Words, past: bool) -> String {
                 return nothing();
             }
             let Some(sum) = w.sum else {
-                return "Which app is not known".into();
+                return "Use by app is not known".into();
             };
             match w.top {
                 Some((name, v)) if v >= sum.div_ceil(2) => {
                     format!("{name} {} most of it", if past { "used" } else { "uses" })
                 }
-                _ => nothing(),
+                // Something is going on, so "Nothing unusual" would not be true.
+                Some((name, _)) if past => format!("Several apps used it, {name} the most"),
+                Some((name, _)) => format!("Several apps use it, {name} the most"),
+                None => nothing(),
             }
         }
         Measure::Temp if value >= 900 => "Very hot".into(),
@@ -1750,11 +1783,12 @@ fn draw_banners(g: &mut Gfx, ui: &mut Ui, r: Rect, all: &[(u32, String)], t: &Th
         let icon = rect(row.x + 10.0, row.y + 8.0, 16.0, 16.0);
         g.icon("info_circle", icon, t.text);
         let id = BANNER_CLOSE + kind;
-        let close = rect(row.x + row.w - 30.0, row.y + 4.0, 24.0, 24.0);
-        if ui.hot == Some(id) {
-            g.rrect(close, 12.0, Some(t.nav_pill), edge(t));
+        let close = rect(row.x + row.w - 30.0, row.y + 2.0, 28.0, 28.0);
+        let heat = ui.heat(id).min(1.0);
+        if heat > 0.0 {
+            g.rrect(close, 14.0, Some(faded(t.text, 0.10 * heat)), edge(t));
         }
-        let icon = rect(close.x + 5.0, close.y + 5.0, 14.0, 14.0);
+        let icon = rect(close.x + 7.0, close.y + 7.0, 14.0, 14.0);
         g.icon("close", icon, t.text);
         let mut end = close.x - 8.0;
         let more = all.len() - fit.min(all.len());
@@ -1777,9 +1811,6 @@ fn draw_banners(g: &mut Gfx, ui: &mut Ui, r: Rect, all: &[(u32, String)], t: &Th
 }
 
 // --- Layout ---
-
-/// Space at the left and right of everything.
-const MARGIN: f32 = 16.0;
 
 impl Layout {
     /// Makes room for the temperature strip. The graph gives it up.
@@ -1816,45 +1847,42 @@ impl Layout {
 /// `w` and `h` are the content area in DIPs. `banners` is how many there are to show.
 ///
 /// From the top: tabs, headline, graph, the line of facts and ranges, the overview strip if there
-/// is one, search and list. A higher window gives most of the rest to the graph; in a lower one
-/// the graph shrinks before the list gets shorter than two rows.
+/// is one, search and list. The graph and the list share the rest; in a very low window the graph
+/// shrinks no more and the list keeps two rows.
 pub fn layout(w: f32, h: f32, banners: usize, overview: bool) -> Layout {
     /// From the banners to the graph.
-    const TOP: f32 = 96.0;
+    const TOP: f32 = 100.0;
     /// From the graph to the list, without the overview strip.
-    const BELOW: f32 = 98.0;
+    const BELOW: f32 = 100.0;
     const OVERVIEW: f32 = 39.0;
     const GRAPH_MIN: f32 = 100.0;
     let strip = if overview { OVERVIEW } else { 0.0 };
     let rest = TOP + BELOW + strip;
     let room = ((h - rest - GRAPH_MIN - 2.0 * list::ROW_H) / BANNER_STEP).max(1.0);
     let banner = banners.min(room as usize).min(4) as f32 * BANNER_STEP;
-    let graph = if h > 843.0 {
-        (272.0 + 0.8 * (h - 843.0)).min(420.0)
-    } else {
-        (h - banner - rest - 130.0).clamp(GRAPH_MIN, 272.0)
-    };
+    // The list answers what to do, so it has the larger part.
+    let graph = ((h - banner - rest) * 0.4).clamp(GRAPH_MIN, 420.0).round();
     let wide = (w - 2.0 * MARGIN).max(0.0);
     let row = |y: f32, h: f32| rect(MARGIN, y, wide, h);
     let top = banner + TOP;
     let below = top + graph;
     let line = row(below + 22.0, 28.0);
-    let search = below + 60.0 + strip;
+    let search = below + 58.0 + strip;
     let list = below + BELOW + strip;
     Layout {
         banner: row(8.0, banner),
-        tabs: row(banner + 8.0, 40.0),
-        headline: row(banner + 52.0, 40.0),
+        tabs: row(banner + 8.0, 42.0),
+        headline: row(banner + 56.0, 40.0),
         graph: row(top, graph),
         time_labels: row(below, 18.0),
         details: line,
         time_controls: line,
         overview: if overview {
-            row(below + 56.0, 33.0)
+            row(below + 56.0, 32.0)
         } else {
             Rect::default()
         },
-        search: row(search, 28.0),
+        search: row(search, parts::SEARCH_H),
         list: row(list, (h - list).max(0.0)),
         strip: Rect::default(),
     }
@@ -2130,14 +2158,15 @@ pub(crate) mod tests {
     fn layout_at_the_default_and_maximized_size() {
         // The content area of a window of 853 by 959 starts 44 below its top.
         let l = layout(853.0, 843.0, 0, false).at(0.0, 44.0);
-        assert_eq!((l.tabs.y, l.tabs.y + l.tabs.h), (52.0, 92.0));
-        assert_eq!((l.graph.y, l.graph.y + l.graph.h), (140.0, 412.0));
+        assert_eq!((l.tabs.y, l.tabs.y + l.tabs.h), (52.0, 94.0));
+        assert_eq!((l.graph.y, l.graph.y + l.graph.h), (144.0, 401.0));
+        assert!(l.list.h > l.graph.h, "the list has the larger part");
         assert_eq!((l.details, l.overview.h), (l.time_controls, 0.0));
         assert_eq!(l.list.y + l.list.h, 887.0);
         let l = layout(1920.0, 924.0, 0, true);
         assert_eq!(l.graph.w, 1920.0 - 2.0 * MARGIN);
         assert_eq!(list::ROW_H, 36.0);
-        assert!(l.graph.h > 272.0 && l.overview.h > 0.0);
+        assert!(l.graph.h > 257.0 && l.overview.h > 0.0);
     }
 
     #[test]
@@ -2180,6 +2209,7 @@ pub(crate) mod tests {
             watts: [Some(100), Some(900), Some(50), Some(50)],
             card: true,
             when: None,
+            moment: true,
         }
     }
 
@@ -2188,16 +2218,18 @@ pub(crate) mod tests {
         let cpu = |v| words(Measure::Cpu, v);
         assert_eq!(sentence(&cpu(None)), "Not known");
         assert_eq!(sentence(&cpu(Some(4000))), "Blender uses most of it");
-        // Too little to be worth a word, and no app with half of it.
+        // Too little to be worth a word, and then no app with half of it.
         assert_eq!(sentence(&cpu(Some(1499))), "Nothing unusual");
         let mut w = cpu(Some(4000));
         w.sum = Some(6001);
-        assert_eq!(sentence(&w), "Nothing unusual");
+        assert_eq!(sentence(&w), "Several apps use it, Blender the most");
         w.sum = None;
-        assert_eq!(sentence(&w), "Which app is not known");
+        assert_eq!(sentence(&w), "Use by app is not known");
         w.sum = Some(4000);
         w.when = Some("at 14:32");
         assert_eq!(sentence(&w), "Blender used most of it at 14:32");
+        (w.when, w.moment) = (Some("on average from 14:01 to 14:03"), false);
+        assert_eq!(sentence(&w), "on average from 14:01 to 14:03");
         let disk = words(Measure::Disk, Some((5 << 20) - 1));
         assert_eq!(sentence(&disk), "Nothing unusual");
         let mut mem = words(Measure::Mem, Some(100));
