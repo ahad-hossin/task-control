@@ -2995,6 +2995,7 @@ mod tests {
                     prio: (id % 5 == 2).then_some(Prio::BelowNormal),
                     paused: id % 6 == 0,
                     guard: None,
+                    ..control::State::default()
                 };
                 rules.apps.insert(id, state);
             }

@@ -771,6 +771,7 @@ mod tests {
             paused: true,
             prio: Some(Prio::High),
             guard: None,
+            ..State::default()
         };
         let (mut f, rx) = flow();
         choose(&mut f, app, "Suspend");
@@ -1042,6 +1043,7 @@ mod tests {
             prio: Some(Prio::Low),
             paused: true,
             guard: Some(Guard::Critical),
+            ..State::default()
         };
         state(&f, CORE, held);
         for (label, want) in [

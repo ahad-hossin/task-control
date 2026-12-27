@@ -40,7 +40,7 @@ use crate::ui::{fmt, window, WM_KEYS};
 
 // Rows that would do nothing yet. True shows the row; whoever builds what is named does that.
 /// `taskmgr::state` and `set`: S3.
-const TASKMGR: bool = false;
+const TASKMGR: bool = true;
 /// Whoever reads `tabs_hidden`: S12.
 const TABS: bool = false;
 /// Whoever reads `hotkey_show` and `hotkey_pause`, and `keys.rs`: S10.
@@ -54,7 +54,7 @@ const CPU_TEMP: bool = true;
 /// The first temperature on the screen: P5.
 const TEMP_UNIT: bool = true;
 /// Whoever reads `temp_max_cpu`, `temp_max_gpu` and `temp_max_disk`: phase 4's event.
-const LIMITS: bool = false;
+const LIMITS: bool = true;
 /// Whoever reads `price_kwh` and `currency`: P6.
 const PRICE: bool = true;
 /// Whoever reads `psu_efficiency`: P4.
@@ -66,7 +66,7 @@ const PAUSE_RULES: bool = true;
 /// Whoever reads `Shared::paused`: S10.
 const PAUSE: bool = true;
 /// `taskmgr::open_original`: S3.
-const ORIGINAL: bool = false;
+const ORIGINAL: bool = true;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Row {
@@ -559,11 +559,11 @@ impl Settings {
             },
             Row::Start if !enabled => Control::Word("Installing\u{2026}"),
             Row::Start => button("Install", "Install Task Control"),
-            Row::Taskmgr => match self.redirect {
+            Row::Taskmgr => match &self.redirect {
                 None => Control::Word("Reading\u{2026}"),
                 Some(Redirect::NotInstalled | Redirect::Other) => Control::None,
                 Some(state) => Control::Switch {
-                    on: state == Redirect::On,
+                    on: *state == Redirect::On,
                     enabled,
                 },
             },
@@ -1600,6 +1600,7 @@ mod tests {
         let p = Settings::new(&Shared::new(None), false);
         let shown = [
             Row::Start,
+            Row::Taskmgr,
             Row::Theme,
             Row::Accent,
             Row::TempUnit,
@@ -1609,10 +1610,12 @@ mod tests {
             Row::Pause,
             Row::History,
             Row::CpuTemp,
+            Row::Limits,
             Row::Price,
             Row::PauseRules,
             Row::Supply,
             Row::Wall,
+            Row::Original,
             Row::About,
             Row::Exit,
         ];

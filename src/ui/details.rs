@@ -327,9 +327,9 @@ impl Details {
 
     fn user_of(&self, key: &ProcKey) -> &str {
         let look = self.look.as_ref();
-        let known = look.and_then(|l| l.procs.iter().find(|p| p.0 == *key));
+        let known = look.and_then(|l| l.procs.iter().find(|p| p.key == *key));
         match known {
-            Some((_, user)) if !user.is_empty() => user,
+            Some(p) if !p.user.is_empty() => &p.user,
             None if self.asked.is_some() => READING,
             _ => "Unknown user",
         }
@@ -609,6 +609,7 @@ impl Details {
                 RuleKind::Disable => "forbidden_circle",
                 RuleKind::Network => "wi_fi_off",
                 RuleKind::Priority => "speedometer_middle",
+                RuleKind::Cores => "cpu",
             };
             let mut buttons = Vec::new();
             let (kind, name) = (rule.kind as u32, &rule.text);
@@ -945,7 +946,7 @@ impl Details {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::control::{Prio, Rule};
+    use crate::control::{Prio, ProcLook, Rule};
     use crate::facts::Facts;
     use crate::recorder::WriterMsg;
     use crate::ui::apps::tests::contrast;
@@ -1016,7 +1017,15 @@ mod tests {
                 copyright: "\u{A9} Harbor Labs".into(),
                 created: Some(1_790_000_000),
             },
-            procs: procs.iter().map(|p| (key(p.0), p.1.into())).collect(),
+            procs: procs
+                .iter()
+                .map(|p| ProcLook {
+                    key: key(p.0),
+                    user: p.1.into(),
+                    elevated: None,
+                })
+                .collect(),
+            cores: None,
         }))
     }
 
@@ -1269,6 +1278,7 @@ mod tests {
             prio: Some(Prio::BelowNormal),
             paused: true,
             guard: None,
+            ..State::default()
         };
         rules.apps.insert(1, state);
         shared.rules_gen.fetch_add(1, Acquire);
