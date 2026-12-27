@@ -25,5 +25,9 @@ jobs:
             target
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
-      # Only for trying out: the whole check comes back with the next commit.
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --lib
+      # The runner is elevated, so tests that need admin run here. Their names start with `admin_`.
       - run: cargo test --release --lib admin_ -- --ignored --test-threads=1 --nocapture
+      - run: cargo build --release
