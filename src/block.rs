@@ -1824,7 +1824,7 @@ mod tests {
             let made = loop {
                 std::thread::sleep(Duration::from_secs(5));
                 let made = cut(exe, "net").unwrap();
-                if made == Firewall::Managed || begun.elapsed() > Duration::from_secs(60) {
+                if made == Firewall::Managed || begun.elapsed() > Duration::from_secs(20) {
                     break made;
                 }
                 uncut(exe).unwrap();
