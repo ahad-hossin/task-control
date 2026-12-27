@@ -289,7 +289,10 @@ pub fn frame_with(
             t.text,
             Align::Left,
         );
-        for (i, p) in Page::ALL.into_iter().enumerate() {
+        let ready = Page::ALL
+            .into_iter()
+            .filter(|p| crate::ui::screens::ready(*p));
+        for (i, p) in ready.enumerate() {
             let at = rect(6.0, 52.0 + i as f32 * 58.0, 56.0, 52.0);
             if p == page {
                 g.rrect(at, 8.0, Some(t.nav_pill), None);

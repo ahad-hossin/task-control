@@ -1,6 +1,7 @@
 //! Controller window: tray, hotkey, power, clock, Explorer restart, show/hide. T13.
 
 pub mod actions;
+pub mod ai_panel;
 pub mod appicons;
 pub mod apps;
 pub mod badges;
@@ -20,6 +21,7 @@ pub mod kit;
 pub mod list;
 pub mod monitor;
 pub mod motion;
+pub mod notifications;
 pub mod pagefile;
 pub mod parts;
 pub mod power;
@@ -807,6 +809,19 @@ fn notice_text(notice: &Notice) -> (&str, String) {
             "Some values are missing",
             "Windows does not give them right now. Everything else works.",
         ),
+        Notice::Flags(n) => {
+            let text = match n {
+                1 => "One flag is waiting in Notifications.".into(),
+                n => format!("{n} flags are waiting in Notifications."),
+            };
+            return ("Your AI flagged something", text);
+        }
+        Notice::AiAsks(name) => {
+            return (
+                "An AI wants to look at this PC",
+                format!("{name} asks. Allow it or not in Notifications."),
+            );
+        }
         Notice::HotkeyTaken => (
             "A keyboard shortcut does not work",
             "It is already in use. Click the tray icon to open Task Control.",
@@ -820,7 +835,10 @@ fn settle(list: &mut Vec<Notice>) {
     for notice in std::mem::take(list) {
         if notice == Notice::DiskOk {
             list.retain(|n| *n != Notice::DiskLow);
-        } else if matches!(notice, Notice::Say { .. }) {
+        } else if matches!(
+            notice,
+            Notice::Say { .. } | Notice::Flags(_) | Notice::AiAsks(_)
+        ) {
             // Said once, and over with that.
         } else if !list.contains(&notice) {
             list.push(notice);
@@ -1195,6 +1213,9 @@ mod tests {
                 text: "Its error count has gone up.".into(),
                 warning: true,
             },
+            Notice::Flags(1),
+            Notice::Flags(3),
+            Notice::AiAsks("Claude Desktop".into()),
         ]
     }
 
@@ -1222,7 +1243,17 @@ mod tests {
         let mut list = every_notice();
         settle(&mut list);
         let mut expect = every_notice();
-        expect.retain(|n| !matches!(n, Notice::DiskLow | Notice::DiskOk | Notice::Say { .. }));
+        // What is said once is gone, and the disk is fine again.
+        expect.retain(|n| {
+            !matches!(
+                n,
+                Notice::DiskLow
+                    | Notice::DiskOk
+                    | Notice::Say { .. }
+                    | Notice::Flags(_)
+                    | Notice::AiAsks(_)
+            )
+        });
         assert_eq!(list, expect);
 
         let (low, ok, off) = (Notice::DiskLow, Notice::DiskOk, Notice::SourceOff("net"));

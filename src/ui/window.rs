@@ -325,7 +325,7 @@ pub struct Window {
     /// The panel is scrolled to the widget with the focus.
     reveal: bool,
     /// Numbers in the navigation bar, as last drawn.
-    badges: [u32; 4],
+    badges: [u32; 5],
     /// Made by the first paint, and again after it was lost.
     gfx: Option<Gfx>,
     /// Frames in a row that could not be drawn.
@@ -418,7 +418,7 @@ impl Window {
             before: None,
             restore: false,
             reveal: false,
-            badges: [0; 4],
+            badges: [0; 5],
             gfx: None,
             lost: 0,
             ui: Ui::default(),
@@ -795,6 +795,8 @@ impl Window {
                 }
             }
             Cmd::Act(app, verb) => self.flow.act(app, verb),
+            // Nothing sends these until the Notifications page is built.
+            Cmd::ActFor { .. } | Cmd::Find(..) => {}
         }
     }
 
@@ -1022,7 +1024,8 @@ impl Window {
     /// Who gets the keys: the owner of the widget with the focus, or else the panel. A widget that
     /// the panel covers is not there any more, though it has the focus back when the panel goes.
     fn keys_to(&self) -> Spot {
-        let on_page = |w: &Widget| owner(w.id).is_none_or(|o| o < Page::ALL.len() as u8);
+        let on_page =
+            |w: &Widget| owner(w.id).is_none_or(|o| Page::ALL.iter().any(|p| p.owner() == o));
         match self.panel {
             Some(_) if !self.ui.focused().is_some_and(on_page) => Spot::Panel,
             _ => Spot::Page,
@@ -1998,7 +2001,7 @@ fn below(id: u32) -> Panel {
 
 /// True for a widget of a panel or of its frame.
 fn of_panel(id: u32) -> bool {
-    matches!(owner(id), Some(4..=7 | 9 | 10))
+    matches!(owner(id), Some(4..=7 | 9 | 10 | 13))
 }
 
 /// The part of the screen `r` that the panel leaves free.

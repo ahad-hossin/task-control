@@ -1800,6 +1800,8 @@ fn kind(n: &Notice) -> u32 {
         Notice::SourceOff(_) => 8,
         Notice::HotkeyTaken => 9,
         Notice::Say { .. } => 10,
+        Notice::Flags(_) => 11,
+        Notice::AiAsks(_) => 12,
     }
 }
 
@@ -1822,7 +1824,7 @@ fn banner_text(n: &Notice) -> Option<String> {
         Notice::DbOff => "History is off: its file could not be opened",
         Notice::RowsDropped => "Some history is lost: its file could not be written",
         Notice::DiskLow => "History is paused: the disk is almost full",
-        Notice::DiskOk | Notice::Say { .. } => return None,
+        Notice::DiskOk | Notice::Say { .. } | Notice::Flags(_) | Notice::AiAsks(_) => return None,
         Notice::SourceOff("net") => "Network use per app is missing: Windows does not give it now",
         Notice::SourceOff(_) => "Some values are missing: Windows does not give them now",
         Notice::HotkeyTaken => "Win+Ctrl+A does not work: another program uses it",

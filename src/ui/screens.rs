@@ -28,7 +28,10 @@ use crate::ui::gfx::{Gfx, Rect};
 use crate::ui::monitor::Monitor;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{Event, Menu, Ui};
-use crate::ui::{apps, cost, details, event_panel, events, pagefile, run, settings, system};
+use crate::ui::{
+    ai_panel, apps, cost, details, event_panel, events, notifications, pagefile, run, settings,
+    system,
+};
 
 /// What fills the area between the title bar and the navigation bar, or the panel in it.
 ///
@@ -99,11 +102,18 @@ pub enum Page {
     Apps,
     System,
     Events,
+    Notifications,
 }
 
 impl Page {
     /// In the order of the navigation bar.
-    pub const ALL: [Page; 4] = [Page::Monitor, Page::Apps, Page::System, Page::Events];
+    pub const ALL: [Page; 5] = [
+        Page::Monitor,
+        Page::Apps,
+        Page::System,
+        Page::Events,
+        Page::Notifications,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -111,6 +121,7 @@ impl Page {
             Page::Apps => "Apps",
             Page::System => "System",
             Page::Events => "Events",
+            Page::Notifications => "Notifications",
         }
     }
 
@@ -120,11 +131,19 @@ impl Page {
             Page::Apps => "widget",
             Page::System => "server_square",
             Page::Events => "bell",
+            Page::Notifications => "bell",
         }
     }
 
     pub fn owner(self) -> u8 {
-        self as u8
+        match self {
+            Page::Monitor => 0,
+            Page::Apps => 1,
+            Page::System => 2,
+            Page::Events => 3,
+            // 4 is the app panel.
+            Page::Notifications => 12,
+        }
     }
 }
 
@@ -140,6 +159,8 @@ pub enum Panel {
     Run,
     /// The page file.
     PageFile,
+    /// "Your AI".
+    Ai,
 }
 
 impl Panel {
@@ -151,6 +172,7 @@ impl Panel {
             Panel::Cost => 9,
             Panel::Run => 10,
             Panel::PageFile => 11,
+            Panel::Ai => 13,
         }
     }
 }
@@ -189,6 +211,16 @@ pub enum Cmd {
         anchor: Rect,
     },
     Act(u32, Verb),
+    /// An action on an app from a flag of the AI: it always asks first. `changed` when the file
+    /// is not the one the AI looked at.
+    ActFor {
+        flag: i64,
+        app: u32,
+        verb: Verb,
+        changed: bool,
+    },
+    /// Goes to a page and searches it for this.
+    Find(Page, String),
     /// Goes to Monitor and shows it at that time.
     Moment {
         t: i64,
@@ -203,6 +235,7 @@ pub fn ready(p: Page) -> bool {
         Page::Apps => apps::READY,
         Page::System => system::READY,
         Page::Events => events::READY,
+        Page::Notifications => notifications::READY,
     }
 }
 
@@ -213,6 +246,7 @@ pub fn page(p: Page, shared: &Arc<Shared>) -> Option<Box<dyn Screen>> {
         Page::Apps => apps::open(shared),
         Page::System => system::open(shared),
         Page::Events => events::open(shared),
+        Page::Notifications => notifications::open(shared),
     }
 }
 
@@ -225,6 +259,7 @@ pub fn panel(p: &Panel, shared: &Arc<Shared>) -> Option<Box<dyn Screen>> {
         Panel::Settings => settings::open(shared),
         Panel::Run => run::open(shared),
         Panel::PageFile => pagefile::open(shared),
+        Panel::Ai => ai_panel::open(shared),
     }
 }
 
@@ -251,5 +286,35 @@ impl Screen for Monitor {
 
     fn commands(&mut self) -> Vec<Cmd> {
         std::mem::take(&mut self.commands)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_page_and_panel_has_its_own_owner_number() {
+        let panels = [
+            Panel::App(1),
+            Panel::Event(1),
+            Panel::Cost,
+            Panel::Settings,
+            Panel::Run,
+            Panel::PageFile,
+            Panel::Ai,
+        ];
+        let pages = Page::ALL.map(Page::owner);
+        let mut all: Vec<u8> = pages.into_iter().chain(panels.map(Panel::owner)).collect();
+        // The panel's frame, the menu of an app and the window.
+        all.extend([7, crate::ui::actions::OWNER, 15]);
+        let n = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), n);
+        // `window.rs` and `gallery.rs` use the place in `ALL` for a page.
+        for (i, p) in Page::ALL.into_iter().enumerate() {
+            assert_eq!(p as usize, i);
+        }
     }
 }

@@ -149,6 +149,9 @@ pub struct Shared {
     /// by `events::store`.
     pub unread: AtomicU32,
     pub events_gen: AtomicU32,
+    /// Flags of the AI that wait for the user, and a number that goes up whenever a flag changes.
+    pub flags_waiting: AtomicU32,
+    pub flags_gen: AtomicU32,
     pub cpu_temp: Mutex<sensors::pawnio::State>,
     /// All of the table `meta` once the file is open, kept current by `WriterMsg::Setting`.
     /// `WM_SETTINGS` is posted after each change. What the database keeps there for itself is as
@@ -191,6 +194,8 @@ impl Shared {
             activity: Mutex::default(),
             unread: AtomicU32::new(0),
             events_gen: AtomicU32::new(0),
+            flags_waiting: AtomicU32::new(0),
+            flags_gen: AtomicU32::new(0),
             cpu_temp: Mutex::default(),
             settings: Mutex::default(),
             paused: AtomicBool::new(false),
@@ -415,6 +420,10 @@ pub enum Notice {
     DiskOk,
     SourceOff(&'static str),
     HotkeyTaken,
+    /// So many flags of the AI wait. Told once.
+    Flags(u32),
+    /// The AI client of this name wants to look and has not been allowed yet.
+    AiAsks(String),
     /// Something to tell once, as a tray notification and not as a banner.
     Say {
         title: String,
