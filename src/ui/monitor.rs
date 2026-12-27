@@ -35,7 +35,6 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::mem::take;
 use std::ops::Range as Ids;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -46,23 +45,28 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 
 use crate::model::*;
 use crate::pack;
-use crate::recorder::{lock, Details, Notice, Query, Reply, Shared, WriterMsg, DEV_DISK, DEV_GPU};
+use crate::recorder::{lock, DbJob, Details, Notice, Query, Reply, Shared, DEV_DISK, DEV_GPU};
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::graph::{self, Pt, Scale};
-use crate::ui::theme::{Color, Theme};
+use crate::ui::kit::{edge, faded, font, rect};
+use crate::ui::screens::{Cmd, Page};
+use crate::ui::theme::Theme;
 use crate::ui::timebar::Range;
-use crate::ui::widgets::{
-    high_contrast_theme, Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID, WINDOW_IDS,
-};
-use crate::ui::{fmt, list, timebar};
+use crate::ui::widgets::{Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID};
+use crate::ui::{badges, fmt, kit, list, power, strip, timebar};
 
-/// Widget IDs and action numbers of this file, of `timebar.rs` and of `list.rs`.
+/// Widget IDs and action numbers of this file, and of each part.
 pub const MONITOR_IDS: Ids<u32> = 0x100..0x1_0000;
 pub const TIMEBAR_IDS: Ids<u32> = 0x1_0000..0x2_0000;
-pub const LIST_IDS: Ids<u32> = 0x2_0000..WINDOW_IDS;
-/// The part of `LIST_IDS` for rows: the row of an app has this plus the app's ID, wherever it
-/// is in the list, so that a screen reader stays with the app when the order changes.
-pub const LIST_ROWS: Ids<u32> = 0x10_0000..WINDOW_IDS;
+pub const LIST_IDS: Ids<u32> = 0x2_0000..0x4_0000;
+pub const BADGE_IDS: Ids<u32> = 0x4_0000..0x5_0000;
+pub const STRIP_IDS: Ids<u32> = 0x5_0000..0x6_0000;
+pub const POWER_IDS: Ids<u32> = 0x6_0000..0x7_0000;
+/// More of the list: the row of an app has this plus the app's ID, wherever it is in the list, so
+/// that a screen reader stays with the app when the order changes.
+pub const LIST_ROWS: Ids<u32> = 0x10_0000..0x800_0000;
+/// The menu button of a row, in the same way.
+pub const LIST_MENUS: Ids<u32> = 0x800_0000..0x1000_0000;
 
 /// The graph. Its widget is there unless the per-core view is open.
 pub const GRAPH: u32 = 0x100;
@@ -124,6 +128,10 @@ pub struct Layout {
     pub tabs_free: Rect,
     /// `graph::plot_rect` gives the part with the plot.
     pub graph: Rect,
+    /// Between the tabs and the graph. Without height while `badges::shown` is false.
+    pub badges: Rect,
+    /// Between the graph and the time labels. Without height while `strip::shown` is false.
+    pub strip: Rect,
     pub time_labels: Rect,
     /// Per-core or device button, used/total bar and details line.
     pub details: Rect,
@@ -137,6 +145,9 @@ pub struct Layout {
 pub enum Part {
     Timebar,
     List,
+    Badges,
+    Strip,
+    Power,
 }
 
 pub struct Monitor {
@@ -166,7 +177,7 @@ pub struct Monitor {
     seen: Option<i64>,
     dev_gen: Option<u32>,
     /// The selected device in the newest row.
-    dev: Option<Entry>,
+    pub dev: Option<Entry>,
     /// Devices in use, and how many rows in a row each has been missing from.
     present: Vec<(u32, u8)>,
     /// Those with a temperature in the newest row.
@@ -184,6 +195,8 @@ pub struct Monitor {
     /// Ticks in a row without network use per app.
     net_off: u8,
     asked: Vec<(u64, Part)>,
+    /// What this screen and its parts ask the window for.
+    pub commands: Vec<Cmd>,
 }
 
 impl Monitor {
@@ -221,6 +234,7 @@ impl Monitor {
             closed: Vec::new(),
             net_off: GONE,
             asked: Vec::new(),
+            commands: Vec::new(),
         };
         m.reload();
         m
@@ -257,6 +271,9 @@ impl Monitor {
         timebar::view_changed(self, &old);
         self.let_go();
         list::view_changed(self, &old);
+        badges::view_changed(self, &old);
+        strip::view_changed(self, &old);
+        power::view_changed(self, &old);
         true
     }
 
@@ -349,11 +366,14 @@ impl Monitor {
 
     /// Asks the database. `None` when there is no writer.
     pub fn ask(&mut self, part: Part, query: Query) -> Option<u64> {
-        // Not per window: an answer to the window before must not look like one to this.
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let id = NEXT.fetch_add(1, Relaxed);
-        let writer = self.shared.writer.get()?;
-        writer.send(WriterMsg::Query(query, id)).ok()?;
+        let id = self.shared.ask(Page::Monitor.owner(), query)?;
+        self.asked.push((id, part));
+        Some(id)
+    }
+
+    /// The same with SQL of the part's own.
+    pub fn ask_db(&mut self, part: Part, job: DbJob) -> Option<u64> {
+        let id = self.shared.ask_db(Page::Monitor.owner(), job)?;
         self.asked.push((id, part));
         Some(id)
     }
@@ -562,6 +582,7 @@ impl Monitor {
     /// True when the screen must be redrawn.
     pub fn on_event(&mut self, ev: &Event) -> bool {
         self.stale |= match ev {
+            // For the other parts, see `all`.
             Event::MouseMove { .. } => self.timebar.sliding() || self.list.dragged(),
             Event::QueryDone => false, // see there
             _ => true,
@@ -582,7 +603,7 @@ impl Monitor {
                 if new {
                     self.set_view(self.view); // the device or the tab may be gone
                 }
-                new | self.both(ev)
+                new | self.all(ev)
             }
             // Not `||`: the list also learns this way that one of its threads has a result.
             Event::QueryDone => {
@@ -590,23 +611,33 @@ impl Monitor {
                 self.stale |= found;
                 self.take_replies() | found
             }
-            Event::Action(a) if TIMEBAR_IDS.contains(&a) => timebar::on_event(self, ev),
-            Event::Action(a) if LIST_IDS.contains(&a) => list::on_event(self, ev),
+            Event::Action(id) | Event::Context { id, .. } if part_of(id).is_some() => {
+                part_of(id).is_some_and(|part| events_of(part)(self, ev))
+            }
             Event::Action(a) => self.act(a),
+            Event::Moment { t, measure } => {
+                let to = t.saturating_add(300).min(self.now.max(t.saturating_add(1)));
+                self.set_view(View {
+                    measure,
+                    range: Range::Fixed(to.saturating_sub(600), to),
+                    pinned: Some(t),
+                    device: None,
+                })
+            }
             Event::Focus(id) => {
                 self.focus = id;
                 let tab = id.filter(|_| take(&mut self.arrow)).and_then(tab_of);
                 let opened = tab.is_some_and(|m| self.open_tab(m));
-                opened | self.both(ev)
+                opened | self.all(ev)
             }
             Event::Key { .. } | Event::Char(_) => {
-                let list_has = |id| id == SEARCH_ID || LIST_IDS.contains(&id);
-                let mut parts: [fn(&mut Monitor, &Event) -> bool; 2] =
-                    [timebar::on_event, list::on_event];
-                if self.focus.is_some_and(list_has) {
-                    parts.reverse();
+                let has = self.focus.and_then(part_of);
+                let mut parts = vec![Part::Timebar, Part::List];
+                if let Some(has) = has {
+                    parts.retain(|p| *p != has);
+                    parts.insert(0, has);
                 }
-                let used = parts.into_iter().any(|on_event| on_event(self, ev));
+                let used = parts.into_iter().any(|part| events_of(part)(self, ev));
                 if let Event::Key { vk, ctrl, shift } = *ev {
                     let along = [VK_LEFT, VK_RIGHT, VK_HOME, VK_END].contains(&VIRTUAL_KEY(vk));
                     self.arrow =
@@ -614,12 +645,17 @@ impl Monitor {
                 }
                 used
             }
-            _ => self.both(ev),
+            _ => self.all(ev),
         }
     }
 
-    fn both(&mut self, ev: &Event) -> bool {
-        timebar::on_event(self, ev) | list::on_event(self, ev)
+    fn all(&mut self, ev: &Event) -> bool {
+        let used = timebar::on_event(self, ev) | list::on_event(self, ev);
+        // What these show is part of `draw`.
+        let more =
+            badges::on_event(self, ev) | strip::on_event(self, ev) | power::on_event(self, ev);
+        self.stale |= more;
+        used | more
     }
 
     fn act(&mut self, action: u32) -> bool {
@@ -662,28 +698,32 @@ impl Monitor {
         })
     }
 
-    /// Passes the answers that have arrived on to whoever asked.
+    /// Passes the answers that have arrived on to whoever asked. The window does the same with
+    /// `on_reply`; this is for who cannot wait until it does.
     pub fn take_replies(&mut self) -> bool {
-        let mut mine = Vec::new();
-        // The window and the controller use the upper half of the numbers.
-        lock(&self.shared.replies).retain_mut(|(id, reply)| {
-            let own = *id >> 63 == 0;
-            if own {
-                mine.push((*id, std::mem::replace(reply, Reply::Failed)));
-            }
-            !own
-        });
+        let mine = |r: &mut (u64, Reply)| r.0 >> 56 == u64::from(Page::Monitor.owner());
+        let mine: Vec<_> = lock(&self.shared.replies).extract_if(.., mine).collect();
         let mut redraw = false;
         for (id, reply) in mine {
-            // Otherwise it was asked by a window that has been closed.
-            if let Some(at) = self.asked.iter().position(|a| a.0 == id) {
-                self.stale |= !self.timebar.asked_moment(id);
-                redraw |= match self.asked.swap_remove(at).1 {
-                    Part::Timebar => timebar::on_reply(self, id, reply),
-                    Part::List => list::on_reply(self, id, reply),
-                };
-            }
+            redraw |= self.on_reply(id, reply);
         }
+        redraw
+    }
+
+    /// The answer to a request of this screen. True when the screen must be redrawn.
+    pub fn on_reply(&mut self, id: u64, reply: Reply) -> bool {
+        // Otherwise it was asked by a window that has been closed.
+        let Some(at) = self.asked.iter().position(|a| a.0 == id) else {
+            return false;
+        };
+        self.stale |= !self.timebar.asked_moment(id);
+        let redraw = match self.asked.swap_remove(at).1 {
+            Part::Timebar => timebar::on_reply(self, id, reply),
+            Part::List => list::on_reply(self, id, reply),
+            Part::Badges => badges::on_reply(self, id, reply),
+            Part::Strip => strip::on_reply(self, id, reply),
+            Part::Power => power::on_reply(self, id, reply),
+        };
         self.let_go();
         redraw
     }
@@ -713,14 +753,20 @@ impl Monitor {
         self.stale = false;
         self.want_cores(true);
         let banners = self.banners();
-        self.layout = layout(r.w, r.h, banners.len()).at(r.x, r.y);
+        let (badges, strip) = (badges::shown(self), strip::shown(self));
+        let l = layout(r.w, r.h, banners.len()).with(badges, strip);
+        self.layout = l.at(r.x, r.y);
         let l = self.layout;
         draw_banners(g, ui, l.banner, &banners, t);
         self.draw_tabs(g, ui, t);
         if self.per_core() {
             self.draw_cores(g, ui, t);
         } else {
-            self.draw_graph(g, ui, t);
+            if self.view.measure != Measure::Power || !power::draw_graph(self, g, ui, l.graph, t) {
+                self.draw_graph(g, ui, t);
+            }
+            badges::draw(self, g, ui, l.badges, t);
+            strip::draw(self, g, ui, l.strip, t);
         }
         self.draw_details(g, ui, t);
         timebar::draw(self, g, ui, l.time_controls, t);
@@ -749,12 +795,7 @@ impl Monitor {
                 break;
             }
         }
-        // Every value is cut by its share if it still does not fit.
-        let over = (row_width(&tabs) - r.w).max(0.0);
-        let values: f32 = tabs.iter().map(|tab| tab.value_w).sum();
-        for tab in &mut tabs {
-            tab.value_w -= tab.value_w * (over / values).min(1.0);
-        }
+        fit_tabs(&mut tabs, self.view.measure, r.w);
         let mut x = r.x;
         for tab in &tabs {
             let id = TAB + tab.measure as u32;
@@ -770,8 +811,10 @@ impl Monitor {
             g.rrect(pill, r.h / 2.0, Some(fill), edge(t).filter(|_| !on));
             let name = rect(x + tab.pad, r.y, tab.name_w, r.h);
             g.text(tab.name, name, tab.font, ink, Align::Left);
-            let value = rect(name.x + name.w + VALUE_GAP, r.y, tab.value_w, r.h);
-            g.text(&tab.value, value, font(12, 500), soft, Align::Right);
+            if tab.value_w > 0.0 {
+                let value = rect(name.x + name.w + VALUE_GAP, r.y, tab.value_w, r.h);
+                g.text(&tab.value, value, font(12, 500), soft, Align::Right);
+            }
             ui.add(Widget {
                 action: id,
                 selected: on,
@@ -1002,7 +1045,11 @@ impl Monitor {
     /// of the line starts.
     fn draw_button(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
         let devices = self.devices();
-        let (id, text, name, opens) = if self.view.measure == Measure::Cpu {
+        let special = matches!(self.view.measure, Measure::Temp | Measure::Power);
+        let button = power::button(self).filter(|_| special);
+        let (id, text, name, opens) = if let Some((id, text)) = button {
+            (id, text.to_string(), text.to_string(), false)
+        } else if self.view.measure == Measure::Cpu {
             let (text, name) = if self.cores_on {
                 ("Whole CPU", "Show the whole CPU")
             } else {
@@ -1023,22 +1070,13 @@ impl Monitor {
         } else {
             return r.x;
         };
-        let arrow = if opens { 18.0 } else { 0.0 };
-        let text_w = g.text_width(&text, font(13, 500)).ceil() + 1.0;
-        let w = (text_w + arrow + 24.0).min((r.w * 0.3).max(120.0));
-        let pill = rect(r.x, r.y + (r.h - 28.0) / 2.0, w, 28.0);
-        let fill = if ui.hot == Some(id) {
-            t.nav_pill
+        let w = if opens {
+            kit::choice_width(g, &text)
         } else {
-            t.period_button
+            kit::button_width(g, &text) - 8.0
         };
-        g.rrect(pill, 14.0, Some(fill), edge(t));
-        let at = rect(pill.x + 12.0, pill.y, w - 24.0 - arrow, pill.h);
-        g.text(&text, at, font(13, 500), t.text, Align::Left);
-        if opens {
-            let at = rect(pill.x + w - 26.0, pill.y + 7.0, 14.0, 14.0);
-            g.icon("alt_arrow_down", at, t.text);
-        }
+        let w = w.min((r.w * 0.3).max(120.0));
+        let pill = rect(r.x, r.y + (r.h - 28.0) / 2.0, w, 28.0);
         let menu = take(&mut self.device_menu).then(|| {
             let devices = self.devices();
             let one = |&(id, name): &(u32, &str)| {
@@ -1057,11 +1095,17 @@ impl Monitor {
                     .collect(),
             }
         });
-        ui.add(Widget {
-            action: id,
-            expanded: opens.then_some(false),
-            ..Widget::new(id, Role::Button, pill, name)
-        });
+        if opens {
+            kit::choice(g, ui, id, pill, &text, name, t);
+        } else {
+            kit::pill(g, ui, id, pill, t);
+            let at = rect(pill.x + 12.0, pill.y, w - 24.0, pill.h);
+            g.text(&text, at, font(13, 500), t.text, Align::Left);
+            ui.add(Widget {
+                action: id,
+                ..Widget::new(id, Role::Button, pill, name)
+            });
+        }
         if let Some(menu) = menu.filter(|_| opens) {
             ui.open_menu(menu);
         }
@@ -1146,7 +1190,7 @@ impl Monitor {
                 put("Threads", count(S_THREADS), "8888");
                 put("Handles", count(S_HANDLES), "88888");
             }
-            Measure::Temp | Measure::Power => {} // P6
+            Measure::Temp | Measure::Power => return power::items(self),
         }
         out
     }
@@ -1159,11 +1203,11 @@ impl Drop for Monitor {
 }
 
 /// One entry of the details line.
-struct Item {
-    label: &'static str,
-    value: String,
+pub struct Item {
+    pub label: &'static str,
+    pub value: String,
     /// A long value of this kind: its width is kept free, so what follows stays in place.
-    room: &'static str,
+    pub room: &'static str,
 }
 
 /// A tab of one frame.
@@ -1173,6 +1217,7 @@ struct Tab {
     value: String,
     font: Font,
     name_w: f32,
+    /// 0 when there is no room for the value.
     value_w: f32,
     pad: f32,
     gap: f32,
@@ -1218,7 +1263,30 @@ impl Tab {
     }
 
     fn width(&self) -> f32 {
-        self.name_w + VALUE_GAP + self.value_w + 2.0 * self.pad
+        let value = if self.value_w > 0.0 {
+            VALUE_GAP + self.value_w
+        } else {
+            0.0
+        };
+        self.name_w + value + 2.0 * self.pad
+    }
+}
+
+/// Takes values away until the tabs fit into `w`. A value is there as a whole or not at all: that
+/// of the open tab first, then the others from the left. The screen reader has all of them.
+fn fit_tabs(tabs: &mut [Tab], open: Measure, w: f32) {
+    if row_width(tabs) <= w {
+        return;
+    }
+    let wide: Vec<f32> = tabs.iter().map(|t| t.value_w).collect();
+    tabs.iter_mut().for_each(|t| t.value_w = 0.0);
+    let mut order: Vec<usize> = (0..tabs.len()).collect();
+    order.sort_by_key(|i| tabs[*i].measure != open);
+    for i in order {
+        tabs[i].value_w = wide[i];
+        if row_width(tabs) > w {
+            tabs[i].value_w = 0.0;
+        }
     }
 }
 
@@ -1227,27 +1295,32 @@ fn row_width(tabs: &[Tab]) -> f32 {
     tabs.iter().map(Tab::width).sum::<f32>() + gaps
 }
 
-const fn font(size: u8, weight: u16) -> Font {
-    Font { size, weight }
-}
-
-fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
-    Rect { x, y, w, h }
-}
-
-fn faded(c: Color, part: f32) -> Color {
-    let alpha = (part.clamp(0.0, 1.0) * 255.0) as u32;
-    Color(c.0 & 0x00FF_FFFF | alpha << 24)
-}
-
-/// Outline that stands in for a fill in high contrast mode.
-fn edge(t: &Theme) -> Option<(Color, f32)> {
-    high_contrast_theme(t).then_some((t.text, 1.0))
-}
-
 /// Where the seconds that `p` stands for end.
 fn end_of(p: &Pt) -> i64 {
     p.t.saturating_add(i64::from(p.n))
+}
+
+/// The part that has this widget ID or action. `None` for those of this file.
+fn part_of(id: u32) -> Option<Part> {
+    let list = [LIST_IDS, LIST_ROWS, LIST_MENUS];
+    match id {
+        _ if id == SEARCH_ID || list.iter().any(|ids| ids.contains(&id)) => Some(Part::List),
+        _ if TIMEBAR_IDS.contains(&id) => Some(Part::Timebar),
+        _ if BADGE_IDS.contains(&id) => Some(Part::Badges),
+        _ if STRIP_IDS.contains(&id) => Some(Part::Strip),
+        _ if POWER_IDS.contains(&id) => Some(Part::Power),
+        _ => None,
+    }
+}
+
+fn events_of(part: Part) -> fn(&mut Monitor, &Event) -> bool {
+    match part {
+        Part::Timebar => timebar::on_event,
+        Part::List => list::on_event,
+        Part::Badges => badges::on_event,
+        Part::Strip => strip::on_event,
+        Part::Power => power::on_event,
+    }
 }
 
 fn tab_of(id: u32) -> Option<Measure> {
@@ -1255,8 +1328,9 @@ fn tab_of(id: u32) -> Option<Measure> {
     tabs.into_iter().find(|m| TAB + *m as u32 == id)
 }
 
-/// CPU is always there: it is what the others give way to.
-fn shown(measure: Measure) -> bool {
+/// True once the measure has had a value in this run. CPU is always there: it is what the others
+/// give way to.
+pub fn shown(measure: Measure) -> bool {
     measure == Measure::Cpu || SEEN.get()[measure as usize]
 }
 
@@ -1416,6 +1490,20 @@ fn draw_banners(g: &mut Gfx, ui: &mut Ui, r: Rect, all: &[(u32, String)], t: &Th
 const MARGIN: f32 = 16.0;
 
 impl Layout {
+    /// Makes room for the rows of badges and temperature. The graph gives it up.
+    fn with(mut self, badges: bool, strip: bool) -> Layout {
+        let g = &mut self.graph;
+        if badges {
+            self.badges = rect(g.x, g.y - 13.0, g.w, 18.0);
+            (g.y, g.h) = (g.y + 6.0, g.h - 6.0);
+        }
+        if strip {
+            g.h -= 12.0;
+            self.strip = rect(g.x, g.y + g.h, g.w, 12.0);
+        }
+        self
+    }
+
     fn at(mut self, x: f32, y: f32) -> Layout {
         for r in [
             &mut self.banner,
@@ -1427,6 +1515,8 @@ impl Layout {
             &mut self.time_controls,
             &mut self.search,
             &mut self.list,
+            &mut self.badges,
+            &mut self.strip,
         ] {
             r.x += x;
             r.y += y;
@@ -1464,6 +1554,8 @@ pub fn layout(w: f32, h: f32, banners: usize) -> Layout {
         time_controls: row(below + 70.0, 33.0),
         search: row(below + 122.0, 28.0),
         list: row(list, (h - list).max(0.0)),
+        badges: Rect::default(),
+        strip: Rect::default(),
     }
 }
 
@@ -1593,7 +1685,7 @@ mod tests {
     use super::*;
     use crate::recorder::DeviceInfo;
     use crate::ui::gfx::testutil::*;
-    use crate::ui::theme::{resolve, Accent, Mode};
+    use crate::ui::theme::{resolve, Accent, Color, Mode};
     use crate::ui::window;
 
     const T0: i64 = 1_800_000_000;
@@ -1810,6 +1902,32 @@ mod tests {
         sys.v[S_NET_RX] = Some(5);
         assert_eq!(tab_value(Measure::Cpu, &sys).as_deref(), Some("0%"));
         assert_eq!(tab_value(Measure::Net, &sys), None);
+    }
+
+    #[test]
+    fn eight_tabs_fit_the_smallest_window_with_whole_values() {
+        let mut g = Gfx::offscreen(8, 8, 96.0).expect("gfx");
+        let mut sys = row(T0, 9990).sys;
+        for (i, v) in [
+            (S_DISK_R, 1022 << 20),
+            (S_CPU_TEMP, 1150),
+            (S_E_CPU, 12_000),
+        ] {
+            sys.v[i] = Some(v);
+        }
+        for (open, _) in TABS {
+            let all = TABS.iter();
+            let all = all.map(|&(m, name)| Tab::new(&mut g, m, name, &sys, true));
+            let mut tabs: Vec<Tab> = all.collect();
+            let wide: Vec<f32> = tabs.iter().map(|t| t.value_w).collect();
+            fit_tabs(&mut tabs, open, 640.0 - 2.0 * MARGIN);
+            assert!(row_width(&tabs) <= 640.0 - 2.0 * MARGIN, "{open:?}");
+            for (tab, wide) in tabs.iter().zip(wide) {
+                assert!([0.0, wide].contains(&tab.value_w), "a part of a value");
+                assert!(tab.measure != open || tab.value_w > 0.0);
+            }
+            assert!(tabs.iter().filter(|t| t.value_w > 0.0).count() >= 3);
+        }
     }
 
     #[test]
@@ -2616,7 +2734,9 @@ mod tests {
         let light = resolve(Mode::Light, Accent::Teal);
         let dark = resolve(Mode::Dark, Accent::Teal);
         let busy = || Monitor::new(shared(busy_rows(300)));
-        for (measure, name) in TABS {
+        // The rows made up here have no temperature and no watts.
+        let tabs = || TABS.into_iter().take(6);
+        for (measure, name) in tabs() {
             let mut m = busy();
             open(&mut m, measure);
             picture(&format!("light-{name}"), &mut m, DEFAULT, 100, &light);
