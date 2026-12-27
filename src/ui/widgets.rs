@@ -833,6 +833,69 @@ mod tests {
     }
 
     #[test]
+    fn what_is_covered_is_gone_or_narrower() {
+        let at = |id, x, y, w| Widget::new(id, Role::Button, rect(x, y, w, 10.0), "");
+        let mut u = ui(vec![
+            at(1, 10.0, 60.0, 50.0),  // beside
+            at(2, 50.0, 60.0, 100.0), // partly under
+            at(3, 120.0, 60.0, 50.0), // under
+            at(4, 100.0, 60.0, 10.0), // from the edge on
+            at(5, 120.0, 10.0, 50.0), // above
+            at(6, 50.0, 60.0, 50.0),  // up to the edge
+        ]);
+        u.cover(0, rect(100.0, 50.0, 200.0, 300.0));
+        let left: Vec<(u32, f32)> = u.widgets.iter().map(|w| (w.id, w.rect.w)).collect();
+        assert_eq!(left, [(1, 50.0), (2, 50.0), (5, 50.0), (6, 50.0)]);
+        assert_eq!(u.hit(110.0, 65.0), None);
+        // What was there before stays.
+        u.cover(2, rect(0.0, 0.0, 900.0, 900.0));
+        assert_eq!(u.widgets.len(), 2);
+        // Cut at the edges of a view, and still in the list.
+        let mut u = ui(vec![
+            at(1, 0.0, 0.0, 9.0),
+            at(2, 0.0, 95.0, 9.0),
+            at(3, 0.0, 300.0, 9.0),
+        ]);
+        u.cut(0, rect(0.0, 50.0, 100.0, 50.0));
+        let left: Vec<(f32, f32)> = u.widgets.iter().map(|w| (w.rect.y, w.rect.h)).collect();
+        assert_eq!(left, [(50.0, 0.0), (95.0, 5.0), (100.0, 0.0)]);
+    }
+
+    #[test]
+    fn a_menu_button_per_row_leaves_one_stop() {
+        let mut u = ui(Vec::new());
+        for i in 1..=5 {
+            u.add(widget(10 + i, Role::ListItem));
+            u.add(Widget {
+                tab: false,
+                ..widget(20 + i, Role::Button)
+            });
+        }
+        u.add(widget(40, Role::Button));
+        assert_eq!(u.stops(), [11, 40]);
+        u.focus = Some(12);
+        assert!(u.arrow(VK_DOWN.0));
+        assert_eq!(u.focus, Some(13));
+        assert!(
+            u.get(23).unwrap().focusable(),
+            "for mouse and screen reader"
+        );
+    }
+
+    #[test]
+    fn a_box_for_numbers_takes_nothing_else() {
+        let mut b = TextBox::numbers("3");
+        for c in "a0,-5.1 ".chars() {
+            b.on_event(&Event::Char(c));
+        }
+        assert_eq!(b.text, "30,51");
+        b.on_event(&ctrl(VK_A));
+        assert!(!b.on_event(&Event::Char('x')), "and what is selected stays");
+        b.on_event(&Event::Char('.'));
+        assert_eq!(b.text, ".");
+    }
+
+    #[test]
     fn focus_wraps_and_skips_what_is_disabled() {
         let mut u = ui((1..=4).map(|i| widget(i, Role::Button)).collect());
         u.widgets[1].enabled = false;
