@@ -249,7 +249,9 @@ pub fn command_line(process: HANDLE) -> Result<String> {
         .checked_add(len * 2)
         .and_then(|end| bytes.get(at..end))
         .ok_or_else(|| bad("command line outside the buffer"))?;
-    let units = text.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
+    let units = text
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]));
     let mut out: String = char::decode_utf16(units.take(COMMAND_LINE_MAX))
         .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
         .collect();

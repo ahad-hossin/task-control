@@ -32,10 +32,10 @@ use crate::control;
 use crate::etw::NetTrace;
 use crate::events::slow::Slow;
 use crate::model::{
-    Entry, ProcKey, Row, SysVals, A_CPU, A_DISK_R, A_DISK_W, A_GPU, A_MEM, A_NET_RX, A_NET_TX,
-    A_PROCS, A_VRAM, D_DISK_ACT, D_DISK_R, D_DISK_W, D_GPU, D_TEMP, D_VRAM, D_VRAM_TOTAL, NF,
-    S_COMMIT_KB, S_CPU, S_DISK_ACT, S_DISK_R, S_DISK_W, S_E_CPU, S_E_GPU, S_GPU, S_HANDLES, S_MEM,
-    S_MEM_TOTAL, S_NET_RX, S_NET_TX, S_PROCS, S_THREADS, S_VRAM, S_VRAM_TOTAL,
+    Entry, ProcKey, ProcNow, Row, SysVals, A_CPU, A_DISK_R, A_DISK_W, A_GPU, A_MEM, A_NET_RX,
+    A_NET_TX, A_PROCS, A_VRAM, D_DISK_ACT, D_DISK_R, D_DISK_W, D_GPU, D_TEMP, D_VRAM, D_VRAM_TOTAL,
+    NF, S_COMMIT_KB, S_CPU, S_DISK_ACT, S_DISK_R, S_DISK_W, S_E_CPU, S_E_GPU, S_GPU, S_HANDLES,
+    S_MEM, S_MEM_TOTAL, S_NET_RX, S_NET_TX, S_PROCS, S_THREADS, S_VRAM, S_VRAM_TOTAL,
 };
 use crate::pack;
 use crate::recorder::{lock, Notice, Shared, WriterMsg, DEV_DISK, DEV_GPU};
@@ -504,6 +504,8 @@ pub(crate) struct Engine {
     last: HashMap<u32, Entry>,
     /// Every running app with its values of this tick. Valid when `listed` is set.
     pub cur: Vec<Entry>,
+    /// Every running process with an app, of this tick. Valid when `listed` is set.
+    pub proc_now: Vec<ProcNow>,
     slot: HashMap<u32, usize>,
     dev: Vec<Entry>,
     power: Power,
@@ -613,16 +615,28 @@ impl Engine {
         self.sys.v[S_HANDLES] = Some(handles);
 
         self.cur.clear();
+        self.proc_now.clear();
         self.slot.clear();
         std::mem::swap(&mut self.pids, &mut self.old_pids);
         self.pids.clear();
-        for d in deltas.iter().filter(|d| !d.exited) {
+        let whole = (u128::from(elapsed) * u128::from(self.cores)).max(1);
+        let share = |cpu: u64| ((u128::from(cpu) * 10_000 / whole) as u64).min(10_000);
+        // The deltas of the running processes come first, in the order of `procs`.
+        for (d, p) in deltas.iter().zip(procs) {
             let Some(&app) = self.procs.get(&d.key) else {
                 continue;
             };
             self.pids.insert(d.key.pid, app);
             let e = slot(&mut self.cur, &mut self.slot, app);
-            e.v[A_CPU] += clamp_cpu(d.cpu_100ns, elapsed, self.cores);
+            let cpu = clamp_cpu(d.cpu_100ns, elapsed, self.cores);
+            self.proc_now.push(ProcNow {
+                key: d.key,
+                parent: p.parent,
+                app,
+                cpu: share(cpu) as u16,
+                mem_kb: d.mem_kb,
+            });
+            e.v[A_CPU] += cpu;
             e.v[A_MEM] += d.mem_kb;
             e.v[A_PROCS] += 1;
             e.v[A_DISK_R] += d.read.unwrap_or(0);
@@ -646,9 +660,8 @@ impl Engine {
                 self.cur[at].v[A_NET_TX] += tx;
             }
         }
-        let whole = (u128::from(elapsed) * u128::from(self.cores)).max(1);
         for e in &mut self.cur {
-            e.v[A_CPU] = ((u128::from(e.v[A_CPU]) * 10_000 / whole) as u64).min(10_000);
+            e.v[A_CPU] = share(e.v[A_CPU]);
         }
         self.power
             .apply(i.sensors, &mut self.sys, &self.dev, &mut self.cur);
@@ -961,6 +974,7 @@ impl Sampler {
             dropped = (live.ring.len() > RING).then(|| live.ring.pop_front());
             if self.engine.listed {
                 std::mem::swap(&mut live.now, &mut self.engine.cur);
+                std::mem::swap(&mut live.proc_now, &mut self.engine.proc_now);
             }
             if row.is_some() {
                 live.sys_now.clone_from(&self.engine.sys);
@@ -1146,6 +1160,33 @@ mod tests {
     fn field(row: &Row, app: u32, f: usize) -> Option<u64> {
         let e = apps(row).1.into_iter().find(|e| e.id == app)?;
         (e.mask >> f & 1 == 1).then_some(e.v[f])
+    }
+
+    #[test]
+    fn every_process_is_listed_with_its_app_and_the_list_is_reused() {
+        let mut r = Rig::new();
+        let mut a = proc(10, 1, 0);
+        a.parent = 4;
+        let procs = |cpu| {
+            let mut a = a.clone();
+            a.cpu_100ns = cpu;
+            [(a, 7), (proc(20, 1, 0), 7)]
+        };
+        r.tick(Some(&procs(0)), None);
+        // One of 4 processors for the whole second.
+        r.tick(Some(&procs(SEC as u64)), None);
+        let now = |pid, parent, cpu| ProcNow {
+            key: ProcKey { pid, start: 1 },
+            parent,
+            app: 7,
+            cpu,
+            mem_kb: 1000,
+        };
+        assert_eq!(r.e.proc_now, [now(10, 4, 2500), now(20, 0, 0)]);
+        let at = r.e.proc_now.as_ptr();
+        r.tick(Some(&procs(SEC as u64)), None);
+        assert_eq!(r.e.proc_now.len(), 2);
+        assert_eq!(r.e.proc_now.as_ptr(), at);
     }
 
     #[test]
@@ -1368,6 +1409,11 @@ mod tests {
         let first = next_row();
         assert!(first.sys.v[S_PROCS].unwrap() > 3);
         assert!(lock(&shared.live).now.len() > 1);
+        let me = std::process::id();
+        assert!(lock(&shared.live)
+            .proc_now
+            .iter()
+            .any(|p| p.key.pid == me && p.parent != 0 && p.mem_kb > 0));
 
         shared.hooks.probe_hang.store(true, Relaxed);
         // Results read before the hang may still be used for up to two rows.
