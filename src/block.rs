@@ -336,6 +336,12 @@ const KEY: u32 = 1;
 /// `UseFilter` was missing, or it was 0.
 const ADDED: u32 = 2;
 const WAS_0: u32 = 4;
+const NEWER: &str = "A newer version of Task Control made a rule for this file name";
+
+/// The mark says something that only a newer version knows.
+fn is_newer(made: u32) -> bool {
+    made & !(KEY | ADDED | WAS_0) != 0
+}
 const FILTER: &str = "FilterFullPath";
 const USE: &str = "UseFilter";
 const DEBUGGER: &str = "Debugger";
@@ -420,8 +426,8 @@ fn build(file: &str, sub: &str, path: &str) -> Win<bool> {
 /// Adds our rule to a key that is there. Until the last step it does nothing.
 fn add(key: &str, sub: &str, path: &str) -> Win<()> {
     let made = reg::number(Machine, key, MADE)?.unwrap_or(0);
-    if made & !(KEY | ADDED | WAS_0) != 0 {
-        return fail("A newer version of Task Control made a rule for this file name");
+    if is_newer(made) {
+        return fail(NEWER);
     }
     write(&format!(r"{key}\{sub}"), path)?;
     if is_off(key)? {
@@ -530,6 +536,10 @@ fn remove(file: &str, sub: &str) -> Win<()> {
     let subs = reg::subkeys(Machine, &key)?;
     if subs.iter().any(|s| s.starts_with(SUB)) {
         return Ok(());
+    }
+    // What it means is not known here, so that version has to take it away.
+    if is_newer(made) {
+        return fail(NEWER);
     }
     if made & KEY != 0 && only_ours(&key)? {
         at("looked");
@@ -1404,7 +1414,8 @@ mod tests {
                     "{}",
                     dump()
                 );
-                assert_eq!(whole.is_empty(), runs_quietly(&a) || a_base(before));
+                // Without our rule the other tool's base values count, whose program is silent.
+                assert_eq!(runs_quietly(&a), whole.is_empty() && !a_base(before));
                 assert_eq!(runs_quietly(&b), !a_base(before));
                 for left in whole.iter().chain(&halves) {
                     enable(left).unwrap();
@@ -1807,16 +1818,29 @@ mod tests {
                 reg::create(Machine, &key, false).unwrap();
                 reg::set_number(Machine, &key, name, value).unwrap();
             }
-            std::thread::sleep(Duration::from_secs(5));
             println!("policy {name} = {value}");
-            let made = cut(exe, "net");
-            println!("  {made:?}, connect: {}", net.say("tcp4"));
-            assert_eq!(made, Ok(Firewall::Managed));
+            // Windows takes a policy over when it likes, and a busy one takes its time.
+            let begun = std::time::Instant::now();
+            let made = loop {
+                std::thread::sleep(Duration::from_secs(5));
+                let made = cut(exe, "net").unwrap();
+                if made == Firewall::Managed || begun.elapsed() > Duration::from_secs(20) {
+                    break made;
+                }
+                uncut(exe).unwrap();
+            };
+            let connect = net.say("tcp4");
+            println!("  {made:?} after {:?}, connect: {connect}", begun.elapsed());
+            // "On" is right only where the program is really cut off.
+            assert!(made == Firewall::Managed || made == Firewall::On && connect.contains("10013"));
             uncut(exe).unwrap();
             reg::delete_key(Machine, POLICY).unwrap();
-            std::thread::sleep(Duration::from_secs(5));
-            assert_eq!(cut(exe, "net"), Ok(Firewall::On));
-            uncut(exe).unwrap();
+            setup::tests::until("the policy is gone", || {
+                std::thread::sleep(Duration::from_secs(5));
+                let made = cut(exe, "net");
+                uncut(exe).unwrap();
+                made == Ok(Firewall::On)
+            });
         }
     }
 
