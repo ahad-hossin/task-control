@@ -4,7 +4,7 @@
 //!
 //! Three sources, none of which waits for another: what `Shared` holds is there at once, the
 //! stored facts come from the database, and a `control::Look` at the file and the processes comes
-//! from a thread. What is not known is a dash or says so.
+//! from a thread. What is not known says so or is left out.
 //!
 //! What a file says of itself is marked as that. Only `Sign` tells who it is from.
 
@@ -20,20 +20,21 @@ use rusqlite::OptionalExtension;
 use crate::apps::{fold, is_file_path, AppMeta};
 use crate::control::{self, guard_of, Guard, Job, Look as FileLook, RuleKind, State};
 use crate::db::Db;
-use crate::facts::Sign;
+use crate::facts::{More, Sign};
 use crate::model::*;
 use crate::pack;
 use crate::recorder::{lock, Reply, Shared};
 use crate::ui::actions::{prio_name, Verb};
 use crate::ui::apps::{unix_now, used, Used, ACTIVITIES};
 use crate::ui::fmt;
-use crate::ui::gfx::{Align, Font, Gfx, Rect};
-use crate::ui::kit::{self, edge, font, rect, Look};
+use crate::ui::gfx::{Align, Gfx, Rect};
+use crate::ui::kit::{self, faded, font, rect, Look};
 use crate::ui::list::{draw_marks, state_marks};
+use crate::ui::parts::{self, NAME, SMALL, TEXT};
 use crate::ui::screens::{Cmd, Screen, Title, TitleIcon};
 use crate::ui::theme::Theme;
 use crate::ui::timebar::{app_text, app_value};
-use crate::ui::widgets::{rule, Event, Role, Ui, Widget};
+use crate::ui::widgets::{Event, Role, Ui, Widget};
 
 pub fn open(shared: &Arc<Shared>, app: u32) -> Option<Box<dyn Screen>> {
     Some(Box::new(Details::new(shared, app)))
@@ -319,15 +320,6 @@ impl Details {
         )
     }
 
-    /// What to show for a part of the look that is not there.
-    fn waiting(&self) -> Option<&'static str> {
-        match (&self.look, self.asked) {
-            (Some(_), _) => None,
-            (None, Some(_)) => Some(READING),
-            (None, None) => Some("This could not be read"),
-        }
-    }
-
     /// The first answer of the database is on its way. Later ones only bring it up to date.
     fn reading_stored(&self) -> bool {
         self.stored_asked.is_some() && self.stored_failed.is_none()
@@ -375,7 +367,7 @@ fn usage(
     out
 }
 
-/// Date and time.
+/// Date and time. Empty when it is not known.
 fn date(t: Option<i64>) -> String {
     match t {
         Some(t) if t > 0 => {
@@ -385,12 +377,8 @@ fn date(t: Option<i64>) -> String {
                 fmt::axis_time(t, 86_400)
             )
         }
-        _ => DASH.into(),
+        _ => String::new(),
     }
-}
-
-fn or_dash(s: &str) -> String {
-    if s.is_empty() { DASH } else { s }.into()
 }
 
 fn last_use(last: i64) -> Option<String> {
@@ -419,10 +407,9 @@ enum Part {
     Words(String, bool),
     Field(&'static str, String, Option<Tag>),
     /// Icon, text and what is at the right end.
-    Line(&'static str, String, Result<String, Press>),
-    Buttons(Vec<Press>),
-    Rule,
-    Tiles(Vec<(&'static str, String)>),
+    Line(&'static str, String, Result<String, Vec<Press>>),
+    /// Names and values, three in a row.
+    Numbers(Vec<(&'static str, String)>),
 }
 
 /// A word after a value: good, bad or neither.
@@ -433,14 +420,20 @@ enum Tag {
     NotValid,
 }
 
-const TEXT: Font = font(14, 400);
-const STRONG: Font = font(14, 500);
-const SMALL: Font = font(13, 400);
+impl Tag {
+    /// Where it goes in the line of `text`, or `None` when it needs one of its own.
+    fn beside(self, g: &mut Gfx, text: &str, w: f32) -> Option<f32> {
+        let gap = if text.is_empty() { 0.0 } else { 10.0 };
+        let x = VALUES + g.text_width(text, TEXT).ceil() + gap;
+        (x + parts::mark_width(g, self.text()) <= w).then_some(x)
+    }
+}
+
 /// Between two sections, which have headings and no boxes.
 const GAP: f32 = 20.0;
 /// Where the values of `Field` begin.
 const VALUES: f32 = 130.0;
-const TILE_H: f32 = 50.0;
+const NUMBER_H: f32 = 44.0;
 
 impl Tag {
     fn text(self) -> &'static str {
@@ -452,15 +445,6 @@ impl Tag {
     }
 }
 
-/// Tiles in each row: three, then two, as they fit best.
-fn tile_rows(n: usize) -> Vec<usize> {
-    match n {
-        5 => vec![3, 2],
-        6 => vec![3, 3],
-        _ => vec![3, 2, 2],
-    }
-}
-
 impl Part {
     fn height(&self, g: &mut Gfx, w: f32) -> f32 {
         match self {
@@ -469,18 +453,11 @@ impl Part {
             Part::Words(s, _) => g.paragraph(s, (0.0, 0.0), w, TEXT, None) + 8.0,
             Part::Field(_, s, tag) => {
                 let text = g.paragraph(s, (0.0, 0.0), w - VALUES, TEXT, None);
-                let tag = if tag.is_some() && !s.is_empty() {
-                    26.0
-                } else {
-                    0.0
-                };
-                text.max(20.0) + tag + 8.0
+                let below = tag.is_some_and(|tag| tag.beside(g, s, w).is_none());
+                text.max(20.0) + if below { 26.0 } else { 0.0 } + 4.0
             }
-            Part::Line(_, _, Ok(_)) => 32.0,
-            Part::Line(_, _, Err(_)) => 36.0,
-            Part::Buttons(_) => 40.0,
-            Part::Rule => 13.0,
-            Part::Tiles(all) => tile_rows(all.len()).len() as f32 * (TILE_H + 4.0),
+            Part::Line(..) => 36.0,
+            Part::Numbers(all) => all.len().div_ceil(3) as f32 * NUMBER_H + 4.0,
         }
     }
 
@@ -510,9 +487,12 @@ impl Part {
                 let h = g.paragraph(text, (x, r.y), r.w - VALUES, TEXT, Some(t.text));
                 let mut said = format!("{name}: {text}");
                 if let Some(tag) = tag {
-                    let mid = r.y + if text.is_empty() { 10.0 } else { h + 14.0 };
+                    let (x, mid) = match tag.beside(g, text, r.w) {
+                        Some(dx) => (r.x + dx, r.y + 10.0),
+                        None => (x, r.y + h + 14.0),
+                    };
                     let colors = match tag {
-                        Tag::Verified => (t.tile, t.text),
+                        Tag::Verified => (faded(t.text, 0.08), t.text),
                         Tag::Unsigned | Tag::NotValid => (t.unsigned, t.on_unsigned),
                     };
                     kit::tag(g, (x, mid), tag.text(), colors, t);
@@ -522,57 +502,54 @@ impl Part {
                 say(ui, said);
             }
             Part::Line(icon, text, right) => {
-                let h = r.h - 4.0;
+                let h = 32.0;
                 let at = rect(r.x, r.y + h / 2.0 - 8.0, 16.0, 16.0);
                 g.icon(icon, at, t.text);
                 let x = r.x + 28.0;
-                let w = match right {
-                    Ok(s) => g.text_width(s, SMALL).ceil() + 1.0,
-                    Err(p) => kit::button_width(g, p.label),
-                };
-                let room = rect(x, r.y, (r.w - 28.0 - w - 12.0).max(0.0), h);
-                g.text(text, room, STRONG, t.text, Align::Left);
-                let at = rect(r.x + r.w - w, r.y, w, h);
+                let mut end = r.x + r.w;
                 match right {
                     Ok(s) => {
-                        g.text(s, at, SMALL, t.text_secondary, Align::Left);
-                        say(ui, format!("{text}: {s}"));
+                        let w = g.text_width(s, SMALL).ceil() + 1.0;
+                        let at = rect(end - w, r.y, w, h);
+                        g.text(s, at, SMALL, t.text_secondary, Align::Right);
+                        end -= w + 12.0;
                     }
-                    Err(p) => {
+                    Err(all) => {
+                        let widths = all.iter().map(|p| kit::button_width(g, p.label));
+                        end -= widths.sum::<f32>() + 8.0 * all.len() as f32 + 4.0;
+                    }
+                }
+                let room = rect(x, r.y, (end - x).max(0.0), h);
+                g.text(text, room, NAME, t.text, Align::Left);
+                match right {
+                    Ok(s) => say(ui, format!("{text}: {s}")),
+                    Err(all) => {
                         ui.add(Widget::new(id, Role::Text, room, text.clone()));
-                        p.draw(g, ui, rect(at.x, r.y + 2.0, w, 28.0), Look::Plain, t);
+                        let mut x = end + 12.0;
+                        for p in all {
+                            let w = kit::button_width(g, p.label);
+                            p.draw(g, ui, rect(x, r.y + 2.0, w, 28.0), Look::Plain, t);
+                            x += w + 8.0;
+                        }
                     }
                 }
             }
-            Part::Buttons(all) => {
-                let mut x = r.x;
-                for p in all {
-                    let w = kit::button_width(g, p.label);
-                    p.draw(g, ui, rect(x, r.y + 2.0, w, 28.0), Look::Plain, t);
-                    x += w + 8.0;
-                }
-            }
-            Part::Rule => {
-                let y = r.y + 2.5;
-                g.line((r.x, y), (r.x + r.w, y), rule(t), 1.0, false);
-            }
-            Part::Tiles(all) => {
-                let mut tiles = all.iter().enumerate();
-                let mut y = r.y;
-                for n in tile_rows(all.len()) {
-                    let w = (r.w - 4.0 * (n as f32 - 1.0)) / n as f32;
-                    for (k, (i, (name, value))) in tiles.by_ref().take(n).enumerate() {
-                        let at = rect(r.x + k as f32 * (w + 4.0), y, w, TILE_H);
-                        g.rrect(at, 6.0, Some(t.tile), edge(t));
-                        let line = rect(at.x + 4.0, at.y + 5.0, w - 8.0, 20.0);
-                        g.text(value, line, STRONG, t.text, Align::Center);
-                        let line = rect(line.x, at.y + 25.0, line.w, 18.0);
-                        g.text(name, line, SMALL, t.text_secondary, Align::Center);
-                        let said = if value == DASH { "unknown" } else { value };
-                        let said = format!("{name}: {said}");
-                        ui.add(Widget::new(id + i as u32, Role::Text, at, said));
-                    }
-                    y += TILE_H + 4.0;
+            Part::Numbers(all) => {
+                let w = r.w / 3.0;
+                for (i, (name, value)) in all.iter().enumerate() {
+                    let (col, row) = ((i % 3) as f32, (i / 3) as f32);
+                    let at = rect(r.x + col * w, r.y + row * NUMBER_H, w - 8.0, NUMBER_H);
+                    let line = rect(at.x, at.y, at.w, 16.0);
+                    g.text(name, line, font(12, 400), t.text_secondary, Align::Left);
+                    let line = rect(at.x, at.y + 16.0, at.w, 22.0);
+                    let (said, ink) = if value == DASH {
+                        ("Not known", t.text_secondary)
+                    } else {
+                        (value.as_str(), t.text)
+                    };
+                    g.text(said, line, font(16, 500), ink, Align::Left);
+                    let said = format!("{name}: {said}");
+                    ui.add(Widget::new(id + i as u32, Role::Text, at, said));
                 }
             }
         }
@@ -600,59 +577,39 @@ impl Press {
 impl Details {
     /// The cards, each with a number of its own that does not depend on which others there are.
     fn cards(&self) -> Vec<(u32, Vec<Part>)> {
-        let mut out = vec![(0, self.usage_card())];
+        let mut out = Vec::new();
+        if !self.procs.is_empty() {
+            let head = Part::Head("Uses now".into(), None);
+            out.push((0, vec![head, Part::Numbers(self.usage.clone())]));
+        }
         if !self.rules.is_empty() {
             out.push((1, self.rules_card()));
         }
+        // What it does now, before what its file is.
+        if !self.procs.is_empty() {
+            out.push((5, self.procs_card()));
+        }
+        out.push((6, self.activity_card()));
         if is_file_path(&self.meta.path) {
-            out.push((2, self.about_card()));
             out.push((3, self.file_card()));
             out.push((4, self.path_card()));
         } else {
-            let text =
-                "Windows does not name a file for this, so there is nothing to show about it.";
+            let text = "Windows names no file for this, so nothing more is known about it.";
             let head = Part::Head("File".into(), None);
             out.push((3, vec![head, Part::Words(text.into(), true)]));
         }
-        out.push((5, self.procs_card()));
-        out.push((6, self.activity_card()));
         out
     }
 
-    fn usage_card(&self) -> Vec<Part> {
-        vec![
-            Part::Head("Hardware usage".into(), None),
-            Part::Tiles(self.usage.clone()),
-        ]
-    }
-
     fn rules_card(&self) -> Vec<Part> {
-        let mut out = vec![Part::Head("Rules".into(), None)];
+        let mut out = vec![Part::Head("Rules you have set".into(), None)];
         let guarded = self.guards().1.is_some();
-        for (i, rule) in self.rules.iter().enumerate() {
-            if i > 0 {
-                out.push(Part::Rule);
-            }
-            let state = if rule.holds {
-                "In force"
-            } else {
-                "Not in force"
-            };
+        for rule in &self.rules {
             let icon = match rule.kind {
                 RuleKind::Disable => "forbidden_circle",
                 RuleKind::Network => "wi_fi_off",
                 RuleKind::Priority => "speedometer_middle",
             };
-            out.push(Part::Line(icon, rule.text.clone(), Ok(state.into())));
-            if !rule.holds {
-                let text = "Another program has removed this rule from Windows.";
-                out.push(Part::Words(text.into(), true));
-            }
-            if let Some(from) = &rule.from {
-                let text =
-                    format!("Taken over from {from}. Removing it here removes it there too.");
-                out.push(Part::Words(text, true));
-            }
             let mut buttons = Vec::new();
             let (kind, name) = (rule.kind as u32, &rule.text);
             if !rule.holds {
@@ -661,49 +618,27 @@ impl Details {
             }
             let say = format!("Remove rule: {name}");
             buttons.push(Press::new(REMOVE + kind, "Remove", say, true));
-            out.push(Part::Buttons(buttons));
+            out.push(Part::Line(icon, rule.text.clone(), Err(buttons)));
+            if !rule.holds {
+                let text = "Not in force: another program has removed it from Windows.";
+                out.push(Part::Words(text.into(), true));
+            }
+            if let Some(from) = &rule.from {
+                let text =
+                    format!("Taken over from {from}. Removing it here removes it there too.");
+                out.push(Part::Words(text, true));
+            }
         }
         out
     }
 
-    fn about_card(&self) -> Vec<Part> {
-        let mut out = vec![Part::Head("About, as the file says itself".into(), None)];
-        let Some(look) = &self.look else {
-            out.push(Part::Words(self.waiting().unwrap_or(DASH).into(), true));
-            return out;
-        };
-        let more = &look.more;
-        let all = [
-            ("Description", &more.description),
-            ("Product", &more.product),
-            ("Copyright", &more.copyright),
-            ("Company", &self.meta.publisher),
-        ];
-        let said = all.into_iter().filter(|a| !a.1.is_empty());
-        out.extend(said.map(|(name, text)| Part::Field(name, text.clone(), None)));
-        if out.len() == 1 {
-            out.push(Part::Words("It says nothing.".into(), true));
-        }
-        out
-    }
-
+    /// What is known of the file. What is not known has no line.
     fn file_card(&self) -> Vec<Part> {
-        let mut out = vec![Part::Head("File info".into(), None)];
-        let created = self.look.as_ref().map(|l| l.more.created);
-        if created == Some(None) {
+        let mut out = vec![Part::Head("File".into(), None)];
+        if self.look.as_ref().is_some_and(|l| l.more.created.is_none()) {
             let text = "The file cannot be read now. It may have been moved or deleted.";
             out.push(Part::Words(text.into(), true));
         }
-        let name = self.meta.path.rsplit('\\').next().unwrap_or_default();
-        let created = match created {
-            None if self.asked.is_some() => READING.into(),
-            known => date(known.flatten()),
-        };
-        let stored = |f: &dyn Fn(&Stored) -> String| match &self.stored {
-            Some(s) => f(s),
-            None if self.reading_stored() => READING.into(),
-            None => DASH.into(),
-        };
         let (publisher, tag) = match self.meta.sign {
             Sign::Valid if self.meta.signer.is_empty() => {
                 ("Not named. The app package is signed.".into(), None)
@@ -713,23 +648,43 @@ impl Details {
             Sign::Bad => (String::new(), Some(Tag::NotValid)),
             Sign::Unknown => ("Not checked yet".into(), None),
         };
-        out.extend([
-            Part::Field("Name", or_dash(name), None),
-            Part::Field("Version", stored(&|s| or_dash(&s.version)), None),
-            Part::Field("Created", created, None),
-            Part::Field("Modified", stored(&|s| date(s.mtime)), None),
-            Part::Field("First seen", date(Some(self.meta.first_seen)), None),
-            Part::Rule,
-            Part::Field("Publisher", publisher, tag),
-            Part::Field("Country", stored(&|s| or_dash(&s.country)), None),
-        ]);
+        out.push(Part::Field("Publisher", publisher, tag));
+        let none = String::new();
+        let more = self.look.as_ref().map(|l| &l.more);
+        let own = |f: fn(&More) -> &String| more.map_or(none.clone(), |m| f(m).clone());
+        let stored = |f: fn(&Stored) -> String| self.stored.as_ref().map_or(none.clone(), f);
+        let name = self.meta.path.rsplit('\\').next().unwrap_or_default();
+        // The names in a file are the word of whoever made it, which only a signature confirms.
+        let company = match self.meta.sign {
+            Sign::Valid => none.clone(),
+            _ => self.meta.publisher.clone(),
+        };
+        let all = [
+            ("Country", stored(|s| s.country.clone())),
+            ("Says it is from", company),
+            ("Description", own(|m| &m.description)),
+            ("Product", own(|m| &m.product)),
+            ("Copyright", own(|m| &m.copyright)),
+            ("File name", name.to_string()),
+            ("Version", stored(|s| s.version.clone())),
+            ("Created", date(more.and_then(|m| m.created))),
+            ("Modified", stored(|s| date(s.mtime))),
+            ("First seen", date(Some(self.meta.first_seen))),
+        ];
+        let known = all.into_iter().filter(|a| !a.1.is_empty());
+        out.extend(known.map(|(name, text)| Part::Field(name, text, None)));
+        if self.look.is_none() && self.asked.is_some() || self.reading_stored() {
+            out.push(Part::Words("Reading the rest\u{2026}".into(), true));
+        } else if self.look.is_none() {
+            out.push(Part::Words("More could not be read now.".into(), true));
+        }
         out
     }
 
     fn path_card(&self) -> Vec<Part> {
         let open = Press::new(FOLDER, "Open folder", "Open folder", self.reveal.is_none());
         let mut out = vec![
-            Part::Head("Path".into(), Some(open)),
+            Part::Head("Location".into(), Some(open)),
             Part::Words(self.meta.path.clone(), false),
         ];
         if let Some(why) = &self.trouble {
@@ -740,8 +695,12 @@ impl Details {
         }
         out.push(Part::Head("SHA-256 hash".into(), None));
         out.push(match &self.stored {
-            Some(s) if !s.sha256.is_empty() => Part::Words(s.sha256.clone(), false),
-            None if self.reading_stored() => Part::Words(READING.into(), true),
+            Some(s) if !s.sha256.is_empty() => {
+                // A word this long is cut off and not broken.
+                let (a, b) = s.sha256.split_at(s.sha256.len() / 2);
+                Part::Words(format!("{a}\n{b}"), false)
+            }
+            None if self.reading_stored() => Part::Words("Reading\u{2026}".into(), true),
             _ => Part::Words("Not checked yet".into(), true),
         });
         out
@@ -753,11 +712,7 @@ impl Details {
             1 => "1 process".to_string(),
             n => format!("{n} processes"),
         };
-        if n == 0 {
-            let head = Part::Head("Processes".into(), None);
-            return vec![head, Part::Words("It is not running.".into(), true)];
-        }
-        let label = if self.all { "Show less" } else { "See all" };
+        let label = if self.all { "Show fewer" } else { "Show all" };
         let press = Press::new(SEE_ALL, label, format!("{label}: processes"), true);
         let mut out = vec![Part::Head(many(n), Some(press))];
         if self.all {
@@ -766,7 +721,7 @@ impl Details {
                 let text = format!("ID {}, {}", key.pid, self.user_of(key));
                 let name = format!("End process {}", key.pid);
                 let end = Press::new(END + (key.pid & END_MASK), "End", name, free);
-                out.push(Part::Line("user", text, Err(end)));
+                out.push(Part::Line("user", text, Err(vec![end])));
             }
             return out;
         }
@@ -780,14 +735,15 @@ impl Details {
     }
 
     fn activity_card(&self) -> Vec<Part> {
-        let mut out = vec![Part::Head("Detected activities".into(), None)];
+        let mut out = vec![Part::Head("Has used".into(), None)];
         for (last, (icon, name)) in self.activity.iter().zip(ACTIVITIES) {
             if let Some(text) = last_use(*last) {
                 out.push(Part::Line(icon, name.into(), Ok(text)));
             }
         }
         if out.len() == 1 {
-            out.push(Part::Words("None seen so far.".into(), true));
+            let text = "No use of the network, microphone, camera or location seen so far.";
+            out.push(Part::Words(text.into(), true));
         }
         out
     }
@@ -798,9 +754,9 @@ impl Details {
         let running = !self.procs.is_empty();
         let s = &self.state;
         let (disabled, blocked) = (s.disabled == Some(true), s.blocked == Some(true));
-        let w = (r.w - 36.0) / 4.0;
+        let w = (r.w - 24.0) / 4.0;
         let tiles = [
-            (KILL, "close_square", "Kill", running && guard.is_none()),
+            (KILL, "close_square", "End", running && guard.is_none()),
             if disabled {
                 (DISABLE, "power", "Enable", true)
             } else {
@@ -813,9 +769,23 @@ impl Details {
             },
             (MORE, "menu_dots", "More", true),
         ];
-        let mut y = r.y + 16.0;
+        // The state, in words.
+        let mut y = r.y + 8.0;
+        let marks = state_marks(&self.state);
+        let text = if running { "Running" } else { "Not running" };
+        let text_w = g.text_width(text, NAME).ceil() + 1.0;
+        let at = rect(r.x, y, r.w, 28.0);
+        let ink = if running { t.text } else { t.text_secondary };
+        g.text(text, rect(r.x, y, text_w, 28.0), NAME, ink, Align::Left);
+        draw_marks(g, (r.x + text_w + 10.0, y + 14.0), r.x + r.w, &marks, t);
+        let said = marks
+            .iter()
+            .fold(text.to_string(), |s, m| format!("{s}, {m}"));
+        ui.add(Widget::new(TEXTS - 2, Role::Text, at, said));
+        y += 36.0;
+
         for (i, (id, icon, text, enabled)) in tiles.into_iter().enumerate() {
-            let at = rect(r.x + i as f32 * (w + 12.0), y, w, 52.0);
+            let at = rect(r.x + i as f32 * (w + 8.0), y, w, 52.0);
             kit::tile(g, ui, id, at, icon, text, enabled, t);
             if let Some(w) = ui.widgets.last_mut() {
                 match id {
@@ -829,26 +799,7 @@ impl Details {
                 }
             }
         }
-        y += 52.0 + 8.0;
-
-        // The state, in words.
-        let marks = state_marks(&self.state);
-        let text = if running { "Running" } else { "Not running" };
-        let text_w = g.text_width(text, STRONG).ceil() + 1.0;
-        let at = rect(r.x, y, r.w, 28.0);
-        g.text(
-            text,
-            rect(r.x, y, text_w, 28.0),
-            STRONG,
-            t.text,
-            Align::Left,
-        );
-        draw_marks(g, (r.x + text_w + 10.0, y + 14.0), r.x + r.w, &marks, t);
-        let said = marks
-            .iter()
-            .fold(text.to_string(), |s, m| format!("{s}, {m}"));
-        ui.add(Widget::new(TEXTS - 2, Role::Text, at, said));
-        y += 28.0;
+        y += 52.0 + 4.0;
 
         let why = match (guard, no_rule) {
             (Some(why), _) => Some(format!("{why}. It cannot be ended, disabled or blocked.")),
@@ -865,7 +816,7 @@ impl Details {
             ));
             y += h + 4.0;
         }
-        y + 8.0
+        y + 16.0
     }
 }
 
@@ -875,7 +826,7 @@ impl Screen for Details {
         for (card, parts) in self.cards() {
             let heights: Vec<f32> = parts.iter().map(|p| p.height(g, r.w)).collect();
             // Every part ends with the gap to the next one.
-            let h = heights.iter().sum::<f32>() - 6.0;
+            let h = heights.iter().sum::<f32>() - 4.0;
             let mut at = y;
             for (i, (part, h)) in parts.iter().zip(heights).enumerate() {
                 let id = TEXTS + card * CARD + i as u32 * 8;
@@ -995,7 +946,7 @@ impl Details {
 mod tests {
     use super::*;
     use crate::control::{Prio, Rule};
-    use crate::facts::{Facts, More};
+    use crate::facts::Facts;
     use crate::recorder::WriterMsg;
     use crate::ui::apps::tests::contrast;
     use crate::ui::gfx::testutil::*;
@@ -1153,7 +1104,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_is_a_dash_and_never_zero() {
+    fn unknown_is_never_zero() {
         let shared = pc(PATH, &[100]);
         let mut d = Details::new(&shared, 1);
         let text = said(&mut d);
@@ -1173,17 +1124,15 @@ mod tests {
         lock(&shared.live).unknown.gpu_apps.insert(1);
         assert!(d.on_event(&Event::Tick));
         let text = said(&mut d);
-        assert!(text.contains("Download: unknown\nUpload: unknown\nGPU: unknown\nVRAM: unknown"));
+        assert!(text
+            .contains("Download: Not known\nUpload: Not known\nGPU: Not known\nVRAM: Not known"));
         // It ends while the panel is open, and the last second still has it.
         lock(&shared.live).procs.clear();
         assert!(d.on_event(&Event::Tick));
         let text = said(&mut d);
+        assert!(!text.contains("CPU") && !text.contains("GPU"), "{text}");
         assert!(
-            text.contains("CPU: unknown\nMemory: unknown") && !text.contains("GPU"),
-            "{text}"
-        );
-        assert!(
-            text.contains("Not running\n") && text.contains("[Kill: off]"),
+            text.contains("Not running\n") && text.contains("[End: off]"),
             "{text}"
         );
     }
@@ -1213,7 +1162,7 @@ mod tests {
         let mut d = Details::new(&shared, 1);
         let text = said(&mut d);
         for want in [
-            "[Kill: off]",
+            "[End: off]",
             "[Disable: off]",
             "[Block network: off]",
             "[More actions]",
@@ -1222,13 +1171,13 @@ mod tests {
         }
         assert!(text.contains("has no file. It cannot be ended"), "{text}");
         assert!(
-            !text.contains("SHA-256") && text.contains("does not name a file"),
+            !text.contains("SHA-256") && text.contains("names no file"),
             "{text}"
         );
         // What only a look at the processes can tell.
         let shared = pc(PATH, &[100]);
         let mut d = Details::new(&shared, 1);
-        assert!(said(&mut d).contains("[Kill]\n[Disable]\n[Block network]"));
+        assert!(said(&mut d).contains("[End]\n[Disable]\n[Block network]"));
         let state = State {
             guard: Some(Guard::Security),
             ..State::default()
@@ -1236,7 +1185,7 @@ mod tests {
         lock(&shared.rules).apps.insert(1, state);
         shared.rules_gen.fetch_add(1, Acquire);
         assert!(d.on_event(&Event::Tick));
-        assert!(said(&mut d).contains("[Kill: off]\n[Disable: off]"));
+        assert!(said(&mut d).contains("[End: off]\n[Disable: off]"));
     }
 
     #[test]
@@ -1283,7 +1232,7 @@ mod tests {
         assert_eq!(run(&mut d, AGAIN + RuleKind::Disable as u32), Verb::Disable);
         let text = said(&mut d);
         assert!(
-            text.contains("Disabled: Not in force\nAnother program has removed"),
+            text.contains("Not in force: another program has removed"),
             "{text}"
         );
         assert!(
@@ -1356,15 +1305,19 @@ mod tests {
             };
             assert!(d.on_reply(id, reply));
         };
-        assert!(said(&mut d).contains("Version: Reading"));
+        assert!(said(&mut d).contains("Reading the rest"));
         serve(&mut d, false);
-        assert!(said(&mut d).contains("Version: \u{2013}"));
+        let text = said(&mut d);
+        assert!(
+            !text.contains("Version") && !text.contains("Reading"),
+            "{text}"
+        );
         // Something new about an app: it is asked again.
         lock(&shared.apps).set_info(1, "Harbor Browser", "Claimed Company");
         d.on_event(&Event::Tick);
         serve(&mut d, true);
         let text = said(&mut d);
-        for want in ["Version: 1.2.3.4", "Country: US", &"AB".repeat(32)] {
+        for want in ["Version: 1.2.3.4", "Country: US", &"AB".repeat(16)] {
             assert!(text.contains(want), "{want} in {text}");
         }
         db.close_clean();

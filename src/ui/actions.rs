@@ -80,15 +80,15 @@ impl Verb {
     /// As in the menu.
     fn label(self) -> &'static str {
         match self {
-            Verb::Kill | Verb::KillOne(_) => "Kill",
+            Verb::Kill | Verb::KillOne(_) => "End",
             Verb::Suspend => "Suspend",
             Verb::Resume => "Resume",
             Verb::Disable => "Disable",
             Verb::Enable => "Enable",
-            Verb::Block => "Block Network",
-            Verb::Unblock => "Allow Network",
-            Verb::Priority(_) => "CPU Priority",
-            Verb::Details => "App Details",
+            Verb::Block => "Block network",
+            Verb::Unblock => "Allow network",
+            Verb::Priority(_) => "CPU priority",
+            Verb::Details => "Details",
             Verb::Events => "Events",
         }
     }
@@ -107,7 +107,7 @@ impl Verb {
         }
     }
 
-    /// What it is done to, and what that then is: "Notes", "killed".
+    /// What it is done to, and what that then is: "Notes", "ended".
     fn outcome(self, name: &str) -> (String, &'static str) {
         let what = match self {
             Verb::KillOne(_) => format!("A process of {name}"),
@@ -116,7 +116,7 @@ impl Verb {
             _ => name.to_string(),
         };
         let done = match self {
-            Verb::Kill | Verb::KillOne(_) => "killed",
+            Verb::Kill | Verb::KillOne(_) => "ended",
             Verb::Suspend => "paused",
             Verb::Resume => "resumed",
             Verb::Disable => "disabled",
@@ -196,12 +196,12 @@ impl Subject {
         let lost = "Work that is not saved is lost.";
         let (title, mut text, key) = match verb {
             Verb::Kill => (
-                format!("Kill {name}?"),
+                format!("End {name}?"),
                 format!("{ends}. {lost}"),
                 CONFIRM_KILL,
             ),
             Verb::KillOne(key) => (
-                format!("Kill one process of {name}?"),
+                format!("End one process of {name}?"),
                 format!("Process {} will be ended. {lost}", key.pid),
                 CONFIRM_KILL,
             ),
@@ -391,7 +391,7 @@ impl Flow {
         let first = self.open(app, owner, anchor, picks.collect());
         let mut items = vec![
             MenuItem::note(short(&s.meta.name)),
-            MenuItem::note("CPU Priority"),
+            MenuItem::note("CPU priority"),
         ];
         for (prio, action) in verbs.zip(first..) {
             let item = MenuItem::new(prio.map_or("Not set", prio_name), action);
@@ -775,10 +775,10 @@ mod tests {
         let (mut f, rx) = flow();
         choose(&mut f, app, "Suspend");
         assert_eq!(job(&rx).1, Job::Suspend(app));
-        choose(&mut f, app, "Block Network");
+        choose(&mut f, app, "Block network");
         assert_eq!(job(&rx).1, Job::Network(app, true));
         for (label, want) in [
-            ("Kill", Job::Kill { app, only: None }),
+            ("End", Job::Kill { app, only: None }),
             ("Disable", Job::Disable(app, true)),
         ] {
             choose(&mut f, app, label);
@@ -793,19 +793,19 @@ mod tests {
         for (label, want) in [
             ("Resume", Job::Resume(app)),
             ("Enable", Job::Disable(app, false)),
-            ("Allow Network", Job::Network(app, false)),
+            ("Allow network", Job::Network(app, false)),
         ] {
             choose(&mut f, app, label);
             assert_eq!(job(&rx).1, want);
         }
         assert!(f.commands().is_empty());
-        choose(&mut f, app, "App Details");
+        choose(&mut f, app, "Details");
         assert_eq!(f.commands(), [Cmd::Open(Panel::App(app))]);
         f.act(app, Verb::Events);
         assert_eq!(f.commands(), [Cmd::Filter(Page::Events, app)]);
         idle(&rx);
         // The menu of the details panel does not lead to itself.
-        let named = |m: Menu| line(&m, "App Details").is_some();
+        let named = |m: Menu| line(&m, "Details").is_some();
         assert!(named(f.menu(app, ROW, AT).unwrap()));
         assert!(!named(f.menu(app, 0x4000_0004, AT).unwrap()));
     }
@@ -829,7 +829,7 @@ mod tests {
                     ..State::default()
                 },
             );
-            choose(&mut f, PAINT, "CPU Priority");
+            choose(&mut f, PAINT, "CPU priority");
             let cmds = f.commands();
             let [Cmd::Menu(menu)] = &cmds[..] else {
                 panic!("{cmds:?}");
@@ -916,7 +916,7 @@ mod tests {
             dialog(&mut f)
         };
         let d = ask(NOTES, Verb::Kill);
-        assert_eq!(d.title, "Kill Notes?");
+        assert_eq!(d.title, "End Notes?");
         assert_eq!(
             d.text,
             "2 processes will be ended. Work that is not saved is lost."
@@ -988,13 +988,7 @@ mod tests {
 
     #[test]
     fn what_cannot_be_done_is_gray_and_says_why() {
-        const ALL: [&str; 5] = [
-            "Kill",
-            "Suspend",
-            "Disable",
-            "Block Network",
-            "CPU Priority",
-        ];
+        const ALL: [&str; 5] = ["End", "Suspend", "Disable", "Block network", "CPU priority"];
         let (mut f, rx) = flow();
         let gray = |menu: &Menu| -> Vec<&str> {
             let why = |l: &&str| line(menu, l).unwrap().1.is_some();
@@ -1005,7 +999,7 @@ mod tests {
         assert_eq!(gray(&menu), ALL);
         let why = Guard::Core.to_string();
         assert_eq!(menu.items[1], MenuItem::note(why.clone()));
-        assert_eq!(line(&menu, "App Details").unwrap().1, None);
+        assert_eq!(line(&menu, "Details").unwrap().1, None);
 
         // Found by looking at its processes.
         let guarded = State {
@@ -1052,13 +1046,13 @@ mod tests {
         state(&f, CORE, held);
         for (label, want) in [
             ("Enable", Job::Disable(CORE, false)),
-            ("Allow Network", Job::Network(CORE, false)),
+            ("Allow network", Job::Network(CORE, false)),
             ("Resume", Job::Resume(CORE)),
         ] {
             choose(&mut f, CORE, label);
             assert_eq!(job(&rx).1, want);
         }
-        choose(&mut f, CORE, "CPU Priority");
+        choose(&mut f, CORE, "CPU priority");
         // A rule that Windows has lost can be made again.
         let lost = State {
             disabled: Some(false),
@@ -1113,7 +1107,7 @@ mod tests {
         assert_eq!(
             told(Verb::Kill, report(1, &[denied], None)),
             is(
-                "Notes was only partly killed",
+                "Notes was only partly ended",
                 "It worked for 1 process, but not for 1.\nProcess 101: Access is denied"
             )
         );
@@ -1137,7 +1131,7 @@ mod tests {
         // A note comes with success too.
         assert_eq!(
             told(Verb::Block, report(0, &[], Some("The firewall is off."))),
-            is("Block Network: Notes", "The firewall is off.")
+            is("Block network: Notes", "The firewall is off.")
         );
         let (_, text) = told(Verb::Block, report(0, &[], None)).unwrap();
         assert!(text.contains("may stay open"), "{text}");
