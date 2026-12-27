@@ -1998,7 +1998,7 @@ fn below(id: u32) -> Panel {
 
 /// True for a widget of a panel or of its frame.
 fn of_panel(id: u32) -> bool {
-    matches!(owner(id), Some(4..=7 | 9 | 10))
+    matches!(owner(id), Some(4..=7 | 9..=11))
 }
 
 /// The part of the screen `r` that the panel leaves free.
@@ -2935,6 +2935,24 @@ mod tests {
 
     fn press(win: &mut Window, vk: VIRTUAL_KEY) {
         win.key(vk.0, false, false, false);
+    }
+
+    #[test]
+    fn the_keyboard_is_in_the_panel_for_every_panel() {
+        // A new panel does not compile here until it has been added.
+        let next = |panel| match panel {
+            Panel::App(_) => Some(Panel::Event(1)),
+            Panel::Event(_) => Some(Panel::Cost),
+            Panel::Cost => Some(Panel::Settings),
+            Panel::Settings => Some(Panel::Run),
+            Panel::Run => Some(Panel::PageFile),
+            Panel::PageFile => None,
+        };
+        let mut panel = Some(Panel::App(1));
+        while let Some(p) = panel {
+            assert!(of_panel(u32::from(p.owner()) << 28), "owner {}", p.owner());
+            panel = next(p);
+        }
     }
 
     #[test]
