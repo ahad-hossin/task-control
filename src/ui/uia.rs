@@ -124,6 +124,47 @@ pub fn handle_getobject(hwnd: HWND, wparam: WPARAM, lparam: LPARAM, ui: &Ui) -> 
     (answer.0 != 0).then_some(answer)
 }
 
+/// Answers `WM_GETOBJECT` of a window that only holds pixels of its parent: a screen reader is told
+/// that it is nothing to stop at. `None` as for `handle_getobject`.
+pub fn hide(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    if lparam.0 as i32 != UiaRootObjectId || !APARTMENT.with(|a| *a) {
+        return None;
+    }
+    let api = API.get_or_init(load).as_ref()?;
+    let nothing = ComObject::new(Nothing(hwnd.0 as isize));
+    // SAFETY: `nothing` outlives the call, which takes its own reference.
+    let answer = unsafe { (api.answer)(hwnd, wparam, lparam, Some(nothing.as_interface())) };
+    (answer.0 != 0).then_some(answer)
+}
+
+#[implement(IRawElementProviderSimple, Agile = false)]
+struct Nothing(isize);
+
+impl IRawElementProviderSimple_Impl for Nothing_Impl {
+    fn ProviderOptions(&self) -> Result<ProviderOptions> {
+        Ok(ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading)
+    }
+
+    fn GetPatternProvider(&self, _: UIA_PATTERN_ID) -> Result<IUnknown> {
+        Err(Error::empty())
+    }
+
+    fn GetPropertyValue(&self, id: UIA_PROPERTY_ID) -> Result<VARIANT> {
+        Ok(match id {
+            UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => false.into(),
+            _ => VARIANT::default(),
+        })
+    }
+
+    fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
+        let api = loaded().ok_or_else(gone)?;
+        let mut host = None;
+        // SAFETY: `host` outlives the call, which puts a new reference there.
+        unsafe { (api.host)(HWND(self.0 as _), &mut host) }.ok()?;
+        host.ok_or_else(gone)
+    }
+}
+
 /// Releases every provider of the window. Called from `WM_NCDESTROY`, when the widget list is
 /// gone already, so that no call that still comes in makes a new one.
 ///

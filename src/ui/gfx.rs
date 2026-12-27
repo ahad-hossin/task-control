@@ -6,16 +6,18 @@
 use std::collections::HashMap;
 
 use windows::core::{w, IUnknown, Interface, Result, PCWSTR};
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC, HDC};
-use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClientRect, UpdateLayeredWindowIndirect, ULW_ALPHA, UPDATELAYEREDWINDOWINFO,
+};
 
 use crate::ui::icons::{self, IconPath, Seg, ICONS};
-use crate::ui::theme::Color;
+use crate::ui::theme::{self, Color};
 
 /// The family name given to the embedded files. The files' own names are not used,
 /// because the Medium file calls its family "Roboto Medium".
@@ -45,6 +47,8 @@ const MAX_PARAGRAPH_CHARS: usize = 4096;
 const MAX_BITMAP_PX: u32 = 1024;
 /// Most bitmaps kept, more than are in view at once.
 const MAX_BITMAPS: usize = 128;
+/// The blurred picture behind glass is this many times smaller than the window, each way.
+const COARSE: u32 = 8;
 /// Coordinates are clamped to this, far outside any window.
 const MAX_COORD: f32 = 1.0e6;
 
@@ -118,6 +122,99 @@ struct Kept {
     over: RECT,
 }
 
+/// A 32-bit bitmap in memory, selected into its own DC.
+struct Dib {
+    hdc: HDC,
+    bitmap: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+    /// In bytes.
+    len: usize,
+    /// What the pixels lie in, when that is not the memory of the process.
+    map: HANDLE,
+}
+
+impl Dib {
+    /// `sparse` is for a bitmap of which only some rows are ever drawn: only those use memory.
+    fn new(w: u32, h: u32, sparse: bool) -> Result<Dib> {
+        // Declared here because the `windows` crate's memory feature is not enabled.
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateFileMappingW(
+                file: isize,
+                security: *const u8,
+                protect: u32,
+                high: u32,
+                low: u32,
+                name: *const u16,
+            ) -> isize;
+        }
+        const PAGE_READWRITE: u32 = 4;
+        let len = w as usize * h as usize * 4;
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w as i32,
+                biHeight: -(h as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // SAFETY: plain calls with pointers to locals. On failure `Drop` frees what is there.
+        unsafe {
+            let mut map = HANDLE::default();
+            if sparse {
+                let (high, low) = ((len as u64 >> 32) as u32, len as u32);
+                let none = std::ptr::null();
+                let made = CreateFileMappingW(-1, none, PAGE_READWRITE, high, low, none.cast());
+                map = HANDLE(made as _);
+            }
+            let mut dib = Dib {
+                hdc: CreateCompatibleDC(None),
+                bitmap: HBITMAP::default(),
+                old: HGDIOBJ::default(),
+                bits: std::ptr::null_mut(),
+                len,
+                map,
+            };
+            let mut bits = std::ptr::null_mut();
+            let section = Some(map).filter(|m| !m.is_invalid());
+            dib.bitmap =
+                CreateDIBSection(Some(dib.hdc), &info, DIB_RGB_COLORS, &mut bits, section, 0)?;
+            dib.bits = bits.cast();
+            dib.old = SelectObject(dib.hdc, dib.bitmap.into());
+            Ok(dib)
+        }
+    }
+
+    /// The pixels, 4 bytes each, blue first.
+    fn pixels(&mut self) -> &mut [u8] {
+        // SAFETY: the bitmap holds `len` bytes and lives as long as `self`.
+        unsafe {
+            let _ = GdiFlush();
+            std::slice::from_raw_parts_mut(self.bits, self.len)
+        }
+    }
+}
+
+impl Drop for Dib {
+    fn drop(&mut self) {
+        // SAFETY: the handles were made in `new` and are not used after this.
+        unsafe {
+            if !self.bitmap.is_invalid() {
+                SelectObject(self.hdc, self.old);
+                let _ = DeleteObject(self.bitmap.into());
+            }
+            let _ = DeleteDC(self.hdc);
+            if !self.map.is_invalid() {
+                let _ = windows::Win32::Foundation::CloseHandle(self.map);
+            }
+        }
+    }
+}
+
 /// Owns every graphics object. Dropping it frees them all.
 ///
 /// Draws through a DC render target bound to the window's DC for each frame. A window
@@ -128,9 +225,18 @@ struct Kept {
 /// 2 ms for a window of the default size, measured. So a frame that changes little binds little:
 /// see `begin_over`.
 ///
+/// A window that is glass has a layered child instead, whose pixels have an alpha. Nothing can be
+/// copied from that: a frame of all of it hands over Direct2D's own pixels, one of a part goes
+/// through `part`.
+///
 /// Fields are released in the order written: target resources, the target, fonts, factories.
 pub struct Gfx {
     kept: Option<Kept>,
+    /// The blurred picture behind what is in front, while there is such a thing: `[0]` of the
+    /// page, `[1]` of the page with the panel. See `snapshot`.
+    glass: [Option<ID2D1BitmapBrush>; 2],
+    /// Shadows by the pixels of their corner and reach, and their strength in percent.
+    shadows: HashMap<(u32, u32, u32), ID2D1Bitmap>,
     /// Keyed by index in `ICONS` and the bits of the size in DIPs.
     icons: HashMap<(usize, u32), Vec<IconGeo>>,
     /// Bitmap and its side in pixels.
@@ -159,12 +265,23 @@ pub struct Gfx {
     /// Where what is moving is drawn, from its own place, and how opaque: see `moved`.
     shift: (f32, f32),
     alpha: f32,
+    /// How large it is drawn, and the point that stays where it is: see `grown`.
+    zoom: (f32, (f32, f32)),
+    /// Which picture of `glass` is used now: see `frost`.
+    frosted: Option<usize>,
+    /// The pixels keep their alpha, and `hwnd` is a layered window.
+    clear: bool,
+    /// For a layered window: a DC with no pixels to speak of, and the one for `begin_over`.
+    blank: Option<Dib>,
+    part: Option<Dib>,
+    /// What is bound, when it is not everything.
+    bound: Option<RECT>,
     drawing: bool,
     /// Set when a frame could not start; reported by the next `end`.
     lost: bool,
     clips: u32,
     #[cfg(test)]
-    dc: Option<testutil::MemDc>,
+    dc: Option<Dib>,
     /// Last, so it runs after everything above is released.
     _trim: TrimHeaps,
 }
@@ -234,6 +351,16 @@ fn clamp_coord(v: f32) -> f32 {
 impl Gfx {
     /// `dpi` is 96 at 100% scale. The target takes the window's client size.
     pub fn new(hwnd: HWND, dpi: f32) -> Result<Gfx> {
+        Gfx::on_window(hwnd, hwnd, dpi, false)
+    }
+
+    /// For glass: draws with alpha into `layer`, a layered child window that takes the size of the
+    /// client area of `hwnd`.
+    pub fn layered(hwnd: HWND, layer: HWND, dpi: f32) -> Result<Gfx> {
+        Gfx::on_window(hwnd, layer, dpi, true)
+    }
+
+    fn on_window(hwnd: HWND, draw: HWND, dpi: f32, clear: bool) -> Result<Gfx> {
         let mut client = RECT::default();
         // SAFETY: `client` outlives the call.
         unsafe { GetClientRect(hwnd, &mut client)? };
@@ -241,10 +368,10 @@ impl Gfx {
             (client.right - client.left).max(1) as u32,
             (client.bottom - client.top).max(1) as u32,
         );
-        Gfx::build(Some(hwnd), size, dpi)
+        Gfx::build(Some(draw), size, dpi, clear)
     }
 
-    fn build(hwnd: Option<HWND>, size: (u32, u32), dpi: f32) -> Result<Gfx> {
+    fn build(hwnd: Option<HWND>, size: (u32, u32), dpi: f32, clear: bool) -> Result<Gfx> {
         let dpi = sane_dpi(dpi);
         // SAFETY: plain COM calls with pointers to locals that outlive each call.
         unsafe {
@@ -253,10 +380,17 @@ impl Gfx {
                 r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
                 pixelFormat: D2D1_PIXEL_FORMAT {
                     format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                    alphaMode: match clear {
+                        true => D2D1_ALPHA_MODE_PREMULTIPLIED,
+                        false => D2D1_ALPHA_MODE_IGNORE,
+                    },
                 },
                 dpiX: dpi,
                 dpiY: dpi,
+                usage: match clear {
+                    true => D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE,
+                    false => D2D1_RENDER_TARGET_USAGE_NONE,
+                },
                 ..Default::default()
             })?;
             let brush = rt.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
@@ -290,8 +424,11 @@ impl Gfx {
                     return Err(e);
                 }
             };
+            let blank = (clear && hwnd.is_some()).then(|| Dib::new(1, 1, false));
             Ok(Gfx {
                 kept: None,
+                glass: [None, None],
+                shadows: HashMap::new(),
                 icons: HashMap::new(),
                 bitmaps: HashMap::new(),
                 gradients: HashMap::new(),
@@ -311,6 +448,12 @@ impl Gfx {
                 origin: (0.0, 0.0),
                 shift: (0.0, 0.0),
                 alpha: 1.0,
+                zoom: (1.0, (0.0, 0.0)),
+                frosted: None,
+                clear,
+                blank: blank.transpose()?,
+                part: None,
+                bound: None,
                 drawing: false,
                 lost: false,
                 clips: 0,
@@ -326,6 +469,8 @@ impl Gfx {
         let size = (width_px.max(1), height_px.max(1));
         if size != self.size {
             self.kept = None;
+            self.part = None;
+            self.glass = [None, None];
         }
         self.size = size;
     }
@@ -337,6 +482,8 @@ impl Gfx {
         unsafe { self.rt.SetDpi(dpi, dpi) };
         self.dpi = dpi;
         self.kept = None;
+        self.glass = [None, None];
+        self.shadows.clear();
         self.icons.clear();
         self.bitmaps.clear();
     }
@@ -349,6 +496,17 @@ impl Gfx {
     /// Draws what follows `shift` DIPs away from where it says and `alpha` opaque, for what is on
     /// its way there. `((0.0, 0.0), 1.0)` is the normal state.
     pub fn moved(&mut self, shift: (f32, f32), alpha: f32) {
+        self.zoom = (1.0, (0.0, 0.0));
+        self.place(shift, alpha);
+    }
+
+    /// The same for what grows to its size from `point`, which stays where it is.
+    pub fn grown(&mut self, point: (f32, f32), zoom: f32, alpha: f32) {
+        self.zoom = (zoom.max(0.01), point);
+        self.place((0.0, 0.0), alpha);
+    }
+
+    fn place(&mut self, shift: (f32, f32), alpha: f32) {
         self.shift = shift;
         self.alpha = alpha.clamp(0.0, 1.0);
         if self.drawing {
@@ -364,8 +522,233 @@ impl Gfx {
         f
     }
 
+    /// Keeps a blurred copy of what `draw` draws, for `glass` at that depth. Draws nothing on
+    /// screen. Not between `begin` and `end`.
+    pub fn snapshot(&mut self, depth: usize, dark: bool, draw: impl FnOnce(&mut Gfx)) {
+        self.glass[depth] = None;
+        if !self.drawing {
+            // Without it the surfaces in front are solid.
+            self.glass[depth] = self.blurred(dark, draw).ok();
+        }
+    }
+
+    fn blurred(&mut self, dark: bool, draw: impl FnOnce(&mut Gfx)) -> Result<ID2D1BitmapBrush> {
+        let (w, h) = (self.size.0.div_ceil(COARSE), self.size.1.div_ceil(COARSE));
+        let mut dib = Dib::new(w, h, false)?;
+        let all = RECT {
+            left: 0,
+            top: 0,
+            right: w as i32,
+            bottom: h as i32,
+        };
+        // SAFETY: plain COM calls with pointers to locals; `dib` stays until the pixels are read.
+        unsafe {
+            let dpi = self.dpi / COARSE as f32;
+            self.rt.SetDpi(dpi, dpi);
+            let drawn = self.rt.BindDC(dib.hdc, &all).and_then(|()| {
+                self.rt.BeginDraw();
+                (self.drawing, self.origin) = (true, (0.0, 0.0));
+                draw(self);
+                while self.clips > 0 {
+                    self.pop_clip();
+                }
+                self.drawing = false;
+                self.rt.EndDraw(None, None)
+            });
+            self.rt.SetDpi(self.dpi, self.dpi);
+            drawn?;
+            // Three boxes of this radius are close to a Gaussian blur of 20 DIPs.
+            let sigma = 20.0 * self.scale() / COARSE as f32;
+            let radius = (((4.0 * sigma * sigma + 1.0).sqrt() - 1.0) / 2.0).round() as usize;
+            blur(dib.pixels(), w as usize, h as usize, radius.max(1));
+            for p in dib.pixels().chunks_exact_mut(4) {
+                let [b, g, r] = theme::through_glass([p[0], p[1], p[2]], false, dark);
+                p.copy_from_slice(&[b, g, r, 0xFF]);
+            }
+            let props = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: self.rt.GetPixelFormat(),
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
+            let size = D2D_SIZE_U {
+                width: w,
+                height: h,
+            };
+            let from = dib.pixels().as_ptr().cast();
+            let picture = self.rt.CreateBitmap(size, Some(from), w * 4, &props)?;
+            let brush = self.rt.CreateBitmapBrush(&picture, None, None)?;
+            brush.SetExtendModeX(D2D1_EXTEND_MODE_CLAMP);
+            brush.SetExtendModeY(D2D1_EXTEND_MODE_CLAMP);
+            Ok(brush)
+        }
+    }
+
+    pub fn has_glass(&self, depth: usize) -> bool {
+        self.glass[depth].is_some()
+    }
+
+    /// Frees the pictures made by `snapshot`, from `depth` on.
+    pub fn drop_glass(&mut self, depth: usize) {
+        self.glass[depth..].fill(None);
+    }
+
+    /// Which picture lies behind what is drawn next; `None` around everything that is not in
+    /// front.
+    pub fn frost(&mut self, depth: Option<usize>) {
+        self.frosted = depth;
+    }
+
+    /// Fills `r` with the blurred picture behind it. False, with nothing drawn, when there is
+    /// none: then the surface has to be solid.
+    pub fn glass(&mut self, r: Rect, radius: f32) -> bool {
+        let brush = self.frosted.and_then(|depth| self.glass[depth].as_ref());
+        let Some(brush) = brush.filter(|_| self.drawing && r.drawable()) else {
+            return false;
+        };
+        let rr = D2D1_ROUNDED_RECT {
+            rect: r.d2d(),
+            radiusX: radius,
+            radiusY: radius,
+        };
+        // It covers the whole window and does not go along with what is moving.
+        let (zoom, dx, dy) = self.way();
+        let mut place = D2D1_BRUSH_PROPERTIES::default();
+        place.transform.m11 = COARSE as f32 / self.scale() / zoom;
+        place.transform.m22 = place.transform.m11;
+        place.transform.m31 = -(dx + self.origin.0) / zoom;
+        place.transform.m32 = -(dy + self.origin.1) / zoom;
+        // SAFETY: the matrix and rectangle outlive the calls.
+        unsafe {
+            brush.SetTransform(&place.transform);
+            brush.SetOpacity(self.alpha);
+            self.rt.FillRoundedRectangle(&rr, brush);
+        }
+        true
+    }
+
+    /// Darkens the whole window, wherever what is in front has got to.
+    pub fn dim(&mut self) {
+        if self.drawing {
+            let all = self.bounds();
+            let size = |px: i32| px as f32 / self.scale();
+            let all = Rect {
+                w: size(all.right),
+                h: size(all.bottom),
+                ..Rect::default()
+            };
+            let zoom = std::mem::replace(&mut self.zoom, (1.0, (0.0, 0.0)));
+            // SAFETY: plain COM calls.
+            unsafe { self.set_origin(0.0, 0.0) };
+            self.rrect(all, 0.0, Some(Color(0x5A00_0000)), None);
+            self.zoom = zoom;
+            // SAFETY: as above.
+            unsafe { self.set_origin(0.0, 0.0) };
+        }
+    }
+
+    /// The shadow around `r`: a wide soft one and a tight one close to the edge, a little lower
+    /// than `r`. What lies under `r` itself is not to be seen and may be left out.
+    pub fn shadow(&mut self, r: Rect, radius: f32, reach: f32, strength: f32) {
+        if !self.drawing || !r.drawable() || !radius.is_finite() {
+            return;
+        }
+        let scale = self.scale();
+        let low = (reach * 0.18).round().max(3.0);
+        let reach = (reach * scale).floor();
+        let corner = (radius * scale).round().clamp(0.0, 64.0 * scale);
+        let side = 2 * (reach + corner) as u32 + 2;
+        let key = (corner as u32, reach as u32, (strength * 100.0) as u32);
+        if !self.shadows.contains_key(&key) {
+            let pixels = shadow_pixels(side, reach, corner, strength);
+            let props = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
+            let size = D2D_SIZE_U {
+                width: side,
+                height: side,
+            };
+            // SAFETY: `pixels` holds `side` rows of `side * 4` bytes.
+            let made = unsafe {
+                let from = Some(pixels.as_ptr().cast());
+                self.rt.CreateBitmap(size, from, side * 4, &props)
+            };
+            let Ok(made) = made else { return };
+            self.shadows.insert(key, made);
+        }
+        let picture = &self.shadows[&key];
+        // Nine parts: the corners as they are, what lies between them stretched.
+        let (part, side) = (reach + corner, side as f32);
+        let from = [0.0, part, side - part, side];
+        let (out, part) = (reach / scale, part / scale);
+        let snap = |v: f32| (v * scale).round() / scale;
+        let ends = |a: f32, len: f32| {
+            let (a, b) = (snap(a) - out, snap(a + len) + out);
+            let part = part.min((b - a) / 2.0);
+            [a, a + part, b - part, b]
+        };
+        let (xs, ys) = (ends(r.x, r.w), ends(r.y + low, r.h));
+        for (i, j) in (0..9).map(|n| (n % 3, n / 3)).filter(|n| *n != (1, 1)) {
+            let to = D2D_RECT_F {
+                left: xs[i],
+                top: ys[j],
+                right: xs[i + 1],
+                bottom: ys[j + 1],
+            };
+            let from = D2D_RECT_F {
+                left: from[i],
+                top: from[j],
+                right: from[i + 1],
+                bottom: from[j + 1],
+            };
+            if to.left < to.right && to.top < to.bottom {
+                let how = D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+                // SAFETY: the rectangles outlive the call.
+                unsafe {
+                    self.rt
+                        .DrawBitmap(picture, Some(&to), self.alpha, how, Some(&from));
+                }
+            }
+        }
+    }
+
+    /// A rounded rectangle filled from `fill.0` at the top to `fill.1` at the bottom, with an edge
+    /// one DIP wide inside of it, colored the same way.
+    pub fn shaded(&mut self, r: Rect, radius: f32, fill: (Color, Color), edge: (Color, Color)) {
+        if !self.drawing || !r.drawable() || !radius.is_finite() {
+            return;
+        }
+        let shape = |d: f32| D2D1_ROUNDED_RECT {
+            rect: Rect {
+                x: r.x + d,
+                y: r.y + d,
+                w: (r.w - 2.0 * d).max(0.0),
+                h: (r.h - 2.0 * d).max(0.0),
+            }
+            .d2d(),
+            radiusX: (radius - d).max(0.0),
+            radiusY: (radius - d).max(0.0),
+        };
+        let ends = |c: (Color, Color)| [(0.0, c.0), (1.0, c.1)];
+        // SAFETY: the shapes outlive the calls.
+        unsafe {
+            if let Some(brush) = self.gradient(&ends(fill), r.y, r.y + r.h) {
+                self.rt.FillRoundedRectangle(&shape(0.0), &brush);
+            }
+            if let Some(brush) = self.gradient(&ends(edge), r.y, r.y + r.h) {
+                self.rt
+                    .DrawRoundedRectangle(&shape(0.5), &brush, 1.0, &self.round);
+            }
+        }
+    }
+
     pub fn begin(&mut self, background: Color) {
-        (self.shift, self.alpha) = ((0.0, 0.0), 1.0);
+        self.moved((0.0, 0.0), 1.0);
+        self.frosted = None;
         if !self.drawing && !self.bind(self.bounds()) {
             return;
         }
@@ -385,11 +768,19 @@ impl Gfx {
 
     /// Starts to draw in `part` of the window. False when that failed, which `end` reports.
     fn bind(&mut self, part: RECT) -> bool {
+        self.bound = Some(part).filter(|part| *part != self.bounds());
+        if self.blank.is_some() && self.bound.is_some() && self.part.is_none() {
+            self.part = Dib::new(self.size.0, self.size.1, true).ok();
+        }
         // SAFETY: plain GDI and COM calls; the rectangle and matrix outlive them.
         // The DC taken here is released in `end` or on drop.
         unsafe {
             if let Some(hwnd) = self.hwnd {
-                self.hdc = Some(GetDC(Some(hwnd))).filter(|hdc| !hdc.is_invalid());
+                self.hdc = match (&self.blank, self.bound) {
+                    (None, _) => Some(GetDC(Some(hwnd))).filter(|hdc| !hdc.is_invalid()),
+                    (Some(blank), None) => Some(blank.hdc),
+                    (Some(_), Some(_)) => self.part.as_ref().map(|part| part.hdc),
+                };
             }
             let bound = self
                 .hdc
@@ -526,6 +917,9 @@ impl Gfx {
             // In whole pixels.
             self.rt.SetDpi(96.0, 96.0);
             self.set_origin(self.origin.0, self.origin.1);
+            if self.clear {
+                self.rt.Clear(None);
+            }
             self.rt.DrawBitmap(
                 &picture,
                 Some(&rect(part, part.left, part.top)),
@@ -548,15 +942,69 @@ impl Gfx {
             self.pop_clip();
         }
         self.drawing = false;
-        // SAFETY: plain COM call, paired with the `BeginDraw` in `begin`.
-        let failed = unsafe { self.rt.EndDraw(None, None).is_err() };
+        let layer = self.hwnd.filter(|_| self.clear);
+        let mut shown = true;
+        // SAFETY: plain COM calls. `EndDraw` is paired with the `BeginDraw` in `bind`; the DC is
+        // used only until it is given back.
+        let failed = unsafe {
+            if let Some(hwnd) = layer.filter(|_| self.bound.is_none()) {
+                let gdi = self.rt.cast::<ID2D1GdiInteropRenderTarget>();
+                let given = gdi.and_then(|gdi| {
+                    let hdc = gdi.GetDC(D2D1_DC_INITIALIZE_MODE_COPY)?;
+                    shown = self.show(hwnd, hdc);
+                    gdi.ReleaseDC(None)
+                });
+                shown &= given.is_ok();
+            }
+            self.rt.EndDraw(None, None).is_err()
+        };
+        if let (Some(hwnd), Some(_), Some(part)) = (layer, self.bound, &self.part) {
+            shown = self.show(hwnd, part.hdc);
+        }
         self.release_dc();
-        failed
+        failed || !shown
+    }
+
+    /// Hands the pixels in `from`, laid out as the whole window, to the layered window; only those
+    /// in `bound` when just that part was drawn.
+    fn show(&self, hwnd: HWND, from: HDC) -> bool {
+        let size = SIZE {
+            cx: self.bounds().right,
+            cy: self.bounds().bottom,
+        };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+            ..Default::default()
+        };
+        // SAFETY: plain calls with pointers to locals that outlive them. Without a DC of the
+        // screen a part would be left out silently (measured).
+        unsafe {
+            let screen = GetDC(None);
+            let done = UpdateLayeredWindowIndirect(
+                hwnd,
+                &UPDATELAYEREDWINDOWINFO {
+                    cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                    hdcDst: screen,
+                    pptDst: std::ptr::null(),
+                    psize: &size,
+                    hdcSrc: from,
+                    pptSrc: &POINT::default(),
+                    crKey: COLORREF(0),
+                    pblend: &blend,
+                    dwFlags: ULW_ALPHA,
+                    prcDirty: self.bound.as_ref().map_or(std::ptr::null(), |r| r),
+                },
+            );
+            ReleaseDC(None, screen);
+            done.as_bool()
+        }
     }
 
     fn release_dc(&mut self) {
         let Some(hwnd) = self.hwnd else { return };
-        if let Some(hdc) = self.hdc.take() {
+        if let Some(hdc) = self.hdc.take().filter(|_| self.blank.is_none()) {
             // SAFETY: `hdc` came from `GetDC` on this window in `bind`.
             unsafe { ReleaseDC(Some(hwnd), hdc) };
         }
@@ -981,6 +1429,7 @@ impl Gfx {
         unsafe {
             brush.SetStartPoint(v2!(0.0, clamp_coord(y0)));
             brush.SetEndPoint(v2!(0.0, clamp_coord(y1)));
+            brush.SetOpacity(self.alpha);
         }
         Some(brush)
     }
@@ -992,12 +1441,21 @@ impl Gfx {
     /// Plain COM call; unsafe only so it can sit inside the callers' draw blocks.
     unsafe fn set_origin(&self, x: f32, y: f32) {
         // Borrowed from a struct for its matrix field: see `v2!`.
+        let (zoom, dx, dy) = self.way();
         let mut holder = D2D1_BRUSH_PROPERTIES::default();
-        holder.transform.m11 = 1.0;
-        holder.transform.m22 = 1.0;
-        holder.transform.m31 = x + self.shift.0 - self.origin.0;
-        holder.transform.m32 = y + self.shift.1 - self.origin.1;
+        holder.transform.m11 = zoom;
+        holder.transform.m22 = zoom;
+        holder.transform.m31 = x * zoom + dx;
+        holder.transform.m32 = y * zoom + dy;
         self.rt.SetTransform(&holder.transform);
+    }
+
+    /// Where what is moving goes: how large, and how far from the corner of what is bound.
+    fn way(&self) -> (f32, f32, f32) {
+        let (zoom, point) = self.zoom;
+        let to = |p: f32, shift: f32, origin: f32| p * (1.0 - zoom) + shift - origin;
+        let dx = to(point.0, self.shift.0, self.origin.0);
+        (zoom, dx, to(point.1, self.shift.1, self.origin.1))
     }
 
     /// Text format for `font`, made on first use.
@@ -1185,6 +1643,60 @@ impl Gfx {
     }
 }
 
+/// Three box blurs over the colors of 4-byte pixels, which is close to a Gaussian one. Beyond the
+/// edge the last pixel goes on.
+fn blur(pixels: &mut [u8], w: usize, h: usize, radius: usize) {
+    if w == 0 || h == 0 || pixels.len() < w * h * 4 {
+        return;
+    }
+    let mut line = vec![[0u32; 3]; w.max(h) + 2 * radius + 1];
+    let wide = 2 * radius as u32 + 1;
+    for _ in 0..3 {
+        // Rows, then columns: how many, how long, how far apart they and their pixels are.
+        for (lines, len, next, step) in [(h, w, w * 4, 4), (w, h, 4, w * 4)] {
+            for start in (0..lines).map(|l| l * next) {
+                for (i, to) in line[..len + 2 * radius + 1].iter_mut().enumerate() {
+                    let at = start + i.saturating_sub(radius).min(len - 1) * step;
+                    *to = [pixels[at], pixels[at + 1], pixels[at + 2]].map(u32::from);
+                }
+                let mut sum = [0u32; 3];
+                for p in &line[..2 * radius + 1] {
+                    (0..3).for_each(|c| sum[c] += p[c]);
+                }
+                for i in 0..len {
+                    let at = start + i * step;
+                    for c in 0..3 {
+                        pixels[at + c] = ((sum[c] + wide / 2) / wide) as u8;
+                        sum[c] = sum[c] + line[i + 2 * radius + 1][c] - line[i][c];
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The shadow of a square with rounded corners, `reach` pixels around it, black with its strength
+/// as the alpha. Ported from the glass of Smooth, MIT: Copyright (c) 2026 Smooth contributors, see
+/// assets/motion/LICENSE.txt.
+fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
+    let half = n as f32 / 2.0;
+    let edge = half - reach;
+    let mut out = Vec::with_capacity((n * n * 4) as usize);
+    for y in 0..n {
+        for x in 0..n {
+            let (px, py) = ((x as f32 + 0.5 - half).abs(), (y as f32 + 0.5 - half).abs());
+            let (qx, qy) = (px - edge + corner, py - edge + corner);
+            let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - corner;
+            // A wide soft fall-off plus a tight contact shadow.
+            let soft = (1.0 - (d / reach + 0.12).clamp(0.0, 1.0)).powi(3) * 0.62;
+            let tight = (1.0 - (d / (reach * 0.22)).clamp(0.0, 1.0)).powi(2) * 0.30;
+            let a = ((soft + tight) * strength).clamp(0.0, 1.0);
+            out.extend_from_slice(&[0, 0, 0, (a * 255.0).round() as u8]);
+        }
+    }
+    out
+}
+
 /// UTF-16 for one line of text: cut to `MAX_TEXT_CHARS`, control characters as spaces.
 fn utf16(s: &str) -> Vec<u16> {
     let cut = s.char_indices().nth(MAX_TEXT_CHARS);
@@ -1260,77 +1772,54 @@ pub(crate) mod testutil {
 
     use super::Gfx;
 
-    /// 32-bit memory bitmap selected into its own DC.
-    pub(crate) struct MemDc {
-        hdc: HDC,
-        bitmap: HBITMAP,
-        old: HGDIOBJ,
-        bits: *const u8,
-        w: u32,
-        h: u32,
-    }
-
-    impl Drop for MemDc {
-        fn drop(&mut self) {
-            // SAFETY: the handles were made in `Gfx::offscreen` and are not used after this.
-            unsafe {
-                SelectObject(self.hdc, self.old);
-                let _ = DeleteObject(self.bitmap.into());
-                let _ = DeleteDC(self.hdc);
-            }
-        }
-    }
-
     impl Gfx {
         /// Draws into memory instead of a window. `w` and `h` are in pixels.
         pub(crate) fn offscreen(w: u32, h: u32, dpi: f32) -> Result<Gfx> {
-            // SAFETY: plain GDI and COM calls with pointers to locals that outlive each call.
-            unsafe {
-                let hdc = CreateCompatibleDC(None);
-                let info = BITMAPINFO {
-                    bmiHeader: BITMAPINFOHEADER {
-                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                        biWidth: w as i32,
-                        biHeight: -(h as i32),
-                        biPlanes: 1,
-                        biBitCount: 32,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                };
-                let mut bits = std::ptr::null_mut();
-                let bitmap =
-                    CreateDIBSection(Some(hdc), &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
-                let old = SelectObject(hdc, bitmap.into());
-                let dc = MemDc {
-                    hdc,
-                    bitmap,
-                    old,
-                    bits: bits.cast(),
-                    w,
-                    h,
-                };
-                let mut gfx = Gfx::build(None, (w, h), dpi)?;
-                gfx.hdc = Some(hdc);
-                gfx.dc = Some(dc);
-                Ok(gfx)
-            }
+            Gfx::in_memory(w, h, dpi, false)
+        }
+
+        /// The same with an alpha, as in a window that is glass.
+        pub(crate) fn offscreen_clear(w: u32, h: u32, dpi: f32) -> Result<Gfx> {
+            Gfx::in_memory(w, h, dpi, true)
+        }
+
+        fn in_memory(w: u32, h: u32, dpi: f32, clear: bool) -> Result<Gfx> {
+            let dc = super::Dib::new(w, h, false)?;
+            let mut gfx = Gfx::build(None, (w, h), dpi, clear)?;
+            gfx.hdc = Some(dc.hdc);
+            gfx.dc = Some(dc);
+            Ok(gfx)
+        }
+
+        pub(crate) fn hdc(&self) -> HDC {
+            self.dc.as_ref().expect("an off-screen Gfx").hdc
         }
 
         /// What was drawn, 4 bytes a pixel. Call after `end`.
         pub(crate) fn drawn(&self) -> &[u8] {
             let dc = self.dc.as_ref().expect("an off-screen Gfx");
-            // SAFETY: the bitmap holds `w * h` 4-byte pixels and lives as long as `dc`.
+            // SAFETY: the bitmap holds `len` bytes and lives as long as `dc`.
             unsafe {
                 let _ = GdiFlush();
-                std::slice::from_raw_parts(dc.bits, (dc.w * dc.h * 4) as usize)
+                std::slice::from_raw_parts(dc.bits, dc.len)
+            }
+        }
+
+        /// Puts `ground`, laid out as the window, under what was drawn with an alpha.
+        pub(crate) fn lay_over(&mut self, ground: &[u8]) {
+            let dc = self.dc.as_mut().expect("an off-screen Gfx");
+            for (p, q) in dc.pixels().chunks_exact_mut(4).zip(ground.chunks_exact(4)) {
+                let rest = 255 - u32::from(p[3]);
+                for c in 0..3 {
+                    p[c] = (u32::from(p[c]) + (u32::from(q[c]) * rest + 127) / 255).min(255) as u8;
+                }
+                p[3] = 255;
             }
         }
 
         /// Writes what was drawn as a 24-bit BMP. Call after `end`.
         pub(crate) fn save_bmp(&self, path: &Path) {
-            let dc = self.dc.as_ref().expect("an off-screen Gfx");
-            let (w, h) = (dc.w as usize, dc.h as usize);
+            let (w, h) = (self.size.0 as usize, self.size.1 as usize);
             let px = self.drawn();
             let row = (w * 3).div_ceil(4) * 4;
             let mut out = Vec::with_capacity(54 + row * h);
@@ -1352,6 +1841,41 @@ pub(crate) mod testutil {
             }
             std::fs::write(path, out).expect("write the picture");
         }
+    }
+
+    /// What the compositor puts under a glass window of `w` by `h` pixels: colors, and a white and
+    /// a dark window behind it, blurred.
+    pub(crate) fn desktop(w: usize, h: usize, dark: bool) -> Vec<u8> {
+        let mut px = vec![255u8; w * h * 4];
+        for (i, p) in px.chunks_exact_mut(4).enumerate() {
+            let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+            let spot = |cx: f32, cy: f32, r: f32| {
+                (1.0 - ((x - cx).hypot(y - cy) / r)).clamp(0.0, 1.0).powi(2)
+            };
+            let (a, b, c) = (
+                spot(0.0, 0.1, 0.6),
+                spot(0.9, 0.0, 0.7),
+                spot(0.5, 0.9, 0.8),
+            );
+            let mix = |base: f32, one: f32, two: f32, three: f32| {
+                (base + a * one + b * two + c * three).clamp(0.0, 255.0) as u8
+            };
+            p[0] = mix(130.0, 90.0, 60.0, -90.0);
+            p[1] = mix(80.0, 20.0, -20.0, 60.0);
+            p[2] = mix(40.0, -10.0, 190.0, 170.0);
+            if (0.0..0.35).contains(&x) && (0.45..0.7).contains(&y) {
+                p[..3].fill(250);
+            }
+            if (0.45..0.7).contains(&x) && y < 0.2 {
+                p[..3].fill(24);
+            }
+        }
+        super::blur(&mut px, w, h, 24);
+        for p in px.chunks_exact_mut(4) {
+            let [b, g, r] = crate::ui::theme::through_glass([p[0], p[1], p[2]], false, dark);
+            p[..3].copy_from_slice(&[b, g, r]);
+        }
+        px
     }
 
     /// Folder for rendered pictures, outside the repository.
@@ -1496,6 +2020,18 @@ mod tests {
         assert_eq!(utf16(&"x".repeat(10_000)).len(), MAX_TEXT_CHARS);
         // An emoji is two units and is never split.
         assert_eq!(utf16(&"\u{1F600}".repeat(600)).len(), MAX_TEXT_CHARS * 2);
+    }
+
+    #[test]
+    fn blur_spreads_and_keeps_flat_color() {
+        let mut flat = vec![200u8; 8 * 4 * 4];
+        super::blur(&mut flat, 8, 4, 3);
+        assert!(flat.iter().all(|v| *v == 200));
+        let mut dot = vec![0u8; 21 * 21 * 4];
+        dot[(10 * 21 + 10) * 4..][..3].fill(255);
+        super::blur(&mut dot, 21, 21, 3);
+        let at = |x: usize, y: usize| dot[(y * 21 + x) * 4];
+        assert!(at(10, 10) < 40 && at(12, 10) > 0 && at(10, 12).abs_diff(at(12, 10)) <= 1);
     }
 
     #[test]

@@ -7,7 +7,7 @@
 use crate::ui::gfx::{Align, Gfx, Rect};
 pub use crate::ui::kit::Look;
 use crate::ui::kit::{self, font, rect};
-use crate::ui::theme::{Color, Theme};
+use crate::ui::theme::Theme;
 use crate::ui::widgets::{popup, Role, Ui, Widget, WINDOW_IDS};
 
 /// Widget IDs of the open dialog, which are the actions too.
@@ -72,7 +72,7 @@ impl Dialog {
         let text_h = pairs.iter().map(high).fold(0.0, f32::max) + head_h;
         let text_h = text_h.min(h - 32.0 - rest).max(0.0);
 
-        g.rrect(rect(0.0, 0.0, w, h), 0.0, Some(Color(0x5A00_0000)), None);
+        g.dim();
         let ch = rest + text_h;
         let card = rect(((w - cw) / 2.0).round(), ((h - ch) / 2.0).round(), cw, ch);
         ui.begin_modal(card);

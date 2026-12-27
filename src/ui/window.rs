@@ -31,7 +31,7 @@ use crate::recorder::{lock, Query, Reply, Shared, WriterMsg};
 use crate::ui::actions::Flow;
 use crate::ui::dialog::{self, Dialog};
 use crate::ui::gfx::{Align, Gfx, Rect};
-use crate::ui::kit::{self, edge, font, rect};
+use crate::ui::kit::{self, edge, faded, font, rect};
 use crate::ui::motion::{self, Animated};
 use crate::ui::screens::{self, owner, Cmd, Page, Panel, Screen, TitleIcon};
 use crate::ui::scroll::Scroll;
@@ -41,6 +41,9 @@ use crate::ui::widgets::{
     WINDOW_IDS,
 };
 use crate::ui::{make_icon, uia, WM_QUERY_DONE, WM_SETTINGS, WM_TICK};
+use ground::Ground;
+
+mod ground;
 
 /// Runs (`lparam` 0) or focuses (`lparam` 1) the widget whose ID is `wparam`. For `uia`.
 pub const WM_WIDGET: u32 = WM_APP + 16;
@@ -90,6 +93,8 @@ const BUTTON_W: f32 = 48.0;
 const RAIL_W: f32 = 68.0;
 /// Height of an item of the rail, and the distance from one to the next.
 const RAIL_ITEM: (f32, f32) = (52.0, 56.0);
+/// The panel goes this much further out than it is wide, and its shadow with it.
+const SHADE: f32 = 40.0;
 /// Title and close button of the panel.
 const HEAD_H: f32 = 60.0;
 
@@ -246,6 +251,37 @@ enum Spot {
     Panel,
 }
 
+/// What is in front of page and panel. One that has been closed is still drawn on its way out.
+enum Front {
+    Menu(Menu),
+    About,
+    /// And whether its check box is on.
+    Dialog(Dialog, bool),
+}
+
+impl Front {
+    /// Where it grows from: what opened it, or the middle of a window of `size` DIPs.
+    fn source(&self, size: (f32, f32)) -> (f32, f32) {
+        match self {
+            Front::Menu(m) => {
+                let a = m.anchor;
+                (a.x + a.w.min(80.0) / 2.0, a.y + a.h / 2.0)
+            }
+            _ => (size.0 / 2.0, size.1 / 2.0),
+        }
+    }
+
+    /// The same one, whatever its rows say by now.
+    fn is(&self, other: &Front) -> bool {
+        match (self, other) {
+            (Front::Menu(a), Front::Menu(b)) => (a.owner, a.anchor) == (b.owner, b.anchor),
+            (Front::About, Front::About) => true,
+            (Front::Dialog(a, _), Front::Dialog(b, _)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 /// All per-window state. Dropped, with every graphics object, in `WM_NCDESTROY`.
 pub struct Window {
     hwnd: HWND,
@@ -261,11 +297,21 @@ pub struct Window {
     leaving: Option<Side>,
     /// How far the panel is in: 0 outside, 1 in its place.
     slide: Animated,
-    /// How far a menu, card or dialog has appeared, and whether one was there last frame.
+    /// How far what is in front has appeared, and what it is. It stays until it has faded out.
     pop: Animated,
-    popped: bool,
+    front: Option<Front>,
     /// Top of the mark of the chosen page in the rail.
     mark: Animated,
+    /// When the blurred page behind what is in front was last made, or found not to be wanted.
+    frosted: Option<Instant>,
+    /// Surfaces may be glass, as found by `check_glass` at that time.
+    glass: bool,
+    looked: Option<Instant>,
+    /// The desktop shows through: what is drawn has an alpha.
+    clear: bool,
+    /// What makes it so. Missing after it failed, until glass is off and on again.
+    ground: Option<Ground>,
+    ground_failed: bool,
     /// Menu and questions of `actions.rs`.
     flow: Flow,
     /// Open dialogs. The first one is shown.
@@ -358,9 +404,15 @@ impl Window {
             panel: None,
             leaving: None,
             slide: Animated::new(0.0),
-            pop: Animated::new(1.0),
-            popped: false,
+            pop: Animated::new(0.0),
+            front: None,
             mark: Animated::new(0.0),
+            frosted: None,
+            glass: false,
+            looked: None,
+            clear: false,
+            ground: None,
+            ground_failed: false,
             dialogs: VecDeque::new(),
             checked: false,
             before: None,
@@ -492,6 +544,8 @@ impl Window {
         if high_contrast() {
             // SAFETY: plain call.
             contrast_theme(&mut theme, |i| Color::from_ref(unsafe { GetSysColor(i) }));
+        } else if self.glass {
+            theme = theme.on_glass();
         }
         if theme != self.theme {
             self.theme = theme;
@@ -507,6 +561,39 @@ impl Window {
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             i32::from(self.theme.dark),
         );
+        if let Some(ground) = &self.ground {
+            let _ = ground.set_dark(self.theme.dark);
+        }
+    }
+
+    /// Makes the window glass or solid, as Windows wants it now. Looks once a second at most.
+    fn check_glass(&mut self) {
+        let second = Duration::from_secs(1);
+        if self.looked.is_some_and(|at| at.elapsed() < second) {
+            return;
+        }
+        self.looked = Some(Instant::now());
+        // SAFETY: plain call.
+        let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
+        self.set_glass(!remote && !high_contrast() && theme::may_frost());
+    }
+
+    fn set_glass(&mut self, glass: bool) {
+        if glass != self.glass {
+            self.glass = glass;
+            self.ground_failed = false;
+            self.retheme();
+        }
+        if glass == self.ground.is_some() || (glass && self.ground_failed) {
+            return;
+        }
+        self.gfx = None; // it draws into another window from now on
+        self.ground = None;
+        if glass {
+            self.ground = Ground::new(self.hwnd, self.theme.dark).ok();
+            self.ground_failed = self.ground.is_none();
+        }
+        self.clear = self.ground.is_some();
     }
 
     // --- Actions ---
@@ -749,7 +836,8 @@ impl Window {
             // From outside, or from where the last one has got to on its way out.
             if old.is_none() {
                 if self.leaving.take().is_none() {
-                    self.slide.set(0.0);
+                    // Only its shadow is outside, so the first frame shows it.
+                    self.slide.set(SHADE / (panel_area(self.size).w + SHADE));
                 }
                 self.slide.go(1.0, motion::PANEL);
             }
@@ -1164,6 +1252,7 @@ impl Window {
             (self.dirty, self.moved) = (false, false);
             return;
         }
+        self.check_glass();
         let scale = self.scale();
         // Size and scale are taken here, so no message about them can be missed.
         let mut gfx = match self.gfx.take() {
@@ -1174,7 +1263,10 @@ impl Window {
                 }
                 g
             }
-            None => match Gfx::new(self.hwnd, 96.0 * scale) {
+            None => match match &self.ground {
+                Some(ground) => Gfx::layered(self.hwnd, ground.layer, 96.0 * scale),
+                None => Gfx::new(self.hwnd, 96.0 * scale),
+            } {
                 Ok(g) => g,
                 Err(_) => {
                     // The theme's color stays. After three tries it waits for new input, as below.
@@ -1193,6 +1285,11 @@ impl Window {
             // Built again on the next paint. A target that is lost at once waits for new input.
             self.lost += 1;
             self.dirty |= self.lost < 3;
+            if self.lost == 3 && self.ground.take().is_some() {
+                // The glass may be at fault: once more, without it.
+                (self.clear, self.ground_failed) = (false, true);
+                (self.lost, self.dirty) = (0, true);
+            }
         } else {
             self.lost = 0;
             self.gfx = Some(gfx);
@@ -1222,9 +1319,10 @@ impl Window {
     fn frame(&mut self, g: &mut Gfx, size: (f32, f32), zoomed: bool) {
         self.size = size;
         let t = self.theme.clone();
-        g.begin(t.bg_bottom);
+        self.update_glass(g, size, zoomed, &t);
+        g.begin(self.under(&t, self.clear));
         self.ui.down = self.press;
-        let page = self.draw_page(g, size, zoomed, &t);
+        let page = self.draw_page(g, size, zoomed, self.clear, &t);
         let r = content(size);
         let panel = self.panel_rect(size);
         if let Some(p) = panel {
@@ -1233,7 +1331,7 @@ impl Window {
         let first = self.ui.widgets.len();
         let slide = self.slide.value();
         // How far right of its place the panel is drawn. Its widgets are where it will be.
-        let aside = (1.0 - slide) * panel_area(size).w;
+        let aside = (1.0 - slide) * (panel_area(size).w + SHADE);
         if let Some(p) = panel {
             g.moved((aside, 0.0), 1.0);
             self.draw_panel(g, p, r, &t);
@@ -1244,62 +1342,159 @@ impl Window {
         self.on_top = first..first;
         self.draw_top(g, beside(r, panel), &t);
         self.draw_leaving(g, size, slide, aside, &t);
-        let popup = self.popup_open();
-        if popup {
-            self.leave_screen();
-            if !self.popped {
-                self.pop.set(0.0);
-                self.pop.go(1.0, motion::FEEDBACK);
+        let popup = self.draw_front(g, size, &t);
+        if !popup {
+            if take(&mut self.restore) && self.ui.focused().is_none() {
+                let rows = self.ui.widgets.iter().filter(|w| w.role == Role::ListItem);
+                let row = rows.filter(|w| w.focusable() && w.tab);
+                let row = row.reduce(|a, b| if b.selected && !a.selected { b } else { a });
+                self.ui.focus = row.map(|w| w.id);
             }
+            let inside = self.ui.focus.is_some_and(of_panel);
+            g.moved((if inside { aside } else { 0.0 }, 0.0), 1.0);
         }
-        self.popped = popup;
-        // What appears in front fades in and rises a little.
-        let (mut shift, mut alpha) = ((0.0, 0.0), 1.0);
-        if popup {
-            alpha = self.pop.value();
-            shift = (0.0, (1.0 - alpha) * 6.0);
-            g.moved(shift, alpha);
-        }
-        if let Some(menu) = self.ui.menu.take() {
-            menu.draw(g, &mut self.ui, size, &t);
-            self.ui.menu = Some(menu);
-        } else if self.about {
-            self.draw_about(g, size, &t);
-        } else if let Some(dialog) = self.dialogs.front() {
-            dialog.draw(g, &mut self.ui, size, self.checked, &t);
-        } else if take(&mut self.restore) && self.ui.focused().is_none() {
-            let rows = self.ui.widgets.iter().filter(|w| w.role == Role::ListItem);
-            let row = rows.filter(|w| w.focusable() && w.tab);
-            let row = row.reduce(|a, b| if b.selected && !a.selected { b } else { a });
-            self.ui.focus = row.map(|w| w.id);
-        }
-        if !popup && self.ui.focus.is_some_and(of_panel) {
-            g.moved((aside, 0.0), 1.0);
-        } else {
-            g.moved(shift, alpha);
-        }
+        // With a menu or dialog it moves and appears as that does.
         self.draw_focus(g, size, &t);
         g.moved((0.0, 0.0), 1.0);
     }
 
-    /// The background and what lies under everything in front. Returns how many of the widgets
-    /// are those of the title bar and the rail.
-    fn draw_page(&mut self, g: &mut Gfx, size: (f32, f32), zoomed: bool, t: &Theme) -> usize {
-        let (w, h) = size;
-        if t.bg_top != t.bg_bottom {
-            let all = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
-            g.gradient_fill(&all, t.bg_top, t.bg_bottom);
+    /// The menu, card or dialog in front, or the last one on its way out. It grows out of what
+    /// opened it while it appears. True when there is one that can be used: then `g` is left as
+    /// that was drawn.
+    fn draw_front(&mut self, g: &mut Gfx, size: (f32, f32), t: &Theme) -> bool {
+        let now = if let Some(menu) = &self.ui.menu {
+            Some(Front::Menu(menu.clone()))
+        } else if self.about {
+            Some(Front::About)
+        } else {
+            let dialog = self.dialogs.front().cloned();
+            dialog.map(|d| Front::Dialog(d, self.checked))
+        };
+        let open = now.is_some();
+        if let Some(now) = now {
+            self.leave_screen();
+            if !self.front.as_ref().is_some_and(|last| last.is(&now)) {
+                self.pop.set(0.3); // to be seen in the first frame
+            }
+            if self.pop.target() != 1.0 {
+                self.pop.go(1.0, motion::FEEDBACK);
+            }
+            self.front = Some(now);
+        } else if self.front.is_some() && self.pop.target() != 0.0 {
+            self.pop.go(0.0, motion::FEEDBACK);
         }
+        let Some(front) = self.front.take() else {
+            return false;
+        };
+        let part = self.pop.value();
+        if !open && part <= 0.01 {
+            self.pop.set(0.0);
+            return false;
+        }
+        g.grown(front.source(size), 0.94 + 0.06 * part, part);
+        // Over the panel, that is part of what shows through.
+        g.frost(Some(usize::from(g.has_glass(1))));
+        let mut draw = |ui: &mut Ui| match &front {
+            Front::Menu(menu) => menu.draw(g, ui, size, t),
+            Front::About => draw_about(g, ui, size, t),
+            Front::Dialog(dialog, checked) => dialog.draw(g, ui, size, *checked, t),
+        };
+        if open {
+            draw(&mut self.ui);
+        } else {
+            self.ui.only_drawn(draw);
+            g.moved((0.0, 0.0), 1.0);
+        }
+        g.frost(None);
+        self.front = Some(front);
+        open
+    }
+
+    /// The color a frame starts with.
+    fn under(&self, t: &Theme, clear: bool) -> Color {
+        match clear {
+            true => Color(0),
+            false => t.panel,
+        }
+    }
+
+    /// The background and what lies under everything in front. Returns how many of the widgets
+    /// are those of the title bar and the rail. With `clear` the desktop shows through.
+    fn draw_page(
+        &mut self,
+        g: &mut Gfx,
+        size: (f32, f32),
+        zoomed: bool,
+        clear: bool,
+        t: &Theme,
+    ) -> usize {
+        let (w, h) = size;
+        let r = content(size);
+        // Title bar and rail are the ground. The page lies on it as a sheet with one round corner.
+        let sheet = rect(r.x, r.y, r.w + 20.0, r.h + 20.0);
+        let line = faded(t.text, if t.dark { 0.08 } else { 0.07 });
+        if clear {
+            let (top, bottom) = t.ground_tint();
+            g.gradient_fill(&[(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)], top, bottom);
+        }
+        g.push_clip(r);
+        if high_contrast_theme(t) {
+            g.rrect(r, 0.0, Some(t.bg_bottom), None);
+        } else if clear {
+            let fill = t.sheet_tint();
+            g.shaded(sheet, 10.0, (fill, fill), (line, line));
+        } else {
+            g.shaded(sheet, 10.0, (t.bg_top, t.bg_bottom), (line, line));
+        }
+        g.pop_clip();
         self.ui.begin();
         // In the order of the Tab key: title bar, rail, page.
         self.draw_title(g, w, zoomed, t);
         self.draw_rail(g, h, t);
         let page = self.ui.widgets.len();
-        let r = content(size);
         g.push_clip(r);
         self.screen.draw(g, &mut self.ui, r, t);
         g.pop_clip();
         page
+    }
+
+    /// Makes the blurred page when something comes in front of it, again after a second, and
+    /// frees it when nothing is left in front.
+    fn update_glass(&mut self, g: &mut Gfx, size: (f32, f32), zoomed: bool, t: &Theme) {
+        let popup = self.popup_open() || self.front.is_some();
+        let top = self.top_layer(content(size)).is_some();
+        let wanted = popup || top || self.panel.is_some() || self.leaving.is_some();
+        if !wanted || !t.glass {
+            g.drop_glass(0);
+            self.frosted = None;
+            return;
+        }
+        let over_panel = popup && self.panel.is_some();
+        if !over_panel {
+            g.drop_glass(1);
+        }
+        let old = Duration::from_secs(1);
+        let fresh = g.has_glass(0) && self.frosted.is_some_and(|at| at.elapsed() < old);
+        if fresh && over_panel == g.has_glass(1) {
+            return;
+        }
+        // What these frames do to numbers on their way must not be seen.
+        let (eased, reveal) = (take(&mut self.ui.eased), take(&mut self.reveal));
+        if !fresh {
+            self.frosted = Some(Instant::now());
+            g.snapshot(0, t.dark, |g| {
+                g.begin(self.under(t, false));
+                self.draw_page(g, size, zoomed, false, t);
+            });
+        }
+        if let Some(p) = self.panel_rect(size).filter(|_| over_panel) {
+            g.snapshot(1, t.dark, |g| {
+                g.begin(self.under(t, false));
+                self.draw_page(g, size, zoomed, false, t);
+                self.draw_panel(g, p, content(size), t);
+            });
+        }
+        (self.ui.eased, self.reveal) = (eased, reveal);
     }
 
     /// The closed panel on its way out. It takes no input: its widgets are thrown away.
@@ -1322,8 +1517,10 @@ impl Window {
     fn draw_panel(&mut self, g: &mut Gfx, p: Rect, r: Rect, t: &Theme) {
         let Some(side) = &mut self.panel else { return };
         g.push_clip(r);
+        g.frost(Some(0));
         // Its right and lower edge are outside.
-        popup(g, rect(p.x, p.y, p.w + 20.0, p.h + 20.0), 12.0, t);
+        popup(g, rect(p.x, p.y, p.w + SHADE, p.h + SHADE), 12.0, t);
+        g.frost(None);
         g.pop_clip();
         let title = side.screen.title();
         let mid = p.y + HEAD_H / 2.0;
@@ -1388,7 +1585,9 @@ impl Window {
         let after = self.ui.widgets.split_off(self.on_top.end);
         self.ui.widgets.truncate(self.on_top.start);
         g.push_clip(r);
+        g.frost(Some(0));
         self.screen.draw_over(g, &mut self.ui, r, t);
+        g.frost(None);
         g.pop_clip();
         let panel = rect(r.x + r.w, r.y, f32::MAX, r.h);
         self.ui.cover(self.on_top.start, panel);
@@ -1444,12 +1643,13 @@ impl Window {
         for (i, r) in title_buttons(w).into_iter().enumerate() {
             let id = MIN + i as u32;
             let mut color = t.text;
-            if self.ui.hot != Some(id) {
-            } else if id == CLOSE && !high_contrast_theme(t) {
-                g.rrect(r, 0.0, Some(Color(0xFFC4_2B1C)), None);
-                color = Color(0xFFFF_FFFF);
-            } else {
-                g.rrect(r, 0.0, Some(t.nav_pill), edge(t));
+            let heat = self.ui.heat(id);
+            if heat > 0.0 && id == CLOSE && !high_contrast_theme(t) {
+                let red = kit::mix(Color(0xFFC4_2B1C), Color(0xFFA0_2015), heat - 1.0);
+                g.rrect(r, 0.0, Some(faded(red, heat)), None);
+                color = kit::mix(t.text, Color(0xFFFF_FFFF), heat.min(1.0));
+            } else if let Some(fill) = kit::lit(&self.ui, id, t) {
+                g.rrect(r, 0.0, Some(fill), edge(t));
             }
             let mid = (r.x + r.w / 2.0, r.y + r.h / 2.0);
             title_glyph(g, id, mid, zoomed, scale, color);
@@ -1462,7 +1662,6 @@ impl Window {
 
     /// The pages from the top, Run and Settings at the bottom. `h` is the height of the window.
     fn draw_rail(&mut self, g: &mut Gfx, h: f32, t: &Theme) {
-        g.rrect(rail(h), 0.0, Some(t.panel), None);
         if high_contrast_theme(t) {
             g.line((RAIL_W, TITLE_H), (RAIL_W, h), t.text, 1.0, false);
         }
@@ -1494,12 +1693,10 @@ impl Window {
             let open = panel == Some(below(id)) || menu && id == COG;
             let on = page.map_or(open, |p| p == self.page);
             let r = rect(6.0, y, RAIL_W - 12.0, RAIL_ITEM.0);
-            let heat = self.ui.heat(id);
             if on && page.is_none() {
                 g.rrect(r, 10.0, Some(t.nav_pill), edge(t));
-            } else if !on && heat > 0.0 {
-                let half = kit::mix(t.panel, t.nav_pill, 0.5);
-                let fill = kit::hover(&self.ui, id, t.panel, half, t);
+            }
+            if let Some(fill) = kit::lit(&self.ui, id, t).filter(|_| !on) {
                 g.rrect(r, 10.0, Some(fill), edge(t));
             }
             let at = rect(RAIL_W / 2.0 - 10.0, y + 8.0, 20.0, 20.0);
@@ -1508,7 +1705,8 @@ impl Window {
             let (weight, ink) = if on {
                 (500, t.text)
             } else {
-                (400, t.text_secondary)
+                let ink = self.ui.heat(id).min(1.0);
+                (400, kit::mix(t.text_secondary, t.text, ink))
             };
             g.text(name, label, font(11, weight), ink, Align::Center);
             let badge = page.map_or(0, |p| self.badges[p as usize]);
@@ -1533,60 +1731,6 @@ impl Window {
                 ..Widget::new(id, page.map_or(Role::Button, |_| Role::Tab), r, name)
             });
         }
-    }
-
-    fn draw_about(&mut self, g: &mut Gfx, (w, h): (f32, f32), t: &Theme) {
-        const LINES: [(&str, bool); 12] = [
-            (concat!("Version ", env!("CARGO_PKG_VERSION")), false),
-            ("Icons", true),
-            ("Solar by 480 Design, CC BY 4.0, recolored", false),
-            ("https://creativecommons.org/licenses/by/4.0/", false),
-            ("Font", true),
-            ("Roboto, SIL Open Font License 1.1", false),
-            ("Copyright 2011 The Roboto Project Authors", false),
-            ("Database", true),
-            ("SQLite, public domain", false),
-            ("Motion", true),
-            ("Springs from Smooth, MIT License", false),
-            ("Copyright (c) 2026 Smooth contributors", false),
-        ];
-        g.rrect(rect(0.0, 0.0, w, h), 0.0, Some(Color(0x5A00_0000)), None);
-        let (cw, ch) = (400.0f32.min(w - 16.0), 410.0f32.min(h - 16.0));
-        let card = rect(((w - cw) / 2.0).round(), ((h - ch) / 2.0).round(), cw, ch);
-        self.ui.begin_modal(card);
-        popup(g, card, 12.0, t);
-        let (x, wide) = (card.x + 24.0, cw - 48.0);
-        g.rrect(
-            rect(x, card.y + 22.0, 28.0, 28.0),
-            8.0,
-            Some(t.accent),
-            None,
-        );
-        g.icon(
-            "pulse",
-            rect(x + 4.0, card.y + 26.0, 20.0, 20.0),
-            t.on_accent,
-        );
-        let title = rect(x + 40.0, card.y + 24.0, wide - 80.0, 24.0);
-        g.text("Task Control", title, font(14, 700), t.text, Align::Left);
-        self.ui
-            .add(Widget::new(CARD, Role::Text, title, "Task Control"));
-        let mut y = card.y + 62.0;
-        for (i, (line, head)) in LINES.into_iter().enumerate() {
-            y += if head { 12.0 } else { 0.0 };
-            let r = rect(x, y, wide, 22.0);
-            let (f, color) = if head {
-                (font(13, 700), t.text)
-            } else {
-                (font(13, 400), t.text_secondary)
-            };
-            g.text(line, r, f, color, Align::Left);
-            let id = CARD + 1 + i as u32;
-            self.ui.add(Widget::new(id, Role::Text, r, line));
-            y += 22.0;
-        }
-        let close = rect(card.x + cw - 48.0, card.y + 20.0, 32.0, 32.0);
-        kit::icon_button(g, &mut self.ui, DISMISS, close, ("close", 16.0), "Close", t);
     }
 
     // --- Messages ---
@@ -1721,6 +1865,8 @@ impl Window {
             }
             WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
                 self.retheme();
+                self.looked = None;
+                self.dirty = true;
                 None
             }
             WM_TIMER if wp.0 == RETRY_TIMER => {
@@ -1781,6 +1927,60 @@ impl Window {
         let _ = unsafe { ScreenToClient(self.hwnd, &mut p) };
         p
     }
+}
+
+/// The About card.
+fn draw_about(g: &mut Gfx, ui: &mut Ui, (w, h): (f32, f32), t: &Theme) {
+    const LINES: [(&str, bool); 12] = [
+        (concat!("Version ", env!("CARGO_PKG_VERSION")), false),
+        ("Icons", true),
+        ("Solar by 480 Design, CC BY 4.0, recolored", false),
+        ("https://creativecommons.org/licenses/by/4.0/", false),
+        ("Font", true),
+        ("Roboto, SIL Open Font License 1.1", false),
+        ("Copyright 2011 The Roboto Project Authors", false),
+        ("Database", true),
+        ("SQLite, public domain", false),
+        ("Motion and glass", true),
+        ("Parts of Smooth, MIT License", false),
+        ("Copyright (c) 2026 Smooth contributors", false),
+    ];
+    g.dim();
+    let (cw, ch) = (400.0f32.min(w - 16.0), 410.0f32.min(h - 16.0));
+    let card = rect(((w - cw) / 2.0).round(), ((h - ch) / 2.0).round(), cw, ch);
+    ui.begin_modal(card);
+    popup(g, card, 12.0, t);
+    let (x, wide) = (card.x + 24.0, cw - 48.0);
+    g.rrect(
+        rect(x, card.y + 22.0, 28.0, 28.0),
+        8.0,
+        Some(t.accent),
+        None,
+    );
+    g.icon(
+        "pulse",
+        rect(x + 4.0, card.y + 26.0, 20.0, 20.0),
+        t.on_accent,
+    );
+    let title = rect(x + 40.0, card.y + 24.0, wide - 80.0, 24.0);
+    g.text("Task Control", title, font(14, 700), t.text, Align::Left);
+    ui.add(Widget::new(CARD, Role::Text, title, "Task Control"));
+    let mut y = card.y + 62.0;
+    for (i, (line, head)) in LINES.into_iter().enumerate() {
+        y += if head { 12.0 } else { 0.0 };
+        let r = rect(x, y, wide, 22.0);
+        let (f, color) = if head {
+            (font(13, 700), t.text)
+        } else {
+            (font(13, 400), t.text_secondary)
+        };
+        g.text(line, r, f, color, Align::Left);
+        let id = CARD + 1 + i as u32;
+        ui.add(Widget::new(id, Role::Text, r, line));
+        y += 22.0;
+    }
+    let close = rect(card.x + cw - 48.0, card.y + 20.0, 32.0, 32.0);
+    kit::icon_button(g, ui, DISMISS, close, ("close", 16.0), "Close", t);
 }
 
 /// Owner number of the window's own requests.
@@ -1888,11 +2088,6 @@ fn in_step(drawing: Duration) {
     }
 }
 
-/// The navigation rail in a window `h` DIPs high.
-fn rail(h: f32) -> Rect {
-    rect(0.0, TITLE_H, RAIL_W, (h - TITLE_H).max(0.0))
-}
-
 /// Minimize, maximize and close, in a window `w` DIPs wide.
 fn title_buttons(w: f32) -> [Rect; 3] {
     [3.0, 2.0, 1.0].map(|n| rect(w - n * BUTTON_W, 0.0, BUTTON_W, TITLE_H))
@@ -1930,14 +2125,19 @@ fn title_glyph(g: &mut Gfx, id: u32, mid: (f32, f32), zoomed: bool, scale: f32, 
 /// 2 px outline around the focused widget, kept inside the window. In a menu row it goes inside.
 fn focus_ring(g: &mut Gfx, w: &Widget, win: (f32, f32), t: &Theme) {
     let row = w.role == Role::MenuItem;
-    let out = if row { -3.0 } else { 2.0 };
+    let out = match w.role {
+        Role::MenuItem => -3.0,
+        // Its corners are not round, so the outline keeps away from them.
+        Role::Switch => 4.0,
+        _ => 2.0,
+    };
     let (x0, y0) = ((w.rect.x - out).max(2.0), (w.rect.y - out).max(2.0));
     let x1 = (w.rect.x + w.rect.w + out).min(win.0 - 2.0);
     let y1 = (w.rect.y + w.rect.h + out).min(win.1 - 2.0);
     let r = rect(x0, y0, x1 - x0, y1 - y0);
     let radius = if row {
         4.0
-    } else if r.h <= 40.0 {
+    } else if r.h <= 40.0 && w.role != Role::Switch {
         r.h / 2.0
     } else {
         8.0
@@ -2558,6 +2758,8 @@ pub(super) mod layers;
 mod tests {
     use std::path::Path;
     use std::sync::mpsc::{channel, Receiver};
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
     use windows::Win32::UI::HiDpi::{
         SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -2566,6 +2768,7 @@ mod tests {
     use super::*;
     use crate::model::*;
     use crate::pack;
+    use crate::ui::gfx::testutil;
     use crate::ui::gfx::testutil::{gui_objects, mb, median, memory, out_dir, pump};
     use crate::ui::graph::{plot_rect, Pt};
     use crate::ui::monitor::Monitor;
@@ -3005,7 +3208,7 @@ mod tests {
     }
 
     impl Twins {
-        fn new(scale: f32) -> Twins {
+        fn new(scale: f32, glass: bool) -> Twins {
             const NOW: i64 = 1_800_000_000;
             reset();
             let shared = Shared::new(None);
@@ -3023,9 +3226,17 @@ mod tests {
             };
             let mut win = Window::new(shared, make, Some((96.0 * scale) as u32));
             win.active = true;
+            if glass {
+                win.theme = win.theme.on_glass();
+                (win.glass, win.clear) = (true, true);
+            }
             let gfx = || {
-                let px = |v: f32| (v * scale) as u32;
-                Gfx::offscreen(px(DEFAULT.0), px(DEFAULT.1), 96.0 * scale).expect("gfx")
+                let (w, h) = ((DEFAULT.0 * scale) as u32, (DEFAULT.1 * scale) as u32);
+                let make = match glass {
+                    true => Gfx::offscreen_clear,
+                    false => Gfx::offscreen,
+                };
+                make(w, h, 96.0 * scale).expect("gfx")
             };
             let mut twins = Twins {
                 win,
@@ -3082,21 +3293,31 @@ mod tests {
                 self.win.ui.hot,
                 self.win.screen.over(content(self.size)),
             );
+            self.win.frosted = None; // so that both blur the same page
             assert_eq!(
                 self.win.draw(&mut self.used, self.size, false),
                 over,
                 "{what}: {state:?}"
             );
             assert!(!self.used.end());
+            if self.win.clear && !over {
+                // Of a page that has just changed, the blurred picture may be one frame behind.
+                (self.win.frosted, self.win.dirty) = (None, true);
+                self.win.draw(&mut self.used, self.size, false);
+                assert!(!self.used.end());
+            }
             if self.win.popup_open() {
                 return; // the frame that opens a menu is not yet as the next one
             }
             let widgets = self.win.ui.widgets.clone();
+            self.win.frosted = None;
             self.win.frame(&mut self.full, self.size, false);
             assert!(!self.full.end());
             assert!(widgets == self.win.ui.widgets, "{what}: other widgets");
             let (a, b) = (self.used.drawn(), self.full.drawn());
-            if a != b {
+            // The blurred picture is rounded from another corner.
+            let step = u8::from(self.win.clear);
+            if a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > step) {
                 let bad = a.iter().zip(b).filter(|(a, b)| a != b);
                 let most = bad.clone().map(|(a, b)| a.abs_diff(*b)).max();
                 let first = a.iter().zip(b).position(|(a, b)| a != b).unwrap() / 4;
@@ -3174,15 +3395,25 @@ mod tests {
             "1 year",
             "All time",
         ];
-        for (scale, ranges) in [(1.0, &all[..]), (1.25, &all[..2]), (1.5, &all[3..4])] {
-            let mut w = Twins::new(scale);
+        let glass = [
+            (1.0, true, &all[..1]),
+            (1.25, true, &all[..1]),
+            (1.5, true, &all[1..2]),
+        ];
+        let solid = [
+            (1.0, false, &all[..]),
+            (1.25, false, &all[..2]),
+            (1.5, false, &all[3..4]),
+        ];
+        for (scale, glass, ranges) in glass.into_iter().chain(solid) {
+            let mut w = Twins::new(scale, glass);
             for range in ranges {
                 if ["3 hours", "3 days", "1 year"].contains(range) {
                     w.press("Time period");
                 }
                 w.press(range);
                 for pinned in [false, true] {
-                    let what = format!("{range} at {scale}, pinned: {pinned}");
+                    let what = format!("{range} at {scale}, glass: {glass}, pinned: {pinned}");
                     if pinned {
                         let at = w.win.pointer.unwrap();
                         w.event(Event::MouseDown { x: at.0, y: at.1 });
@@ -3223,7 +3454,7 @@ mod tests {
 
     #[test]
     fn what_changes_more_draws_everything() {
-        let mut w = Twins::new(1.0);
+        let mut w = Twins::new(1.0, false);
         let move_twice = |w: &mut Twins, what: &str| {
             w.over(0.4);
             w.check(what, false);
@@ -3306,8 +3537,8 @@ mod tests {
 
     #[test]
     fn a_panel_a_dialog_and_a_badge_leave_no_old_picture() {
-        for scale in [1.0, 1.5] {
-            let mut w = Twins::new(scale);
+        for (scale, glass) in [(1.0, false), (1.5, false), (1.0, true)] {
+            let mut w = Twins::new(scale, glass);
             let twice = |w: &mut Twins, what: &str| {
                 w.over(0.05);
                 w.check(what, false);
@@ -3458,6 +3689,305 @@ mod tests {
     fn send(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
         // SAFETY: plain call to a window of this thread.
         unsafe { SendMessageW(hwnd, msg, Some(WPARAM(wp)), Some(LPARAM(lp))) }.0
+    }
+
+    /// A window with the real Monitor and ten minutes of history, for what needs a desktop.
+    fn open_monitor() -> HWND {
+        aware();
+        reset();
+        let shared = Shared::new(None);
+        lock(&shared.live)
+            .ring
+            .extend((0..300).map(|t| Twins::row(1_800_000_000 + t).0));
+        let make = Make {
+            panel: Box::new(super::layers::panel),
+            ..Make::only(Box::new(Monitor::new(shared.clone())))
+        };
+        open_with(shared, make, None, false).expect("window")
+    }
+
+    /// Glass over a made-up desktop with a white and a dark window behind the edges of ours.
+    #[test]
+    #[ignore = "writes pictures to the temp folder"]
+    fn glass_visual() {
+        for (mode, m) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
+            let (scale, size) = (1.0, (853.0, 760.0));
+            let shared = Shared::new(None);
+            lock(&shared.live)
+                .ring
+                .extend((0..300).map(|t| Twins::row(1_800_000_000 + t).0));
+            let make = Make {
+                ready: Page::ALL.to_vec(),
+                panel: Box::new(super::layers::panel),
+                ..Make::only(Box::new(Monitor::new(shared.clone())))
+            };
+            let mut win = Window::new(shared, make, Some((96.0 * scale) as u32));
+            win.mode = mode;
+            (win.active, win.glass, win.clear) = (true, true, true);
+            win.theme = theme::resolve(mode, Accent::Teal).on_glass();
+            let (w, h) = ((size.0 * scale) as u32, (size.1 * scale) as u32);
+            let mut g = Gfx::offscreen_clear(w, h, 96.0 * scale).expect("gfx");
+            let desktop = testutil::desktop(w as usize, h as usize, win.theme.dark);
+            let mut save = |win: &mut Window, what: &str| {
+                for _ in 0..3 {
+                    win.dirty = true;
+                    win.draw(&mut g, size, false);
+                    assert!(!g.end());
+                }
+                g.lay_over(&desktop);
+                g.save_bmp(&out_dir().join(format!("glass-{m}-{what}.bmp")));
+            };
+            save(&mut win, "rest");
+            win.mouse_move(450.0, 260.0);
+            save(&mut win, "tooltip");
+            win.mouse_move(30.0, 130.0);
+            win.open_panel(Panel::App(1));
+            save(&mut win, "panel");
+            let items = [
+                MenuItem::new("End", 1).icon("close"),
+                MenuItem::new("Efficiency mode", 2),
+                MenuItem::separator(),
+                MenuItem::new("Below normal", 3).checked(true),
+                MenuItem::new("Open file location", 4),
+                MenuItem::new("Properties", 5).disabled("why"),
+            ];
+            win.ui.open_menu(Menu {
+                owner: 9,
+                anchor: rect(420.0, 200.0, 100.0, 28.0),
+                items: items.into(),
+            });
+            win.ui.focus = Some(crate::ui::widgets::MENU_IDS + 1);
+            save(&mut win, "menu");
+            win.ui.close_menu();
+            win.ask_user(Dialog {
+                owner: 0,
+                tag: 1,
+                title: "End \u{201C}Google Chrome\u{201D}?".into(),
+                text: "All 24 of its processes end. What is not saved is lost.".into(),
+                check: Some("Do not ask again"),
+                buttons: vec![
+                    ("Cancel".into(), dialog::Look::Plain),
+                    ("End".into(), dialog::Look::Danger),
+                ],
+            });
+            (win.ui.keyboard, win.checked) = (true, true);
+            save(&mut win, "dialog");
+        }
+    }
+
+    /// What Windows shows of a window: its size, and its pixels, blue first.
+    fn shown(hwnd: HWND) -> (usize, usize, Vec<u8>) {
+        #[link(name = "user32")]
+        extern "system" {
+            fn PrintWindow(hwnd: HWND, hdc: HDC, flags: u32) -> BOOL;
+        }
+        const CLIENT_AND_FULL_CONTENT: u32 = 1 | 2;
+        let mut r = RECT::default();
+        // SAFETY: plain calls; the DC belongs to `g` and outlives its use.
+        unsafe {
+            GetClientRect(hwnd, &mut r).unwrap();
+            let g = Gfx::offscreen(r.right as u32, r.bottom as u32, 96.0).unwrap();
+            assert!(PrintWindow(hwnd, g.hdc(), CLIENT_AND_FULL_CONTENT).as_bool());
+            (r.right as usize, r.bottom as usize, g.drawn().to_vec())
+        }
+    }
+
+    /// The real window, as the compositor puts it together over a color we know. Only that the
+    /// desktop is blurred cannot be seen here: that is `pc_glass`.
+    #[test]
+    #[ignore = "opens a window, and needs transparency on and Windows 11"]
+    fn windows_puts_the_ground_under_the_glass() {
+        let hwnd = open_monitor();
+        for dark in [true, false] {
+            let mode = if dark { Mode::Dark } else { Mode::Light };
+            update_saved(|s| s.mode = Some(mode));
+            send(hwnd, WM_SETTINGCHANGE, 0, 0);
+            pump();
+            for behind in [[200, 120, 60], [255, 255, 255], [0, 0, 0]] {
+                let win = state(hwnd).unwrap();
+                let ground = win.borrow();
+                ground
+                    .ground
+                    .as_ref()
+                    .expect("glass")
+                    .set_behind(behind, dark);
+                drop(ground);
+                for _ in 0..30 {
+                    pump();
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let (w, h, px) = shown(hwnd);
+                let scale = win.borrow().scale();
+                // Low in the rail, between Events and Settings, where nothing is drawn.
+                let (x, y) = ((10.0 * scale) as usize, h / 2);
+                let got = &px[(y * w + x) * 4..][..3];
+                let theme = theme::resolve(mode, Accent::Teal).on_glass();
+                let (top, bottom) = theme.ground_tint();
+                let through = theme::through_glass(behind, true, dark);
+                let part = |c: Color, at: u32| f64::from(c.0 >> at & 0xFF);
+                for (i, at) in [(2, 16), (1, 8), (0, 0)] {
+                    let cover = (part(top, 24) + part(bottom, 24)) / 2.0 / 255.0;
+                    let tint = (part(top, at) + part(bottom, at)) / 2.0;
+                    let want = tint * cover + f64::from(through[2 - i]) * (1.0 - cover);
+                    let off = (f64::from(got[i]) - want).abs();
+                    assert!(
+                        off < 6.0,
+                        "{behind:?}, dark {dark}: {got:?}, {i} should be {want}"
+                    );
+                }
+                println!("{behind:?}, dark {dark}: {got:?}");
+            }
+        }
+        // Without glass nothing of it is left, and nothing shows through; then back again.
+        let force = |glass: bool| {
+            let win = state(hwnd).unwrap();
+            let mut win = win.borrow_mut();
+            win.looked = Some(Instant::now() + Duration::from_secs(60));
+            win.set_glass(glass);
+            win.dirty = true;
+        };
+        // SAFETY: plain call.
+        let child = || unsafe { GetWindow(hwnd, GW_CHILD) }.is_ok();
+        for (glass, rail) in [(false, [0xFE, 0xFB, 0xFD]), (true, [202, 201, 206])] {
+            force(glass);
+            send(hwnd, WM_TICK, 0, 0);
+            if let Some(ground) = &state(hwnd).unwrap().borrow().ground {
+                ground.set_behind([0, 0, 0], false);
+            }
+            for _ in 0..30 {
+                pump();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(child(), glass);
+            let (w, h, px) = shown(hwnd);
+            let got = &px[(h / 2 * w + 10) * 4..][..3];
+            println!("glass {glass}: {got:?}");
+            let off = got.iter().zip(rail).map(|(a, b)| a.abs_diff(b)).max();
+            assert!(off < Some(12), "glass {glass}: {got:?}");
+        }
+        Window::close(hwnd);
+    }
+
+    /// For the user to look at: the window as it is, for 20 seconds, with the panel sliding.
+    #[test]
+    #[ignore = "opens a window on the desktop for 20 s: run it by hand"]
+    fn pc_glass() {
+        let hwnd = open_monitor();
+        for second in 0..20 {
+            let start = Instant::now();
+            {
+                let state = state(hwnd).unwrap();
+                let mut win = state.borrow_mut();
+                match second % 5 {
+                    3 => _ = win.open_panel(Panel::App(1)),
+                    0 => win.close_panel(true),
+                    _ => {}
+                }
+            }
+            send(hwnd, WM_TICK, 0, 0);
+            while start.elapsed() < Duration::from_secs(1) {
+                pump();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        Window::close(hwnd);
+    }
+
+    /// What motion and glass cost. Run it with `--release` for numbers that count.
+    #[test]
+    #[ignore = "opens windows and takes 25 s"]
+    fn motion_cost() {
+        let hwnd = open_monitor();
+        pump();
+        let median = |mut ms: Vec<f64>| {
+            ms.sort_by(f64::total_cmp);
+            (ms[ms.len() / 2], ms[ms.len() - 1])
+        };
+        for (name, how) in [("default", SW_SHOWNOACTIVATE), ("maximized", SW_MAXIMIZE)] {
+            // SAFETY: plain call to a window of this thread.
+            let _ = unsafe { ShowWindow(hwnd, how) };
+            pump();
+            std::thread::sleep(Duration::from_millis(300));
+            pump();
+            let m = memory();
+            let (all, set) = (mb(m.private), mb(m.private_ws));
+            let rc = state(hwnd).unwrap();
+            let size = rc.borrow().size;
+            println!("{name} {size:?}: {all:.2} MB private bytes, {set:.2} MB private working set");
+            if how == SW_SHOWNOACTIVATE {
+                // At rest, with the recorder's tick.
+                let before = cpu_ms();
+                for _ in 0..20 {
+                    send(hwnd, WM_TICK, 0, 0);
+                    pump();
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                println!("  20 s at rest: {:.0} ms of CPU", cpu_ms() - before);
+            }
+            let mut win = rc.borrow_mut();
+            motion::set_on(true);
+            let zoomed = win.zoomed();
+            let mut g = win.gfx.take().expect("painted");
+            let mut frames = |win: &mut Window, n: usize, set: &dyn Fn(&mut Window, usize)| {
+                let mut ms = Vec::new();
+                for i in 0..n {
+                    set(win, i);
+                    let start = Instant::now();
+                    win.draw(&mut g, size, zoomed);
+                    assert!(!g.end());
+                    ms.push(start.elapsed().as_secs_f64() * 1000.0);
+                    std::thread::sleep(Duration::from_millis(8));
+                }
+                ms
+            };
+            let (x, y) = (size.0 / 2.0, 260.0);
+            let ms = frames(&mut win, 60, &|w, i| w.mouse_move(x + i as f32, y));
+            println!(
+                "  pointer over the graph: {:.2} ms median, {:.2} most",
+                median(ms.clone()).0,
+                median(ms).1
+            );
+            win.mouse_leave();
+            win.open_panel(Panel::App(1));
+            let ms = frames(&mut win, 40, &|w, _| w.dirty = true);
+            println!(
+                "  panel slides in: first {:.2} ms, then {:.2} median, {:.2} most",
+                ms[0],
+                median(ms[1..].into()).0,
+                median(ms[1..].into()).1
+            );
+            let m = memory();
+            println!(
+                "  with the panel: {:.2} MB private bytes, {:.2} MB private working set",
+                mb(m.private),
+                mb(m.private_ws)
+            );
+            win.gfx = Some(g);
+            win.close_panel(true);
+            win.dirty = true;
+            drop(win);
+            pump();
+        }
+        Window::close(hwnd);
+        pump();
+        let m = memory();
+        println!(
+            "closed: {:.2} MB private bytes, {:.2} MB private working set",
+            mb(m.private),
+            mb(m.private_ws)
+        );
+    }
+
+    /// CPU time of this process so far.
+    fn cpu_ms() -> f64 {
+        let mut t = [FILETIME::default(); 4];
+        let [a, b, k, u] = &mut t;
+        // SAFETY: the four times outlive the call.
+        unsafe { GetProcessTimes(GetCurrentProcess(), a, b, k, u) }.expect("times");
+        let ms = |f: &FILETIME| {
+            (u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime)) as f64 / 10_000.0
+        };
+        ms(k) + ms(u)
     }
 
     /// Plan test 5.

@@ -18,10 +18,10 @@ const fn spring(omega: f32, zeta: f32) -> Spring {
     Spring { omega, zeta }
 }
 
-/// A panel coming in.
-pub const PANEL: Spring = spring(15.0, 0.78);
+/// A panel coming in: nearly there after 150 ms.
+pub const PANEL: Spring = spring(24.0, 0.86);
 /// Going away, and scrolling: never past the end.
-pub const RETREAT: Spring = spring(19.0, 1.0);
+pub const RETREAT: Spring = spring(27.0, 1.0);
 /// The mark of what is chosen.
 pub const FOLLOW: Spring = spring(22.0, 0.82);
 /// Hover, press, and what appears in front.

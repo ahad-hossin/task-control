@@ -1,5 +1,7 @@
-src/ui/motion.rs holds a spring and a value on it, ported from the motion crate of Smooth
-(https://github.com/fursonek/smooth), which is offered under MIT OR Apache-2.0. Used under MIT:
+src/ui/motion.rs holds a spring and a value on it, ported from the motion crate of Smooth, and
+src/ui/window/ground.rs and shadow_pixels in src/ui/gfx.rs hold the glass recipe, its effect node and its
+shadow, ported from the compose crate of Smooth (https://github.com/fursonek/smooth). Both crates are offered
+under MIT OR Apache-2.0. Used under MIT:
 
 MIT License
 

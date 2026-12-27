@@ -27,12 +27,12 @@ pub fn mix(a: Color, b: Color, part: f32) -> Color {
         let (a, b) = ((a.0 >> shift & 0xFF) as f32, (b.0 >> shift & 0xFF) as f32);
         ((a + (b - a) * part).round() as u32) << shift
     };
-    Color(0xFF00_0000 | channel(16) | channel(8) | channel(0))
+    Color(channel(24) | channel(16) | channel(8) | channel(0))
 }
 
 /// `c`, of which `part` is seen.
 pub fn faded(c: Color, part: f32) -> Color {
-    let alpha = (part.clamp(0.0, 1.0) * 255.0) as u32;
+    let alpha = ((c.0 >> 24) as f32 * part.clamp(0.0, 1.0)) as u32;
     Color(c.0 & 0x00FF_FFFF | alpha << 24)
 }
 
@@ -57,6 +57,19 @@ pub fn hover(ui: &Ui, id: u32, rest: Color, hot: Color, t: &Theme) -> Color {
     } else {
         fill
     }
+}
+
+/// What lies over a surface that only shows under the pointer, more of it while pressed. The same
+/// for rail, rows and icons, on glass and on solid ground. `None` at rest.
+pub fn lit(ui: &Ui, id: u32, t: &Theme) -> Option<Color> {
+    let heat = ui.heat(id);
+    let part = 0.09 * heat.min(1.0) + 0.07 * (heat - 1.0).max(0.0);
+    let ink = if high_contrast_theme(t) {
+        t.panel
+    } else {
+        t.text
+    };
+    (heat > 0.0).then(|| faded(ink, part))
 }
 
 /// The shape of a button, without text and widget.
@@ -149,9 +162,7 @@ pub fn icon_button(
     name: &str,
     t: &Theme,
 ) {
-    let heat = ui.heat(id).min(1.0);
-    if heat > 0.0 {
-        let fill = hover(ui, id, faded(t.nav_pill, heat), t.nav_pill, t);
+    if let Some(fill) = lit(ui, id, t) {
         g.rrect(r, r.w.min(r.h) / 2.0, Some(fill), edge(t));
     }
     let (x, y) = (r.x + (r.w - size) / 2.0, r.y + (r.h - size) / 2.0);
@@ -205,24 +216,29 @@ pub fn switch(
 ) {
     let at = rect(r.x + r.w - 40.0, r.y + (r.h - 20.0) / 2.0, 40.0, 20.0);
     let contrast = high_contrast_theme(t);
-    let full = if on { t.switch_on } else { t.switch_off };
+    let part = ui.eased(id, f32::from(u8::from(on)));
+    let full = mix(t.switch_off, t.switch_on, part.clamp(0.0, 1.0));
     let (fill, knob) = match (contrast, enabled) {
         (true, _) if on => (full, t.on_accent),
         (true, _) => (t.bg_bottom, t.text),
-        (_, true) => (full, Color(0xFFFF_FFFF)),
+        (_, true) => (
+            full,
+            mix(Color(0xFFFF_FFFF), t.on_accent, part.clamp(0.0, 1.0)),
+        ),
         (_, false) => (
             mix(t.panel, full, 0.4),
             mix(t.panel, Color(0xFFFF_FFFF), 0.6),
         ),
     };
-    let line = if ui.hot == Some(id) && enabled {
-        Some((t.text_secondary, 1.0))
-    } else {
-        edge(t)
-    };
-    g.rrect(at, 10.0, Some(fill), line);
-    let x = if on { at.x + 23.0 } else { at.x + 3.0 };
-    g.rrect(rect(x, at.y + 3.0, 14.0, 14.0), 7.0, Some(knob), None);
+    g.rrect(at, 10.0, Some(fill), edge(t));
+    // Under the pointer the knob grows a little, and it stretches while pressed.
+    let heat = if enabled { ui.heat(id) } else { 0.0 };
+    let grow = 2.0 * heat.min(1.0);
+    let long = 14.0 + grow + 3.0 * (heat - 1.0).max(0.0);
+    let left = at.x + 3.0 - grow / 2.0;
+    let x = left + part * (34.0 + grow - long);
+    let knob_at = rect(x, at.y + 3.0 - grow / 2.0, long, 14.0 + grow);
+    g.rrect(knob_at, knob_at.h / 2.0, Some(knob), None);
     ui.add(Widget {
         action: id,
         enabled,
@@ -234,19 +250,15 @@ pub fn switch(
 /// A check box with its text, at the left of `r`.
 pub fn check(g: &mut Gfx, ui: &mut Ui, id: u32, r: Rect, text: &str, on: bool, t: &Theme) {
     let at = rect(r.x, r.y + (r.h - 18.0) / 2.0, 18.0, 18.0);
-    let line = if ui.hot == Some(id) {
-        t.text
-    } else {
-        t.text_secondary
-    };
-    if on {
-        g.rrect(at, 4.0, Some(t.accent), None);
+    let part = ui.eased(id, f32::from(u8::from(on))).clamp(0.0, 1.0);
+    let line = mix(t.text_secondary, t.text, ui.heat(id).min(1.0));
+    let inner = rect(at.x + 0.75, at.y + 0.75, 16.5, 16.5);
+    g.rrect(inner, 4.0, lit(ui, id, t), Some((line, 1.5)));
+    if part > 0.0 {
+        g.rrect(at, 4.0, Some(faded(t.accent, part)), None);
         let (x, y) = (at.x, at.y);
         let tick = [(x + 4.5, y + 9.5), (x + 7.7, y + 12.7), (x + 13.5, y + 5.7)];
-        g.polyline(&tick, t.on_accent, 1.8);
-    } else {
-        let at = rect(at.x + 0.75, at.y + 0.75, 16.5, 16.5);
-        g.rrect(at, 4.0, None, Some((line, 1.5)));
+        g.polyline(&tick, faded(t.on_accent, part), 1.8);
     }
     let w = (g.text_width(text, TEXT).ceil() + 1.0).min((r.w - 28.0).max(0.0));
     let at = rect(r.x + 28.0, r.y, w, r.h);
