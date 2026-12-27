@@ -25,7 +25,8 @@ use crate::model::ProcKey;
 use crate::recorder::{lock, Reply, Shared, WriterMsg};
 use crate::ui::dialog::{Dialog, Look};
 use crate::ui::gfx::{Gfx, Rect};
-use crate::ui::screens::{ready, Cmd, Page, Panel, Screen};
+use crate::ui::list;
+use crate::ui::screens::{self, ready, Cmd, Page, Panel, Screen};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{Event, Menu, MenuItem, Ui};
 
@@ -321,6 +322,10 @@ impl Flow {
 
     /// The menu of `app`, for the widget `owner` at `anchor`.
     pub fn menu(&mut self, app: u32, owner: u32, anchor: Rect) -> Option<Menu> {
+        // The button of an open row asks for the priorities alone.
+        if owner == list::PRIORITY {
+            return self.priorities(app, owner, anchor);
+        }
         let s = Subject::of(&self.shared, app)?;
         let state = &s.state;
         let mut items = vec![MenuItem::note(short(&s.meta.name))];
@@ -348,7 +353,10 @@ impl Flow {
         if ready(Page::Events) {
             picks.push(Pick::Do(Verb::Events));
         }
-        picks.push(Pick::Do(Verb::Details));
+        // Its own panel has no use for it.
+        if screens::owner(owner) != Some(Panel::App(app).owner()) {
+            picks.push(Pick::Do(Verb::Details));
+        }
         let first = self.open(app, owner, anchor, picks.clone());
         for (i, pick) in picks.into_iter().enumerate() {
             if i == line {
@@ -796,6 +804,10 @@ mod tests {
         f.act(app, Verb::Events);
         assert_eq!(f.commands(), [Cmd::Filter(Page::Events, app)]);
         idle(&rx);
+        // The menu of the details panel does not lead to itself.
+        let named = |m: Menu| line(&m, "App Details").is_some();
+        assert!(named(f.menu(app, ROW, AT).unwrap()));
+        assert!(!named(f.menu(app, 0x4000_0004, AT).unwrap()));
     }
 
     #[test]
