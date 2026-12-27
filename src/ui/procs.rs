@@ -5,11 +5,13 @@
 
 use std::cmp::Reverse;
 
+use crate::dump::{self, Status};
 use crate::model::{self, Measure, ProcKey};
 use crate::recorder::{lock, Shared};
 use crate::ui::actions::Verb;
+use crate::ui::fmt;
 use crate::ui::gfx::{Align, Gfx, Rect};
-use crate::ui::kit::{edge, faded, rect};
+use crate::ui::kit::{self, edge, faded, rect, Look};
 use crate::ui::list::draw_marks;
 use crate::ui::parts::{COUNT, SMALL};
 use crate::ui::screens::{Cmd, Panel};
@@ -19,6 +21,8 @@ use crate::ui::widgets::{Role, Ui, Widget};
 
 /// Height of a line.
 pub const LINE_H: f32 = 24.0;
+/// Height of `draw_dump`.
+pub const DUMP_H: f32 = 36.0;
 /// So many are shown until all are asked for.
 pub const FEW: usize = 5;
 const INDENT: f32 = 16.0;
@@ -41,6 +45,8 @@ pub struct Proc {
 #[derive(Default)]
 pub struct Procs {
     pub lines: Vec<Proc>,
+    /// The memory of one of them is being saved.
+    pub dump: Option<Status>,
 }
 
 impl Procs {
@@ -79,7 +85,10 @@ impl Procs {
             self.lines = model::tree(&now, app).into_iter().map(line).collect();
         }
         self.mark(shared);
-        self.lines != old
+        let mine = |s: &Status| self.lines.iter().any(|p| p.own && p.key.pid == s.pid);
+        let new = dump::now().filter(mine);
+        let saved = std::mem::replace(&mut self.dump, new) != self.dump;
+        saved || self.lines != old
     }
 
     /// Takes which of them are suspended.
@@ -135,6 +144,33 @@ impl Proc {
         };
         (self.own && !self.ended).then_some(Cmd::Act(self.app, verb))
     }
+}
+
+/// Draws how far a memory dump is, with a button to stop it. `ids` are of the text and of the
+/// button. Like `draw`, but `DUMP_H` high.
+pub fn draw_dump(g: &mut Gfx, ui: &mut Ui, ids: (u32, u32), r: Rect, s: &Status, t: &Theme) {
+    let w = kit::button_width(g, "Cancel");
+    let at = rect(r.x + r.w - w, r.y + 4.0, w, 28.0);
+    kit::button(g, ui, ids.1, at, "Cancel", Look::Plain, true, t);
+    if let Some(w) = ui.widgets.last_mut() {
+        w.name = "Cancel the memory dump".into();
+    }
+    let text = format!("Saving the memory of ID {}", s.pid);
+    let (done, all) = (fmt::bytes(s.written), fmt::bytes(s.expected));
+    let of = format!("{done} of about {all}");
+    let line = rect(r.x, r.y + 4.0, r.w - w - 16.0, 18.0);
+    g.text(&text, line, SMALL, t.text, Align::Left);
+    g.text(&of, line, SMALL, t.text_secondary, Align::Right);
+    let track = rect(line.x, r.y + 26.0, line.w, 4.0);
+    g.rrect(track, 2.0, Some(faded(t.text, 0.08)), edge(t));
+    let part = (s.written as f32 / s.expected.max(1) as f32).clamp(0.0, 1.0);
+    let fill = rect(track.x, track.y, (track.w * part).max(4.0), 4.0);
+    g.rrect(fill, 2.0, Some(t.accent), None);
+    let all = rect(r.x, r.y, line.w, r.h);
+    ui.add(Widget {
+        value: of,
+        ..Widget::new(ids.0, Role::Text, all, text)
+    });
 }
 
 /// Where the button of a line is, below which its menu opens. `r` is what `draw` gets.

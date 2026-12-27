@@ -3,7 +3,8 @@
 
 use std::sync::Arc;
 
-use crate::control::{Job, Look, ProcLook};
+use crate::control::{Job, Look, ProcLook, Report};
+use crate::dump;
 use crate::facts::{Facts, Sign};
 use crate::model::*;
 use crate::pack;
@@ -403,6 +404,18 @@ fn gallery_monitor_visual() {
         shot("open-small", &mut m, SMALLEST, 150);
         m.on_event(&Event::Action(ALL_PROCS));
         shot("open-all", &mut m, DEFAULT, 100);
+        dump::pretend(Some(dump::Status {
+            pid: lock(&shared.live).proc_now[2].key.pid,
+            written: 850 << 20,
+            expected: 2150 << 20,
+        }));
+        m.on_event(&Event::Action(ALL_PROCS));
+        m.on_event(&Event::Tick);
+        shot("open-dump", &mut m, SMALLEST, 100);
+        dump::pretend(None);
+        m.on_event(&Event::Tick);
+        m.on_event(&Event::Action(ALL_PROCS));
+        shot("open-all", &mut m, DEFAULT, 100);
         // The menu of its second process, and the question that comes from it.
         let key = lock(&shared.live).proc_now[2].key;
         let owner = LIST_PROCS.start + key.pid;
@@ -416,15 +429,41 @@ fn gallery_monitor_visual() {
         let name = format!("open-menu-{theme}");
         frame_with(&name, Page::Monitor, &mut m, None, DEFAULT, 100, &t, front);
         flow.act(1, Verb::KillTree(key));
-        let Some(Cmd::Ask(dialog)) = flow.commands().pop() else {
-            panic!("no question");
-        };
-        let front = Front {
-            dialog: Some(dialog),
-            ..Front::default()
-        };
-        let name = format!("open-tree-{theme}");
-        frame_with(&name, Page::Monitor, &mut m, None, SMALLEST, 100, &t, front);
+        let mut dialogs = vec![("tree", flow.commands().pop())];
+        // What the control thread says about a dump and a command line.
+        let (tx, jobs) = std::sync::mpsc::channel();
+        shared.control.set(tx).unwrap();
+        let line = r#""C:\Program Files\Harbor Browser\Harbor Browser.exe" --type=renderer --lang=en-US --device-scale-factor=1.5 --field-trial-handle=1928,i,9012331,262144 --enable-features=PictureInPicture,VideoToolbox --mojo-platform-channel-handle=5120"#;
+        let file = r"C:\ProgramData\Task Control\dumps\Harbor Browser-1008-2026-12-28-141502.dmp";
+        for (name, verb, note) in [
+            ("size", Verb::Dump(key), "2254857830|193273528320"),
+            ("saved", Verb::SaveDump(key), file),
+            ("line", Verb::CommandLine(key), line),
+        ] {
+            flow.act(1, verb);
+            let Ok(Job::Asked(id, _)) = jobs.try_recv() else {
+                panic!("{name}: nothing asked");
+            };
+            let report = Report {
+                done: 1,
+                note: Some(note.into()),
+                ..Report::default()
+            };
+            flow.on_reply(id, Reply::Action(report));
+            dialogs.push((name, flow.commands().pop()));
+        }
+        for (name, dialog) in dialogs {
+            let Some(Cmd::Ask(dialog)) = dialog else {
+                panic!("{name}: no dialog");
+            };
+            let front = Front {
+                dialog: Some(dialog),
+                ..Front::default()
+            };
+            let name = format!("open-{name}-{theme}");
+            let page = Page::Monitor;
+            frame_with(&name, page, &mut m, None, SMALLEST, 100, &t, front);
+        }
         m.on_event(&Event::Action(LIST_ROWS.start + 1));
         lock(&shared.rules).apps.clear();
         m.set_view(crate::ui::monitor::View {

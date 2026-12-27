@@ -34,6 +34,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 
 use crate::apps::{self, AppKind, AppMeta, Registry};
 use crate::control::{self, Activity, Prio};
+use crate::dump;
 use crate::facts::Sign;
 use crate::model::*;
 use crate::pack;
@@ -77,6 +78,9 @@ const DETAILS: u32 = SORT + 27;
 pub const ALL_PROCS: u32 = SORT + 28;
 /// The button in place of the rows when the search finds nothing.
 const RESET: u32 = SORT + 29;
+/// The memory dump of a process of the open row, and the button that stops it.
+const DUMP: u32 = SORT + 30;
+const DUMP_STOP: u32 = SORT + 31;
 const SORTS: [SortBy; 4] = [
     SortBy::Measure,
     SortBy::Publisher,
@@ -135,6 +139,8 @@ enum Line {
     Row(usize),
     /// The buttons of the open row, which is this index.
     Actions(usize),
+    /// How far the memory dump of one of its processes is.
+    Dump,
     /// A process of the open row: its place in `State::procs`, and how far it is indented.
     Proc(usize, u8),
     /// Shows all processes of the open row, of which there are this many, or few again.
@@ -703,7 +709,11 @@ impl State {
                 }
             }
             self.mark(shared);
+            let saving = self.procs.dump.is_some();
             self.weigh(shared, measure, true);
+            if let Some(app) = self.open.filter(|_| saving != self.procs.dump.is_some()) {
+                self.relist_around(app);
+            }
             return;
         }
         let before = self.line_of(self.selected).filter(|_| self.follow);
@@ -825,6 +835,9 @@ impl State {
             lines.push(Line::Row(i));
             if Some(hit.app) == open {
                 lines.push(Line::Actions(i));
+                if self.procs.dump.is_some() {
+                    lines.push(Line::Dump);
+                }
                 let n = self.procs.shown(false).len();
                 let most = if self.all_procs { usize::MAX } else { FEW };
                 let shown = self.procs.shown(self.all_procs && n > FEW);
@@ -1038,6 +1051,10 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             s.relist();
             true
         }
+        Event::Action(DUMP_STOP) => {
+            dump::cancel();
+            true
+        }
         Event::Action(a @ (END | SUSPEND | PRIORITY | DETAILS | ALL_PROCS)) => {
             let Some(app) = s.open else {
                 return false;
@@ -1130,7 +1147,10 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             let in_search = focus == Some(SEARCH_ID);
             // The arrow keys also go on from the buttons of the open row.
             let in_rows = focus.is_none_or(|id| {
-                app_of(id).is_some() || id == QUIET || (END..=ALL_PROCS).contains(&id)
+                app_of(id).is_some()
+                    || id == QUIET
+                    || (END..=ALL_PROCS).contains(&id)
+                    || id == DUMP_STOP
             });
             if vk == VK_ESCAPE {
                 return s.clear_search();
@@ -1363,7 +1383,10 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
             // With its buttons and processes, if it is open.
             let mut end = at + 1;
             while (s.lines.get(end)).is_some_and(|l| {
-                matches!(l, Line::Actions(_) | Line::Proc(..) | Line::MoreProcs(_))
+                matches!(
+                    l,
+                    Line::Actions(_) | Line::Dump | Line::Proc(..) | Line::MoreProcs(_)
+                )
             }) {
                 end += 1;
             }
@@ -1470,7 +1493,8 @@ impl State {
         };
         let end = (at + 1..self.lines.len()).find(|i| {
             let line = self.lines[*i];
-            line.height() == ROW_H && !matches!(line, Line::Actions(_) | Line::MoreProcs(_))
+            line.height() == ROW_H
+                && !matches!(line, Line::Actions(_) | Line::Dump | Line::MoreProcs(_))
         });
         let end = end.unwrap_or(self.lines.len());
         let y = parts::snap(g, r.y + self.top(at) - self.scroll.y);
@@ -1580,6 +1604,16 @@ impl State {
                         if measure != Measure::Gpu || !blind {
                             let area = rect(columns.bar.0, y + 6.0, columns.bar.1, 23.0);
                             draw_mini(g, area, &self.minis.points(row.app), measure, t);
+                        }
+                    }
+                }
+                Line::Dump => {
+                    if let Some(status) = &self.procs.dump {
+                        let at = rect(indent, y, (columns.right - indent).max(0.0), h);
+                        let from = ui.widgets.len();
+                        procs::draw_dump(g, ui, (DUMP, DUMP_STOP), at, status, t);
+                        for widget in &mut ui.widgets[from..] {
+                            widget.rect = cut(widget.rect);
                         }
                     }
                 }
@@ -2365,6 +2399,19 @@ mod tests {
         assert!(key(&mut m, VK_DELETE));
         let verb = Verb::KillOne(key_of(21));
         assert_eq!(take(&mut m.commands), [Cmd::Act(2, verb)]);
+
+        // While the memory of one is saved, that stands above them all, with its button.
+        m.list.procs.dump = Some(dump::Status {
+            pid: 21,
+            written: 1 << 30,
+            expected: 2 << 30,
+        });
+        m.list.relist();
+        drawn(&mut m, &mut g, &mut ui);
+        let (text, stop) = (ui.get(DUMP).unwrap(), ui.get(DUMP_STOP).unwrap());
+        assert_eq!(text.name, "Saving the memory of ID 21");
+        assert_eq!(text.value, "1.0 GB of about 2.0 GB");
+        assert!(stop.rect.h == 28.0 && stop.rect.y < ui.get(of(10)).unwrap().rect.y);
 
         // The arrow keys go from line to line and out of the open row.
         for (from, vk, to) in [

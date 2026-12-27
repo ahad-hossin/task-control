@@ -76,6 +76,12 @@ pub fn now() -> Option<Status> {
     *running()
 }
 
+/// For pictures: what `now` says, without a dump.
+#[cfg(test)]
+pub fn pretend(status: Option<Status>) {
+    *running() = status;
+}
+
 /// Stops the dump that is being saved; its file is deleted.
 pub fn cancel() {
     let now = running();

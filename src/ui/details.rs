@@ -23,6 +23,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use crate::apps::{fold, is_file_path, AppMeta};
 use crate::control::{self, guard_of, Guard, Job, Look as FileLook, RuleKind, State};
 use crate::db::Db;
+use crate::dump::{self, Status};
 use crate::facts::{More, Sign};
 use crate::model::*;
 use crate::pack;
@@ -34,7 +35,7 @@ use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::kit::{self, edge, faded, font, rect, Look};
 use crate::ui::list::{draw_marks, state_marks};
 use crate::ui::parts::{self, NAME, SMALL, TEXT};
-use crate::ui::procs::{self, Proc, Procs, FEW, LINE_H};
+use crate::ui::procs::{self, Proc, Procs, DUMP_H, FEW, LINE_H};
 use crate::ui::screens::{Cmd, Screen, Title, TitleIcon};
 use crate::ui::theme::Theme;
 use crate::ui::timebar::{app_text, app_value};
@@ -59,6 +60,8 @@ const ALL_CORES: u32 = CHANGE + 1;
 pub const KEEP: u32 = CHANGE + 2;
 const APPLY: u32 = CHANGE + 3;
 pub const CANCEL: u32 = CHANGE + 4;
+/// Stops a memory dump.
+const DUMP_STOP: u32 = CHANGE + 5;
 /// Plus the number of the logical processor.
 pub const CORE: u32 = KILL + 0x100;
 /// What is only text, numbered in each card. A card has `CARD` numbers.
@@ -491,6 +494,8 @@ enum Part {
     Numbers(Vec<(&'static str, String)>),
     /// A process, how far it is indented, and whether it has administrator rights.
     Process(Proc, u8, bool),
+    /// How far the memory dump of one of them is.
+    Dump(Status),
     Space(f32),
     /// The cores of the PC, those chosen, and the one that Tab stops at.
     Cores(u64, u64, u32),
@@ -550,6 +555,7 @@ impl Part {
             Part::Line(..) => 36.0,
             Part::Numbers(all) => all.len().div_ceil(3) as f32 * NUMBER_H + 4.0,
             Part::Process(..) => LINE_H,
+            Part::Dump(_) => DUMP_H + 4.0,
             Part::Space(h) => *h,
             Part::Cores(all, ..) => all.count_ones().div_ceil(CORES_WIDE) as f32 * CORE_H + 6.0,
             Part::Switch(..) => 36.0,
@@ -633,6 +639,16 @@ impl Part {
             Part::Process(p, depth, admin) => {
                 let what = (Measure::Cpu, *admin);
                 procs::draw(g, ui, proc_id(p.key.pid), (r, r), (p, *depth), what, t);
+            }
+            Part::Dump(status) => {
+                procs::draw_dump(
+                    g,
+                    ui,
+                    (id, DUMP_STOP),
+                    rect(r.x, r.y, r.w, DUMP_H),
+                    status,
+                    t,
+                );
             }
             Part::Space(_) => {}
             Part::Cores(all, chosen, stop) => draw_cores(g, ui, r, (*all, *chosen, *stop), t),
@@ -877,6 +893,7 @@ impl Details {
         // Those of other apps, which they have started, count for the button.
         let more = self.tree.shown(false).len() > FEW;
         let mut out = vec![Part::Head(many(n), more.then_some(press))];
+        out.extend(self.tree.dump.map(Part::Dump));
         let shown = self.tree.shown(self.all).into_iter();
         for (i, depth) in shown.take(if self.all { usize::MAX } else { FEW }) {
             let p = &self.tree.lines[i];
@@ -1244,6 +1261,7 @@ impl Details {
                     .then(|| "Task Control is not ready".into());
             }
             SEE_ALL => self.all = !self.all,
+            DUMP_STOP => dump::cancel(),
             CHANGE => {
                 let Some((mask, all)) = self.look.as_ref().and_then(|l| l.cores) else {
                     return false;

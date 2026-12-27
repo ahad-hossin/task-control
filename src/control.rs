@@ -625,7 +625,7 @@ fn dump_of(
 }
 
 /// Opens Explorer at this file.
-fn reveal(path: &str) -> Result<(), String> {
+pub(crate) fn reveal(path: &str) -> Result<(), String> {
     // A quotation mark would end the argument early. No file name has one.
     if !is_file_path(path) || path.contains('"') {
         return Err("This has no file".into());

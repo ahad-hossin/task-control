@@ -24,10 +24,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 
 use crate::apps::{self, AppKind, AppMeta};
 use crate::control::{self, guard_of, Guard, Job, Prio, Report, State};
+use crate::dump;
 use crate::facts::Sign;
 use crate::model::{self, ProcKey};
 use crate::recorder::{lock, Reply, Shared, WriterMsg};
 use crate::ui::dialog::{Dialog, Look};
+use crate::ui::fmt;
 use crate::ui::gfx::{Gfx, Rect};
 use crate::ui::list;
 use crate::ui::screens::{self, ready, Cmd, Page, Panel, Screen};
@@ -40,6 +42,8 @@ pub const OWNER: u8 = 8;
 const PICK: u32 = (OWNER as u32) << 28;
 /// Most reasons a dialog lists.
 const REASONS: usize = 6;
+/// What `dump.rs` says after a cancel.
+const CANCELLED: &str = "Cancelled";
 /// Most characters of a command line that are shown.
 const MOST_LINE: usize = 900;
 /// Settings that are "0" once the user does not want to be asked again.
@@ -77,6 +81,12 @@ pub enum Verb {
     ResumeOne(ProcKey),
     /// Shows the command line it was started with.
     CommandLine(ProcKey),
+    /// Finds out how large a memory dump gets, asks, and then does `SaveDump`.
+    Dump(ProcKey),
+    SaveDump(ProcKey),
+    CancelDump,
+    /// Shows the file of a dump in its folder.
+    ShowDump,
     Disable,
     Enable,
     /// Its network.
@@ -99,6 +109,9 @@ impl Verb {
             Verb::Suspend | Verb::SuspendOne(_) => "Suspend",
             Verb::Resume | Verb::ResumeOne(_) => "Resume",
             Verb::CommandLine(_) => "Command line",
+            Verb::Dump(_) | Verb::SaveDump(_) => "Save memory dump",
+            Verb::CancelDump => "Cancel the memory dump",
+            Verb::ShowDump => "Show in folder",
             Verb::Disable => "Disable",
             Verb::Enable => "Enable",
             Verb::Block => "Block network",
@@ -117,6 +130,9 @@ impl Verb {
             Verb::Suspend | Verb::SuspendOne(_) => "pause",
             Verb::Resume | Verb::ResumeOne(_) | Verb::Enable => "play",
             Verb::CommandLine(_) => "file",
+            Verb::Dump(_) | Verb::SaveDump(_) => "database",
+            Verb::CancelDump => "close",
+            Verb::ShowDump => "folder",
             Verb::Disable => "forbidden_circle",
             Verb::Block => "wi_fi_off",
             Verb::Unblock => "global",
@@ -135,6 +151,9 @@ impl Verb {
             }
             Verb::KillTree(_) => format!("A process of {name} and what it started"),
             Verb::CommandLine(_) => format!("The command line of {name}"),
+            Verb::Dump(_) | Verb::SaveDump(_) => format!("The memory of {name}"),
+            Verb::CancelDump => "The memory dump".into(),
+            Verb::ShowDump => "The folder of the memory dump".into(),
             Verb::Block | Verb::Unblock => format!("The network of {name}"),
             Verb::Priority(_) => format!("The priority of {name}"),
             Verb::RestartShell => "Explorer".into(),
@@ -145,6 +164,9 @@ impl Verb {
             Verb::Suspend | Verb::SuspendOne(_) => "suspended",
             Verb::Resume | Verb::ResumeOne(_) => "resumed",
             Verb::CommandLine(_) => "read",
+            Verb::Dump(_) | Verb::SaveDump(_) => "saved",
+            Verb::CancelDump => "cancelled",
+            Verb::ShowDump => "opened",
             Verb::Disable => "disabled",
             Verb::Enable => "enabled",
             Verb::Block => "blocked",
@@ -194,6 +216,7 @@ impl Subject {
             Verb::KillOne(key) | Verb::KillTree(key) | Verb::SuspendOne(key) => {
                 self.guard(false).or_else(|| self.gone(key))
             }
+            Verb::Dump(key) | Verb::SaveDump(key) => self.guard(false).or_else(|| self.gone(key)),
             // It only reads.
             Verb::CommandLine(key) => self.gone(key),
             Verb::Disable | Verb::Block => self.guard(true),
@@ -210,7 +233,7 @@ impl Subject {
             | Verb::Unblock
             | Verb::Priority(None) => None,
             Verb::Events => (!ready(Page::Events)).then(|| "There is no such page".into()),
-            Verb::Details | Verb::RestartShell => None,
+            Verb::Details | Verb::RestartShell | Verb::CancelDump | Verb::ShowDump => None,
         }
     }
 
@@ -407,6 +430,13 @@ struct Asked {
     key: Option<&'static str>,
 }
 
+#[derive(PartialEq, Debug)]
+enum After {
+    Copy(String),
+    /// Shows this file in its folder.
+    Show(String),
+}
+
 pub struct Flow {
     pub shared: Arc<Shared>,
     out: Vec<Cmd>,
@@ -417,8 +447,8 @@ pub struct Flow {
     asked: Vec<Asked>,
     /// Requests to the control thread.
     sent: Vec<(u64, u32, Verb)>,
-    /// Texts to copy when the dialog with this tag says so.
-    copies: Vec<(u32, String)>,
+    /// What the second button of the dialog with this tag does.
+    after: Vec<(u32, After)>,
 }
 
 impl Flow {
@@ -430,7 +460,7 @@ impl Flow {
             menu: None,
             asked: Vec::new(),
             sent: Vec::new(),
-            copies: Vec::new(),
+            after: Vec::new(),
         }
     }
 
@@ -518,16 +548,23 @@ impl Flow {
                 true => Verb::ResumeOne(key),
                 false => Verb::SuspendOne(key),
             },
+            match dump::now() {
+                Some(s) if s.pid == key.pid => Verb::CancelDump,
+                _ => Verb::Dump(key),
+            },
             Verb::CommandLine(key),
         ];
         let first = self.open(app, owner, anchor, verbs.map(Pick::Do).to_vec());
         for (verb, action) in verbs.into_iter().zip(first..) {
-            if matches!(verb, Verb::CommandLine(_)) {
+            if matches!(verb, Verb::Dump(_) | Verb::CancelDump) {
                 items.push(MenuItem::separator());
             }
             let alone = matches!(verb, Verb::KillTree(_)) && started(&self.shared, key).is_empty();
             let why = s.why_not(verb);
             let why = why.or_else(|| alone.then(|| "It has started nothing that runs".into()));
+            // The control thread refuses it too.
+            let busy = matches!(verb, Verb::Dump(_)) && dump::now().is_some();
+            let why = why.or_else(|| busy.then(|| "Another one is being saved".into()));
             let item = MenuItem::new(verb.label(), action).icon(verb.icon());
             items.push(match why {
                 Some(why) => item.disabled(why),
@@ -610,6 +647,7 @@ impl Flow {
             Verb::Details => return self.out.push(Cmd::Open(Panel::App(app))),
             Verb::Events => return self.out.push(Cmd::Filter(Page::Events, app)),
             Verb::RestartShell => return self.ask_restart(),
+            Verb::CancelDump => return dump::cancel(),
             _ => {}
         }
         let Some(s) = Subject::of(&self.shared, app) else {
@@ -674,11 +712,27 @@ impl Flow {
     }
 
     fn answered(&mut self, tag: u32, yes: bool, checked: bool) {
-        if let Some(at) = self.copies.iter().position(|c| c.0 == tag) {
-            let (_, text) = self.copies.swap_remove(at);
-            if yes && !copy(&text) {
-                let why = "Another program is using the clipboard. Try again.";
-                self.tell("It was not copied".into(), why.into());
+        if let Some(at) = self.after.iter().position(|a| a.0 == tag) {
+            match self.after.swap_remove(at).1 {
+                _ if !yes => {}
+                After::Copy(text) if !copy(&text) => {
+                    let why = "Another program is using the clipboard. Try again.";
+                    self.tell("It was not copied".into(), why.into());
+                }
+                After::Copy(_) => {}
+                After::Show(path) => {
+                    let id = Shared::new_id(OWNER);
+                    self.shared.work(id, move || {
+                        Reply::Action(match control::reveal(&path) {
+                            Ok(()) => Report::default(),
+                            Err(e) => Report {
+                                failed: vec![(0, e)],
+                                ..Report::default()
+                            },
+                        })
+                    });
+                    self.sent.push((id, 0, Verb::ShowDump));
+                }
             }
             return;
         }
@@ -714,7 +768,9 @@ impl Flow {
             Verb::Unblock => Job::Network(app, false),
             Verb::Priority(prio) => Job::Priority(app, prio),
             Verb::RestartShell => Job::RestartShell,
-            Verb::Details | Verb::Events => return,
+            Verb::Dump(key) => Job::Estimate(app, key),
+            Verb::SaveDump(key) => Job::Dump { app, key },
+            Verb::Details | Verb::Events | Verb::CancelDump | Verb::ShowDump => return,
         };
         match control::ask(&self.shared, OWNER, job) {
             Some(id) => self.sent.push((id, app, verb)),
@@ -751,7 +807,7 @@ impl Flow {
             return self.tell(title, "It was started without one.".into());
         }
         let tag = self.next();
-        self.copies.push((tag, line));
+        self.after.push((tag, After::Copy(line)));
         self.out.push(Cmd::Ask(Dialog {
             owner: OWNER,
             tag,
@@ -759,6 +815,63 @@ impl Flow {
             text,
             check: None,
             buttons: vec![("Close".into(), Look::Plain), ("Copy".into(), Look::Main)],
+        }));
+    }
+
+    /// Asks before a dump. `sizes` is the note of `Job::Estimate`.
+    fn ask_dump(&mut self, app: u32, key: ProcKey, sizes: &str) {
+        let sizes = sizes.split_once('|');
+        let sizes = sizes.and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)));
+        let Some((needed, free)) = sizes else {
+            let why = "Windows does not say how large it gets.";
+            return self.tell("The memory could not be saved".into(), why.into());
+        };
+        let name = lock(&self.shared.apps)
+            .meta(app)
+            .map_or(String::new(), |m| short(&m.name));
+        let (needed, free) = (fmt::bytes(needed), fmt::bytes(free));
+        let tag = self.next();
+        self.asked.push(Asked {
+            tag,
+            app,
+            verb: Verb::SaveDump(key),
+            key: None,
+        });
+        self.out.push(Cmd::Ask(Dialog {
+            owner: OWNER,
+            tag,
+            title: format!("Save the memory of {name}?"),
+            text: format!(
+                "The file for process {} gets about {needed}. {free} are free. The program stands \
+                 still until it is saved.\n\nThe file holds all that the program has in memory, \
+                 which can include passwords. Only administrators can open it.",
+                key.pid
+            ),
+            check: None,
+            buttons: vec![("Cancel".into(), Look::Plain), ("Save".into(), Look::Main)],
+        }));
+    }
+
+    /// Says where the dump is. `note` is the one of `Job::Dump`.
+    fn show_dump(&mut self, note: &str) {
+        let (path, more) = note.split_once('\n').unwrap_or((note, ""));
+        let mut text = path.to_string();
+        if !more.is_empty() {
+            text += &format!("\n\n{more}");
+        }
+        text += "\n\nDelete it when you no longer need it: it can hold passwords.";
+        let tag = self.next();
+        self.after.push((tag, After::Show(path.into())));
+        self.out.push(Cmd::Ask(Dialog {
+            owner: OWNER,
+            tag,
+            title: "The memory dump is saved".into(),
+            text,
+            check: None,
+            buttons: vec![
+                ("Close".into(), Look::Plain),
+                (Verb::ShowDump.label().into(), Look::Main),
+            ],
         }));
     }
 
@@ -895,14 +1008,14 @@ impl Screen for Flow {
         };
         let (_, app, verb) = self.sent.swap_remove(at);
         match reply {
-            Reply::Action(Report {
-                note: Some(line), ..
-            }) if matches!(verb, Verb::CommandLine(_)) => {
-                if let Verb::CommandLine(key) = verb {
-                    self.show_line(app, key, line);
-                }
-            }
-            Reply::Action(report) => self.result(app, verb, report),
+            Reply::Action(report) => match (verb, report.note) {
+                (Verb::CommandLine(key), Some(line)) => self.show_line(app, key, line),
+                (Verb::Dump(key), Some(sizes)) => self.ask_dump(app, key, &sizes),
+                (Verb::SaveDump(_), Some(note)) => self.show_dump(&note),
+                // The user has done that.
+                (Verb::SaveDump(_), None) if report.failed.iter().any(|f| f.1 == CANCELLED) => {}
+                (_, note) => self.result(app, verb, Report { note, ..report }),
+            },
             _ => self.tell(
                 verb.label().into(),
                 "It is not known whether this worked.".into(),
@@ -1163,9 +1276,83 @@ mod tests {
         let d = dialog(&mut f);
         assert_eq!(d.title, "Command line of Notes, ID 102");
         assert!(d.text.len() < 1000 && d.text.ends_with("Copy takes all of it."));
-        assert_eq!(f.copies, [(d.tag, long)]);
+        assert_eq!(f.after, [(d.tag, After::Copy(long))]);
         answer(&mut f, d.tag, 1, false);
-        assert!(f.copies.is_empty() && f.commands().is_empty());
+        assert!(f.after.is_empty() && f.commands().is_empty());
+        idle(&rx);
+    }
+
+    #[test]
+    fn a_dump_is_asked_about_and_then_shown() {
+        let (mut f, rx) = flow();
+        let one = key(NOTES, 1);
+        let note = |text: &str| {
+            Reply::Action(Report {
+                done: 1,
+                note: Some(text.into()),
+                ..Report::default()
+            })
+        };
+        let failed = |why: &str| {
+            Reply::Action(Report {
+                failed: vec![(101, why.into())],
+                ..Report::default()
+            })
+        };
+        let save = |f: &mut Flow| {
+            f.act(NOTES, Verb::Dump(one));
+            let (id, asked) = job(&rx);
+            assert_eq!(asked, Job::Estimate(NOTES, one));
+            f.on_reply(id, note("2254857830|193273528320"));
+            let d = dialog(f);
+            for want in [
+                "about 2.1 GB",
+                "180 GB are free",
+                "passwords",
+                "process 101",
+            ] {
+                assert!(d.text.contains(want), "{want} in {}", d.text);
+            }
+            idle(&rx);
+            answer(f, d.tag, 1, false);
+            let (id, asked) = job(&rx);
+            assert_eq!(
+                asked,
+                Job::Dump {
+                    app: NOTES,
+                    key: one
+                }
+            );
+            id
+        };
+        let id = save(&mut f);
+        f.on_reply(id, note("C:\\D\\Notes-101.dmp\nIt has no details."));
+        let d = dialog(&mut f);
+        assert!(d
+            .text
+            .starts_with("C:\\D\\Notes-101.dmp\n\nIt has no details."));
+        let path = r"C:\D\Notes-101.dmp".to_string();
+        assert_eq!(f.after, [(d.tag, After::Show(path))]);
+        answer(&mut f, d.tag, 0, false);
+        assert!(f.after.is_empty() && f.sent.is_empty());
+
+        // The user has cancelled it: there is nothing to say.
+        let id = save(&mut f);
+        f.on_reply(id, failed("Cancelled"));
+        assert!(f.commands().is_empty());
+        let id = save(&mut f);
+        f.on_reply(id, failed("The disk is full"));
+        assert_eq!(
+            dialog(&mut f).title,
+            "The memory of Notes could not be saved"
+        );
+        // Refused before the question.
+        f.act(NOTES, Verb::Dump(one));
+        let (id, _) = job(&rx);
+        f.on_reply(id, failed("Dumps of Windows' own processes are not saved"));
+        assert_eq!(dialog(&mut f).buttons.len(), 1);
+        f.act(CORE, Verb::Dump(key(CORE, 1)));
+        assert_eq!(dialog(&mut f).buttons.len(), 1);
         idle(&rx);
     }
 
