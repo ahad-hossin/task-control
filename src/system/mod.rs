@@ -15,6 +15,8 @@ use std::path::PathBuf;
 pub enum Answer {
     Startup(Result<Vec<startup::Item>, String>),
     Services(Result<Vec<services::Service>, String>),
+    /// ID and name, as `services::dependents` gives them.
+    Dependents(Result<Vec<(String, String)>, String>),
     Locks(Result<locks::Found, String>),
     Picked(Option<PathBuf>),
     Done(Result<(), String>),

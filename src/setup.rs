@@ -843,7 +843,7 @@ fn newer(a: &str, b: &str) -> bool {
     parts(a) > parts(b)
 }
 
-fn plain(e: windows::core::Error) -> String {
+pub(crate) fn plain(e: windows::core::Error) -> String {
     let text = e.message();
     if text.is_empty() {
         format!("Error {:#x}.", e.code().0)
@@ -853,10 +853,10 @@ fn plain(e: windows::core::Error) -> String {
 }
 
 /// COM on this thread, as long as it lives.
-struct Com(bool);
+pub(crate) struct Com(bool);
 
 impl Com {
-    fn new() -> Com {
+    pub(crate) fn new() -> Com {
         // SAFETY: undone on drop, on the same thread.
         Com(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
     }
