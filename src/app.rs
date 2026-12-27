@@ -110,9 +110,10 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
                 return 0;
             }
             // Ends here: what follows `--taskmgr` comes from any program and is never read.
-            Some(later @ ("--taskmgr" | "--pick")) => {
+            Some("--taskmgr") => return setup::taskmgr::answer_redirect(),
+            Some("--pick") => {
                 use_console(false);
-                eprintln!("{later} is not available in this version.");
+                eprintln!("--pick is not available in this version.");
                 return 1;
             }
             _ => false,

@@ -139,6 +139,15 @@ pub fn uninstall(quiet: bool) -> i32 {
     if !single::is_elevated() {
         return with_rights();
     }
+    // After a crash it is still there, and without the program nothing would open for Task Manager.
+    if let Err(e) = taskmgr::set(false) {
+        tell(
+            quiet,
+            false,
+            &format!("Task Control was not removed.\n\n{e}"),
+        );
+        return 1;
+    }
     match take_out() {
         Ok(_one) => {
             tell(
@@ -173,8 +182,8 @@ pub fn uninstall(quiet: bool) -> i32 {
 /// Takes away every rule that Task Control made in Windows, without the history file. 0: done, 1:
 /// something is left, 2: refused, nothing changed.
 ///
-/// shortcut: only disabled apps and blocked networks, and a copy without a window here may go on
-/// running, until the complete uninstall is there.
+/// shortcut: only the stand-in for Task Manager, disabled apps and blocked networks, and a copy
+/// without a window here may go on running, until the complete uninstall is there.
 pub fn restore(quiet: bool) -> i32 {
     if !single::is_elevated() {
         return with_rights();
@@ -188,6 +197,8 @@ pub fn restore(quiet: bool) -> i32 {
     if let Err(e) = noted {
         left.push(format!("The history could not be told. {}", plain(e)));
     }
+    // First, and before the copies end: they leave alone what is switched off.
+    left.extend(taskmgr::set(false).err());
     // A running copy would go on ending disabled apps.
     left.extend(close(copies()).err());
     let rules = block::remove_all();

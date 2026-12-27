@@ -212,13 +212,17 @@ fn command_line_refuses_what_it_cannot_do() {
         let out = Command::new(&exe).args(args).output().unwrap();
         (out.status.code(), String::from_utf8(out.stderr).unwrap())
     };
-    for args in [
-        &["--taskmgr", r"C:\Windows\System32\Taskmgr.exe", "--install"][..],
-        &["--pick", "file"],
-    ] {
-        let text = format!("{} is not available in this version.\n", args[0]);
-        assert_eq!(run(args), (Some(1), text));
-    }
+    assert_eq!(
+        run(&["--pick", "file"]),
+        (Some(1), "--pick is not available in this version.\n".into())
+    );
+    // What follows `--taskmgr` is not read. No copy to show and, in a test, nothing to open.
+    let (code, text) = run(&["--taskmgr", r"C:\Windows\System32\Taskmgr.exe", "--install"]);
+    assert!(
+        code == Some(1) && text.starts_with("Windows Task Manager could not be opened."),
+        "{text}"
+    );
+    assert!(text.contains(RESTORE) && !Path::new(DIR).exists());
     for args in [
         &["--install", "--data", r"C:\x"][..],
         &["--uninstall", "--data", r"C:\x"],
@@ -282,7 +286,7 @@ fn deletes_only_the_program_after_its_end() {
     until("the folder is deleted", || !dir.exists());
 }
 
-fn until(what: &str, done: impl Fn() -> bool) {
+pub(super) fn until(what: &str, done: impl Fn() -> bool) {
     let end = Instant::now() + Duration::from_secs(20);
     while !done() {
         assert!(Instant::now() < end, "not after 20 s: {what}");
@@ -293,11 +297,11 @@ fn until(what: &str, done: impl Fn() -> bool) {
 // ----- With administrator rights -----
 
 /// Leaves nothing of the test installation behind, also after a failed test.
-struct Clean;
+pub(super) struct Clean;
 
 impl Clean {
     /// `None`, and says so, without administrator rights.
-    fn start() -> Option<Clean> {
+    pub(super) fn start() -> Option<Clean> {
         if !single::is_elevated() {
             println!("skipped: this test needs administrator rights, so it proves nothing here");
             return None;
