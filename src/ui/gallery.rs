@@ -347,7 +347,7 @@ fn gallery_monitor_visual() {
 #[test]
 #[ignore = "writes pictures to the temp folder"]
 fn gallery_apps_visual() {
-    use crate::ui::{apps, details};
+    use crate::ui::{apps, details, settings};
     for (theme, t) in themes() {
         let shared = desk(true);
         let mut page = apps::open(&shared).unwrap();
@@ -361,5 +361,8 @@ fn gallery_apps_visual() {
         let mut panel = details::open(&shared, 1).unwrap();
         shot("details", Some(&mut panel), DEFAULT, 100);
         shot("details-small", Some(&mut panel), SMALLEST, 150);
+        let mut panel = settings::open(&shared).unwrap();
+        shot("settings", Some(&mut panel), DEFAULT, 100);
+        shot("settings-small", Some(&mut panel), SMALLEST, 150);
     }
 }

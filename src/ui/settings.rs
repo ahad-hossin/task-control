@@ -13,11 +13,15 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VIRTUAL_KEY, VK_CONTROL, VK_END,
-    VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT,
+    GetActiveWindow, GetKeyState, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VIRTUAL_KEY,
+    VK_CONTROL, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN, VK_RIGHT,
+    VK_RWIN, VK_SHIFT,
 };
+
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::db;
 use crate::recorder::{lock, Reply, Shared, WriterMsg};
@@ -28,10 +32,11 @@ use crate::ui::dialog::{Dialog, Look};
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::keys::{self, Chord};
 use crate::ui::kit::{self, edge, font, rect};
+use crate::ui::parts::{self, INDENT, NAME, SMALL, TEXT as BODY};
 use crate::ui::screens::{Cmd, Panel, Screen, Title, TitleIcon};
 use crate::ui::theme::{self, Mode, Theme};
 use crate::ui::widgets::{high_contrast_theme, Event, Menu, MenuItem, Role, TextBox, Ui, Widget};
-use crate::ui::{fmt, window};
+use crate::ui::{fmt, window, WM_KEYS};
 
 // Rows that would do nothing yet. True shows the row; whoever builds what is named does that.
 /// `taskmgr::state` and `set`: S3.
@@ -39,11 +44,11 @@ const TASKMGR: bool = false;
 /// Whoever reads `tabs_hidden`: S12.
 const TABS: bool = false;
 /// Whoever reads `hotkey_show` and `hotkey_pause`, and `keys.rs`: S10.
-const SHORTCUTS: bool = false;
+const SHORTCUTS: bool = true;
 /// Whoever reads `confirm_kill`: A6.
-const ASK_KILL: bool = false;
+const ASK_KILL: bool = true;
 /// Whoever reads `confirm_disable`: A6.
-const ASK_DISABLE: bool = false;
+const ASK_DISABLE: bool = true;
 /// `sensors::set_cpu_temp`: P4, with the driver of P2.
 const CPU_TEMP: bool = true;
 /// The first temperature on the screen: P5.
@@ -51,15 +56,15 @@ const TEMP_UNIT: bool = true;
 /// Whoever reads `temp_max_cpu`, `temp_max_gpu` and `temp_max_disk`: phase 4's event.
 const LIMITS: bool = false;
 /// Whoever reads `price_kwh` and `currency`: P6.
-const PRICE: bool = false;
+const PRICE: bool = true;
 /// Whoever reads `psu_efficiency`: P4.
 const SUPPLY: bool = true;
 /// `sensors::calibrate`: P4.
 const WALL: bool = true;
 /// Whoever reads `pause_rules`: S10.
-const PAUSE_RULES: bool = false;
+const PAUSE_RULES: bool = true;
 /// Whoever reads `Shared::paused`: S10.
-const PAUSE: bool = false;
+const PAUSE: bool = true;
 /// `taskmgr::open_original`: S3.
 const ORIGINAL: bool = false;
 
@@ -87,29 +92,32 @@ enum Row {
     Exit,
 }
 
-/// From top to bottom, and whether it is shown.
+/// From top to bottom, and whether it is shown. What most people look for comes first.
 const ROWS: [(Row, bool); 20] = [
     (Row::Start, true),
     (Row::Taskmgr, TASKMGR),
     (Row::Theme, true),
     (Row::Accent, true),
+    (Row::TempUnit, TEMP_UNIT),
     (Row::Tabs, TABS),
     (Row::Shortcuts, SHORTCUTS),
     (Row::AskKill, ASK_KILL),
     (Row::AskDisable, ASK_DISABLE),
-    (Row::CpuTemp, CPU_TEMP),
-    (Row::TempUnit, TEMP_UNIT),
-    (Row::Limits, LIMITS),
-    (Row::Price, PRICE),
-    (Row::Supply, SUPPLY),
-    (Row::Wall, WALL),
-    (Row::PauseRules, PAUSE_RULES),
     (Row::Pause, PAUSE),
     (Row::History, true),
+    (Row::CpuTemp, CPU_TEMP),
+    (Row::Limits, LIMITS),
+    (Row::Price, PRICE),
+    (Row::PauseRules, PAUSE_RULES),
+    (Row::Supply, SUPPLY),
+    (Row::Wall, WALL),
     (Row::Original, ORIGINAL),
     (Row::About, true),
     (Row::Exit, true),
 ];
+
+/// The group that is closed until it is asked for.
+const RARE: &str = "More settings";
 
 const IDS: u32 = 0x6000_0000;
 /// Of what a row has: its control, its title, its gray text, a message, and from `MORE` the rest.
@@ -119,6 +127,8 @@ const NOTE: u32 = 3;
 const MORE: u32 = 4;
 /// The heading above the first row of a group.
 const HEADING: u32 = 0xF;
+/// Opens and closes `RARE`.
+const UNFOLD: u32 = IDS + 0x1000;
 
 impl Row {
     fn id(self, part: u32) -> u32 {
@@ -128,15 +138,18 @@ impl Row {
     /// The heading under which it stands.
     fn group(self) -> &'static str {
         match self {
-            Row::Start | Row::Taskmgr | Row::Theme | Row::Accent | Row::Tabs | Row::Shortcuts => {
-                "General"
-            }
+            Row::Start
+            | Row::Taskmgr
+            | Row::Theme
+            | Row::Accent
+            | Row::TempUnit
+            | Row::Tabs
+            | Row::Shortcuts => "General",
             Row::AskKill | Row::AskDisable => "Apps",
-            Row::CpuTemp | Row::TempUnit | Row::Limits | Row::Price | Row::Supply | Row::Wall => {
-                "Temperature and power"
-            }
-            Row::PauseRules | Row::Pause | Row::History => "Recording",
-            Row::Original | Row::About | Row::Exit => "Task Control",
+            Row::Pause | Row::History => "Recording",
+            Row::CpuTemp | Row::Limits | Row::Price => "Temperature and power",
+            Row::PauseRules | Row::Supply | Row::Wall | Row::Original => RARE,
+            Row::About | Row::Exit => "Task Control",
         }
     }
 
@@ -179,9 +192,9 @@ const FIELDS: [Field; 7] = [
     Field { row: Row::Limits, part: MORE, key: "temp_max_cpu", name: "Critical temperature of the CPU in \u{b0}C",
         label: "CPU", unit: "\u{b0}C", hint: "None", takes: Takes::Whole(40, 120) },
     Field { row: Row::Limits, part: MORE + 1, key: "temp_max_gpu", name: "Critical temperature of the GPU in \u{b0}C",
-        label: "GPU", unit: "\u{b0}C", hint: "90", takes: Takes::Whole(40, 120) },
+        label: "GPU", unit: "\u{b0}C", hint: "None", takes: Takes::Whole(40, 120) },
     Field { row: Row::Limits, part: MORE + 2, key: "temp_max_disk", name: "Critical temperature of disks in \u{b0}C",
-        label: "Disks", unit: "\u{b0}C", hint: "Auto", takes: Takes::Whole(40, 120) },
+        label: "Disks", unit: "\u{b0}C", hint: "None", takes: Takes::Whole(40, 120) },
     Field { row: Row::Price, part: 0, key: "price_kwh", name: "Price of one kWh",
         label: "", unit: "", hint: "None", takes: Takes::Decimal(1_000_000) },
     Field { row: Row::Price, part: MORE, key: "currency", name: "Currency",
@@ -215,7 +228,7 @@ const SHORTCUT: [(&str, &str, Option<Chord>); 2] = [
             vk: b'A' as u16,
         }),
     ),
-    ("hotkey_pause", "Pause", None),
+    ("hotkey_pause", "Pause recording", None),
 ];
 
 /// What a thread has found out.
@@ -263,7 +276,10 @@ struct Settings {
     /// The box with the focus.
     edit: Option<(&'static Field, TextBox)>,
     /// The place in `SHORTCUT` that waits for keys.
+    /// Only `wait` changes it.
     waits: Option<usize>,
+    /// `RARE` is open.
+    more: bool,
     /// The last result or complaint of a row.
     notes: Vec<(Row, String)>,
     /// A menu to open with the next frame.
@@ -358,6 +374,7 @@ impl Settings {
             to,
             edit: None,
             waits: None,
+            more: false,
             notes: Vec::new(),
             menu: None,
             out: Vec::new(),
@@ -469,17 +486,17 @@ impl Settings {
             Row::Limits => (
                 "danger_triangle",
                 "Critical temperature",
-                "Hotter than this is an event. If empty: 90 \u{b0}C for the GPU, the drive's own limit for disks, and no limit for the CPU.",
+                "Hotter than this is an event. Leave a box empty for no warning.",
             ),
             Row::Price => (
                 "dollar_minimalistic",
                 "Electricity price",
-                "For one kWh, and the currency. Without a price only kWh are shown, and without a currency the one of Windows.",
+                "Of one kWh, and its currency. Without a price, only kWh are shown.",
             ),
             Row::Supply => (
                 "plug_circle",
                 "Power supply efficiency",
-                "The part that reaches the PC, for estimating the rest. 90% if you do not know it.",
+                "The part that reaches the PC. Leave it empty if you do not know it.",
             ),
             Row::Wall => (
                 "bolt",
@@ -493,15 +510,15 @@ impl Settings {
             ),
             Row::Pause => (
                 "pause",
-                "Pause",
-                "Closes the window and stops recording until you open it again.",
+                "Pause recording",
+                "Closes the window. Opening it again ends the pause.",
             ),
             Row::History => {
                 let text = match self.size {
                     _ if self.shared.data_dir.is_none() => {
                         "Off, because its folder cannot be used. Nothing is stored.".into()
                     }
-                    None => "Reading its size".into(),
+                    None => "Reading its size\u{2026}".into(),
                     Some(None) => "Its size could not be read.".into(),
                     Some(Some(bytes)) => format!("{} on this PC", fmt::bytes(bytes)),
                 };
@@ -536,14 +553,14 @@ impl Settings {
         }
         match row {
             Row::Start if self.installed => match self.logon {
-                None => Control::Word("Reading"),
+                None => Control::Word("Reading\u{2026}"),
                 Some(Err(_)) => Control::None,
                 Some(Ok(on)) => Control::Switch { on, enabled },
             },
-            Row::Start if !enabled => Control::Word("Installing"),
+            Row::Start if !enabled => Control::Word("Installing\u{2026}"),
             Row::Start => button("Install", "Install Task Control"),
             Row::Taskmgr => match self.redirect {
-                None => Control::Word("Reading"),
+                None => Control::Word("Reading\u{2026}"),
                 Some(Redirect::NotInstalled | Redirect::Other) => Control::None,
                 Some(state) => Control::Switch {
                     on: state == Redirect::On,
@@ -569,11 +586,12 @@ impl Settings {
             }
             Row::Pause => button("Pause", "Pause recording"),
             Row::History if self.shared.data_dir.is_none() => Control::None,
-            Row::History if self.clearing.is_some() => Control::Word("Clearing"),
+            Row::History if self.clearing.is_some() => Control::Word("Clearing\u{2026}"),
             Row::History => Control::Button {
                 text: "Clear",
                 name: "Clear the history",
-                look: Look::Danger,
+                // The question before it is the warning.
+                look: Look::Plain,
                 action: 0,
             },
             Row::Original => button("Open", "Open Windows Task Manager"),
@@ -595,7 +613,24 @@ impl Settings {
 
     // --- Actions ---
 
+    /// Waits for the keys of a shortcut or ends that. The controller lets go of ours meanwhile,
+    /// or they would do what they do and never get here.
+    fn wait(&mut self, new: Option<usize>) {
+        let was = std::mem::replace(&mut self.waits, new).is_some();
+        let hwnd = self.shared.ui_hwnd.load(Relaxed);
+        if was == new.is_some() || hwnd == 0 {
+            return;
+        }
+        let on = WPARAM(usize::from(new.is_some()));
+        // SAFETY: posting to a window that is gone fails and does nothing else.
+        let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_KEYS, on, LPARAM(0)) };
+    }
+
     fn act(&mut self, id: u32) {
+        if id == UNFOLD {
+            self.more = !self.more;
+            return;
+        }
         let mut rows = self.rows.iter().copied();
         let Some(row) = rows.find(|r| (r.id(0)..r.id(0x10)).contains(&id)) else {
             return;
@@ -647,7 +682,7 @@ impl Settings {
                     self.note(row, "One tab has to stay.");
                 }
             }
-            (Row::Shortcuts, MORE..) => self.waits = Some((part - MORE) as usize % 2),
+            (Row::Shortcuts, MORE..) => self.wait(Some((part - MORE) as usize % 2)),
             (Row::CpuTemp, _) if self.setting("cpu_temp") == "1" => self.switch_cpu_temp(false),
             (Row::CpuTemp, _) => self.ask(
                 row,
@@ -777,7 +812,6 @@ impl Settings {
             if matches!(vk, VK_CONTROL | VK_SHIFT | VK_MENU | VK_LWIN | VK_RWIN) {
                 return true;
             }
-            self.waits = None;
             if vk != VK_ESCAPE {
                 // SAFETY: plain call.
                 let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(k.0)) } < 0;
@@ -789,11 +823,18 @@ impl Settings {
                 ];
                 let mods = held.iter().filter(|h| h.0).fold(0, |all, h| all | h.1 .0);
                 let chord = Chord { mods, vk: vk.0 };
+                let other = 1 - i;
                 match keys::allowed(chord) {
+                    Ok(()) if self.chord(other) == Some(chord) => {
+                        let text = format!("{} already has these keys.", SHORTCUT[other].1);
+                        self.note(Row::Shortcuts, text);
+                    }
                     Ok(()) => self.store(SHORTCUT[i].0, keys::save(chord)),
                     Err(why) => self.note(Row::Shortcuts, why),
                 }
             }
+            // After it is stored: the controller then takes the new ones.
+            self.wait(None);
             return true;
         }
         let Some((f, text)) = &mut self.edit else {
@@ -821,6 +862,26 @@ impl Settings {
 
     // --- Drawing ---
 
+    /// The line that opens and closes `RARE`. Returns where it ends.
+    fn draw_unfold(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
+        parts::ground(g, ui, UNFOLD, r, false, t);
+        let icon = if self.more {
+            "alt_arrow_down"
+        } else {
+            "alt_arrow_right"
+        };
+        let mid = r.y + r.h / 2.0;
+        g.icon(icon, rect(r.x + 3.0, mid - 7.0, 14.0, 14.0), t.text);
+        let at = rect(r.x + INDENT, r.y, r.w - INDENT, r.h);
+        g.text(RARE, at, NAME, t.text, Align::Left);
+        ui.add(Widget {
+            action: UNFOLD,
+            expanded: Some(self.more),
+            ..Widget::new(UNFOLD, Role::Button, r, RARE)
+        });
+        r.y + r.h
+    }
+
     /// Draws a row from `top` down and returns where it ends.
     fn draw_row(&mut self, g: &mut Gfx, ui: &mut Ui, at: Rect, row: Row, t: &Theme) -> f32 {
         let (x, w, end) = (at.x, at.w, at.x + at.w);
@@ -828,8 +889,7 @@ impl Settings {
         let control = self.control(row, t);
         let note = self.notes.iter().find(|n| n.0 == row).map(|n| n.1.clone());
         let more = matches!(row, Row::Tabs | Row::Shortcuts | Row::Limits);
-        let alone = text.is_empty() && note.is_none() && !more;
-        let band = rect(x, at.y + if alone { 16.0 } else { 12.0 }, w, 28.0);
+        let band = rect(x, at.y + 6.0, w, 28.0);
 
         if row == Row::Accent {
             let dot = rect(x + 2.0, band.y + 6.0, 16.0, 16.0);
@@ -842,9 +902,9 @@ impl Settings {
         match control {
             Control::None => {}
             Control::Word(word) => {
-                left -= g.text_width(word, font(13, 400)).ceil() + 1.0;
+                left -= g.text_width(word, SMALL).ceil() + 1.0;
                 let r = rect(left, band.y, end - left, band.h);
-                g.text(word, r, font(13, 400), t.text_secondary, Align::Left);
+                g.text(word, r, SMALL, t.text_secondary, Align::Left);
                 ui.add(Widget::new(id, Role::Text, r, word));
             }
             Control::Switch { on, enabled } => {
@@ -887,15 +947,23 @@ impl Settings {
                 left = self.draw_field(g, ui, f, left, band.y, t) - 8.0;
             }
         }
-        let head = rect(x + 32.0, band.y, (left - 8.0 - x - 32.0).max(0.0), band.h);
-        g.text(title, head, font(14, 600), t.text, Align::Left);
+        let head = rect(
+            x + INDENT,
+            band.y,
+            (left - 8.0 - x - INDENT).max(0.0),
+            band.h,
+        );
+        g.text(title, head, NAME, t.text, Align::Left);
         if !matches!(control, Control::Switch { .. }) {
             ui.add(Widget::new(row.id(TITLE), Role::Text, head, title));
         }
 
-        let mut y = band.y + band.h + 6.0;
+        // Everything else stands below the title, not below the icon.
+        let (x, w) = (x + INDENT, (w - INDENT).max(0.0));
+        let boxed = FIELDS.iter().any(|f| f.row == row);
+        let mut y = band.y + band.h + if boxed { 3.0 } else { 0.0 };
         if more {
-            y = self.draw_more(g, ui, rect(x, y, w, 0.0), row, t);
+            y = self.draw_more(g, ui, rect(x, y + 4.0, w, 0.0), row, t);
         }
         for (part, text, weight, ink) in [
             (TEXT, text, 400, t.text_secondary),
@@ -913,11 +981,7 @@ impl Settings {
             ));
             y += h + 4.0;
         }
-        if alone {
-            band.y + band.h + 17.0
-        } else {
-            y + 12.0
-        }
+        y + 6.0
     }
 
     /// The part of a row that needs lines of its own, from `r.y` down. Returns where it ends.
@@ -936,26 +1000,30 @@ impl Settings {
                     let on = !hidden.split(',').any(|h| h == *key);
                     kit::check(g, ui, row.id(MORE + i as u32), at, name, on, t);
                 }
-                r.y + 68.0
+                r.y + 64.0
             }
             Row::Shortcuts => {
                 let mut y = r.y;
                 for (i, (_, name, _)) in SHORTCUT.iter().enumerate() {
-                    let at = rect(r.x + 32.0, y, r.w - 32.0, 28.0);
-                    g.text(name, at, font(14, 400), t.text, Align::Left);
+                    let at = rect(r.x, y, r.w, 28.0);
+                    g.text(name, at, BODY, t.text, Align::Left);
                     let text = match self.chord(i) {
-                        _ if self.waits == Some(i) => "Press the new keys".into(),
+                        _ if self.waits == Some(i) => "Press the new keys\u{2026}".into(),
                         Some(chord) => keys::show(chord),
                         None => "None".into(),
                     };
                     let w = kit::button_width(g, &text);
                     let at = rect(r.x + r.w - w, y, w, 28.0);
                     let id = row.id(MORE + i as u32);
-                    kit::button(g, ui, id, at, &text, Look::Plain, true, t);
+                    let look = match self.waits == Some(i) {
+                        true => Look::Main,
+                        false => Look::Plain,
+                    };
+                    kit::button(g, ui, id, at, &text, look, true, t);
                     if let Some(w) = ui.widgets.last_mut() {
                         w.name = format!("{name}, {text}");
                     }
-                    y += 36.0;
+                    y += 32.0;
                 }
                 y
             }
@@ -965,7 +1033,7 @@ impl Settings {
                     let x = r.x + i as f32 * (col + 20.0);
                     let left = self.draw_field(g, ui, f, x + col, r.y, t);
                     let at = rect(x, r.y, (left - 6.0 - x).max(0.0), 28.0);
-                    g.text(f.label, at, font(14, 400), t.text, Align::Left);
+                    g.text(f.label, at, BODY, t.text, Align::Left);
                 }
                 r.y + 36.0
             }
@@ -982,10 +1050,10 @@ impl Settings {
         y: f32,
         t: &Theme,
     ) -> f32 {
-        let unit = g.text_width(f.unit, font(13, 400)).ceil();
+        let unit = g.text_width(f.unit, SMALL).ceil();
         let unit = if unit > 0.0 { unit + 7.0 } else { 0.0 };
         let at = rect(end - unit + 6.0, y, unit, 28.0);
-        g.text(f.unit, at, font(13, 400), t.text_secondary, Align::Left);
+        g.text(f.unit, at, SMALL, t.text_secondary, Align::Left);
         let w = 68.0;
         let r = rect(end - unit - w, y, w, 28.0);
         let id = f.row.id(f.part);
@@ -1014,7 +1082,7 @@ impl Settings {
                 } else {
                     &text.text
                 };
-                g.text(words, inner, font(14, 400), ink, Align::Left);
+                g.text(words, inner, BODY, ink, Align::Left);
                 text.text
             }
         };
@@ -1059,7 +1127,7 @@ fn cpu_text(state: &pawnio::State) -> String {
     use pawnio::State::*;
     match state {
         Off => "Needs a small driver, because Windows does not tell programs this.".into(),
-        Working => "Working on it".into(),
+        Working => "Working on it\u{2026}".into(),
         Ready { version, ours } => format!(
             "Read with PawnIO {version}, {}.",
             if *ours {
@@ -1077,6 +1145,12 @@ fn cpu_text(state: &pawnio::State) -> String {
     }
 }
 
+impl Drop for Settings {
+    fn drop(&mut self) {
+        self.wait(None);
+    }
+}
+
 impl Screen for Settings {
     fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         let mut y = r.y;
@@ -1086,10 +1160,16 @@ impl Screen for Settings {
             if row.group() != group {
                 group = row.group();
                 y += if y > r.y { 16.0 } else { 8.0 };
-                kit::heading(g, ui, row.id(HEADING), rect(r.x, y, r.w, 20.0), group, t);
-                y += 22.0;
+                if group == RARE {
+                    y = self.draw_unfold(g, ui, rect(r.x, y, r.w, parts::ROW_H), t);
+                } else {
+                    kit::heading(g, ui, row.id(HEADING), rect(r.x, y, r.w, 20.0), group, t);
+                    y += 24.0;
+                }
             }
-            y = self.draw_row(g, ui, rect(r.x, y, r.w, 0.0), row, t).round();
+            if group != RARE || self.more {
+                y = self.draw_row(g, ui, rect(r.x, y, r.w, 0.0), row, t).round();
+            }
         }
         y += 8.0;
         self.height = y - r.y;
@@ -1097,13 +1177,18 @@ impl Screen for Settings {
 
     fn on_event(&mut self, ev: &Event) -> bool {
         match *ev {
+            // The keys go to another window now, and ours have to work there.
+            // SAFETY: plain call.
+            Event::Tick if self.waits.is_some() && unsafe { GetActiveWindow() }.is_invalid() => {
+                self.wait(None);
+            }
             Event::Action(id) => self.act(id),
             Event::Answer { tag, button: 1, .. } => self.agreed(tag),
             Event::Focus(id) => {
                 self.commit();
                 let field = FIELDS.iter().find(|f| Some(f.row.id(f.part)) == id);
                 self.edit = field.map(|f| (f, self.box_for(f)));
-                self.waits = None;
+                self.wait(None);
             }
             Event::Key { vk, ctrl, shift } => return self.key(vk, ctrl, shift, ev),
             Event::Char(_) => {
@@ -1388,7 +1473,10 @@ mod tests {
             button: 1,
             checked: false,
         });
-        assert_eq!(p.control(Row::History, &light()), Control::Word("Clearing"));
+        assert_eq!(
+            p.control(Row::History, &light()),
+            Control::Word("Clearing\u{2026}")
+        );
         let Ok(WriterMsg::Db(job, id)) = rx.try_recv() else {
             panic!("no job");
         };
@@ -1404,11 +1492,87 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Never with real keys: a message-only window of this test takes the messages.
+    #[test]
+    fn our_shortcuts_are_released_while_new_ones_are_pressed() {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, PeekMessageW, HWND_MESSAGE, MSG, PM_REMOVE,
+        };
+        let (mut p, rx) = panel(&all());
+        // SAFETY: a window of this thread, destroyed below.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                None,
+                Default::default(),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        p.shared.ui_hwnd.store(hwnd.0 as isize, Relaxed);
+        let told = || {
+            let mut all = Vec::new();
+            let mut m = MSG::default();
+            // SAFETY: plain call for our own window.
+            while unsafe { PeekMessageW(&mut m, Some(hwnd), WM_KEYS, WM_KEYS, PM_REMOVE) }.as_bool()
+            {
+                all.push(m.wParam.0);
+            }
+            all
+        };
+        let button = |i: u32| Event::Action(Row::Shortcuts.id(MORE + i));
+        p.on_event(&button(1));
+        assert_eq!(told(), [1]);
+        p.on_event(&button(0));
+        assert!(told().is_empty(), "it waits already");
+        // Esc keeps the old ones, and they work again.
+        assert!(press(&mut p, VK_ESCAPE));
+        assert_eq!((told(), stored(&rx).len()), (vec![0], 0));
+        // New ones are stored first.
+        p.on_event(&button(1));
+        let key = |vk: u16| Event::Key {
+            vk,
+            ctrl: true,
+            shift: true,
+        };
+        p.on_event(&key(b'P' as u16));
+        assert_eq!(told(), [1, 0]);
+        assert_eq!(stored(&rx).len(), 1);
+        // The same for the other one is refused.
+        p.on_event(&button(0));
+        p.on_event(&key(b'P' as u16));
+        assert!(p.notes[0].1.contains("already has these keys"));
+        assert!(stored(&rx).is_empty());
+        // Leaving the button and closing the panel end it too.
+        told();
+        p.on_event(&button(0));
+        p.on_event(&Event::Focus(None));
+        assert_eq!(told(), [1, 0]);
+        p.on_event(&button(0));
+        // No window of this test is the active one.
+        p.on_event(&Event::Tick);
+        assert_eq!(told(), [1, 0]);
+        p.on_event(&button(0));
+        drop(p);
+        assert_eq!(told(), [1, 0]);
+        // SAFETY: ours, from this thread.
+        let _ = unsafe { DestroyWindow(hwnd) };
+    }
+
     #[test]
     fn a_switch_shows_what_windows_has() {
         let (mut p, _rx) = panel(&[Row::Start]);
         let t = light();
-        assert_eq!(p.control(Row::Start, &t), Control::Word("Reading"));
+        assert_eq!(p.control(Row::Start, &t), Control::Word("Reading\u{2026}"));
         let answer = |p: &mut Settings, got: Vec<Got>| {
             p.busy.push((5, Row::Start));
             got.into_iter().for_each(|g| p.to.send(g).unwrap());
@@ -1438,11 +1602,17 @@ mod tests {
             Row::Start,
             Row::Theme,
             Row::Accent,
-            Row::CpuTemp,
             Row::TempUnit,
+            Row::Shortcuts,
+            Row::AskKill,
+            Row::AskDisable,
+            Row::Pause,
+            Row::History,
+            Row::CpuTemp,
+            Row::Price,
+            Row::PauseRules,
             Row::Supply,
             Row::Wall,
-            Row::History,
             Row::About,
             Row::Exit,
         ];
@@ -1505,6 +1675,11 @@ mod tests {
         let (mut p, _rx) = panel(&all());
         p.logon = Some(Ok(true));
         p.redirect = Some(Redirect::On);
+        // The rare ones are one click away.
+        let (_, ui) = draw(&mut p, None, 100, &light());
+        assert!(ui.get(Row::Wall.id(0)).is_none());
+        assert_eq!(ui.get(UNFOLD).unwrap().expanded, Some(false));
+        p.on_event(&Event::Action(UNFOLD));
         p.note(Row::Supply, "Enter a whole number from 50 to 100.");
         set(&p, "price_kwh", "123456.789123");
         let (_, ui) = draw(&mut p, None, 100, &light());
@@ -1545,7 +1720,7 @@ mod tests {
         };
         for (name, t) in [("light", light()), ("dark", dark), ("contrast", contrast)] {
             for zoom in [100, 150] {
-                let now = Settings::new(&Shared::new(None), false).rows;
+                let now = Settings::new(&Shared::new(None), false).rows.clone();
                 let (mut p, _rx) = panel(&now);
                 p.logon = Some(Ok(true));
                 p.size = Some(Some(180 << 20));
@@ -1558,7 +1733,8 @@ mod tests {
                 p.redirect = Some(Redirect::Other);
                 p.size = Some(Some(3 << 30));
                 p.clearing = Some(1);
-                p.waits = None;
+                p.more = true;
+                p.waits = Some(1);
                 set(&p, "tabs_hidden", "disk,power");
                 set(&p, "price_kwh", "0.305");
                 set(&p, "wall_watts", "185");
