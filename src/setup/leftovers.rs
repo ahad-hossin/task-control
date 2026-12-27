@@ -116,7 +116,7 @@ pub(super) const TRACES: &[Trace] = &[
     Trace {
         name: HISTORY,
         step: Step::History,
-        writers: &["db.rs", "app.rs", "single.rs"],
+        writers: &["db.rs", "app.rs", "single.rs", "measure.rs"],
         look: || data(HISTORY),
     },
     Trace {
@@ -264,13 +264,13 @@ fn data_files(dir: &Path) -> Done<Vec<DataFile>> {
     Ok(files)
 }
 
-/// The names that `db`, `app` and `single` give.
+/// The names that `db`, `app`, `single` and `measure` give.
 fn kind_of_history(name: &str) -> Option<&'static str> {
     let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit() || b == b'-');
     let sides = ["-wal", "-shm", "-journal"];
     let main = sides.iter().find_map(|s| name.strip_suffix(s));
     let main = main.unwrap_or(name);
-    if ["history.db", "crash.log", "lock"].contains(&main) {
+    if ["history.db", "crash.log", "measure.log", "lock"].contains(&main) {
         return Some(HISTORY);
     }
     if let Some(rest) = main.strip_prefix("history.damaged-") {

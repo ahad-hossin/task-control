@@ -34,7 +34,8 @@ use crate::ui;
 /// `crash.log` starts again from empty before it would pass this size.
 const CRASH_MAX: u64 = 256 * 1024;
 
-const USAGE: &str = "usage: taskcontrol [--headless | --dbinfo] [--data <dir>] [--dpi <n>]
+const USAGE: &str =
+    "usage: taskcontrol [--headless | --dbinfo] [--data <dir>] [--dpi <n>] [--measure]
        taskcontrol --install | --uninstall | --restore [--quiet]
        taskcontrol --uninstall --quiet --all   (deletes the history and all other data too)
        taskcontrol --version
@@ -56,6 +57,8 @@ pub(crate) struct Copy {
     pub shared: Arc<Shared>,
     headless: bool,
     dpi: Option<u32>,
+    /// Write what each thread costs to `measure.log` in the data folder.
+    measure: bool,
 }
 
 /// Runs the program and returns its exit code.
@@ -67,6 +70,7 @@ pub fn run() -> i32 {
 pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
     trust_only_windows();
     let (mut mode, mut data, mut dpi) = (Mode::Tray, None::<PathBuf>, None::<u32>);
+    let mut measure = false;
     let (mut quiet, mut all, mut crashed) = (false, false, None::<u32>);
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
@@ -97,6 +101,10 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
             }
             Some("--restore") => {
                 mode = Mode::Restore;
+                true
+            }
+            Some("--measure") => {
+                measure = true;
                 true
             }
             Some("--quiet") => {
@@ -198,6 +206,7 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
         shared,
         headless: mode == Mode::Headless,
         dpi,
+        measure,
     })
 }
 
@@ -212,6 +221,9 @@ fn record(copy: Copy) -> i32 {
         threads.stop();
         dump::stop();
     };
+    if let (true, Some(dir)) = (copy.measure, copy.guard.data_dir()) {
+        crate::measure::log(dir.join("measure.log"));
+    }
     if copy.headless {
         wait_for_ctrl_c();
         stop();

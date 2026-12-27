@@ -39,6 +39,7 @@ use crate::rollup::reconstruct;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::graph::{self, Pt};
 use crate::ui::kit::{self, edge, faded, font, rect, Look};
+use crate::ui::list::own;
 use crate::ui::monitor::{value, value_text, Monitor, Part, View, GRAPH, LIVE, TIMEBAR_IDS};
 use crate::ui::parts;
 use crate::ui::theme::{Color, Theme};
@@ -661,7 +662,7 @@ pub fn from_ring(m: &Monitor, t: i64, complete: bool) -> Option<(Row, Vec<Entry>
         sys: last.sys.clone(),
         dev: last.dev.clone(),
         apps: Vec::new(),
-        by_dev: Vec::new(),
+        by_dev: last.by_dev.clone(),
     };
     Some((row, apps))
 }
@@ -1689,11 +1690,20 @@ struct Tip {
 }
 
 fn tip(m: &Monitor, row: &Row, apps: &[Entry]) -> Tip {
-    let (measure, n) = (m.view.measure, row.sys.n);
+    let measure = m.view.measure;
+    // Of the chosen disk or graphics card, if there is one.
+    let own = own::device(&m.view).map(|_| own::apps(&row.by_dev, &m.view).unwrap_or_default());
+    let (apps, n) = own
+        .as_ref()
+        .map_or((apps, row.sys.n), |(apps, n)| (&apps[..], *n));
     let text = |v: u64| app_text(measure, v);
     let per_sec = matches!(measure, Measure::Disk | Measure::Net | Measure::Power);
     let total = value(&m.view, row).map(|v| {
-        let v = if per_sec { v / f64::from(n.max(1)) } else { v };
+        let v = if per_sec {
+            v / f64::from(row.sys.n.max(1))
+        } else {
+            v
+        };
         v.round() as u64
     });
     let mut used: Vec<(u64, u32)> = apps
@@ -1709,9 +1719,12 @@ fn tip(m: &Monitor, row: &Row, apps: &[Entry]) -> Tip {
     used.truncate(TOP);
     let names = lock(&m.shared.apps);
     let name = |id: u32| {
-        names
-            .meta(id)
-            .map_or("Unknown app".into(), |a| a.name.clone())
+        let none = if id == 0 {
+            "Not assigned"
+        } else {
+            "Unknown app"
+        };
+        names.meta(id).map_or(none.into(), |a| a.name.clone())
     };
     Tip {
         total: total.map(|v| value_text(measure, v)),
@@ -1779,12 +1792,8 @@ fn draw_tooltip(m: &Monitor, g: &mut Gfx, h: &Hover, x: f32, r: Rect, t: &Theme)
     let note = m
         .view
         .device
-        .filter(|_| rows > 0)
-        .map(|_| match m.view.measure {
-            Measure::Disk => "Apps on all disks",
-            Measure::Temp => "Apps by CPU use",
-            _ => "Apps on all GPUs",
-        });
+        .filter(|_| rows > 0 && m.view.measure == Measure::Temp)
+        .map(|_| "Apps by CPU use");
     let footer = tip.others.is_some() || (rows == TOP && row.is_none());
     let lines = if h.gap { Vec::new() } else { lines(m, h.t) };
     let mut height = 48.0 + rows as f32 * ROW + lines.len() as f32 * LINE;
@@ -2767,6 +2776,24 @@ mod tests {
         m.view.measure = Measure::Gpu;
         assert_eq!(of(&m).total, None);
         assert_eq!(of(&m).none, Some("Not known per app"));
+    }
+
+    #[test]
+    fn the_tooltip_is_about_the_chosen_disk() {
+        let (mut m, _rx) = screen();
+        (m.view.measure, m.view.device) = (Measure::Disk, Some(3));
+        let mut row = row(T0, 0);
+        let apps = [entry(1, &[(A_DISK_R, 9999)])];
+        assert_eq!(tip(&m, &row, &apps).none, Some("Not known per app"));
+        let of = |apps: Vec<_>| DevUse {
+            dev: 3,
+            secs: 60,
+            apps,
+        };
+        row.by_dev = pack::encode_use(&[of(vec![(0, 60, 0), (1, 600, 60)])]);
+        let top = tip(&m, &row, &apps).top;
+        assert_eq!(top[0].1, "11 B/s");
+        assert_eq!(top[1], ("Not assigned".into(), "1 B/s".into()));
     }
 
     #[test]

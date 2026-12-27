@@ -74,7 +74,7 @@ pub const LIST_PROCS: Ids<u32> = 0x800_0000..0x1000_0000;
 /// The graph. Its widget is there unless the per-core view is open.
 pub const GRAPH: u32 = 0x100;
 const CORES: u32 = 0x101;
-const DEVICE: u32 = 0x102;
+pub const DEVICE: u32 = 0x102;
 const DETAILS: u32 = 0x103;
 const HEADLINE: u32 = 0x104;
 const PAGE_FILE: u32 = 0x105;
@@ -847,6 +847,9 @@ impl Monitor {
         l.search.y += room;
         l.list.y += room;
         l.list.h -= room;
+        let own = list::own::room(&self.view).min(l.list.h);
+        l.list.y += own;
+        l.list.h -= own;
         self.layout = l.at(r.x, r.y);
         let l = self.layout;
         draw_banners(g, ui, l.banner, &banners, t);
@@ -1143,7 +1146,7 @@ impl Monitor {
         }
     }
 
-    fn device_name(&self) -> Option<&str> {
+    pub fn device_name(&self) -> Option<&str> {
         let id = self.view.device?;
         let d = self.details.devices.iter().find(|d| d.id == id)?;
         Some(&d.name)
@@ -3195,6 +3198,56 @@ pub(crate) mod tests {
         drop(m);
         close(hwnd);
         println!("notices: {:?}", lock(&shared.notices));
+        threads.stop();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Every thread of the recorder and the window at rest on the CPU tab, as `--measure` says it.
+    #[test]
+    #[ignore = "opens a window for two minutes and measures; release build"]
+    fn monitor_cost() {
+        // SAFETY: plain calls for this thread; the hook ends with it.
+        let main = unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            SetWindowsHookExW(WH_CBT, Some(stay_behind), None, GetCurrentThreadId()).unwrap();
+            GetCurrentThreadId()
+        };
+        let dir = std::env::temp_dir().join(format!("taskcontrol-cost-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = Shared::new(Some(dir.clone()));
+        let threads = crate::recorder::start(shared.clone());
+        live_for(10);
+        let hwnd = window::Window::open(shared.clone(), None).expect("window");
+        shared.ui_hwnd.store(hwnd.0 as isize, Relaxed);
+        let mut meter = crate::measure::Meter::new(main);
+        for n in 1..=5 {
+            live_for(20);
+            println!("{} s: {}", n * 20, meter.line());
+        }
+        for (what, id) in [("per-core view", CORES), ("back on the graph", CORES)] {
+            // SAFETY: plain call to a window of this thread.
+            unsafe {
+                SendMessageW(
+                    hwnd,
+                    window::WM_WIDGET,
+                    Some(WPARAM(id as usize)),
+                    Some(LPARAM(0)),
+                )
+            };
+            live_for(10);
+            println!("{what}: {}", meter.line());
+        }
+        for (what, id) in [("per-core view", CORES), ("back on the graph", CORES)] {
+            let (w, l) = (WPARAM(id as usize), LPARAM(0));
+            // SAFETY: plain call to a window of this thread.
+            unsafe { SendMessageW(hwnd, window::WM_WIDGET, Some(w), Some(l)) };
+            live_for(10);
+            println!("{what}: {}", meter.line());
+        }
+        shared.ui_hwnd.store(0, Relaxed);
+        window::Window::close(hwnd);
+        live_for(5);
+        println!("closed: {}", meter.line());
         threads.stop();
         let _ = std::fs::remove_dir_all(dir);
     }

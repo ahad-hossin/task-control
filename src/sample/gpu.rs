@@ -561,19 +561,19 @@ mod tests {
         assert_eq!(process_use(&prev, &cur, SECOND), Some(7000));
         // First use of an adapter since the previous read starts from zero.
         assert_eq!(
-            process_use(&vec![], &vec![(A, vec![3_000_000])], SECOND),
+            process_use(&[], &[(A, vec![3_000_000])], SECOND),
             Some(3000)
         );
         // The context on A is gone; B goes on.
         assert_eq!(
-            process_use(&prev, &vec![(B, vec![2_000_010])], SECOND),
+            process_use(&prev, &[(B, vec![2_000_010])], SECOND),
             Some(2000)
         );
         // No GPU use at all is a known zero.
-        assert_eq!(process_use(&vec![], &vec![], SECOND), Some(0));
+        assert_eq!(process_use(&[], &[], SECOND), Some(0));
         // A counter went backwards, or the node count changed: unknown.
-        assert_eq!(process_use(&prev, &vec![(B, vec![5])], SECOND), None);
-        assert_eq!(process_use(&prev, &vec![(B, vec![10, 10])], SECOND), None);
+        assert_eq!(process_use(&prev, &[(B, vec![5])], SECOND), None);
+        assert_eq!(process_use(&prev, &[(B, vec![10, 10])], SECOND), None);
     }
 
     #[test]

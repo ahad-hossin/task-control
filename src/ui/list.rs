@@ -41,10 +41,11 @@ use crate::pack;
 use crate::recorder::{lock, Query, Reply, Shared, Unknown};
 use crate::ui::actions::{why_not, Verb};
 use crate::ui::dialog;
+use crate::ui::fmt;
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::graph::{self, Pt, Scale};
 use crate::ui::kit::{self, edge, faded, font, mix, rect, Look};
-use crate::ui::monitor::{Monitor, Part, View, LIST_IDS, LIST_PROCS, LIST_ROWS};
+use crate::ui::monitor::{Monitor, Part, View, DEVICE, LIST_IDS, LIST_PROCS, LIST_ROWS};
 use crate::ui::parts::{self, COUNT, HEADING, INDENT, NAME, SMALL, TEXT};
 use crate::ui::procs::{self, Procs, FEW, LINE_H};
 use crate::ui::screens::{Cmd, Panel};
@@ -55,6 +56,8 @@ use crate::ui::widgets::{
     high_contrast_theme, inside, Event, Menu, MenuItem, Role, TextBox, Ui, Widget, SEARCH_ID,
 };
 use crate::ui::WM_QUERY_DONE;
+
+pub mod own;
 
 /// Height of a row at every window size.
 pub const ROW_H: f32 = parts::ROW_H;
@@ -81,6 +84,9 @@ const RESET: u32 = SORT + 29;
 /// The memory dump of a process of the open row, and the button that stops it.
 const DUMP: u32 = SORT + 30;
 const DUMP_STOP: u32 = SORT + 31;
+/// The line above a list about one device, and its button.
+const HEADLINE: u32 = SORT + 32;
+const SHOW_ALL: u32 = SORT + 33;
 const SORTS: [SortBy; 4] = [
     SortBy::Measure,
     SortBy::Publisher,
@@ -162,6 +168,8 @@ impl Line {
 #[derive(Default)]
 pub struct State {
     snap: Snap,
+    /// The list is about one device.
+    own: Option<own::Own>,
     /// All apps of `snap`, in order.
     rows: Vec<RowVm>,
     /// What the search leaves of `rows`, with the headings.
@@ -316,8 +324,20 @@ struct Second {
     apps: Vec<u8>,
 }
 
-impl From<&Row> for Second {
-    fn from(row: &Row) -> Second {
+impl Second {
+    /// With a chosen device the apps are those that used it, for the seconds that is known.
+    fn new(row: &Row, view: &View) -> Second {
+        if own::device(view).is_some() {
+            let (apps, n) = own::apps(&row.by_dev, view)
+                .map_or_else(Default::default, |(a, n)| (pack::encode(&a, true), n));
+            return Second {
+                t: row.t,
+                n,
+                gpu_known: true,
+                energy_known: true,
+                apps,
+            };
+        }
         Second {
             t: row.t,
             n: row.sys.n,
@@ -524,11 +544,20 @@ fn reload_minis(m: &mut Monitor) {
 
 fn ask_rows(m: &mut Monitor, level: Level) {
     let (from, to) = m.visible();
-    let query = Query::Rows {
-        level,
-        from,
-        to,
-        max_rows: 2 * COLUMNS as u32,
+    let query = match own::device(&m.view) {
+        Some(device) => Query::DevRows {
+            level,
+            from,
+            to,
+            device,
+            width: Minis::new((from, to), level.secs()).width,
+        },
+        None => Query::Rows {
+            level,
+            from,
+            to,
+            max_rows: 2 * COLUMNS as u32,
+        },
     };
     m.list.ask_again = false;
     m.list.asked = m.ask(Part::List, query).map(|id| (id, level));
@@ -544,12 +573,12 @@ fn fill_minis(m: &mut Monitor, rows: &[Row], level: Level) {
     let (ring, seen, off) = {
         let live = lock(&m.shared.live);
         let ring = live.ring.iter().filter(|r| r.t < span.1);
-        let ring: Vec<Second> = ring.map(Second::from).collect();
+        let ring: Vec<Second> = ring.map(|r| Second::new(r, &m.view)).collect();
         let seen = live.ring.back().map(|r| r.t);
         (ring, seen, is_off(measure, &live.unknown))
     };
     let mut minis = Minis::new(span, level.secs());
-    let rows: Vec<Second> = rows.iter().map(Second::from).collect();
+    let rows: Vec<Second> = rows.iter().map(|r| Second::new(r, &m.view)).collect();
     minis.feed(&rows, measure, level == Level::S1, i64::MIN, false);
     minis.feed(&ring, measure, true, after, off);
     minis.slide(span);
@@ -579,6 +608,7 @@ fn update(m: &mut Monitor) {
         take_second(m);
     }
     if take(&mut m.list.changed) {
+        own::take_now(m);
         m.list.build(&m.shared, m.view.measure);
     }
 }
@@ -609,7 +639,7 @@ fn take_second(m: &mut Monitor) {
         off = is_off(measure, &live.unknown);
         if let Some(seen) = s.minis.seen {
             let newer = live.ring.iter().rev().take_while(|r| r.t != seen);
-            fresh.extend(newer.map(Second::from));
+            fresh.extend(newer.map(|r| Second::new(r, &m.view)));
             // The clock was set back, or the window was minimized for longer than the ring is.
             lost = fresh.len() == live.ring.len() && seen != i64::MIN
                 || fresh.windows(2).any(|w| w[0].t <= w[1].t)
@@ -632,7 +662,7 @@ fn take_second(m: &mut Monitor) {
 fn load_moment(m: &mut Monitor, t: i64) {
     if let Some((row, apps)) = from_ring(m, t, true) {
         m.list.moment = None;
-        m.list.set_moment(t, Some((&row, apps)));
+        m.list.set_moment(&m.view, t, Some((&row, apps)));
     } else {
         ask_moment(m, Level::S1, t);
     }
@@ -642,7 +672,7 @@ fn ask_moment(m: &mut Monitor, level: Level, t: i64) {
     let id = m.ask(Part::List, Query::Moment { level, t });
     m.list.moment = id.map(|id| (id, level));
     if id.is_none() {
-        m.list.set_moment(t, None);
+        m.list.set_moment(&m.view, t, None);
     }
 }
 
@@ -675,11 +705,20 @@ impl State {
     }
 
     /// `None` when nothing was recorded at that time.
-    fn set_moment(&mut self, t: i64, moment: Option<(&Row, Vec<Entry>)>) {
+    fn set_moment(&mut self, view: &View, t: i64, moment: Option<(&Row, Vec<Entry>)>) {
+        let own = own::device(view).map(|_| {
+            let (none, no_apps) = (Row::default(), Vec::new());
+            let (row, all) = moment.as_ref().map_or((&none, &no_apps), |m| (m.0, &m.1));
+            own::of_moment(view, row, all)
+        });
         let (sys, apps) = moment.map_or(Default::default(), |(r, apps)| (r.sys.clone(), apps));
         self.snap.at = Some(t);
         self.snap.apps = apps;
         self.snap.secs = sys.n;
+        self.own = own.map(|(apps, secs, own)| {
+            (self.snap.apps, self.snap.secs) = (apps, secs);
+            own
+        });
         self.snap.unknown = Unknown {
             gpu: sys.v[S_GPU].is_none(),
             energy: sys.v[S_E_CPU].is_none(),
@@ -695,10 +734,12 @@ impl State {
         let used = self.used.is_some_and(|t| t.elapsed() < HOLD);
         let hold = used && !resort && !self.rows.is_empty();
         let snap = &self.snap;
+        let known = self.own.as_ref().is_none_or(|o| !o.no_now);
+        let all_run = snap.at.is_none() && self.own.is_none();
         let set = |row: &mut RowVm, e: &Entry| {
-            row.value = value_of(measure, e, snap);
+            row.value = value_of(measure, e, snap).filter(|_| known);
             row.procs = e.v[A_PROCS].try_into().unwrap_or(u32::MAX);
-            row.running = snap.at.is_none() || snap.running.contains(&e.id);
+            row.running = all_run || snap.running.contains(&e.id);
         };
         if hold {
             let now: HashMap<u32, &Entry> = snap.apps.iter().map(|e| (e.id, e)).collect();
@@ -791,7 +832,10 @@ impl State {
                 live.ring.back().and_then(|r| r.sys.v[S_MEM_TOTAL])
             }
             Measure::Temp => None,
-            Measure::Disk | Measure::Net | Measure::Procs | Measure::Power => Some(known.sum()),
+            Measure::Disk | Measure::Net | Measure::Procs | Measure::Power => {
+                let lost = self.own.as_ref().map_or(0, |o| o.lost);
+                Some(known.sum::<u64>() + lost)
+            }
         };
         self.whole = whole.filter(|w| *w > 0);
         self.quiet_below = match measure {
@@ -800,6 +844,9 @@ impl State {
             Measure::Disk | Measure::Net | Measure::Power => 1,
             Measure::Procs | Measure::Temp => 0,
         };
+        if self.own.is_some() {
+            self.quiet_below = 0; // each of them has used it
+        }
         if let Some(app) = self.open {
             self.procs.update(shared, app, hold);
         }
@@ -1025,6 +1072,11 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             let ruled = m.shared.rules_gen.load(Acquire) != s.rules_gen;
             s.take_results() | ruled
         }
+        Event::Action(SHOW_ALL) => {
+            s.grab = Some(DEVICE);
+            let device = None;
+            m.set_view(View { device, ..m.view })
+        }
         Event::Action(SORT) => {
             s.menu = true;
             true
@@ -1206,14 +1258,16 @@ pub fn on_reply(m: &mut Monitor, id: u64, reply: Reply) -> bool {
             return false;
         };
         match (reply, next_level(level)) {
-            (Reply::Moment(Some((row, apps))), _) => m.list.set_moment(t, Some((&row, apps))),
+            (Reply::Moment(Some((row, apps))), _) => {
+                m.list.set_moment(&m.view, t, Some((&row, apps)))
+            }
             // Seconds are kept for a short time only, and a coarser row may cover the gap.
             (Reply::Moment(None), Some(next)) => {
                 ask_moment(m, next, t);
                 return m.list.changed;
             }
             (reply, _) => {
-                m.list.set_moment(t, None);
+                m.list.set_moment(&m.view, t, None);
                 m.list.note_failure(&reply);
             }
         }
@@ -1230,7 +1284,12 @@ pub fn on_reply(m: &mut Monitor, id: u64, reply: Reply) -> bool {
                 ask_rows(m, next);
                 return false;
             }
-            (Reply::Rows(rows), _) => fill_minis(m, &rows, level),
+            (Reply::Rows(rows), _) => {
+                fill_minis(m, &rows, level);
+                // These rows are what a list about one device is made from.
+                m.list.changed |= m.list.own.is_some();
+                m.list.resort |= m.list.own.is_some();
+            }
             (reply, _) => {
                 fill_minis(m, &[], level);
                 m.list.note_failure(&reply);
@@ -1244,16 +1303,20 @@ pub fn on_reply(m: &mut Monitor, id: u64, reply: Reply) -> bool {
 /// `m.view` has changed from `old`, whoever changed it.
 pub fn view_changed(m: &mut Monitor, old: &View) {
     let view = m.view;
-    if view.measure != old.measure {
+    let other = own::device(&view) != own::device(old);
+    if view.measure != old.measure || other {
         m.list.minis = Minis::default();
         m.list.changed = true;
         m.list.resort = true;
         m.list.follow = false;
     }
-    if (view.measure, view.range) != (old.measure, old.range) {
+    if other {
+        (m.list.old, m.list.scroll.y) = (true, 0.0);
+    }
+    if other || (view.measure, view.range) != (old.measure, old.range) {
         reload_minis(m);
     }
-    if view.pinned != old.pinned {
+    if other || view.pinned != old.pinned {
         m.list.moment = None;
         m.list.resort = true;
         match view.pinned {
@@ -1368,6 +1431,7 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     update(m);
     let search = m.layout.search;
     let (view, waiting) = (m.view, m.list.moment.is_some());
+    own::draw_head(m, g, ui, r, t);
     let s = &mut m.list;
     if let Some(id) = s.grab.take() {
         ui.focus = Some(id);
@@ -1399,8 +1463,14 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         let found_none = format!("No app matches \u{201C}{query}\u{201D}");
         let (what, button) = if !s.rows.is_empty() {
             ((found_none.as_str(), ""), Some((RESET, "Clear search")))
-        } else if waiting {
+        } else if waiting || s.own.is_some() && s.asked.is_some() {
             (("Reading history", ""), None)
+        } else if let Some(own) = s
+            .own
+            .as_ref()
+            .filter(|_| view.pinned.is_none() || s.failed.is_none())
+        {
+            (own::nothing(own, &view), None)
         } else if view.pinned.is_some() && s.failed.is_some() {
             let more = "Its file cannot be used now. This tries again by itself.";
             (("The history cannot be read", more), None)
@@ -1552,10 +1622,12 @@ impl State {
                     parts::ground(g, ui, id, all, chosen, t);
                     let uses = activity_icons(&row.activity, now);
                     let line = (row, &uses[..]);
-                    draw_row(g, ui, all, &columns, line, (measure, self.whole), t);
+                    let sums = self.own.as_ref().is_some_and(|o| o.sums);
+                    let unit = (measure, sums);
+                    draw_row(g, ui, all, &columns, line, (unit, self.whole), t);
                     ui.add(Widget {
                         action: id,
-                        value: spoken(row, &uses, measure),
+                        value: spoken(row, &uses, unit),
                         selected: self.selected == Some(row.app),
                         ..Widget::new(id, Role::ListItem, seen, row.name.clone())
                     });
@@ -1812,9 +1884,19 @@ pub fn spoken_marks(state: &control::State, uses: &[Use]) -> String {
     out
 }
 
+/// The value of a row. With `sums` it is not per second.
+fn unit_text((measure, sums): (Measure, bool), v: u64) -> String {
+    if sums {
+        fmt::bytes(v)
+    } else {
+        app_text(measure, v)
+    }
+}
+
 /// What a screen reader says after the name.
-fn spoken(row: &RowVm, uses: &[Use], measure: Measure) -> String {
-    let value = row.value.map_or("unknown".into(), |v| app_text(measure, v));
+fn spoken(row: &RowVm, uses: &[Use], unit: (Measure, bool)) -> String {
+    let measure = unit.0;
+    let value = row.value.map_or("unknown".into(), |v| unit_text(unit, v));
     let mut out = format!("{} {value}", measure_name(measure));
     if !row.publisher.is_empty() {
         out = format!("{out}, {}", row.publisher);
@@ -1865,7 +1947,7 @@ fn draw_row(
     r: Rect,
     columns: &Columns,
     (row, uses): (&RowVm, &[Use]),
-    (measure, whole): (Measure, Option<u64>),
+    (unit, whole): ((Measure, bool), Option<u64>),
     t: &Theme,
 ) -> (bool, bool) {
     let mid = r.y + r.h / 2.0;
@@ -1873,10 +1955,11 @@ fn draw_row(
     let snap = |v: f32| (v * scale).round() / scale;
 
     // Value.
-    let level = row.value.map_or(0, |v| heat(measure, v));
-    let text = row
-        .value
-        .map_or("\u{2013}".into(), |v| app_text(measure, v));
+    let level = row.value.map_or(0, |v| match unit {
+        (_, true) => 0,
+        (measure, _) => heat(measure, v),
+    });
+    let text = row.value.map_or("\u{2013}".into(), |v| unit_text(unit, v));
     let value_font = font(13, [400, 500, 700][level]);
     let (bar_x, bar_w) = columns.bar;
     let at = rect(bar_x + bar_w, r.y, columns.right - bar_x - bar_w, r.h);
@@ -2170,7 +2253,7 @@ mod tests {
 
         let mut row = vm("Notes", "Unsigned", AppKind::App, Some(0));
         row.state = state;
-        let said = spoken(&row, &activity_icons(&last, T0), Measure::Cpu);
+        let said = spoken(&row, &activity_icons(&last, T0), (Measure::Cpu, false));
         assert!(
             said.contains(", Unsigned, 1 process, suspended, disabled, no network, high priority")
         );
@@ -2467,7 +2550,15 @@ mod tests {
             assert!(c.bar.0 > r.x + PAD + 150.0, "{w}");
             g.begin(t.bg_bottom);
             let line = (row, &uses[..]);
-            let out = draw_row(&mut g, &mut ui, r, &c, line, (Measure::Net, Some(1000)), &t);
+            let out = draw_row(
+                &mut g,
+                &mut ui,
+                r,
+                &c,
+                line,
+                ((Measure::Net, false), Some(1000)),
+                &t,
+            );
             assert!(!g.end());
             out
         };
@@ -2568,7 +2659,8 @@ mod tests {
         show(&mut m, |v| v.measure = Measure::Gpu);
         assert_eq!(values(&m), [Some(0), Some(0), None]);
         assert_eq!(order(&m), [2, 3, 1]);
-        assert!(spoken(&m.list.rows[2], &[], Measure::Gpu).starts_with("GPU unknown, Some Company"));
+        assert!(spoken(&m.list.rows[2], &[], (Measure::Gpu, false))
+            .starts_with("GPU unknown, Some Company"));
         lock(&shared.live).unknown.net = true;
         tick(&mut m, T0 + 1, &cpu(&[10, 20, 30]));
         show(&mut m, |v| v.measure = Measure::Net);
@@ -2845,7 +2937,8 @@ mod tests {
         assert_eq!(values(&m), [Some(77), Some(0), Some(0)]);
         let running: Vec<bool> = m.list.rows.iter().map(|r| r.running).collect();
         assert_eq!(running, [false, true, true]);
-        assert!(spoken(&m.list.rows[0], &[], Measure::Cpu).ends_with("1 process, not running now"));
+        assert!(spoken(&m.list.rows[0], &[], (Measure::Cpu, false))
+            .ends_with("1 process, not running now"));
         // It stays while time goes on, and the memory of unnamed apps is there.
         tick(&mut m, T0 + 100, &cpu(&[5, 6]));
         assert_eq!(values(&m), [Some(77), Some(0), Some(0)]);
