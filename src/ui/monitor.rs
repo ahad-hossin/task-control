@@ -44,6 +44,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_END, VK_HOME, VK_LEFT, VK_RIGHT,
 };
 
+use crate::apps::COMPRESSED;
 use crate::model::*;
 use crate::pack;
 use crate::recorder::{lock, DbJob, Details, Notice, Query, Reply, Shared, DEV_DISK, DEV_GPU};
@@ -51,11 +52,11 @@ use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::graph::{self, Pt, Scale};
 use crate::ui::kit::{edge, faded, font, rect};
 use crate::ui::parts::{self, MARGIN};
-use crate::ui::screens::{Cmd, Page};
+use crate::ui::screens::{Cmd, Page, Panel};
 use crate::ui::theme::Theme;
 use crate::ui::timebar::{app_value, from_ring, point_at, Range};
 use crate::ui::widgets::{Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID};
-use crate::ui::{badges, fmt, list, power, strip, timebar};
+use crate::ui::{badges, fmt, list, power, settings, strip, timebar};
 
 /// Widget IDs and action numbers of this file, and of each part.
 pub const MONITOR_IDS: Ids<u32> = 0x100..0x1_0000;
@@ -67,8 +68,8 @@ pub const POWER_IDS: Ids<u32> = 0x6_0000..0x7_0000;
 /// More of the list: the row of an app has this plus the app's ID, wherever it is in the list, so
 /// that a screen reader stays with the app when the order changes.
 pub const LIST_ROWS: Ids<u32> = 0x10_0000..0x800_0000;
-/// The menu button of a row, in the same way.
-pub const LIST_MENUS: Ids<u32> = 0x800_0000..0x1000_0000;
+/// The processes in the open row: this plus the ID of the process.
+pub const LIST_PROCS: Ids<u32> = 0x800_0000..0x1000_0000;
 
 /// The graph. Its widget is there unless the per-core view is open.
 pub const GRAPH: u32 = 0x100;
@@ -76,6 +77,7 @@ const CORES: u32 = 0x101;
 const DEVICE: u32 = 0x102;
 const DETAILS: u32 = 0x103;
 const HEADLINE: u32 = 0x104;
+const PAGE_FILE: u32 = 0x105;
 const TAB: u32 = 0x110;
 const BANNER: u32 = 0x120;
 const BANNER_CLOSE: u32 = 0x130;
@@ -204,6 +206,8 @@ pub struct Monitor {
     drawn: bool,
     /// An arrow key was just pressed on a tab: the tab it moves to is opened.
     arrow: bool,
+    /// The setting `tabs_hidden` as it was last seen.
+    tabs_hidden: String,
     closed: Vec<Notice>,
     /// Ticks in a row without network use per app.
     net_off: u8,
@@ -252,6 +256,7 @@ impl Monitor {
             arrow: false,
             closed: Vec::new(),
             net_off: GONE,
+            tabs_hidden: String::new(),
             asked: Vec::new(),
             commands: Vec::new(),
         };
@@ -488,6 +493,7 @@ impl Monitor {
         to.cpu_mhz = from.cpu_mhz;
         to.mem_reserved_kb = from.mem_reserved_kb;
         to.mem_cached_kb = from.mem_cached_kb;
+        to.page_files.clone_from(&from.page_files);
         to.disk_response_us = from.disk_response_us;
         to.gpu_power_pct = from.gpu_power_pct;
         for (to, from) in [
@@ -743,6 +749,7 @@ impl Monitor {
             }
             DEVICE => self.device_menu = true,
             DETAILS => self.facts_menu = true,
+            PAGE_FILE => self.commands.push(Cmd::Open(Panel::PageFile)),
             DEVICE_ALL..CORE => {
                 let id = action - DEVICE_ALL;
                 let device = (id != 0).then_some(id);
@@ -828,6 +835,7 @@ impl Monitor {
     /// Draws the screen into `r` and adds its widgets to `ui`. `draw_over` comes next.
     pub fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         self.drawn = true;
+        self.hide_tabs();
         self.stale = false;
         self.want_cores(true);
         let banners = self.banners();
@@ -875,11 +883,35 @@ impl Monitor {
         timebar::over(self, r).filter(|_| !self.stale)
     }
 
+    /// The user does not want this tab.
+    fn hidden(&self, measure: Measure) -> bool {
+        let key = settings::TAB_NAMES[measure as usize].0;
+        self.tabs_hidden.split(',').any(|h| h == key)
+    }
+
+    /// Takes the choice of tabs. The open one gives way to the first that is left.
+    fn hide_tabs(&mut self) {
+        let hidden = lock(&self.shared.settings).get("tabs_hidden").cloned();
+        let hidden = hidden.unwrap_or_default();
+        if hidden == self.tabs_hidden {
+            return;
+        }
+        self.tabs_hidden = hidden;
+        if self.hidden(self.view.measure) {
+            let left = TABS.iter().find(|(m, _)| shown(*m) && !self.hidden(*m));
+            self.open_tab(left.map_or(Measure::Cpu, |t| t.0));
+        }
+    }
+
     fn draw_tabs(&mut self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
         let r = self.layout.tabs;
         let mut tabs: Vec<Tab> = Vec::new();
         for compact in [false, true] {
-            let all = TABS.iter().filter(|(m, _)| shown(*m));
+            // One that is hidden shows while it is open: an event can lead there.
+            let open = self.view.measure;
+            let all = TABS
+                .iter()
+                .filter(|(m, _)| *m == open || shown(*m) && !self.hidden(*m));
             tabs = all
                 .map(|&(measure, name)| Tab::new(g, measure, name, &self.sys, compact))
                 .collect();
@@ -979,8 +1011,9 @@ impl Monitor {
             if let Some((sys, apps)) = self.apps_at(t) {
                 let each = apps.iter().map(|e| (e.id, app_value(e, measure, sys.n)));
                 sum = Some(each.clone().fold(0, |a: u64, e| a.saturating_add(e.1)));
-                let most = each.max_by_key(|e| e.1).filter(|e| e.1 > 0);
                 let names = lock(&shared.apps);
+                let app = |id| names.meta(id).is_none_or(|m| m.path != COMPRESSED);
+                let most = each.filter(|e| e.1 > 0 && app(e.0)).max_by_key(|e| e.1);
                 top = most.and_then(|(id, v)| Some((names.meta(id)?.name.clone(), v)));
             }
         }
@@ -1301,8 +1334,30 @@ impl Monitor {
         at.x + w + 8.0
     }
 
-    /// Per-core button or device menu.
+    /// Use and size of all page files together.
+    fn page_file_text(&self) -> String {
+        match &self.details.page_files {
+            None => "Page file \u{2013}".into(),
+            Some(files) if files.is_empty() => "No page file".into(),
+            Some(files) => {
+                let (used, size) = files
+                    .iter()
+                    .fold((0, 0), |a, f| (a.0 + f.used, a.1 + f.size));
+                format!("Page file {} of {}", fmt::bytes(used), fmt::bytes(size))
+            }
+        }
+    }
+
+    /// Page file, per-core button or device menu.
     fn draw_choice(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
+        if self.view.measure == Measure::Mem {
+            let text = self.page_file_text();
+            let w = parts::plain_width(g, &text).min(r.w + 8.0);
+            let at = rect(r.x - 8.0, r.y, w, r.h);
+            let name = format!("{text}. Open virtual memory");
+            parts::plain(g, ui, PAGE_FILE, at, &text, None, name, t);
+            return at.x + w + 8.0;
+        }
         let devices = self.devices();
         let (id, text, name, opens) = if self.view.measure == Measure::Cpu {
             let (text, name) = if self.cores_on {
@@ -1395,7 +1450,7 @@ impl Monitor {
             }
             Measure::Mem => {
                 put("In use", v[S_MEM].map(size), "8.8 GB");
-                put("Committed", v[S_COMMIT_KB].map(size), "8.8 GB");
+                put("Promised to apps", v[S_COMMIT_KB].map(size), "8.8 GB");
                 if let Some(kb) = d.mem_cached_kb {
                     put("Cached", Some(size(kb)), "8.8 GB");
                 }
@@ -1625,7 +1680,7 @@ fn end_of(p: &Pt) -> i64 {
 
 /// The part that has this widget ID or action. `None` for those of this file.
 fn part_of(id: u32) -> Option<Part> {
-    let list = [LIST_IDS, LIST_ROWS, LIST_MENUS];
+    let list = [LIST_IDS, LIST_ROWS, LIST_PROCS];
     match id {
         _ if id == SEARCH_ID || list.iter().any(|ids| ids.contains(&id)) => Some(Part::List),
         _ if TIMEBAR_IDS.contains(&id) => Some(Part::Timebar),
@@ -2112,6 +2167,12 @@ pub(crate) mod tests {
             cpu_mhz: Some(4200),
             mem_reserved_kb: Some(300 * 1024),
             mem_cached_kb: Some(9 * GB),
+            page_files: Some(vec![crate::system::pagefile::File {
+                path: r"H:\pagefile.sys".into(),
+                size: 5 << 30,
+                used: 141 << 20,
+                peak: 160 << 20,
+            }]),
             disk_response_us: Some(420),
             gpu_name: Some("NVIDIA GeForce RTX 4090".into()),
             gpu_driver: Some("32.0.15.6094".into()),
@@ -2271,6 +2332,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn packed_memory_is_not_the_largest_app() {
+        let apps = [entry(1, &[(A_MEM, 3 * GB)]), entry(2, &[(A_MEM, GB)])];
+        let rows = busy_rows(300).into_iter().map(|r| Row {
+            apps: pack::encode(&apps, true),
+            ..r
+        });
+        let shared = shared(rows);
+        for path in [COMPRESSED, r"C:\Apps\Other.exe"] {
+            lock(&shared.apps).intern(path);
+        }
+        let mut m = Monitor::new(shared);
+        open(&mut m, Measure::Mem);
+        let text = m.headline().1;
+        assert!(text.contains("Other holds the most"), "{text}");
+    }
+
+    #[test]
+    fn page_file_is_said_and_opens_its_panel() {
+        let mut m = Monitor::new(shared(busy_rows(300)));
+        m.on_event(&Event::Tick);
+        assert_eq!(m.page_file_text(), "Page file 141 MB of 5.0 GB");
+        m.details.page_files = Some(Vec::new());
+        assert_eq!(m.page_file_text(), "No page file");
+        m.details.page_files = None;
+        assert_eq!(m.page_file_text(), "Page file \u{2013}");
+        assert!(m.on_event(&Event::Action(PAGE_FILE)));
+        assert_eq!(m.commands, [Cmd::Open(Panel::PageFile)]);
+    }
+
+    #[test]
     fn tab_values() {
         let sys = row(0, 1234).sys;
         let texts = TABS.map(|(m, _)| tab_value(m, &sys).unwrap_or_default());
@@ -2314,6 +2405,42 @@ pub(crate) mod tests {
         let all = all.map(|&(m, name)| Tab::new(&mut g, m, name, &sys, true));
         let tabs: Vec<Tab> = all.collect();
         assert!(row_width(&tabs) <= 640.0 - 68.0 - 2.0 * MARGIN);
+    }
+
+    #[test]
+    fn hidden_tabs_are_gone_and_one_always_stays() {
+        for (i, (m, name)) in TABS.into_iter().enumerate() {
+            assert_eq!((m as usize, settings::TAB_NAMES[i].1), (i, name));
+        }
+        let shared = shared([row(T0, 100)]);
+        let mut m = Monitor::new(shared.clone());
+        let mut g = Gfx::offscreen(853, 959, 96.0).unwrap();
+        let mut ui = Ui::default();
+        let t = resolve(Mode::Light, Accent::Teal);
+        let mut tabs = |m: &mut Monitor, hidden: &str| -> Vec<String> {
+            let key = "tabs_hidden".to_string();
+            lock(&shared.settings).insert(key, hidden.into());
+            g.begin(t.bg_bottom);
+            ui.begin();
+            m.draw(&mut g, &mut ui, rect(0.0, 44.0, 853.0, 843.0), &t);
+            g.end();
+            let tabs = ui.widgets.iter().filter(|w| w.role == Role::Tab);
+            tabs.map(|w| w.name.clone()).collect()
+        };
+        assert!(tabs(&mut m, "").len() >= 6);
+        let some = tabs(&mut m, "cpu,disk,net");
+        assert_eq!(some[..2], ["Memory", "GPU"]);
+        assert_eq!(m.view.measure, Measure::Mem, "the open one was hidden");
+        // An event leads to one that is hidden: it is there until another is opened.
+        m.open_tab(Measure::Disk);
+        assert!(tabs(&mut m, "cpu,disk,net").contains(&"Disk".into()));
+        m.open_tab(Measure::Gpu);
+        assert_eq!(tabs(&mut m, "cpu,disk,net")[..2], ["Memory", "GPU"]);
+        // What is left has no values on this PC.
+        SEEN.set([false; 8]);
+        m.open_tab(Measure::Mem);
+        let all = "memory,disk,gpu,net,processes,temp,cpu";
+        assert_eq!(tabs(&mut m, all), ["CPU"]);
     }
 
     #[test]

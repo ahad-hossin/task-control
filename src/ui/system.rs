@@ -34,7 +34,7 @@ use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::graph::{self, Pt, Scale};
 use crate::ui::kit::{self, edge, faded, font, rect};
 use crate::ui::parts::{self, BLEED, INDENT, MARGIN, NAME, ROW_H, SMALL};
-use crate::ui::screens::{Cmd, Page, Screen};
+use crate::ui::screens::{Cmd, Page, Panel, Screen};
 use crate::ui::scroll::Scroll;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{Event, Menu, MenuItem, Role, TextBox, Ui, Widget, SEARCH_ID};
@@ -51,8 +51,6 @@ const SERVICES: bool = true;
 const DISKS: bool = true;
 /// `locks::find` and `pick`: S7.
 const LOCKS: bool = true;
-/// "End" for a program that holds a file. `actions::Flow::act` with `Verb::KillOne`: A6.
-const END: bool = false;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tab {
@@ -94,6 +92,7 @@ const PATH_CLEAR: u32 = IDS + 22;
 const RESET: u32 = IDS + 23;
 /// The one in place of the rows when they could not be read. It does what `REFRESH` does.
 const RETRY: u32 = IDS + 24;
+const PAGE_FILE: u32 = IDS + 25;
 /// Rows of the menus.
 const SORT_BY: u32 = IDS + 0x40;
 const KIND_IS: u32 = IDS + 0x50;
@@ -713,11 +712,11 @@ impl System {
                 Some(View {
                     name: &h.name,
                     by: format!("Process {}", h.key.pid),
-                    word: "",
+                    word: if h.critical { "Needed by Windows" } else { "" },
                     text: text.join(" "),
-                    control: match END {
-                        true => Control::Button("End", !h.critical),
-                        false => Control::None,
+                    control: match h.critical {
+                        true => Control::None,
+                        false => Control::Button("End", true),
                     },
                     dim: h.critical,
                 })
@@ -845,6 +844,7 @@ impl System {
     fn act(&mut self, a: u32) -> bool {
         match a {
             REFRESH | RETRY => self.load(),
+            PAGE_FILE => self.out.push(Cmd::Open(Panel::PageFile)),
             PATH_CLEAR => {
                 self.grab = Some(PATH);
                 self.path.clear();
@@ -915,7 +915,7 @@ impl System {
         let Some(Ok(found)) = &self.found else {
             return false;
         };
-        if self.tab != Tab::Locks || !END || self.asked.iter().any(|a| a.1 == Ask::List(self.tab)) {
+        if self.tab != Tab::Locks || self.asked.iter().any(|a| a.1 == Ask::List(self.tab)) {
             return false;
         }
         let gone = {
@@ -1314,13 +1314,18 @@ impl System {
         at.1 + 28.0
     }
 
-    /// Only while a graph is shown.
+    /// The way to the page file, and the period while a graph is shown.
     fn draw_period(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
         let all = self.disks.as_ref().and_then(|d| d.as_ref().ok());
         let volume = |s: &Stored| s.kind != DEV_DISK && self.open.contains(&s.key);
+        let text = "Virtual memory";
+        let w = kit::button_width(g, text);
+        let at = rect(r.x, r.y, w, 28.0);
+        kit::button(g, ui, PAGE_FILE, at, text, Look::Plain, true, t);
         if !all.is_some_and(|d| d.iter().any(volume)) {
-            return r.y - 8.0;
+            return r.y + r.h + 8.0;
         }
+        let r = rect(r.x + w + 8.0, r.y, r.w - w - 8.0, r.h);
         let names = PERIODS.map(|p| p.0);
         let of = (&names[..], self.period, PERIOD_IS);
         let end = (r.x + r.w, r.y);
@@ -1329,7 +1334,7 @@ impl System {
         let text = "Graphs of used space";
         g.text(text, at, font(13, 400), t.text_secondary, Align::Right);
         ui.add(Widget::new(HELP, Role::Text, at, text));
-        r.y + r.h
+        r.y + r.h + 8.0
     }
 
     /// Path and the buttons that go with it. Returns the lower end.
@@ -1453,8 +1458,9 @@ impl System {
             Control::Button(text, enabled) => {
                 let w = wide;
                 let at = rect(end - w, r.y + (ROW_H - 28.0) / 2.0, w, 28.0);
-                // Seen on the row under the mouse or with the focus; always there to be used.
-                if shown {
+                // Seen on the row under the mouse or with the focus; always there to be used. To
+                // end what holds a file is why somebody is on that tab.
+                if shown || self.tab == Tab::Locks {
                     kit::button(g, ui, button, at, text, Look::Plain, enabled, t);
                 } else {
                     ui.add(Widget {
@@ -2167,6 +2173,34 @@ mod tests {
         );
         p.build();
         assert_eq!(control(&p), Control::Switch(true, true));
+    }
+
+    #[test]
+    fn a_program_that_holds_a_file_can_be_ended() {
+        let mut p = filled(Tab::Locks);
+        let press = |p: &mut System, name: &str| {
+            let n = number_of(p, name);
+            p.on_event(&Event::Action(BUTTONS + n));
+            p.commands()
+        };
+        let key = ProcKey {
+            pid: 4120,
+            start: 1,
+        };
+        // One that nobody knows, and one that Windows needs.
+        assert_eq!(press(&mut p, "Text Editor"), []);
+        assert!(p.messages[Tab::Locks as usize].contains("has ended"));
+        assert_eq!(press(&mut p, "System"), []);
+        lock(&p.shared.live).procs.insert(key, 7);
+        let end = Cmd::Act(7, Verb::KillOne(key));
+        assert_eq!(press(&mut p, "Text Editor"), [end]);
+        // It has ended, and so has the other one: the file is searched for again.
+        lock(&p.shared.live).procs.clear();
+        lock(&p.shared.live)
+            .procs
+            .insert(ProcKey { pid: 1, start: 1 }, 1);
+        assert!(p.on_event(&Event::Tick));
+        assert!(p.asked.iter().any(|a| a.1 == Ask::List(Tab::Locks)));
     }
 
     #[test]

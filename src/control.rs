@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::{Acquire, Release, SeqCst};
@@ -64,7 +64,7 @@ const NET_QUIET: i64 = 5;
 const SHELL_BACK: Duration = Duration::from_secs(2);
 const SHELL_UP: Duration = Duration::from_secs(10);
 const BELOW_GUARDED: &str = "It was started by a program that is left alone";
-const NO_SHELL: &str = "Explorer did not start. Use Run new task and type explorer";
+const NO_SHELL: &str = "Explorer did not start. Open Run and type explorer";
 
 /// Windows does not run without these, in the Windows folder or in System32.
 const CORE: [&str; 17] = [
@@ -190,6 +190,8 @@ pub struct State {
     /// The cores of the kept rule, one bit for each logical processor.
     pub cores: Option<u64>,
     pub paused: bool,
+    /// Not all of its processes were paused when that was last changed.
+    pub partly: bool,
     /// The processes that are paused, one by one or with their whole app.
     pub frozen: Vec<ProcKey>,
     /// What only a look at its processes can tell. `guard_of` tells the rest.
@@ -373,6 +375,8 @@ pub enum Job {
     Estimate(u32, ProcKey),
     /// Shows the file in Explorer.
     Reveal(u32),
+    /// Deletes a memory dump that this run has saved, and nothing else.
+    DeleteDump(PathBuf),
     /// Ends the Explorer that is the taskbar and desktop, and sees that it is back.
     RestartShell,
     /// From `Watch`: processes first seen, with their apps.
@@ -622,11 +626,30 @@ fn dump_of(
     }
 }
 
-/// Opens Explorer at this file.
-fn reveal(path: &str) -> Result<(), String> {
+/// Whether `path` is the data folder `data`, or that of an installed copy, or lies inside.
+fn in_data_folder(path: &str, data: Option<&Path>) -> bool {
+    // Links and short names resolved where Windows can, and no difference of case.
+    let real = |p: &Path| {
+        let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+        let p = p.to_string_lossy().to_lowercase();
+        PathBuf::from(p.strip_prefix(r"\\?\").unwrap_or(&p))
+    };
+    let path = real(Path::new(path));
+    let folders = [data, Some(Path::new(crate::single::DATA_DIR))];
+    folders.iter().flatten().any(|d| path.starts_with(real(d)))
+}
+
+/// Opens Explorer at this file. Never in the data folder `data`: Explorer has no right to it,
+/// asks for it, and a yes gives the user lasting rights, after which the folder is refused.
+pub(crate) fn reveal(path: &str, data: Option<&Path>) -> Result<(), String> {
     // A quotation mark would end the argument early. No file name has one.
     if !is_file_path(path) || path.contains('"') {
         return Err("This has no file".into());
+    }
+    if in_data_folder(path, data) {
+        return Err(
+            "It is in the folder of Task Control's data, which only administrators may open".into(),
+        );
     }
     if !Path::new(path).exists() {
         return Err("The file is not there any more".into());
@@ -847,6 +870,7 @@ impl Worker {
             Job::Dump { app, key } => return self.dump(id, app, key, false),
             Job::Estimate(app, key) => return self.dump(id, app, key, true),
             Job::Reveal(app) => return self.reveal(id, app),
+            Job::DeleteDump(file) => return self.delete_dump(id, file),
             Job::RestartShell => return self.restart_shell(id),
             job => {
                 match job {
@@ -887,6 +911,7 @@ impl Worker {
         for (app, list) in &self.frozen {
             let state = new.apps.entry(*app).or_default();
             state.paused = true;
+            state.partly = self.running(*app).len() > list.len();
             state.frozen = list.iter().map(|(t, _)| t.key()).collect();
             state.frozen.sort_by_key(|k| (k.pid, k.start));
         }
@@ -1081,7 +1106,7 @@ impl Worker {
         };
         let held = self.frozen.get(&app);
         if held.is_some_and(|l| l.iter().any(|(t, _)| t.key() == key)) {
-            r.note = Some("It is paused already".into());
+            r.note = Some("It is suspended already".into());
             return r;
         }
         let right = PROCESS_SUSPEND_RESUME | PROCESS_SET_INFORMATION;
@@ -1114,7 +1139,7 @@ impl Worker {
             }
         }
         if r.done == 0 {
-            r.note = Some("It was not paused".into());
+            r.note = Some("It was not suspended".into());
         }
         r
     }
@@ -1188,7 +1213,7 @@ impl Worker {
             let why = if list.is_empty() {
                 "It is not running"
             } else {
-                "It is paused already"
+                "It is suspended already"
             };
             r.note = Some(why.into());
         }
@@ -1208,7 +1233,7 @@ impl Worker {
             app,
             done,
             failed: Vec::new(),
-            note: (done == 0).then(|| "It was not paused".into()),
+            note: (done == 0).then(|| "It was not suspended".into()),
         }
     }
 
@@ -1705,6 +1730,22 @@ impl Worker {
         });
     }
 
+    fn delete_dump(&self, id: u64, file: PathBuf) {
+        let shared = self.shared.clone();
+        self.shared.work(id, move || {
+            let dir = shared.data_dir.as_deref().ok_or(NO_FOLDER.to_string());
+            Reply::Action(
+                match dir.and_then(|d| crate::dump::delete_saved(d, &file)) {
+                    Ok(()) => Report {
+                        done: 1,
+                        ..Report::default()
+                    },
+                    Err(e) => Report::failed(0, e),
+                },
+            )
+        });
+    }
+
     fn restart_shell(&self, id: u64) {
         static BUSY: AtomicBool = AtomicBool::new(false);
         if BUSY.swap(true, SeqCst) {
@@ -1733,8 +1774,9 @@ impl Worker {
 
     fn reveal(&self, id: u64, app: u32) {
         let path = self.meta(app).map(|m| m.path).unwrap_or_default();
+        let shared = self.shared.clone();
         self.shared.work(id, move || {
-            Reply::Action(match reveal(&path) {
+            Reply::Action(match reveal(&path, shared.data_dir.as_deref()) {
                 Ok(()) => Report {
                     app,
                     ..Report::default()
@@ -3061,7 +3103,7 @@ mod tests {
         let r = do_job(&mut w, Job::Suspend(a));
         assert_eq!(
             (r.done, r.note.as_deref()),
-            (0, Some("It is paused already"))
+            (0, Some("It is suspended already"))
         );
 
         // One resume is enough, also after two suspends.
@@ -3347,7 +3389,7 @@ mod tests {
         assert!(do_job(&mut w, Job::SuspendOne(a, one)).note.is_some());
         assert!(p.stands_still(one) && p.runs(two));
         let s = state(&w.shared, a);
-        assert_eq!((s.paused, s.frozen), (true, vec![one]));
+        assert_eq!((s.paused, s.partly, s.frozen), (true, true, vec![one]));
         assert_eq!(do_job(&mut w, Job::ResumeOne(a, one)).done, 1);
         assert!(p.runs(one));
         assert_eq!(state(&w.shared, a), State::default());
@@ -4057,11 +4099,27 @@ mod tests {
 
     #[test]
     fn reveal_opens_only_files_that_are_there() {
-        assert!(reveal(own_path()).is_ok());
-        assert!(reveal("System").is_err());
-        assert!(reveal(r"C:\no such folder\a.exe").is_err());
-        assert!(reveal("C:\\a\" /root,\"C:\\b.exe").is_err());
-        assert!(reveal("").is_err());
+        assert!(reveal(own_path(), None).is_ok());
+        assert!(reveal("System", None).is_err());
+        assert!(reveal(r"C:\no such folder\a.exe", None).is_err());
+        assert!(reveal("C:\\a\" /root,\"C:\\b.exe", None).is_err());
+        assert!(reveal("", None).is_err());
+        // Nothing leads Explorer into the data folder, however the path is written.
+        let dir = crate::recorder::test_dir("reveal data");
+        std::fs::create_dir(dir.join("dumps")).unwrap();
+        let file = dir.join("dumps").join("a.dmp");
+        std::fs::write(&file, "1").unwrap();
+        let file = file.to_str().unwrap();
+        for path in [file.to_string(), file.to_uppercase()] {
+            let why = reveal(&path, Some(&dir)).unwrap_err();
+            assert!(why.contains("only administrators"), "{why}");
+        }
+        assert!(reveal(dir.to_str().unwrap(), Some(&dir)).is_err());
+        assert!(reveal(file, Some(&dir.join("dum"))).is_ok());
+        let installed = format!(r"{}\dumps\a.dmp", crate::single::DATA_DIR);
+        let why = reveal(&installed, None).unwrap_err();
+        assert!(why.contains("only administrators"), "{why}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // ---- the sampler's part

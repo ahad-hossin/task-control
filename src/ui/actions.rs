@@ -16,14 +16,20 @@
 //! Widget IDs and actions from `0x8000_0000`, requests with `OWNER`.
 
 use std::mem::take;
+use std::ptr::null_mut;
 use std::sync::Arc;
+
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 
 use crate::apps::{self, AppKind, AppMeta};
 use crate::control::{self, guard_of, Guard, Job, Prio, Report, State};
+use crate::dump;
 use crate::facts::Sign;
-use crate::model::ProcKey;
+use crate::model::{self, ProcKey};
 use crate::recorder::{lock, Reply, Shared, WriterMsg};
 use crate::ui::dialog::{Dialog, Look};
+use crate::ui::fmt;
 use crate::ui::gfx::{Gfx, Rect};
 use crate::ui::list;
 use crate::ui::screens::{self, ready, Cmd, Page, Panel, Screen};
@@ -36,6 +42,10 @@ pub const OWNER: u8 = 8;
 const PICK: u32 = (OWNER as u32) << 28;
 /// Most reasons a dialog lists.
 const REASONS: usize = 6;
+/// What `dump.rs` says after a cancel.
+const CANCELLED: &str = "Cancelled";
+/// Most characters of a command line that are shown.
+const MOST_LINE: usize = 900;
 /// Settings that are "0" once the user does not want to be asked again.
 const CONFIRM_KILL: &str = "confirm_kill";
 const CONFIRM_DISABLE: &str = "confirm_disable";
@@ -63,8 +73,20 @@ pub enum Verb {
     /// All processes of the app.
     Kill,
     KillOne(ProcKey),
+    /// The process and everything it has started.
+    KillTree(ProcKey),
     Suspend,
     Resume,
+    SuspendOne(ProcKey),
+    ResumeOne(ProcKey),
+    /// Shows the command line it was started with.
+    CommandLine(ProcKey),
+    /// Finds out how large a memory dump gets, asks, and then does `SaveDump`.
+    Dump(ProcKey),
+    SaveDump(ProcKey),
+    CancelDump,
+    /// Deletes the file of a dump that was just saved.
+    DeleteDump,
     Disable,
     Enable,
     /// Its network.
@@ -74,6 +96,8 @@ pub enum Verb {
     Priority(Option<Prio>),
     Details,
     Events,
+    /// Of no app: ends the taskbar and desktop, and starts them again.
+    RestartShell,
 }
 
 impl Verb {
@@ -81,8 +105,13 @@ impl Verb {
     fn label(self) -> &'static str {
         match self {
             Verb::Kill | Verb::KillOne(_) => "End",
-            Verb::Suspend => "Suspend",
-            Verb::Resume => "Resume",
+            Verb::KillTree(_) => "End with everything it started",
+            Verb::Suspend | Verb::SuspendOne(_) => "Suspend",
+            Verb::Resume | Verb::ResumeOne(_) => "Resume",
+            Verb::CommandLine(_) => "Command line",
+            Verb::Dump(_) | Verb::SaveDump(_) => "Save memory dump",
+            Verb::CancelDump => "Cancel the memory dump",
+            Verb::DeleteDump => "Delete file",
             Verb::Disable => "Disable",
             Verb::Enable => "Enable",
             Verb::Block => "Block network",
@@ -90,41 +119,61 @@ impl Verb {
             Verb::Priority(_) => "CPU priority",
             Verb::Details => "Details",
             Verb::Events => "Events",
+            Verb::RestartShell => "Restart",
         }
     }
 
     fn icon(self) -> &'static str {
         match self {
             Verb::Kill | Verb::KillOne(_) => "close_square",
-            Verb::Suspend => "pause",
-            Verb::Resume | Verb::Enable => "play",
+            Verb::KillTree(_) => "close_circle",
+            Verb::Suspend | Verb::SuspendOne(_) => "pause",
+            Verb::Resume | Verb::ResumeOne(_) | Verb::Enable => "play",
+            Verb::CommandLine(_) => "file",
+            Verb::Dump(_) | Verb::SaveDump(_) => "database",
+            Verb::CancelDump => "close",
+            Verb::DeleteDump => "database",
             Verb::Disable => "forbidden_circle",
             Verb::Block => "wi_fi_off",
             Verb::Unblock => "global",
             Verb::Priority(_) => "speedometer_middle",
             Verb::Details => "info_circle",
             Verb::Events => "bell",
+            Verb::RestartShell => "restart",
         }
     }
 
     /// What it is done to, and what that then is: "Notes", "ended".
     fn outcome(self, name: &str) -> (String, &'static str) {
         let what = match self {
-            Verb::KillOne(_) => format!("A process of {name}"),
+            Verb::KillOne(_) | Verb::SuspendOne(_) | Verb::ResumeOne(_) => {
+                format!("A process of {name}")
+            }
+            Verb::KillTree(_) => format!("A process of {name} and what it started"),
+            Verb::CommandLine(_) => format!("The command line of {name}"),
+            Verb::Dump(_) | Verb::SaveDump(_) => format!("The memory of {name}"),
+            Verb::CancelDump => "The memory dump".into(),
+            Verb::DeleteDump => "The memory dump".into(),
             Verb::Block | Verb::Unblock => format!("The network of {name}"),
             Verb::Priority(_) => format!("The priority of {name}"),
+            Verb::RestartShell => "Explorer".into(),
             _ => name.to_string(),
         };
         let done = match self {
-            Verb::Kill | Verb::KillOne(_) => "ended",
-            Verb::Suspend => "suspended",
-            Verb::Resume => "resumed",
+            Verb::Kill | Verb::KillOne(_) | Verb::KillTree(_) => "ended",
+            Verb::Suspend | Verb::SuspendOne(_) => "suspended",
+            Verb::Resume | Verb::ResumeOne(_) => "resumed",
+            Verb::CommandLine(_) => "read",
+            Verb::Dump(_) | Verb::SaveDump(_) => "saved",
+            Verb::CancelDump => "cancelled",
+            Verb::DeleteDump => "deleted",
             Verb::Disable => "disabled",
             Verb::Enable => "enabled",
             Verb::Block => "blocked",
             Verb::Unblock => "allowed",
             Verb::Priority(_) => "changed",
             Verb::Details | Verb::Events => "opened",
+            Verb::RestartShell => "restarted",
         };
         (what, done)
     }
@@ -164,11 +213,12 @@ impl Subject {
         let idle = || self.procs.is_empty().then(|| "It is not running".into());
         match verb {
             Verb::Kill | Verb::Suspend => self.guard(false).or_else(idle),
-            Verb::KillOne(key) => {
-                let gone = !self.procs.contains(&key);
-                let gone = gone.then(|| "This process has ended already".into());
-                self.guard(false).or(gone)
+            Verb::KillOne(key) | Verb::KillTree(key) | Verb::SuspendOne(key) => {
+                self.guard(false).or_else(|| self.gone(key))
             }
+            Verb::Dump(key) | Verb::SaveDump(key) => self.guard(false).or_else(|| self.gone(key)),
+            // It only reads.
+            Verb::CommandLine(key) => self.gone(key),
             Verb::Disable | Verb::Block => self.guard(true),
             Verb::Priority(Some(_)) => {
                 // The rule is for a path.
@@ -177,10 +227,19 @@ impl Subject {
                     .or_else(|| self.guard(true).filter(|_| bare))
             }
             // What was done can be taken back whatever the app is now.
-            Verb::Resume | Verb::Enable | Verb::Unblock | Verb::Priority(None) => None,
+            Verb::Resume
+            | Verb::ResumeOne(_)
+            | Verb::Enable
+            | Verb::Unblock
+            | Verb::Priority(None) => None,
             Verb::Events => (!ready(Page::Events)).then(|| "There is no such page".into()),
-            Verb::Details => None,
+            Verb::Details | Verb::RestartShell | Verb::CancelDump | Verb::DeleteDump => None,
         }
+    }
+
+    fn gone(&self, key: ProcKey) -> Option<String> {
+        let gone = !self.procs.contains(&key);
+        gone.then(|| "This process has ended already".into())
     }
 
     /// True for what may belong to Windows: that is always asked about.
@@ -189,7 +248,13 @@ impl Subject {
     }
 
     /// The question before `verb` and the setting that turns it off, if it can be turned off.
-    fn question(&self, verb: Verb, tag: u32) -> Option<(Dialog, Option<&'static str>)> {
+    /// `started` is for `KillTree`.
+    fn question(
+        &self,
+        verb: Verb,
+        tag: u32,
+        started: &[Started],
+    ) -> Option<(Dialog, Option<&'static str>)> {
         let name = &self.meta.name;
         let windows = self.windows();
         let ends = format!("{} will be ended", count(self.procs.len()));
@@ -205,6 +270,19 @@ impl Subject {
                 format!("Process {} will be ended. {lost}", key.pid),
                 CONFIRM_KILL,
             ),
+            Verb::KillTree(key) => {
+                let (left, end): (Vec<_>, Vec<_>) = started.iter().partition(|s| s.guarded);
+                let title = format!("End {name} and {} it started?", count(end.len()));
+                let mut text = format!("Process {} of {name} will be ended", key.pid);
+                if !end.is_empty() {
+                    text += &format!(", with what it started: {}", names(&end));
+                }
+                text += &format!(". {lost}");
+                if !left.is_empty() {
+                    text += &format!(" Protected and left alone: {}.", names(&left));
+                }
+                (title, text, "")
+            }
             Verb::Disable => {
                 let mut text = "It cannot start until you enable it again.".to_string();
                 if !self.procs.is_empty() {
@@ -235,7 +313,7 @@ impl Subject {
         if let Some(about) = about {
             text += &format!("\n\n{about}\n{path}");
         }
-        let key = (!windows).then_some(key);
+        let key = Some(key).filter(|k| !windows && !k.is_empty());
         let dialog = Dialog {
             owner: OWNER,
             tag,
@@ -244,11 +322,67 @@ impl Subject {
             check: key.map(|_| "Don't ask again"),
             buttons: vec![
                 ("Cancel".into(), Look::Plain),
-                (verb.label().into(), Look::Danger),
+                (
+                    match verb {
+                        Verb::KillTree(_) => "End all".into(),
+                        _ => verb.label().into(),
+                    },
+                    Look::Danger,
+                ),
             ],
         };
         Some((dialog, key))
     }
+}
+
+/// A process that another one has started.
+struct Started {
+    name: String,
+    guarded: bool,
+}
+
+/// What runs of all that `key` and its children have started.
+fn started(shared: &Shared, key: ProcKey) -> Vec<Started> {
+    let all = lock(&shared.live).proc_now.clone();
+    let below = model::below(&all, key).into_iter().skip(1);
+    let apps: Vec<u32> = below
+        .filter_map(|k| all.iter().find(|p| p.key == k).map(|p| p.app))
+        .collect();
+    let reg = lock(&shared.apps);
+    let rules = lock(&shared.rules);
+    let one = |app: &u32| {
+        let meta = reg.meta(*app).cloned().unwrap_or_default();
+        let live = rules.apps.get(app).and_then(|s| s.guard);
+        Started {
+            guarded: guard_of(&meta, false).or(live).is_some(),
+            name: meta.name,
+        }
+    };
+    apps.iter().map(one).collect()
+}
+
+/// "Notes, Paint (3) and 2 more".
+fn names(of: &[&Started]) -> String {
+    let mut all: Vec<(&str, usize)> = Vec::new();
+    for s in of {
+        match all.iter_mut().find(|a| a.0 == s.name) {
+            Some(a) => a.1 += 1,
+            None => all.push((&s.name, 1)),
+        }
+    }
+    let one = |(name, n): &(&str, usize)| match n {
+        1 => short(name),
+        n => format!("{} ({n})", short(name)),
+    };
+    let mut out: Vec<String> = all.iter().take(REASONS).map(one).collect();
+    let more: usize = all.iter().skip(REASONS).map(|a| a.1).sum();
+    let last = match more {
+        0 if out.len() > 1 => out.pop(),
+        0 => None,
+        n => Some(format!("{n} more")),
+    };
+    let out = out.join(", ");
+    last.map_or(out.clone(), |last| format!("{out} and {last}"))
 }
 
 /// Why `verb` cannot be done with `app` now, for a button that is gray then.
@@ -296,6 +430,13 @@ struct Asked {
     key: Option<&'static str>,
 }
 
+#[derive(PartialEq, Debug)]
+enum After {
+    Copy(String),
+    /// The file of a dump: "Delete file" or "Copy path".
+    Dump(String),
+}
+
 pub struct Flow {
     pub shared: Arc<Shared>,
     out: Vec<Cmd>,
@@ -306,6 +447,8 @@ pub struct Flow {
     asked: Vec<Asked>,
     /// Requests to the control thread.
     sent: Vec<(u64, u32, Verb)>,
+    /// What the second button of the dialog with this tag does.
+    after: Vec<(u32, After)>,
 }
 
 impl Flow {
@@ -317,6 +460,7 @@ impl Flow {
             menu: None,
             asked: Vec::new(),
             sent: Vec::new(),
+            after: Vec::new(),
         }
     }
 
@@ -375,6 +519,60 @@ impl Flow {
                 Some(why) => item.disabled(why),
                 None => item,
             });
+        }
+        Some(Menu {
+            owner,
+            anchor,
+            items,
+        })
+    }
+
+    /// The menu of one process of `app`.
+    pub fn process_menu(
+        &mut self,
+        app: u32,
+        key: ProcKey,
+        owner: u32,
+        anchor: Rect,
+    ) -> Option<Menu> {
+        let s = Subject::of(&self.shared, app)?;
+        let title = format!("{}, ID {}", short(&s.meta.name), key.pid);
+        let mut items = vec![MenuItem::note(title)];
+        let guard = s.guard(false);
+        let free = guard.is_none();
+        items.extend(guard.map(MenuItem::note));
+        let verbs = [
+            Verb::KillOne(key),
+            Verb::KillTree(key),
+            match s.state.frozen.contains(&key) {
+                true => Verb::ResumeOne(key),
+                false => Verb::SuspendOne(key),
+            },
+            match dump::now() {
+                Some(s) if s.pid == key.pid => Verb::CancelDump,
+                _ => Verb::Dump(key),
+            },
+            Verb::CommandLine(key),
+        ];
+        let first = self.open(app, owner, anchor, verbs.map(Pick::Do).to_vec());
+        for (verb, action) in verbs.into_iter().zip(first..) {
+            if matches!(verb, Verb::Dump(_) | Verb::CancelDump) {
+                items.push(MenuItem::separator());
+            }
+            let alone = matches!(verb, Verb::KillTree(_)) && started(&self.shared, key).is_empty();
+            let why = s.why_not(verb);
+            let why = why.or_else(|| alone.then(|| "It has started nothing that runs".into()));
+            // The control thread refuses it too.
+            let busy = matches!(verb, Verb::Dump(_)) && dump::now().is_some();
+            let why = why.or_else(|| busy.then(|| "Another one is being saved".into()));
+            let item = MenuItem::new(verb.label(), action).icon(verb.icon());
+            items.push(match why {
+                Some(why) => item.disabled(why),
+                None => item,
+            });
+        }
+        if free {
+            items.push(MenuItem::note("The Delete key ends it too"));
         }
         Some(Menu {
             owner,
@@ -448,6 +646,8 @@ impl Flow {
         match verb {
             Verb::Details => return self.out.push(Cmd::Open(Panel::App(app))),
             Verb::Events => return self.out.push(Cmd::Filter(Page::Events, app)),
+            Verb::RestartShell => return self.ask_restart(),
+            Verb::CancelDump => return dump::cancel(),
             _ => {}
         }
         let Some(s) = Subject::of(&self.shared, app) else {
@@ -461,12 +661,20 @@ impl Flow {
         if verb == Verb::Priority(None) && s.state.prio.is_none() {
             return;
         }
+        let started = match verb {
+            Verb::KillTree(key) => started(&self.shared, key),
+            _ => Vec::new(),
+        };
+        let verb = match verb {
+            Verb::KillTree(key) if started.is_empty() => Verb::KillOne(key),
+            verb => verb,
+        };
         let tag = self.next();
         let off = |key: &str| {
             let settings = lock(&self.shared.settings);
             settings.get(key).is_some_and(|v| v == "0")
         };
-        match s.question(verb, tag) {
+        match s.question(verb, tag, &started) {
             Some((dialog, key)) if !key.is_some_and(off) => {
                 self.asked.push(Asked {
                     tag,
@@ -480,7 +688,45 @@ impl Flow {
         }
     }
 
-    fn answered(&mut self, tag: u32, yes: bool, checked: bool) {
+    fn ask_restart(&mut self) {
+        let tag = self.next();
+        self.asked.push(Asked {
+            tag,
+            app: 0,
+            verb: Verb::RestartShell,
+            key: None,
+        });
+        self.out.push(Cmd::Ask(Dialog {
+            owner: OWNER,
+            tag,
+            title: "Restart Explorer?".into(),
+            text: "The taskbar and the desktop disappear for a moment. Open folder windows close \
+                   and do not come back."
+                .into(),
+            check: None,
+            buttons: vec![
+                ("Cancel".into(), Look::Plain),
+                ("Restart".into(), Look::Main),
+            ],
+        }));
+    }
+
+    /// `button` of the dialog with `tag`; 0 is the one that changes nothing.
+    fn answered(&mut self, tag: u32, button: u8, checked: bool) {
+        let yes = button == 1;
+        if let Some(at) = self.after.iter().position(|a| a.0 == tag) {
+            match self.after.swap_remove(at).1 {
+                _ if button == 0 => {}
+                After::Dump(path) if yes => self.delete_dump(path),
+                After::Copy(text) | After::Dump(text) => {
+                    if !copy(&text) {
+                        let why = "Another program is using the clipboard. Try again.";
+                        self.tell("It was not copied".into(), why.into());
+                    }
+                }
+            }
+            return;
+        }
         let Some(at) = self.asked.iter().position(|a| a.tag == tag) else {
             return; // what only tells something
         };
@@ -494,6 +740,17 @@ impl Flow {
         self.send(app, verb);
     }
 
+    fn delete_dump(&mut self, path: String) {
+        let job = Job::DeleteDump(path.into());
+        match control::ask(&self.shared, OWNER, job) {
+            Some(id) => self.sent.push((id, 0, Verb::DeleteDump)),
+            None => self.tell(
+                "Nothing was done".into(),
+                "Task Control cannot do this now. Start it again and try once more.".into(),
+            ),
+        }
+    }
+
     fn send(&mut self, app: u32, verb: Verb) {
         let job = match verb {
             Verb::Kill => Job::Kill { app, only: None },
@@ -501,14 +758,21 @@ impl Flow {
                 app,
                 only: Some(key),
             },
+            Verb::KillTree(root) => Job::KillTree { app, root },
             Verb::Suspend => Job::Suspend(app),
             Verb::Resume => Job::Resume(app),
+            Verb::SuspendOne(key) => Job::SuspendOne(app, key),
+            Verb::ResumeOne(key) => Job::ResumeOne(app, key),
+            Verb::CommandLine(key) => Job::CommandLine(app, key),
             Verb::Disable => Job::Disable(app, true),
             Verb::Enable => Job::Disable(app, false),
             Verb::Block => Job::Network(app, true),
             Verb::Unblock => Job::Network(app, false),
             Verb::Priority(prio) => Job::Priority(app, prio),
-            Verb::Details | Verb::Events => return,
+            Verb::RestartShell => Job::RestartShell,
+            Verb::Dump(key) => Job::Estimate(app, key),
+            Verb::SaveDump(key) => Job::Dump { app, key },
+            Verb::Details | Verb::Events | Verb::CancelDump | Verb::DeleteDump => return,
         };
         match control::ask(&self.shared, OWNER, job) {
             Some(id) => self.sent.push((id, app, verb)),
@@ -531,10 +795,98 @@ impl Flow {
         }));
     }
 
+    /// Shows a command line, which can be copied as a whole.
+    fn show_line(&mut self, app: u32, key: ProcKey, line: String) {
+        let name = lock(&self.shared.apps)
+            .meta(app)
+            .map_or(String::new(), |m| short(&m.name));
+        let title = format!("Command line of {name}, ID {}", key.pid);
+        let mut text: String = line.chars().take(MOST_LINE).collect();
+        if text.len() < line.len() {
+            text += "\u{2026}\n\nCopy takes all of it.";
+        }
+        if line.trim().is_empty() {
+            return self.tell(title, "It was started without one.".into());
+        }
+        let tag = self.next();
+        self.after.push((tag, After::Copy(line)));
+        self.out.push(Cmd::Ask(Dialog {
+            owner: OWNER,
+            tag,
+            title,
+            text,
+            check: None,
+            buttons: vec![("Close".into(), Look::Plain), ("Copy".into(), Look::Main)],
+        }));
+    }
+
+    /// Asks before a dump. `sizes` is the note of `Job::Estimate`.
+    fn ask_dump(&mut self, app: u32, key: ProcKey, sizes: &str) {
+        let sizes = sizes.split_once('|');
+        let sizes = sizes.and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)));
+        let Some((needed, free)) = sizes else {
+            let why = "Windows does not say how large it gets.";
+            return self.tell("The memory could not be saved".into(), why.into());
+        };
+        let name = lock(&self.shared.apps)
+            .meta(app)
+            .map_or(String::new(), |m| short(&m.name));
+        let (needed, free) = (fmt::bytes(needed), fmt::bytes(free));
+        let tag = self.next();
+        self.asked.push(Asked {
+            tag,
+            app,
+            verb: Verb::SaveDump(key),
+            key: None,
+        });
+        self.out.push(Cmd::Ask(Dialog {
+            owner: OWNER,
+            tag,
+            title: format!("Save the memory of {name}?"),
+            text: format!(
+                "The file for process {} gets about {needed}. {free} are free. The program stands \
+                 still until it is saved.\n\nThe file holds all that the program has in memory, \
+                 which can include passwords. Only administrators can open it.",
+                key.pid
+            ),
+            check: None,
+            buttons: vec![("Cancel".into(), Look::Plain), ("Save".into(), Look::Main)],
+        }));
+    }
+
+    /// Says where the dump is. `note` is the one of `Job::Dump`.
+    fn show_dump(&mut self, note: &str) {
+        let (path, more) = note.split_once('\n').unwrap_or((note, ""));
+        let mut text = path.to_string();
+        if !more.is_empty() {
+            text += &format!("\n\n{more}");
+        }
+        text += "\n\nOnly programs that run as administrator can open it. Delete it when you no \
+                 longer need it: it can hold passwords.";
+        let tag = self.next();
+        self.after.push((tag, After::Dump(path.into())));
+        self.out.push(Cmd::Ask(Dialog {
+            owner: OWNER,
+            tag,
+            title: "The memory dump is saved".into(),
+            text,
+            check: None,
+            buttons: vec![
+                ("Close".into(), Look::Plain),
+                (Verb::DeleteDump.label().into(), Look::Danger),
+                ("Copy path".into(), Look::Main),
+            ],
+        }));
+    }
+
     /// Tells what the user has to know about the result. What went well is seen in the lists.
     fn result(&mut self, app: u32, verb: Verb, r: Report) {
         let s = Subject::of(&self.shared, app);
-        let name = s.as_ref().map_or("The app", |s| s.meta.name.as_str());
+        let name = match &s {
+            Some(s) => s.meta.name.as_str(),
+            None if verb == Verb::RestartShell => "Explorer",
+            None => "The app",
+        };
         let (what, done) = verb.outcome(name);
         let (whole, each): (Vec<_>, Vec<_>) = r.failed.iter().partition(|f| f.0 == 0);
         let mut lines = Vec::new();
@@ -584,6 +936,57 @@ impl Flow {
     }
 }
 
+/// Puts text on the clipboard. False when another program holds it.
+fn copy(text: &str) -> bool {
+    if cfg!(test) {
+        return true; // the clipboard is the user's
+    }
+    // Declared here because the `windows` crate's clipboard and memory features are not enabled.
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(owner: HWND) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn CloseClipboard() -> i32;
+        fn SetClipboardData(format: u32, mem: isize) -> isize;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> isize;
+        fn GlobalLock(mem: isize) -> *const u16;
+        fn GlobalUnlock(mem: isize) -> i32;
+        fn GlobalFree(mem: isize) -> isize;
+    }
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 2;
+    let text = crate::single::wide(text);
+    // SAFETY: `mem` has room for all of `text`. It belongs to the clipboard once that took it,
+    // and is freed here if not.
+    unsafe {
+        let mem = GlobalAlloc(GMEM_MOVEABLE, size_of_val(&text[..]));
+        let to = if mem == 0 {
+            null_mut()
+        } else {
+            GlobalLock(mem).cast_mut()
+        };
+        if to.is_null() {
+            GlobalFree(mem);
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(text.as_ptr(), to, text.len());
+        GlobalUnlock(mem);
+        // The window that is used now is ours: a click on "Copy" came from it.
+        let open = OpenClipboard(GetActiveWindow()) != 0;
+        let taken = open && EmptyClipboard() != 0 && SetClipboardData(CF_UNICODETEXT, mem) != 0;
+        if open {
+            CloseClipboard();
+        }
+        if !taken {
+            GlobalFree(mem);
+        }
+        taken
+    }
+}
+
 impl Screen for Flow {
     fn draw(&mut self, _g: &mut Gfx, _ui: &mut Ui, _r: Rect, _t: &Theme) {}
 
@@ -595,7 +998,7 @@ impl Screen for Flow {
                 button,
                 checked,
             } => {
-                self.answered(tag, button == 1, checked);
+                self.answered(tag, button, checked);
                 true
             }
             _ => false,
@@ -609,7 +1012,21 @@ impl Screen for Flow {
         };
         let (_, app, verb) = self.sent.swap_remove(at);
         match reply {
-            Reply::Action(report) => self.result(app, verb, report),
+            Reply::Action(report) => match (verb, report.note) {
+                (Verb::CommandLine(key), Some(line)) => self.show_line(app, key, line),
+                (Verb::Dump(key), Some(sizes)) => self.ask_dump(app, key, &sizes),
+                (Verb::SaveDump(_), Some(note)) => self.show_dump(&note),
+                (Verb::DeleteDump, _) => {
+                    let (title, text) = match report.failed.first() {
+                        None => ("The memory dump is deleted", String::new()),
+                        Some(f) => ("The memory dump was not deleted", f.1.clone()),
+                    };
+                    self.tell(title.into(), text);
+                }
+                // The user has done that.
+                (Verb::SaveDump(_), None) if report.failed.iter().any(|f| f.1 == CANCELLED) => {}
+                (_, note) => self.result(app, verb, Report { note, ..report }),
+            },
             _ => self.tell(
                 verb.label().into(),
                 "It is not known whether this worked.".into(),
@@ -630,6 +1047,7 @@ mod tests {
 
     use super::*;
     use crate::facts::Facts;
+    use crate::model::ProcNow;
     use crate::recorder::{spawn_writer, test_dir};
 
     const AT: Rect = Rect {
@@ -692,6 +1110,16 @@ mod tests {
         let mut live = lock(&shared.live);
         for app in [NOTES, PAINT, CALC, CORE, BARE] {
             live.procs.extend([(key(app, 1), app), (key(app, 2), app)]);
+            // The first process of each has started the second one.
+            for n in [1, 2] {
+                live.proc_now.push(ProcNow {
+                    key: key(app, n),
+                    parent: if n == 1 { 0 } else { key(app, 1).pid },
+                    app,
+                    cpu: 0,
+                    mem_kb: 0,
+                });
+            }
         }
     }
 
@@ -809,6 +1237,222 @@ mod tests {
         let named = |m: Menu| line(&m, "Details").is_some();
         assert!(named(f.menu(app, ROW, AT).unwrap()));
         assert!(!named(f.menu(app, 0x4000_0004, AT).unwrap()));
+    }
+
+    fn process_menu(f: &mut Flow, key: ProcKey, app: u32) -> Menu {
+        f.process_menu(app, key, ROW, AT).unwrap()
+    }
+
+    #[test]
+    fn one_process_gets_what_is_chosen_for_it() {
+        let (mut f, rx) = flow();
+        let one = key(NOTES, 2);
+        let choose = |f: &mut Flow, label| {
+            let menu = process_menu(f, one, NOTES);
+            let (action, why) = line(&menu, label).expect(label);
+            assert_eq!(why, None, "{label}");
+            assert!(f.on_event(&Event::Action(action)));
+        };
+        choose(&mut f, "Suspend");
+        assert_eq!(job(&rx).1, Job::SuspendOne(NOTES, one));
+        let frozen = State {
+            paused: true,
+            frozen: vec![one],
+            ..State::default()
+        };
+        state(&f, NOTES, frozen);
+        choose(&mut f, "Resume");
+        assert_eq!(job(&rx).1, Job::ResumeOne(NOTES, one));
+        // Another one of the app still runs.
+        let menu = process_menu(&mut f, key(NOTES, 1), NOTES);
+        assert!(line(&menu, "Suspend").is_some());
+
+        // It has started nothing.
+        let all = Verb::KillTree(one).label();
+        let menu = process_menu(&mut f, one, NOTES);
+        assert!(line(&menu, all).unwrap().1.is_some());
+        f.act(NOTES, Verb::KillTree(one));
+        assert_eq!(dialog(&mut f).title, "End one process of Notes?");
+
+        choose(&mut f, "Command line");
+        let (id, asked) = job(&rx);
+        assert_eq!(asked, Job::CommandLine(NOTES, one));
+        let long = format!("notes.exe {}", "a".repeat(5000));
+        let report = Report {
+            done: 1,
+            note: Some(long.clone()),
+            ..Report::default()
+        };
+        assert!(f.on_reply(id, Reply::Action(report)));
+        let d = dialog(&mut f);
+        assert_eq!(d.title, "Command line of Notes, ID 102");
+        assert!(d.text.len() < 1000 && d.text.ends_with("Copy takes all of it."));
+        assert_eq!(f.after, [(d.tag, After::Copy(long))]);
+        answer(&mut f, d.tag, 1, false);
+        assert!(f.after.is_empty() && f.commands().is_empty());
+        idle(&rx);
+    }
+
+    #[test]
+    fn a_dump_is_asked_about_and_then_shown() {
+        let (mut f, rx) = flow();
+        let one = key(NOTES, 1);
+        let note = |text: &str| {
+            Reply::Action(Report {
+                done: 1,
+                note: Some(text.into()),
+                ..Report::default()
+            })
+        };
+        let failed = |why: &str| {
+            Reply::Action(Report {
+                failed: vec![(101, why.into())],
+                ..Report::default()
+            })
+        };
+        let save = |f: &mut Flow| {
+            f.act(NOTES, Verb::Dump(one));
+            let (id, asked) = job(&rx);
+            assert_eq!(asked, Job::Estimate(NOTES, one));
+            f.on_reply(id, note("2254857830|193273528320"));
+            let d = dialog(f);
+            for want in [
+                "about 2.1 GB",
+                "180 GB are free",
+                "passwords",
+                "process 101",
+            ] {
+                assert!(d.text.contains(want), "{want} in {}", d.text);
+            }
+            idle(&rx);
+            answer(f, d.tag, 1, false);
+            let (id, asked) = job(&rx);
+            assert_eq!(
+                asked,
+                Job::Dump {
+                    app: NOTES,
+                    key: one
+                }
+            );
+            id
+        };
+        let id = save(&mut f);
+        f.on_reply(id, note("C:\\D\\Notes-101.dmp\nIt has no details."));
+        let d = dialog(&mut f);
+        assert!(d
+            .text
+            .starts_with("C:\\D\\Notes-101.dmp\n\nIt has no details."));
+        let path = r"C:\D\Notes-101.dmp".to_string();
+        assert!(d
+            .text
+            .contains("Only programs that run as administrator can open it."));
+        let buttons: Vec<&str> = d.buttons.iter().map(|b| b.0.as_str()).collect();
+        assert_eq!(buttons, ["Close", "Delete file", "Copy path"]);
+        assert_eq!(f.after, [(d.tag, After::Dump(path.clone()))]);
+        answer(&mut f, d.tag, 0, false);
+        assert!(f.after.is_empty() && f.sent.is_empty());
+        idle(&rx);
+
+        // "Copy path" does nothing else; "Delete file" deletes that file and says how it went.
+        let id = save(&mut f);
+        f.on_reply(id, note("C:\\D\\Notes-101.dmp"));
+        let d = dialog(&mut f);
+        answer(&mut f, d.tag, 2, false);
+        assert!(f.commands().is_empty());
+        idle(&rx);
+        for (reply, title) in [
+            (note(""), "The memory dump is deleted"),
+            (failed("It is in use"), "The memory dump was not deleted"),
+        ] {
+            let id = save(&mut f);
+            f.on_reply(id, note("C:\\D\\Notes-101.dmp"));
+            let d = dialog(&mut f);
+            answer(&mut f, d.tag, 1, false);
+            let (id, asked) = job(&rx);
+            assert_eq!(asked, Job::DeleteDump(path.clone().into()));
+            f.on_reply(id, reply);
+            assert_eq!(dialog(&mut f).title, title);
+        }
+
+        // The user has cancelled it: there is nothing to say.
+        let id = save(&mut f);
+        f.on_reply(id, failed("Cancelled"));
+        assert!(f.commands().is_empty());
+        let id = save(&mut f);
+        f.on_reply(id, failed("The disk is full"));
+        assert_eq!(
+            dialog(&mut f).title,
+            "The memory of Notes could not be saved"
+        );
+        // Refused before the question.
+        f.act(NOTES, Verb::Dump(one));
+        let (id, _) = job(&rx);
+        f.on_reply(id, failed("Dumps of Windows' own processes are not saved"));
+        assert_eq!(dialog(&mut f).buttons.len(), 1);
+        f.act(CORE, Verb::Dump(key(CORE, 1)));
+        assert_eq!(dialog(&mut f).buttons.len(), 1);
+        idle(&rx);
+    }
+
+    #[test]
+    fn a_tree_is_named_before_it_is_ended() {
+        let (mut f, rx) = flow();
+        let root = key(NOTES, 1);
+        let add = |n: u32, app| {
+            lock(&f.shared.live).proc_now.push(ProcNow {
+                key: ProcKey { pid: n, start: 9 },
+                parent: root.pid,
+                app,
+                cpu: 0,
+                mem_kb: 0,
+            });
+        };
+        for n in 901..904 {
+            add(n, PAINT);
+        }
+        add(904, CORE);
+        f.act(NOTES, Verb::KillTree(root));
+        let d = dialog(&mut f);
+        assert_eq!(d.title, "End Notes and 4 processes it started?");
+        assert_eq!(
+            d.text,
+            "Process 101 of Notes will be ended, with what it started: Notes and Paint (3). Work \
+             that is not saved is lost. Protected and left alone: Core."
+        );
+        assert_eq!(d.check, None, "it is always asked about");
+        idle(&rx);
+        answer(&mut f, d.tag, 1, false);
+        let want = Job::KillTree { app: NOTES, root };
+        assert_eq!(job(&rx).1, want);
+
+        // A protected process: only its command line can be had.
+        let menu = process_menu(&mut f, key(CORE, 1), CORE);
+        for label in ["End", Verb::KillTree(root).label(), "Suspend"] {
+            assert!(line(&menu, label).unwrap().1.is_some(), "{label}");
+        }
+        assert_eq!(line(&menu, "Command line").unwrap().1, None);
+        assert_eq!(menu.items[1], MenuItem::note(Guard::Core.to_string()));
+    }
+
+    #[test]
+    fn explorer_restarts_only_after_a_yes() {
+        let (mut f, rx) = flow();
+        for yes in [0, 1] {
+            f.act(0, Verb::RestartShell);
+            let d = dialog(&mut f);
+            assert!(d.text.contains("folder windows close"), "{}", d.text);
+            idle(&rx);
+            answer(&mut f, d.tag, yes, false);
+        }
+        let (id, job) = job(&rx);
+        assert_eq!(job, Job::RestartShell);
+        let failed = vec![(0, "It has not ended yet".to_string())];
+        let report = Report {
+            failed,
+            ..Report::default()
+        };
+        f.on_reply(id, Reply::Action(report));
+        assert_eq!(dialog(&mut f).title, "Explorer could not be restarted");
     }
 
     #[test]

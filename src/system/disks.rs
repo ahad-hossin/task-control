@@ -62,7 +62,7 @@ const LIMIT: Duration = Duration::from_secs(20);
 const MAX_DRIVES: u32 = 32;
 /// `disk_health.state` of a drive whose health is not known.
 const STATE_UNKNOWN: i64 = -1;
-const DRIVE_FIXED: u32 = 3;
+pub(super) const DRIVE_FIXED: u32 = 3;
 /// Missing in the crate.
 const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x56_0000;
 
@@ -94,7 +94,7 @@ pub struct Stored {
     pub health: Health,
 }
 
-fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+pub(super) fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     let bytes = b.get(at..at.checked_add(4)?)?;
     Some(u32::from_le_bytes(bytes.try_into().ok()?))
 }
@@ -186,7 +186,7 @@ fn decode_wear(answer: &[u8]) -> Option<u32> {
 }
 
 /// Opens a drive or volume without the right to read or write.
-fn open(path: &str) -> windows::core::Result<Owned<HANDLE>> {
+pub(super) fn open(path: &str) -> windows::core::Result<Owned<HANDLE>> {
     // SAFETY: the path outlives the call; the handle is new and has no other owner.
     unsafe {
         let handle = CreateFileW(
@@ -206,7 +206,12 @@ fn open_drive(index: u32) -> windows::core::Result<Owned<HANDLE>> {
     open(&format!(r"\\.\PhysicalDrive{index}"))
 }
 
-fn control(h: HANDLE, code: u32, input: &[u32], size: usize) -> windows::core::Result<Vec<u8>> {
+pub(super) fn control(
+    h: HANDLE,
+    code: u32,
+    input: &[u32],
+    size: usize,
+) -> windows::core::Result<Vec<u8>> {
     let mut out = vec![0u8; size];
     let mut len = 0;
     // SAFETY: the pointers and lengths describe `input` and `out`.

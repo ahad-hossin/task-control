@@ -8,7 +8,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use crate::ui::gfx::{Gfx, Rect};
-use crate::ui::kit::{mix, rect};
+use crate::ui::kit::{faded, rect};
 use crate::ui::motion::{self, Animated};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{high_contrast_theme, inside, Event, Role, Ui, Widget};
@@ -165,12 +165,11 @@ impl Scroll {
         let Some((track, y, h)) = self.bar() else {
             return;
         };
-        let hot = self.drag.is_some() || ui.hot == Some(id);
-        let (w, color) = if hot {
-            (6.0, t.text_secondary)
-        } else {
-            (4.0, mix(t.bg_bottom, t.text_secondary, 0.5))
-        };
+        // Under the pointer, and as long as it is dragged, it is wider and clearer.
+        let dragged = f32::from(u8::from(self.drag.is_some()));
+        let heat = ui.heat(id).max(dragged).min(1.0);
+        let w = 4.0 + 3.0 * heat;
+        let color = faded(t.text_secondary, 0.5 + 0.5 * heat);
         let thumb = rect(track.x + (track.w - w) / 2.0, y, w, h);
         let color = if high_contrast_theme(t) {
             t.text

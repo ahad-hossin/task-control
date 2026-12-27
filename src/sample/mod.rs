@@ -41,6 +41,7 @@ use crate::pack;
 use crate::recorder::{lock, Notice, Shared, WriterMsg, DEV_DISK, DEV_GPU};
 use crate::rollup::sparse;
 use crate::sensors::{self, split::Power, Sensors};
+use crate::system::pagefile;
 use crate::ui::WM_TICK;
 
 use delta::{clamp_cpu, diff, ProcState};
@@ -1020,6 +1021,8 @@ impl Sampler {
             self.mhz = cpu_mhz();
         }
 
+        let page_files = pagefile::in_use();
+
         // Everything that allocates or calls the system is done; the lock covers moves only.
         let for_ring = row.clone();
         let dropped;
@@ -1049,6 +1052,7 @@ impl Sampler {
             d.cpu_mhz = self.mhz;
             d.mem_reserved_kb = sys.mem_reserved_kb;
             d.mem_cached_kb = sys.mem_cached_kb;
+            d.page_files = page_files;
             let watts = self.engine.sys.v[S_E_GPU].is_some();
             let share = sensed.as_ref().and_then(|s| s.gpu_pct);
             d.gpu_power_pct = share.filter(|_| !watts);

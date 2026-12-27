@@ -3,18 +3,21 @@
 
 use std::sync::Arc;
 
+use crate::control::{Job, Look, ProcLook, Report};
+use crate::dump;
 use crate::facts::{Facts, Sign};
 use crate::model::*;
 use crate::pack;
-use crate::recorder::{lock, Shared};
+use crate::recorder::{lock, Reply, Shared};
 use crate::ui::appicons::ICON;
+use crate::ui::dialog::Dialog;
 use crate::ui::gfx::testutil::out_dir;
 use crate::ui::gfx::{Align, Gfx};
 use crate::ui::kit::{font, rect};
 use crate::ui::monitor::tests::{busy_rows, entry, shared, T0};
 use crate::ui::screens::{Page, Screen, TitleIcon};
 use crate::ui::theme::{resolve, Accent, Mode, Theme};
-use crate::ui::widgets::{Event, Ui};
+use crate::ui::widgets::{Event, Menu, Ui};
 
 /// Name, signer, exe in the Windows folder for its icon, CPU in 0.01%, memory in MB, disk KB/s,
 /// GPU in 0.01%, network KB/s, processes.
@@ -151,17 +154,54 @@ pub fn desk(busy: bool) -> Arc<Shared> {
     live.now = now;
     for (i, a) in APPS.iter().enumerate() {
         for k in 0..a.8 as u32 {
+            let pid = |i: usize, k: u32| 1000 + i as u32 * 400 + k * 4;
             let key = ProcKey {
-                pid: 1000 + i as u32 * 400 + k * 4,
+                pid: pid(i, k),
                 start: 1,
             };
             live.procs.insert(key, i as u32 + 1);
+            // The first one has started the others, some of them over another one. Explorer has
+            // started the apps, and the browser its update helper.
+            let parent = match (a.0, k) {
+                ("Update Helper", _) => pid(0, 0),
+                (_, 0) if a.1 == "Microsoft Windows" => 4,
+                (_, 0) => pid(2, 0),
+                (_, 6 | 7) => pid(i, 2),
+                _ => pid(i, 0),
+            };
+            let part = [30, 22, 13, 9, 6, 4, 3]
+                .get(k as usize)
+                .copied()
+                .unwrap_or(1);
+            live.proc_now.push(ProcNow {
+                key,
+                parent,
+                app: i as u32 + 1,
+                cpu: if a.8 == 1 { a.3 } else { a.3 * part / 100 } as u16,
+                mem_kb: a.4 * 1024 / if a.8 == 1 { 1 } else { 100 / part },
+            });
         }
     }
     drop(live);
     lock(&shared.activity).insert(5, [i64::MAX, i64::MAX, 0, 0]);
     lock(&shared.activity).insert(1, [i64::MAX, 0, 0, 0]);
     shared
+}
+
+/// What a look at the first app finds.
+fn look(shared: &Shared) -> Look {
+    let live = lock(&shared.live);
+    let mine = live.proc_now.iter().filter(|p| p.app == 1);
+    let proc = |(i, p): (usize, &ProcNow)| ProcLook {
+        key: p.key,
+        user: if i == 3 { "SYSTEM" } else { r"PC\Somebody" }.into(),
+        elevated: Some(i == 3),
+    };
+    Look {
+        procs: mine.enumerate().map(proc).collect(),
+        cores: Some((0x000F, 0xFFFF)),
+        ..Look::default()
+    }
 }
 
 /// Plain colored icons for the apps that Windows has none for.
@@ -197,9 +237,31 @@ fn icons(ui: &mut Ui, zoom: u32) {
     }
 }
 
+/// What is under the pointer or in front of the rest.
+#[derive(Default)]
+pub struct Front {
+    pub hot: Option<u32>,
+    pub menu: Option<Menu>,
+    pub dialog: Option<Dialog>,
+}
+
 /// A screen, and a panel beside it, in a window as `window.rs` draws it.
 #[allow(clippy::too_many_arguments)]
 pub fn frame(
+    name: &str,
+    page: Page,
+    screen: &mut dyn Screen,
+    panel: Option<&mut Box<dyn Screen>>,
+    size: (f32, f32),
+    zoom: u32,
+    t: &Theme,
+) {
+    let front = Front::default();
+    frame_with(name, page, screen, panel, size, zoom, t, front);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn frame_with(
     name: &str,
     page: Page,
     screen: &mut dyn Screen,
@@ -207,11 +269,13 @@ pub fn frame(
     (w, h): (f32, f32),
     zoom: u32,
     t: &Theme,
+    front: Front,
 ) {
     let s = zoom as f32 / 100.0;
     let mut g = Gfx::offscreen((w * s) as u32, (h * s) as u32, 96.0 * s).expect("gfx");
     let mut ui = Ui::default();
     icons(&mut ui, zoom);
+    (ui.hot, ui.menu) = (front.hot, front.menu);
     let r = rect(68.0, 44.0, w - 68.0, h - 44.0);
     for _ in 0..3 {
         g.begin(t.bg_bottom);
@@ -238,6 +302,12 @@ pub fn frame(
                 t.text,
                 Align::Center,
             );
+        }
+        for (name, icon, up) in [("Run", "play", 116.0), ("Settings", "settings", 60.0)] {
+            let y = h - up;
+            g.icon(icon, rect(24.0, y + 8.0, 20.0, 20.0), t.text);
+            let at = rect(6.0, y + 30.0, 56.0, 16.0);
+            g.text(name, at, font(11, 400), t.text_secondary, Align::Center);
         }
         ui.begin();
         g.push_clip(r);
@@ -274,6 +344,9 @@ pub fn frame(
             menu.draw(&mut g, &mut ui, (w, h), t);
             ui.menu = Some(menu);
         }
+        if let Some(dialog) = &front.dialog {
+            dialog.draw(&mut g, &mut ui, (w, h), false, t);
+        }
         assert!(!g.end(), "{name}: lost target");
     }
     let path = out_dir().join(format!("gallery-{name}.bmp"));
@@ -291,8 +364,11 @@ pub fn themes() -> [(&'static str, Theme); 2] {
 #[test]
 #[ignore = "writes pictures to the temp folder"]
 fn gallery_monitor_visual() {
+    use crate::ui::actions::{Flow, Verb};
+    use crate::ui::list::ALL_PROCS;
     use crate::ui::monitor::tests::open;
-    use crate::ui::monitor::{Monitor, LIST_ROWS};
+    use crate::ui::monitor::{Monitor, LIST_PROCS, LIST_ROWS};
+    use crate::ui::screens::Cmd;
     use crate::ui::timebar::Range;
     for (theme, t) in themes() {
         let shot = |name: &str, m: &mut Monitor, size, zoom| {
@@ -311,11 +387,85 @@ fn gallery_monitor_visual() {
         let mut m = Monitor::new(shared.clone());
         shot("busy", &mut m, DEFAULT, 100);
         shot("busy-small", &mut m, SMALLEST, 150);
-        // The row of the browser is open.
+        // The row of the browser is open, and one of its processes is suspended.
+        let frozen = lock(&shared.live).proc_now[4].key;
+        let state = crate::control::State {
+            paused: true,
+            partly: true,
+            frozen: vec![frozen],
+            ..Default::default()
+        };
+        lock(&shared.rules).apps.insert(1, state);
+        shared
+            .rules_gen
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         m.on_event(&Event::Action(LIST_ROWS.start + 1));
         shot("open", &mut m, DEFAULT, 100);
         shot("open-small", &mut m, SMALLEST, 150);
+        m.on_event(&Event::Action(ALL_PROCS));
+        shot("open-all", &mut m, DEFAULT, 100);
+        dump::pretend(Some(dump::Status {
+            pid: lock(&shared.live).proc_now[2].key.pid,
+            written: 850 << 20,
+            expected: 2150 << 20,
+        }));
+        m.on_event(&Event::Action(ALL_PROCS));
+        m.on_event(&Event::Tick);
+        shot("open-dump", &mut m, SMALLEST, 100);
+        dump::pretend(None);
+        m.on_event(&Event::Tick);
+        m.on_event(&Event::Action(ALL_PROCS));
+        shot("open-all", &mut m, DEFAULT, 100);
+        // The menu of its second process, and the question that comes from it.
+        let key = lock(&shared.live).proc_now[2].key;
+        let owner = LIST_PROCS.start + key.pid;
+        let anchor = rect(601.0, 492.0, 28.0, 24.0);
+        let mut flow = Flow::new(&shared);
+        let front = Front {
+            hot: Some(owner),
+            menu: flow.process_menu(1, key, owner, anchor),
+            ..Front::default()
+        };
+        let name = format!("open-menu-{theme}");
+        frame_with(&name, Page::Monitor, &mut m, None, DEFAULT, 100, &t, front);
+        flow.act(1, Verb::KillTree(key));
+        let mut dialogs = vec![("tree", flow.commands().pop())];
+        // What the control thread says about a dump and a command line.
+        let (tx, jobs) = std::sync::mpsc::channel();
+        shared.control.set(tx).unwrap();
+        let line = r#""C:\Program Files\Harbor Browser\Harbor Browser.exe" --type=renderer --lang=en-US --device-scale-factor=1.5 --field-trial-handle=1928,i,9012331,262144 --enable-features=PictureInPicture,VideoToolbox --mojo-platform-channel-handle=5120"#;
+        let file = r"C:\ProgramData\Task Control\dumps\Harbor Browser-1008-2026-12-28-141502.dmp";
+        for (name, verb, note) in [
+            ("size", Verb::Dump(key), "2254857830|193273528320"),
+            ("saved", Verb::SaveDump(key), file),
+            ("line", Verb::CommandLine(key), line),
+        ] {
+            flow.act(1, verb);
+            let Ok(Job::Asked(id, _)) = jobs.try_recv() else {
+                panic!("{name}: nothing asked");
+            };
+            let report = Report {
+                done: 1,
+                note: Some(note.into()),
+                ..Report::default()
+            };
+            flow.on_reply(id, Reply::Action(report));
+            dialogs.push((name, flow.commands().pop()));
+        }
+        for (name, dialog) in dialogs {
+            let Some(Cmd::Ask(dialog)) = dialog else {
+                panic!("{name}: no dialog");
+            };
+            let front = Front {
+                dialog: Some(dialog),
+                ..Front::default()
+            };
+            let name = format!("open-{name}-{theme}");
+            let page = Page::Monitor;
+            frame_with(&name, page, &mut m, None, SMALLEST, 100, &t, front);
+        }
         m.on_event(&Event::Action(LIST_ROWS.start + 1));
+        lock(&shared.rules).apps.clear();
         m.set_view(crate::ui::monitor::View {
             pinned: Some(T0 + 200),
             ..m.view
@@ -358,9 +508,27 @@ fn gallery_apps_visual() {
         };
         shot("apps", None, DEFAULT, 100);
         shot("apps-small", None, SMALLEST, 150);
+        let (tx, jobs) = std::sync::mpsc::channel();
+        shared.control.set(tx).unwrap();
         let mut panel = details::open(&shared, 1).unwrap();
+        let Ok(Job::Asked(id, _)) = jobs.try_recv() else {
+            panic!("no look");
+        };
+        panel.on_reply(id, Reply::App(Box::new(look(&shared))));
         shot("details", Some(&mut panel), DEFAULT, 100);
         shot("details-small", Some(&mut panel), SMALLEST, 150);
+        for a in [details::CHANGE, details::CORE + 6, details::KEEP] {
+            panel.on_event(&Event::Action(a));
+        }
+        shot("details-cores", Some(&mut panel), DEFAULT, 100);
+        shot("details-cores-small", Some(&mut panel), SMALLEST, 150);
+        for core in [0, 1, 2, 3, 6] {
+            panel.on_event(&Event::Action(details::CORE + core));
+        }
+        shot("details-no-core", Some(&mut panel), DEFAULT, 100);
+        panel.on_event(&Event::Action(details::CANCEL));
+        panel.on_event(&Event::Action(details::SEE_ALL));
+        shot("details-all", Some(&mut panel), DEFAULT, 100);
         let mut panel = settings::open(&shared).unwrap();
         shot("settings", Some(&mut panel), DEFAULT, 100);
         shot("settings-small", Some(&mut panel), SMALLEST, 150);

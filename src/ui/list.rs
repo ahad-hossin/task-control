@@ -28,11 +28,13 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT, VK_PRIOR, VK_UP,
+    VIRTUAL_KEY, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT, VK_PRIOR,
+    VK_UP,
 };
 
 use crate::apps::{self, AppKind, AppMeta, Registry};
 use crate::control::{self, Activity, Prio};
+use crate::dump;
 use crate::facts::Sign;
 use crate::model::*;
 use crate::pack;
@@ -42,8 +44,9 @@ use crate::ui::dialog;
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::graph::{self, Pt, Scale};
 use crate::ui::kit::{self, edge, faded, font, mix, rect, Look};
-use crate::ui::monitor::{Monitor, Part, View, LIST_IDS, LIST_ROWS};
+use crate::ui::monitor::{Monitor, Part, View, LIST_IDS, LIST_PROCS, LIST_ROWS};
 use crate::ui::parts::{self, COUNT, HEADING, INDENT, NAME, SMALL, TEXT};
+use crate::ui::procs::{self, Procs, FEW, LINE_H};
 use crate::ui::screens::{Cmd, Panel};
 use crate::ui::scroll::Scroll;
 use crate::ui::theme::Theme;
@@ -55,8 +58,6 @@ use crate::ui::WM_QUERY_DONE;
 
 /// Height of a row at every window size.
 pub const ROW_H: f32 = parts::ROW_H;
-/// Height of a process in the open row.
-const PROC_H: f32 = 24.0;
 
 const SORT: u32 = LIST_IDS.start;
 const CLEAR: u32 = SORT + 1;
@@ -74,13 +75,12 @@ const END: u32 = SORT + 24;
 const SUSPEND: u32 = SORT + 25;
 pub const PRIORITY: u32 = SORT + 26;
 const DETAILS: u32 = SORT + 27;
-const ALL_PROCS: u32 = SORT + 28;
+pub const ALL_PROCS: u32 = SORT + 28;
 /// The button in place of the rows when the search finds nothing.
 const RESET: u32 = SORT + 29;
-/// Processes of the open row, plus their place in it.
-const PROCS: u32 = SORT + 0x100;
-/// Processes that an open row shows at first.
-const FEW: usize = 5;
+/// The memory dump of a process of the open row, and the button that stops it.
+const DUMP: u32 = SORT + 30;
+const DUMP_STOP: u32 = SORT + 31;
 const SORTS: [SortBy; 4] = [
     SortBy::Measure,
     SortBy::Publisher,
@@ -139,8 +139,10 @@ enum Line {
     Row(usize),
     /// The buttons of the open row, which is this index.
     Actions(usize),
-    /// A process of the open row: its ID and its place.
-    Proc(u32, u32),
+    /// How far the memory dump of one of its processes is.
+    Dump,
+    /// A process of the open row: its place in `State::procs`, and how far it is indented.
+    Proc(usize, u8),
     /// Shows all processes of the open row, of which there are this many, or few again.
     MoreProcs(usize),
     /// Stands for this many apps that use next to nothing.
@@ -150,7 +152,7 @@ enum Line {
 impl Line {
     fn height(self) -> f32 {
         match self {
-            Line::Proc(..) => PROC_H,
+            Line::Proc(..) => LINE_H,
             _ => ROW_H,
         }
     }
@@ -200,9 +202,9 @@ pub struct State {
     /// Widget that gets the focus in the next frame.
     grab: Option<u32>,
     menu: bool,
-    /// The app whose row is open, and the IDs of its processes.
+    /// The app whose row is open, and its processes.
     open: Option<u32>,
-    open_procs: Vec<u32>,
+    procs: Procs,
     all_procs: bool,
     /// Where the button for the priority was last drawn.
     anchor: Rect,
@@ -707,7 +709,11 @@ impl State {
                 }
             }
             self.mark(shared);
-            self.weigh(shared, measure);
+            let saving = self.procs.dump.is_some();
+            self.weigh(shared, measure, true);
+            if let Some(app) = self.open.filter(|_| saving != self.procs.dump.is_some()) {
+                self.relist_around(app);
+            }
             return;
         }
         let before = self.line_of(self.selected).filter(|_| self.follow);
@@ -746,7 +752,7 @@ impl State {
             }
         }
         self.mark(shared);
-        self.weigh(shared, measure);
+        self.weigh(shared, measure, false);
         sort_rows(&mut self.rows, self.by);
         self.relist();
         if let (Some(from), Some(to)) = (before, self.line_of(self.selected)) {
@@ -767,14 +773,16 @@ impl State {
                 }
             }
         }
+        self.procs.mark(shared);
         let activity = lock(&shared.activity);
         for row in &mut self.rows {
             row.activity = activity.get(&row.app).copied().unwrap_or_default();
         }
     }
 
-    /// What the bars are a share of, which apps are quiet, and the processes of the open row.
-    fn weigh(&mut self, shared: &Shared, measure: Measure) {
+    /// What the bars are a share of, which apps are quiet, and the processes of the open row,
+    /// which stay in their place with `hold`.
+    fn weigh(&mut self, shared: &Shared, measure: Measure, hold: bool) {
         let known = self.rows.iter().filter_map(|r| r.value);
         let whole = match measure {
             Measure::Cpu | Measure::Gpu => Some(10_000),
@@ -793,7 +801,7 @@ impl State {
             Measure::Procs | Measure::Temp => 0,
         };
         if let Some(app) = self.open {
-            self.open_procs = procs_of(shared, app);
+            self.procs.update(shared, app, hold);
         }
     }
 
@@ -827,10 +835,14 @@ impl State {
             lines.push(Line::Row(i));
             if Some(hit.app) == open {
                 lines.push(Line::Actions(i));
-                let n = self.open_procs.len();
-                let shown = if self.all_procs { n } else { n.min(FEW) };
-                let procs = self.open_procs[..shown].iter().zip(0..);
-                lines.extend(procs.map(|(pid, k)| Line::Proc(*pid, k)));
+                if self.procs.dump.is_some() {
+                    lines.push(Line::Dump);
+                }
+                let n = self.procs.shown(false).len();
+                let most = if self.all_procs { usize::MAX } else { FEW };
+                let shown = self.procs.shown(self.all_procs && n > FEW);
+                let shown = shown.into_iter().take(most);
+                lines.extend(shown.map(|(i, depth)| Line::Proc(i, depth)));
                 if n > FEW {
                     lines.push(Line::MoreProcs(n));
                 }
@@ -945,16 +957,47 @@ fn app_of(id: u32) -> Option<u32> {
     LIST_ROWS.contains(&id).then(|| id - LIST_ROWS.start)
 }
 
-/// The IDs of the processes of an app that run now, in order.
-fn procs_of(shared: &Shared, app: u32) -> Vec<u32> {
-    let live = lock(&shared.live);
-    let mine = live.procs.iter().filter(|p| *p.1 == app);
-    let mut out: Vec<u32> = mine.map(|p| p.0.pid).collect();
-    out.sort_unstable();
-    out
+/// The ID of the process of a line in the open row.
+fn pid_of(id: u32) -> Option<u32> {
+    LIST_PROCS.contains(&id).then(|| id - LIST_PROCS.start)
 }
 
 impl State {
+    /// The line of a process, and where it is in a list at `r`.
+    fn proc_line(&self, pid: u32, r: Rect) -> Option<(usize, Rect)> {
+        let here = |l: &Line| matches!(l, Line::Proc(i, _) if self.procs.lines.get(*i).is_some_and(|p| p.key.pid == pid));
+        let at = self.lines.iter().position(here)?;
+        let y = r.y + self.top(at) - self.scroll.y;
+        let w = r.w - INDENT - PAD;
+        Some((at, rect(r.x + INDENT, y, w, LINE_H)))
+    }
+
+    /// An arrow key on a process: to the next one, or out of the open row at its ends.
+    fn step_proc(&mut self, vk: VIRTUAL_KEY, at: usize, list: Rect) -> bool {
+        let to = if vk == VK_UP { at - 1 } else { at + 1 };
+        let Some(Line::Proc(i, _)) = self.lines.get(to).copied() else {
+            self.selected = self.open;
+            if vk == VK_DOWN {
+                return self.step(vk, list, false);
+            }
+            let Some(app) = self.open else {
+                return false;
+            };
+            self.select(app);
+            self.grab = Some(LIST_ROWS.start + app);
+            return true;
+        };
+        self.grab = self
+            .procs
+            .lines
+            .get(i)
+            .map(|p| LIST_PROCS.start + p.key.pid);
+        self.scroll.set(list, self.height());
+        self.scroll.reveal(self.top(to), self.top(to + 1));
+        self.used = Some(Instant::now());
+        true
+    }
+
     /// Makes the lines again and keeps the row of `app` where it is on the screen.
     fn relist_around(&mut self, app: u32) {
         let from = self.line_of(Some(app)).map(|at| self.top(at));
@@ -995,7 +1038,10 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             let app = id - LIST_ROWS.start;
             s.open = (s.open != Some(app)).then_some(app);
             s.all_procs = false;
-            s.open_procs = s.open.map_or(Vec::new(), |app| procs_of(&m.shared, app));
+            s.procs = Procs::default();
+            if let Some(app) = s.open {
+                s.procs.update(&m.shared, app, false);
+            }
             s.selected = Some(app);
             s.relist_around(app);
             true
@@ -1003,6 +1049,10 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
         Event::Action(QUIET) => {
             s.show_quiet = !s.show_quiet;
             s.relist();
+            true
+        }
+        Event::Action(DUMP_STOP) => {
+            dump::cancel();
             true
         }
         Event::Action(a @ (END | SUSPEND | PRIORITY | DETAILS | ALL_PROCS)) => {
@@ -1026,6 +1076,21 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
                     return true;
                 }
             });
+            true
+        }
+        Event::Action(id) if LIST_PROCS.contains(&id) => {
+            let Some((_, line)) = pid_of(id).and_then(|pid| s.proc_line(pid, list)) else {
+                return false;
+            };
+            let found = pid_of(id).and_then(|pid| s.procs.find(pid));
+            let cmd = found.and_then(|p| p.open(id, procs::button(line)));
+            m.commands.extend(cmd);
+            true
+        }
+        Event::Context { id, x, y } if LIST_PROCS.contains(&id) => {
+            let found = pid_of(id).and_then(|pid| s.procs.find(pid));
+            let cmd = found.and_then(|p| p.open(id, rect(x, y, 0.0, 0.0)));
+            m.commands.extend(cmd);
             true
         }
         Event::Context { id, x, y } => {
@@ -1059,7 +1124,7 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             }
             app.is_some()
         }
-        Event::Key { vk, ctrl, .. } => {
+        Event::Key { vk, ctrl, shift } => {
             let vk = VIRTUAL_KEY(vk);
             if vk == VK_CONTROL {
                 return !std::mem::replace(&mut s.paused, true);
@@ -1067,10 +1132,25 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             if !ctrl {
                 s.paused = false; // its release was not seen
             }
+            let process = focus.and_then(pid_of);
+            if let Some((at, _)) = process.and_then(|pid| s.proc_line(pid, list)) {
+                match vk {
+                    VK_UP | VK_DOWN => return s.step_proc(vk, at, list),
+                    VK_DELETE => {
+                        let found = process.and_then(|pid| s.procs.find(pid));
+                        m.commands.extend(found.and_then(|p| p.end(shift)));
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
             let in_search = focus == Some(SEARCH_ID);
             // The arrow keys also go on from the buttons of the open row.
             let in_rows = focus.is_none_or(|id| {
-                app_of(id).is_some() || id == QUIET || (END..=ALL_PROCS).contains(&id)
+                app_of(id).is_some()
+                    || id == QUIET
+                    || (END..=ALL_PROCS).contains(&id)
+                    || id == DUMP_STOP
             });
             if vk == VK_ESCAPE {
                 return s.clear_search();
@@ -1303,7 +1383,10 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
             // With its buttons and processes, if it is open.
             let mut end = at + 1;
             while (s.lines.get(end)).is_some_and(|l| {
-                matches!(l, Line::Actions(_) | Line::Proc(..) | Line::MoreProcs(_))
+                matches!(
+                    l,
+                    Line::Actions(_) | Line::Dump | Line::Proc(..) | Line::MoreProcs(_)
+                )
             }) {
                 end += 1;
             }
@@ -1410,7 +1493,8 @@ impl State {
         };
         let end = (at + 1..self.lines.len()).find(|i| {
             let line = self.lines[*i];
-            line.height() == ROW_H && !matches!(line, Line::Actions(_) | Line::MoreProcs(_))
+            line.height() == ROW_H
+                && !matches!(line, Line::Actions(_) | Line::Dump | Line::MoreProcs(_))
         });
         let end = end.unwrap_or(self.lines.len());
         let y = parts::snap(g, r.y + self.top(at) - self.scroll.y);
@@ -1523,12 +1607,23 @@ impl State {
                         }
                     }
                 }
-                Line::Proc(pid, k) => {
-                    // Its share and its parent come with the engine that reads them.
-                    let text = format!("Process {pid}");
+                Line::Dump => {
+                    if let Some(status) = &self.procs.dump {
+                        let at = rect(indent, y, (columns.right - indent).max(0.0), h);
+                        let from = ui.widgets.len();
+                        procs::draw_dump(g, ui, (DUMP, DUMP_STOP), at, status, t);
+                        for widget in &mut ui.widgets[from..] {
+                            widget.rect = cut(widget.rect);
+                        }
+                    }
+                }
+                Line::Proc(i, depth) => {
+                    let Some(p) = self.procs.lines.get(i) else {
+                        continue;
+                    };
+                    let id = LIST_PROCS.start + p.key.pid;
                     let at = rect(indent, y, (columns.right - indent).max(0.0), h);
-                    g.text(&text, at, SMALL, t.text_secondary, Align::Left);
-                    ui.add(Widget::new(PROCS + k, Role::Text, cut(at), text));
+                    procs::draw(g, ui, id, (at, cut(at)), (p, depth), (measure, false), t);
                 }
                 Line::MoreProcs(n) => {
                     let text = if self.all_procs {
@@ -1587,7 +1682,10 @@ pub fn state_marks(state: &control::State) -> Vec<&'static str> {
         Prio::High => "High priority",
     });
     [
-        state.paused.then_some("Suspended"),
+        state.paused.then_some(match state.partly {
+            true => "Partly suspended",
+            false => "Suspended",
+        }),
         // `Some(false)` is only wanted: another program took it out of Windows.
         (state.disabled == Some(true)).then_some("Disabled"),
         (state.blocked == Some(true)).then_some("No network"),
@@ -2247,6 +2345,96 @@ mod tests {
         assert_eq!(take(&mut m.commands), [Cmd::Open(Panel::App(2))]);
         m.on_event(&Event::Action(SUSPEND));
         assert_eq!(take(&mut m.commands), [Cmd::Act(2, Verb::Suspend)]);
+    }
+
+    #[test]
+    fn a_process_has_its_own_menu_and_keys() {
+        let shared = shared(3);
+        second(&shared, T0, true, &cpu(&[90, 80, 70]));
+        let pc = |pid: u32, parent, app, cpu| ProcNow {
+            key: ProcKey { pid, start: 1 },
+            parent,
+            app,
+            cpu,
+            mem_kb: 1,
+        };
+        // App 2 was started by app 1 and has started 8 processes, one of them of app 3.
+        let mut now = vec![pc(10, 0, 1, 0), pc(20, 10, 2, 0), pc(39, 20, 3, 700)];
+        now.extend((21..28).map(|pid| pc(pid, 20, 2, 0)));
+        lock(&shared.live).proc_now = now;
+        let mut m = Monitor::new(shared);
+        let mut g = Gfx::offscreen(853, 959, 96.0).unwrap();
+        let mut ui = Ui::default();
+        m.on_event(&Event::Action(LIST_ROWS.start + 2));
+        drawn(&mut m, &mut g, &mut ui);
+        let lines = |ui: &Ui| -> Vec<u32> {
+            let ids = ui.widgets.iter().map(|w| w.id);
+            ids.filter(|id| LIST_PROCS.contains(id))
+                .map(|id| id - LIST_PROCS.start)
+                .collect()
+        };
+        // Not what has started it, and the busiest child first.
+        assert_eq!(lines(&ui), [20, 39, 21, 22, 23]);
+        m.on_event(&Event::Action(ALL_PROCS));
+        drawn(&mut m, &mut g, &mut ui);
+        assert_eq!(lines(&ui)[..3], [10, 20, 39]);
+        assert_eq!(lines(&ui).len(), 10);
+
+        let of = |pid| LIST_PROCS.start + pid;
+        let key_of = |pid| ProcKey { pid, start: 1 };
+        m.on_event(&Event::Action(of(21)));
+        let owner = of(21);
+        assert!(
+            matches!(m.commands[..], [Cmd::ProcMenu { app: 2, key, owner: o, .. }]
+            if key == key_of(21) && o == owner)
+        );
+        m.commands.clear();
+        // One of another app leads to that app, and cannot be ended from here.
+        m.on_event(&Event::Action(of(39)));
+        assert_eq!(take(&mut m.commands), [Cmd::Open(Panel::App(3))]);
+        m.on_event(&Event::Focus(Some(of(39))));
+        assert!(key(&mut m, VK_DELETE));
+        assert!(m.commands.is_empty());
+        m.on_event(&Event::Focus(Some(of(21))));
+        assert!(key(&mut m, VK_DELETE));
+        let verb = Verb::KillOne(key_of(21));
+        assert_eq!(take(&mut m.commands), [Cmd::Act(2, verb)]);
+
+        // While the memory of one is saved, that stands above them all, with its button.
+        m.list.procs.dump = Some(dump::Status {
+            pid: 21,
+            written: 1 << 30,
+            expected: 2 << 30,
+        });
+        m.list.relist();
+        drawn(&mut m, &mut g, &mut ui);
+        let (text, stop) = (ui.get(DUMP).unwrap(), ui.get(DUMP_STOP).unwrap());
+        assert_eq!(text.name, "Saving the memory of ID 21");
+        assert_eq!(text.value, "1.0 GB of about 2.0 GB");
+        assert!(stop.rect.h == 28.0 && stop.rect.y < ui.get(of(10)).unwrap().rect.y);
+
+        // The arrow keys go from line to line and out of the open row.
+        for (from, vk, to) in [
+            (21, VK_DOWN, of(22)),
+            (22, VK_UP, of(21)),
+            (10, VK_UP, LIST_ROWS.start + 2),
+            (27, VK_DOWN, LIST_ROWS.start + 3),
+        ] {
+            m.on_event(&Event::Focus(Some(of(from))));
+            assert!(key(&mut m, vk));
+            assert_eq!(m.focus, Some(to), "{from}");
+        }
+
+        // One ends while the pointer is in the list: the lines stay.
+        lock(&m.shared.live).proc_now.retain(|p| p.key.pid != 22);
+        m.on_event(&Event::Tick);
+        drawn(&mut m, &mut g, &mut ui);
+        let line = ui.get(of(22)).unwrap();
+        assert_eq!((line.value.as_str(), line.enabled), ("ended", false));
+        settle(&mut m);
+        m.on_event(&Event::Tick);
+        drawn(&mut m, &mut g, &mut ui);
+        assert!(ui.get(of(22)).is_none() && ui.get(of(23)).is_some());
     }
 
     #[test]
@@ -3148,6 +3336,14 @@ mod tests {
                     app,
                 )
             });
+            let now = procs.clone().map(|(key, app)| ProcNow {
+                key,
+                parent: 4001,
+                app,
+                cpu: 120,
+                mem_kb: 90 << 10,
+            });
+            lock(&m.shared.live).proc_now.extend(now);
             lock(&m.shared.live).procs.extend(procs);
             m.on_event(&Event::Action(LIST_ROWS.start + app));
             picture(&format!("{theme}-open"), &mut m, DEFAULT, 100, t);

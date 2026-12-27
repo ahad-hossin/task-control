@@ -5,6 +5,7 @@
 
 pub mod disks;
 pub mod locks;
+pub mod pagefile;
 pub mod services;
 pub mod startup;
 

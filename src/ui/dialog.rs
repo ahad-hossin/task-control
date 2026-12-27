@@ -4,10 +4,10 @@
 //! and is lost when that screen is gone. Esc is the first button. Text is typed in panels, not in
 //! dialogs.
 
-use crate::ui::gfx::{Gfx, Rect};
+use crate::ui::gfx::{Align, Gfx, Rect};
 pub use crate::ui::kit::Look;
 use crate::ui::kit::{self, font, rect};
-use crate::ui::theme::{Color, Theme};
+use crate::ui::theme::Theme;
 use crate::ui::widgets::{popup, Role, Ui, Widget, WINDOW_IDS};
 
 /// Widget IDs of the open dialog, which are the actions too.
@@ -24,7 +24,8 @@ pub struct Dialog {
     /// Comes back with the answer.
     pub tag: u32,
     pub title: String,
-    /// Can have several lines. What is too much for the window is cut off.
+    /// Can have several lines. What is too much for the window is cut off. A tab begins another
+    /// column beside the text before it; then the first line of each is its heading.
     pub text: String,
     /// A check box with this text, off at first.
     pub check: Option<&'static str>,
@@ -55,14 +56,28 @@ impl Dialog {
         let title_h = g.paragraph(&self.title, (0.0, 0.0), inner, big, None);
         let check_h = if self.check.is_some() { 40.0 } else { 0.0 };
         let rest = PAD + title_h + 12.0 + check_h + 20.0 + 32.0 + PAD;
-        let text_h = g.paragraph(&self.text, (0.0, 0.0), inner, normal, None);
+        let columns: Vec<&str> = self.text.split('\t').collect();
+        let part = (inner + PAD) / columns.len() as f32;
+        let (head_h, ink) = match columns.len() {
+            1 => (0.0, t.text_secondary),
+            _ => (24.0, t.text),
+        };
+        // Heading and what is below it.
+        let split = |c: &str| match c.split_once('\n').filter(|_| head_h > 0.0) {
+            Some((head, rest)) => (head.to_string(), rest.to_string()),
+            None => (String::new(), c.to_string()),
+        };
+        let pairs: Vec<(String, String)> = columns.iter().map(|c| split(c)).collect();
+        let high = |c: &(String, String)| g.paragraph(&c.1, (0.0, 0.0), part - PAD, normal, None);
+        let text_h = pairs.iter().map(high).fold(0.0, f32::max) + head_h;
         let text_h = text_h.min(h - 32.0 - rest).max(0.0);
 
-        g.rrect(rect(0.0, 0.0, w, h), 0.0, Some(Color(0x5A00_0000)), None);
+        g.dim();
         let ch = rest + text_h;
         let card = rect(((w - cw) / 2.0).round(), ((h - ch) / 2.0).round(), cw, ch);
         ui.begin_modal(card);
-        ui.dialog = format!("{}. {}", self.title, self.text);
+        let text = columns.join("\n");
+        ui.dialog = format!("{}. {text}", self.title);
         popup(g, card, 12.0, t);
         let (x, mut y) = (card.x + PAD, card.y + PAD);
         g.paragraph(&self.title, (x, y), inner, big, Some(t.text));
@@ -72,9 +87,14 @@ impl Dialog {
         if text_h > 0.0 {
             let at = rect(x, y, inner, text_h);
             g.push_clip(at);
-            g.paragraph(&self.text, (x, y), inner, normal, Some(t.text_secondary));
+            for (i, (head, rest)) in pairs.iter().enumerate() {
+                let x = x + part * i as f32;
+                let at = rect(x, y, part - PAD, 20.0);
+                g.text(head, at, font(13, 400), t.text_secondary, Align::Left);
+                g.paragraph(rest, (x, y + head_h), part - PAD, normal, Some(ink));
+            }
             g.pop_clip();
-            ui.add(Widget::new(TEXT, Role::Text, at, self.text.clone()));
+            ui.add(Widget::new(TEXT, Role::Text, at, text));
         }
         y += text_h;
         if let Some(text) = self.check {

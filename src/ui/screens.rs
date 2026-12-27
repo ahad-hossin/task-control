@@ -20,7 +20,7 @@
 
 use std::sync::Arc;
 
-use crate::model::Measure;
+use crate::model::{Measure, ProcKey};
 use crate::recorder::{Reply, Shared};
 use crate::ui::actions::Verb;
 use crate::ui::dialog::Dialog;
@@ -28,7 +28,7 @@ use crate::ui::gfx::{Gfx, Rect};
 use crate::ui::monitor::Monitor;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{Event, Menu, Ui};
-use crate::ui::{apps, cost, details, event_panel, events, settings, system};
+use crate::ui::{apps, cost, details, event_panel, events, pagefile, run, settings, system};
 
 /// What fills the area between the title bar and the navigation bar, or the panel in it.
 ///
@@ -136,6 +136,10 @@ pub enum Panel {
     Event(i64),
     Cost,
     Settings,
+    /// Starts a program.
+    Run,
+    /// The page file.
+    PageFile,
 }
 
 impl Panel {
@@ -145,6 +149,8 @@ impl Panel {
             Panel::Event(_) => 5,
             Panel::Settings => 6,
             Panel::Cost => 9,
+            Panel::Run => 10,
+            Panel::PageFile => 11,
         }
     }
 }
@@ -172,6 +178,13 @@ pub enum Cmd {
     /// Opens the menu of an app for the widget `owner`, whose place is `anchor`.
     AppMenu {
         app: u32,
+        owner: u32,
+        anchor: Rect,
+    },
+    /// The same for one process of an app.
+    ProcMenu {
+        app: u32,
+        key: ProcKey,
         owner: u32,
         anchor: Rect,
     },
@@ -210,6 +223,8 @@ pub fn panel(p: &Panel, shared: &Arc<Shared>) -> Option<Box<dyn Screen>> {
         Panel::Event(event) => event_panel::open(shared, event),
         Panel::Cost => cost::open(shared),
         Panel::Settings => settings::open(shared),
+        Panel::Run => run::open(shared),
+        Panel::PageFile => pagefile::open(shared),
     }
 }
 

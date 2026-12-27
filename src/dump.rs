@@ -2,8 +2,8 @@
 
 use std::ffi::c_void;
 use std::fs;
-use std::io::{PipeWriter, Read, Write as _};
-use std::os::windows::fs::{FileExt, OpenOptionsExt};
+use std::io::{ErrorKind, PipeWriter, Read, Write as _};
+use std::os::windows::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::null;
@@ -18,7 +18,7 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Storage::FileSystem::{
     FileDispositionInfo, GetFileType, MoveFileW, SetFileInformationByHandle, DELETE,
-    FILE_DISPOSITION_INFO, FILE_TYPE_DISK,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_TYPE_DISK,
 };
 use windows::Win32::System::Diagnostics::Debug::{
     CancelCallback, IoFinishCallback, IoStartCallback, IoWriteAllCallback, MiniDumpWithFullMemory,
@@ -74,6 +74,12 @@ fn running() -> MutexGuard<'static, Option<Status>> {
 
 pub fn now() -> Option<Status> {
     *running()
+}
+
+/// For pictures: what `now` says, without a dump.
+#[cfg(test)]
+pub fn pretend(status: Option<Status>) {
+    *running() = status;
 }
 
 /// Stops the dump that is being saved; its file is deleted.
@@ -184,6 +190,87 @@ pub(crate) fn remove_old_parts(dir: &Path) {
         if entry.file_name().to_string_lossy().ends_with(".dmp.part") {
             let _ = fs::remove_file(entry.path());
         }
+    }
+}
+
+/// The dumps that this run has saved: the only ones that `delete_saved` takes.
+static SAVED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+const DELETE_IN_USE: &str =
+    "Another program is using it, so it was not deleted. Close that program and try again.";
+
+/// A dump of the data folder `dir` by its form: directly in `dumps`, ending in .dmp, and neither
+/// it nor that folder a link.
+fn is_dump(dir: &Path, file: &Path) -> bool {
+    let folder = dir.join("dumps");
+    let plain = |p: &Path| {
+        let meta = fs::symlink_metadata(p).ok()?;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0).then_some(meta)
+    };
+    file.parent() == Some(folder.as_path())
+        && file
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("dmp"))
+        && plain(&folder).is_some_and(|m| m.is_dir())
+        && plain(file).is_some_and(|m| m.is_file())
+}
+
+fn delete(dir: &Path, file: &Path) -> std::result::Result<(), String> {
+    if matches!(fs::symlink_metadata(file), Err(e) if e.kind() == ErrorKind::NotFound) {
+        return Err("It is not there any more".into());
+    }
+    if !is_dump(dir, file) {
+        return Err("This is not a memory dump of Task Control".into());
+    }
+    fs::remove_file(file).map_err(|e| match e.raw_os_error() {
+        // In use, or mapped into a program that reads it.
+        Some(5 | 32) => DELETE_IN_USE.into(),
+        _ => format!("It could not be deleted: {e}"),
+    })
+}
+
+/// Deletes a dump that this run has saved into the data folder `dir`, and no other file.
+pub(crate) fn delete_saved(dir: &Path, file: &Path) -> std::result::Result<(), String> {
+    let saved = SAVED.lock().unwrap_or_else(PoisonError::into_inner);
+    if !saved.iter().any(|f| f == file) {
+        return Err("Task Control has not saved this file since it started".into());
+    }
+    delete(dir, file)
+}
+
+fn all(dir: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    let entries = fs::read_dir(dir.join("dumps")).into_iter().flatten();
+    entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(move |p| is_dump(dir, p))
+}
+
+/// How many dumps the data folder `dir` holds, and their bytes.
+pub(crate) fn stored(dir: &Path) -> (u32, u64) {
+    let size = |p: PathBuf| fs::metadata(p).map_or(0, |m| m.len());
+    all(dir).fold((0, 0), |(n, bytes), p| (n + 1, bytes + size(p)))
+}
+
+/// Deletes every dump of the data folder `dir`. The result in words.
+pub(crate) fn delete_all(dir: &Path) -> String {
+    let (mut done, mut left, mut why) = (0, 0, String::new());
+    for file in all(dir).collect::<Vec<_>>() {
+        match delete(dir, &file) {
+            Ok(()) => done += 1,
+            Err(e) => (left, why) = (left + 1, e),
+        }
+    }
+    let files = |n| {
+        if n == 1 {
+            "1 file".into()
+        } else {
+            format!("{n} files")
+        }
+    };
+    match left {
+        0 => format!("Deleted {}.", files(done)),
+        _ => format!("Deleted {}. {} left. {why}", files(done), files(left)),
     }
 }
 
@@ -557,6 +644,8 @@ fn write_while(
         )
     }
     .map_err(|e| failed(&e.message()))?;
+    let mut saved = SAVED.lock().unwrap_or_else(PoisonError::into_inner);
+    saved.push(done.clone());
     Ok(Saved {
         file: done,
         without_dotnet: code == 1,
@@ -707,6 +796,77 @@ mod tests {
             ".._.._a_b_c_.exe-7-t.dmp"
         );
         assert!(file_name(&"x".repeat(500), 7, "t").len() < 80);
+    }
+
+    /// Only test folders. A junction needs no rights to make.
+    #[test]
+    fn only_dumps_of_this_run_are_deleted() {
+        let dir = test_dir("dump delete");
+        let folder = dir.join("dumps");
+        fs::create_dir_all(folder.join("sub")).unwrap();
+        let make = |p: PathBuf| {
+            fs::write(&p, "1234").unwrap();
+            SAVED.lock().unwrap().push(p.clone());
+            p
+        };
+        // Never saved by this run.
+        let other = folder.join("other.dmp");
+        fs::write(&other, "12345").unwrap();
+        assert!(delete_saved(&dir, &other)
+            .unwrap_err()
+            .contains("has not saved"));
+        // Saved, but not of the right form.
+        for p in [
+            make(dir.join("outside.dmp")),
+            make(folder.join("sub").join("deep.dmp")),
+            make(folder.join("notes.txt")),
+        ] {
+            assert!(delete_saved(&dir, &p)
+                .unwrap_err()
+                .contains("not a memory dump"));
+            assert!(p.exists());
+        }
+        let held = make(folder.join("held.dmp"));
+        assert_eq!(stored(&dir), (2, 9));
+        let open = fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&held)
+            .unwrap();
+        assert_eq!(delete_saved(&dir, &held).unwrap_err(), DELETE_IN_USE);
+        let said = delete_all(&dir);
+        assert!(
+            said.starts_with("Deleted 1 file. 1 file left. Another program"),
+            "{said}"
+        );
+        assert!(!other.exists() && held.exists());
+        drop(open);
+        delete_saved(&dir, &held).unwrap();
+        assert_eq!(
+            delete_saved(&dir, &held).unwrap_err(),
+            "It is not there any more"
+        );
+
+        // A `dumps` folder that is a junction to somewhere else.
+        let away = test_dir("dump delete away");
+        let kept = away.join("kept.dmp");
+        fs::write(&kept, "1").unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        let made = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&folder, &away])
+            .creation_flags(0x0800_0000) // no window
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        SAVED.lock().unwrap().push(folder.join("kept.dmp"));
+        assert!(delete_saved(&dir, &folder.join("kept.dmp")).is_err());
+        assert_eq!(stored(&dir), (0, 0));
+        delete_all(&dir);
+        assert!(kept.exists());
+        fs::remove_dir(&folder).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&away).unwrap();
     }
 
     #[test]

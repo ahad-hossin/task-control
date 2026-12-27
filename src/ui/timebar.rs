@@ -3294,7 +3294,11 @@ mod tests {
         }
         // A press does not wait for the next frame.
         let before = seen.frames().0;
-        for (msg, x) in [(WM_MOUSEMOVE, 60), (WM_LBUTTONDOWN, 60), (WM_LBUTTONUP, 60)] {
+        for (msg, x) in [
+            (WM_MOUSEMOVE, 160),
+            (WM_LBUTTONDOWN, 160),
+            (WM_LBUTTONUP, 160),
+        ] {
             // SAFETY: plain calls to a window of this thread.
             unsafe {
                 SendMessageW(hwnd, msg, None, Some(LPARAM(200 << 16 | x)));

@@ -24,6 +24,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::db;
+use crate::dump;
 use crate::recorder::{lock, Reply, Shared, WriterMsg};
 use crate::sensors::{self, pawnio};
 use crate::setup::taskmgr::{self, Redirect};
@@ -42,7 +43,7 @@ use crate::ui::{fmt, window, WM_KEYS};
 /// `taskmgr::state` and `set`: S3.
 const TASKMGR: bool = true;
 /// Whoever reads `tabs_hidden`: S12.
-const TABS: bool = false;
+const TABS: bool = true;
 /// Whoever reads `hotkey_show` and `hotkey_pause`, and `keys.rs`: S10.
 const SHORTCUTS: bool = true;
 /// Whoever reads `confirm_kill`: A6.
@@ -90,10 +91,12 @@ enum Row {
     Original,
     About,
     Exit,
+    /// Shown only when there are dumps.
+    Dumps,
 }
 
 /// From top to bottom, and whether it is shown. What most people look for comes first.
-const ROWS: [(Row, bool); 20] = [
+const ROWS: [(Row, bool); 21] = [
     (Row::Start, true),
     (Row::Taskmgr, TASKMGR),
     (Row::Theme, true),
@@ -105,6 +108,7 @@ const ROWS: [(Row, bool); 20] = [
     (Row::AskDisable, ASK_DISABLE),
     (Row::Pause, PAUSE),
     (Row::History, true),
+    (Row::Dumps, true),
     (Row::CpuTemp, CPU_TEMP),
     (Row::Limits, LIMITS),
     (Row::Price, PRICE),
@@ -146,7 +150,7 @@ impl Row {
             | Row::Tabs
             | Row::Shortcuts => "General",
             Row::AskKill | Row::AskDisable => "Apps",
-            Row::Pause | Row::History => "Recording",
+            Row::Pause | Row::History | Row::Dumps => "Recording",
             Row::CpuTemp | Row::Limits | Row::Price => "Temperature and power",
             Row::PauseRules | Row::Supply | Row::Wall | Row::Original => RARE,
             Row::About | Row::Exit => "Task Control",
@@ -206,7 +210,7 @@ const FIELDS: [Field; 7] = [
 ];
 
 /// Setting and name of what `tabs_hidden` can have.
-const TAB_NAMES: [(&str, &str); 8] = [
+pub const TAB_NAMES: [(&str, &str); 8] = [
     ("cpu", "CPU"),
     ("memory", "Memory"),
     ("disk", "Disk"),
@@ -237,6 +241,8 @@ enum Got {
     Redirect(Redirect),
     /// Bytes. `None`: it could not be read.
     Size(Option<u64>),
+    /// Files and bytes.
+    Dumps(u32, u64),
     Note(Row, String),
 }
 
@@ -268,6 +274,8 @@ struct Settings {
     logon: Option<Result<bool, String>>,
     redirect: Option<Redirect>,
     size: Option<Option<u64>>,
+    /// Saved memory dumps: files and bytes.
+    dumps: (u32, u64),
     /// Requests on their way.
     busy: Vec<(u64, Row)>,
     clearing: Option<u64>,
@@ -343,6 +351,12 @@ fn history_size(shared: &Shared) -> Option<u64> {
     Some(size("history.db")? + size("history.db-wal").unwrap_or(0))
 }
 
+fn dumps(shared: &Shared) -> Vec<Got> {
+    let dir = shared.data_dir.as_deref();
+    let (files, bytes) = dir.map_or((0, 0), dump::stored);
+    vec![Got::Dumps(files, bytes)]
+}
+
 /// Runs the installer and waits for it. It has messages of its own and, if all goes well, ends
 /// this copy.
 fn install() -> Result<(), String> {
@@ -368,6 +382,7 @@ impl Settings {
             logon: None,
             redirect: None,
             size: None,
+            dumps: (0, 0),
             busy: Vec::new(),
             clearing: None,
             from,
@@ -393,6 +408,7 @@ impl Settings {
             self.run(Row::Taskmgr, |_| vec![Got::Redirect(taskmgr::state())]);
         }
         self.run(Row::History, |s| vec![Got::Size(history_size(s))]);
+        self.run(Row::Dumps, |s| dumps(s));
     }
 
     /// Runs `job` on a thread of its own. The row waits for it.
@@ -524,6 +540,12 @@ impl Settings {
                 };
                 return ("database", "History", text);
             }
+            Row::Dumps => {
+                let (files, bytes) = self.dumps;
+                let s = if files == 1 { "file" } else { "files" };
+                let text = format!("{files} {s}, {}", fmt::bytes(bytes));
+                return ("database", "Memory dumps", text);
+            }
             Row::Original => (
                 "monitor",
                 "Windows Task Manager",
@@ -594,6 +616,9 @@ impl Settings {
                 look: Look::Plain,
                 action: 0,
             },
+            Row::Dumps if !enabled => Control::Word("Deleting\u{2026}"),
+            Row::Dumps if self.dumps.0 == 0 => Control::None,
+            Row::Dumps => button("Delete all", "Delete all memory dumps"),
             Row::Original => button("Open", "Open Windows Task Manager"),
             Row::About => Control::Button {
                 text: "Show",
@@ -697,6 +722,12 @@ impl Settings {
                 "All graphs and app times recorded until now are deleted, and the free space history of your disks. This cannot be undone.\n\nEvents, disk health, settings and app rules stay. Recording goes on.",
                 ("Clear", Look::Danger),
             ),
+            (Row::Dumps, _) => self.ask(
+                row,
+                "Delete all memory dumps?",
+                "Every memory dump that Task Control has saved is deleted. This cannot be undone.",
+                ("Delete all", Look::Danger),
+            ),
             (Row::Original, _) => self.run(row, move |_| {
                 let done = taskmgr::open_original().map_err(setup::plain);
                 done.err().map(|why| Got::Note(row, why)).into_iter().collect()
@@ -730,6 +761,13 @@ impl Settings {
             self.replace(true);
         } else if tag == Row::CpuTemp as u32 {
             self.switch_cpu_temp(true);
+        } else if tag == Row::Dumps as u32 {
+            self.run(Row::Dumps, |s| {
+                let said = s.data_dir.as_deref().map(dump::delete_all);
+                let mut got = dumps(s);
+                got.extend(said.map(|said| Got::Note(Row::Dumps, said)));
+                got
+            });
         } else if tag == Row::History as u32 {
             let shared = self.shared.clone();
             let job: crate::recorder::DbJob = Box::new(move |db| {
@@ -1157,6 +1195,10 @@ impl Screen for Settings {
         // Groups by heading and space, no lines.
         let mut group = "";
         for row in self.rows.clone() {
+            // Without dumps only what was just said about them stays.
+            if row == Row::Dumps && self.dumps.0 == 0 && !self.notes.iter().any(|n| n.0 == row) {
+                continue;
+            }
             if row.group() != group {
                 group = row.group();
                 y += if y > r.y { 16.0 } else { 8.0 };
@@ -1223,6 +1265,7 @@ impl Screen for Settings {
                 Got::Logon(state) => self.logon = Some(state),
                 Got::Redirect(state) => self.redirect = Some(state),
                 Got::Size(size) => self.size = Some(size),
+                Got::Dumps(files, bytes) => self.dumps = (files, bytes),
                 Got::Note(row, text) => self.note(row, text),
             }
         }
@@ -1403,6 +1446,7 @@ mod tests {
             (Row::Taskmgr, "Replace Task Manager?"),
             (Row::CpuTemp, "Turn on CPU temperature?"),
             (Row::History, "Clear the history?"),
+            (Row::Dumps, "Delete all memory dumps?"),
         ] {
             p.on_event(&Event::Action(row.id(0)));
             let Some(Cmd::Ask(d)) = p.commands().pop() else {
@@ -1446,6 +1490,7 @@ mod tests {
         };
         assert_eq!(yes(&mut p, Row::Taskmgr), [Row::Taskmgr]);
         assert_eq!(yes(&mut p, Row::CpuTemp), [Row::CpuTemp]);
+        assert_eq!(yes(&mut p, Row::Dumps), [Row::Dumps]);
         p.redirect = Some(Redirect::On);
         set(&p, "cpu_temp", "1");
         for row in [Row::Taskmgr, Row::CpuTemp] {
@@ -1604,11 +1649,13 @@ mod tests {
             Row::Theme,
             Row::Accent,
             Row::TempUnit,
+            Row::Tabs,
             Row::Shortcuts,
             Row::AskKill,
             Row::AskDisable,
             Row::Pause,
             Row::History,
+            Row::Dumps,
             Row::CpuTemp,
             Row::Limits,
             Row::Price,
@@ -1678,6 +1725,12 @@ mod tests {
         let (mut p, _rx) = panel(&all());
         p.logon = Some(Ok(true));
         p.redirect = Some(Redirect::On);
+        // Without dumps there is no row for them.
+        let (_, ui) = draw(&mut p, None, 100, &light());
+        assert!(ui.get(Row::Dumps.id(TITLE)).is_none());
+        p.dumps = (2, 3_328_599_654);
+        let (_, ui) = draw(&mut p, None, 100, &light());
+        assert_eq!(ui.get(Row::Dumps.id(TEXT)).unwrap().name, "2 files, 3.1 GB");
         // The rare ones are one click away.
         let (_, ui) = draw(&mut p, None, 100, &light());
         assert!(ui.get(Row::Wall.id(0)).is_none());
@@ -1727,6 +1780,7 @@ mod tests {
                 let (mut p, _rx) = panel(&now);
                 p.logon = Some(Ok(true));
                 p.size = Some(Some(180 << 20));
+                p.dumps = (2, 3_328_599_654);
                 save(&format!("{name}-now-{zoom}"), &mut p, None, zoom, &t);
                 p.menu = Some(Row::Accent);
                 save(&format!("{name}-menu-{zoom}"), &mut p, None, zoom, &t);
