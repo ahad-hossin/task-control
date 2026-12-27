@@ -152,7 +152,6 @@ impl EventPanel {
             let by = names.meta(*app).map_or(String::new(), |m| m.by().into());
             drop(names);
             let path_h = g.paragraph(path, (0.0, 0.0), inner.w, SMALL, None);
-            kit::card(g, rect(r.x, y, r.w, 40.0 + 44.0 + path_h + 14.0), t);
             let mut at = head(g, ui, APP_HEAD, y, "App info");
             let row = rect(r.x + 8.0, at, r.w - 16.0, 36.0);
             if self.app_opens && ui.hot == Some(APP) {
@@ -188,8 +187,6 @@ impl EventPanel {
             y = self.draw_detail(g, ui, rect(r.x, y, r.w, 0.0), &s.ev.detail, t) + GAP;
         }
         let about = s.ev.kind.about();
-        let h = g.paragraph(about, (0.0, 0.0), inner.w, TEXT, None);
-        kit::card(g, rect(r.x, y, r.w, 40.0 + h + 16.0), t);
         let at = head(g, ui, ABOUT_HEAD, y, "About");
         let place = (rect(inner.x, at, inner.w, 0.0), TEXT);
         Self::say(g, ui, ABOUT, place, about, t) + 16.0 + GAP
@@ -216,8 +213,6 @@ impl EventPanel {
             .iter()
             .map(|l| g.paragraph(l.1, (0.0, 0.0), place(l.0).1, SMALL, None))
             .collect();
-        let all: f32 = heights.iter().map(|h| h + 6.0).sum();
-        kit::card(g, rect(r.x, r.y, r.w, 40.0 + all + 10.0), t);
         let at = rect(inner.x, r.y + 12.0, inner.w, 20.0);
         kit::heading(g, ui, DETAIL_HEAD, at, "Details", t);
         let mut y = r.y + 40.0;

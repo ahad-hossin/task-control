@@ -169,10 +169,11 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
                 owner: Page::Monitor.owner(),
                 tag: INSTALL,
                 title: "Turn on CPU temperature?".into(),
-                text: "To read the CPU temperature, Task Control needs a driver (PawnIO, by \
+                text:
+                    "To read the CPU temperature, Task Control needs a driver (PawnIO, by \
                        namazso, signed by Microsoft). If it is not on this PC yet, it is installed \
                        now.\nIt can be removed at any time in Settings or by removing Task Control."
-                    .into(),
+                        .into(),
                 check: None,
                 buttons: vec![
                     ("Cancel".into(), Look::Plain),
@@ -271,7 +272,12 @@ pub fn draw_graph(m: &Monitor, g: &mut Gfx, r: Rect, t: &Theme) {
             };
             sum += v;
             let top = snap(base - scale.y(sum) * plot.h);
-            g.rrect(rect(a, top, b - a, y - top), 0.0, Some(tone(layer, t)), None);
+            g.rrect(
+                rect(a, top, b - a, y - top),
+                0.0,
+                Some(tone(layer, t)),
+                None,
+            );
             y = top;
         }
     }
@@ -394,8 +400,12 @@ mod tests {
 
     #[test]
     fn layers_add_up_to_the_line() {
-        let rows = (0..20)
-            .map(|i| powered(T0 + i, [Some(800 + i as u64), Some(2100), Some(310), Some(36)]));
+        let rows = (0..20).map(|i| {
+            powered(
+                T0 + i,
+                [Some(800 + i as u64), Some(2100), Some(310), Some(36)],
+            )
+        });
         let mut m = Monitor::new(shared(rows));
         open(&mut m, Measure::Power);
         let data: Vec<Pt> = m.points().iter().filter(|p| p.n > 0).copied().collect();

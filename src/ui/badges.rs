@@ -1,4 +1,4 @@
-//! Badges of events above the graph. E8.
+//! Marks of events: small dots on the bottom line of the graph, with their text on hover. E8.
 //!
 //! A part of the Monitor screen: how the parts work together is in `monitor.rs`. Widget IDs and
 //! actions from `monitor::BADGE_IDS`.
@@ -11,18 +11,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_LEFT, VK_RIGHT
 use std::sync::atomic::Ordering::Relaxed;
 
 use crate::events::store::{self, Filter};
-use crate::events::{Mark, Stored};
+use crate::events::{Kind, Mark, Stored};
 use crate::recorder::{lock, Reply};
-use crate::ui::events::{sign, subject};
+use crate::ui::events::subject;
 use crate::ui::fmt;
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::graph::plot_rect;
-use crate::ui::kit::{faded, font, rect};
+use crate::ui::kit::{edge, font, rect};
 use crate::ui::monitor::{Monitor, Part, View, BADGE_IDS};
 use crate::ui::screens::{Cmd, Page, Panel};
 use crate::ui::theme::Theme;
 use crate::ui::timebar::Range;
-use crate::ui::widgets::{Event, Menu, MenuItem, Role, Ui, Widget};
+use crate::ui::widgets::{inside, Event, Menu, MenuItem, Role, Ui, Widget};
 
 /// Actions of the menu of a badge: its events, and the page with all.
 const PICK: u32 = BADGE_IDS.start + 1;
@@ -30,9 +30,10 @@ const ALL: u32 = BADGE_IDS.start + 0x20;
 /// A badge has this plus the ID of its newest event, as far as there are numbers.
 const BADGES: u32 = BADGE_IDS.start + 0x100;
 
-/// Badges closer than this become one. It is also the width of a bucket in the database.
+/// Marks closer than this become one. It is also the width of a bucket in the database.
 const NEAR: f32 = 26.0;
-const WIDE: f32 = 24.0;
+/// The place of a mark that the mouse finds.
+const WIDE: f32 = 12.0;
 /// Most events a menu names.
 const NAMED: usize = 10;
 /// How far a live view is asked ahead: an event can be newer than the newest row.
@@ -223,15 +224,20 @@ fn menu(m: &Monitor, badge: &Badge, all: &[Stored]) -> Menu {
     }
 }
 
-/// Whether the row has a place on the screen. Always, so that the graph does not jump when the
-/// first event comes.
-pub fn shown(_m: &Monitor) -> bool {
-    true
+/// The part of the graph's rectangle `r` above the marks, for the graph's own widget.
+pub fn above(r: Rect) -> Rect {
+    let plot = plot_rect(r);
+    rect(r.x, r.y, r.w, plot.y + plot.h - WIDE / 2.0 - r.y)
 }
 
-/// Draws into `Layout::badges`, after the graph and not in the per-core view.
+/// True when the point is on a mark, which then has the mouse and not the graph.
+pub fn hit(m: &Monitor, x: f32, y: f32) -> bool {
+    m.badges.seen.iter().any(|b| inside(b.rect, x, y))
+}
+
+/// Draws onto the graph `r`, after it and not in the per-core view.
 pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
-    let plot = plot_rect(m.layout.graph);
+    let plot = plot_rect(r);
     load(m, plot.w);
     if let Some(id) = m.badges.grab.take() {
         ui.focus = Some(id);
@@ -246,9 +252,14 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     for (x, mark) in join(marks, |t| m.x_at(t)) {
         let mut id = BADGES + mark.id.rem_euclid(i64::from(BADGE_IDS.end - BADGES)) as u32;
         while seen.iter().any(|b| b.id == id) {
-            id = if id + 1 < BADGE_IDS.end { id + 1 } else { BADGES };
+            id = if id + 1 < BADGE_IDS.end {
+                id + 1
+            } else {
+                BADGES
+            };
         }
-        let rect = rect(x - WIDE / 2.0, r.y, WIDE, r.h);
+        let y = plot.y + plot.h - WIDE / 2.0;
+        let rect = rect(x - WIDE / 2.0, y, WIDE, WIDE);
         seen.push(Badge { id, mark, rect });
     }
     // The one place where Tab stops.
@@ -256,37 +267,33 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     let stop = stop.or(seen.last()).map(|b| b.id);
     for b in &seen {
         let (n, mid) = (b.mark.n, b.rect.x + WIDE / 2.0);
-        // On whole pixels, or it would be wide and pale.
-        let x = ((mid * g.scale()).floor() + 0.5) / g.scale();
-        let color = faded(t.event_badge, 0.6);
-        let (top, bottom) = (r.y + r.h, plot.y + plot.h);
-        g.line((x, top), (x, bottom), color, 1.0, false);
-        let what = if n == 1 {
-            sign(g, b.mark.kind, b.rect, t);
-            b.mark.kind.title().to_string()
-        } else {
-            let text = match n {
-                100.. => "99+".into(),
-                n => n.to_string(),
-            };
-            g.rrect(b.rect, 5.0, Some(t.event_badge), None);
-            let font = font(if n < 100 { 12 } else { 11 }, 700);
-            g.text(&text, b.rect, font, t.on_badge, Align::Center);
-            format!("{n} events")
+        // Color only for what needs attention.
+        let color = match b.mark.kind {
+            Kind::Crash | Kind::Unexpected | Kind::TempHigh | Kind::DiskHealth => t.return_live,
+            _ => t.text_secondary,
         };
+        let big = ui.hot == Some(b.id) || ui.focus == Some(b.id);
+        let d = if big { 9.0 } else { 6.0 };
+        let dot = rect(mid - d / 2.0, plot.y + plot.h - d / 2.0, d, d);
+        g.rrect(dot, d / 2.0, Some(color), None);
+        let what = match n {
+            1 => b.mark.kind.title().to_string(),
+            n => format!("{n} events"),
+        };
+        let name = format!("{what}, {}", time_text(b.mark.t, span));
         if ui.hot == Some(b.id) {
-            g.rrect(b.rect, 5.0, None, Some((t.text, 1.0)));
+            let font = font(12, 400);
+            let w = g.text_width(&name, font).ceil() + 17.0;
+            let left = (mid - w / 2.0).clamp(r.x, (r.x + r.w - w).max(r.x));
+            let at = rect(left, b.rect.y - 24.0, w, 22.0);
+            g.rrect(at, 6.0, Some(t.tooltip), edge(t));
+            g.text(&name, at, font, t.on_tooltip, Align::Center);
         }
         ui.add(Widget {
             action: b.id,
             expanded: (n > 1).then_some(false),
             tab: stop == Some(b.id),
-            ..Widget::new(
-                b.id,
-                Role::Button,
-                b.rect,
-                format!("{what}, {}", time_text(b.mark.t, span)),
-            )
+            ..Widget::new(b.id, Role::Button, b.rect, name)
         });
     }
     m.badges.seen = seen;

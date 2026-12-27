@@ -6,6 +6,7 @@
 //! filter, all of them again after a change of `Shared::events_gen`, more of them near the end of
 //! the list. There is one question at a time; a new filter makes the answer to the old one void.
 
+use std::collections::HashMap;
 use std::mem::take;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
@@ -48,6 +49,9 @@ const SEARCH_CLEAR: u32 = IDS + 0x104;
 const ALL_APPS: u32 = IDS + 0x105;
 const NOTE: u32 = IDS + 0x106;
 const BAR: u32 = IDS + 0x107;
+const MORE: u32 = IDS + 0x108;
+const GROUP_CHIP: u32 = IDS + 0x109;
+const UNREAD_CHIP: u32 = IDS + 0x10A;
 /// Actions of the filter menu: everything, and then each of `GROUPS`.
 const PICK: u32 = IDS + 0x200;
 /// The heading of a day has this plus its date as a number.
@@ -118,8 +122,13 @@ struct Events {
     /// A thread waits for the end of `REST`.
     resting: Arc<AtomicBool>,
     filter: Filter,
-    /// Newest first.
+    /// Newest first; equal events in a row are one.
     rows: Vec<Stored>,
+    /// The other events that a row stands for.
+    same: HashMap<i64, Vec<i64>>,
+    /// How many events the database gave, and the oldest of them.
+    had: usize,
+    oldest: Option<(i64, i64)>,
     days: Vec<Day>,
     /// What `rows` are the answer to: filter and `events_gen`.
     loaded: Option<(Filter, u32)>,
@@ -132,8 +141,9 @@ struct Events {
     scroll: Scroll,
     /// Where the rows are.
     view: Rect,
-    /// Place of the filter button.
+    /// Place of the filter button and of "More".
     anchor: Rect,
+    more_at: Rect,
     focus: Option<u32>,
     selected: Option<i64>,
     /// Row number of the selected one, also when it is gone.
@@ -155,6 +165,9 @@ impl Events {
             resting: Arc::default(),
             filter: Filter::default(),
             rows: Vec::new(),
+            same: HashMap::new(),
+            had: 0,
+            oldest: None,
             days: Vec::new(),
             loaded: None,
             more: false,
@@ -164,6 +177,7 @@ impl Events {
             scroll: Scroll::default(),
             view: Rect::default(),
             anchor: Rect::default(),
+            more_at: Rect::default(),
             focus: None,
             selected: None,
             at: 0,
@@ -185,10 +199,10 @@ impl Events {
         let (mut before, mut limit) = (None, PAGE);
         if let Some((_, had)) = self.loaded.as_ref().filter(|l| same(&l.0)) {
             if *had != gen {
-                limit = PAGE.max(self.rows.len() as u32);
+                limit = PAGE.max(self.had as u32);
             } else {
                 let left = self.height() - self.scroll.y - self.view.h;
-                before = self.rows.last().map(|s| (s.ev.t, s.id));
+                before = self.oldest;
                 if !self.more || left > AHEAD || before.is_none() {
                     return;
                 }
@@ -237,7 +251,11 @@ impl Events {
         let seen: Vec<_> = seen
             .map(|i| (self.rows[i].id, self.top_of(i) - self.scroll.y))
             .collect();
-        self.rows = rows;
+        self.rows.clear();
+        self.same.clear();
+        self.had = 0;
+        self.oldest = None;
+        self.add(rows);
         self.relist();
         if !keep {
             self.scroll.y = 0.0;
@@ -245,6 +263,26 @@ impl Events {
             let there = seen.iter().find_map(|(id, at)| Some((self.find(*id)?, at)));
             if let Some((i, at)) = there {
                 self.scroll.y = self.top_of(i) - at;
+            }
+        }
+    }
+
+    /// Appends older events, joining equal ones that follow each other on a day.
+    fn add(&mut self, older: Vec<Stored>) {
+        self.had += older.len();
+        self.oldest = older.last().map(|s| (s.ev.t, s.id)).or(self.oldest);
+        for s in older {
+            let equal = |a: &&mut Stored| {
+                (a.ev.kind, a.app, &a.ev.subject) == (s.ev.kind, s.app, &s.ev.subject)
+                    && date_of(a.ev.t) == date_of(s.ev.t)
+            };
+            match self.rows.last_mut().filter(equal) {
+                Some(row) => {
+                    row.ev.n = row.ev.n.saturating_add(s.ev.n);
+                    row.read &= s.read;
+                    self.same.entry(row.id).or_default().push(s.id);
+                }
+                None => self.rows.push(s),
             }
         }
     }
@@ -395,8 +433,10 @@ impl Events {
                     MenuItem::new(name, action).checked(self.filter.group == group)
                 };
                 let groups = GROUPS.iter().zip(PICK + 1..);
+                let unread = MenuItem::new("Unread only", UNREAD).checked(self.filter.unread);
                 let items = std::iter::once(item(PICK, "All events", None))
-                    .chain(groups.map(|((g, name), id)| item(id, name, Some(*g))));
+                    .chain(groups.map(|((g, name), id)| item(id, name, Some(*g))))
+                    .chain([MenuItem::separator(), unread]);
                 let menu = Menu {
                     owner: GROUP,
                     anchor: self.anchor,
@@ -404,7 +444,28 @@ impl Events {
                 };
                 self.out.push(Cmd::Menu(menu));
             }
-            UNREAD => self.set_filter(|f| f.unread = !f.unread),
+            UNREAD | UNREAD_CHIP => self.set_filter(|f| f.unread = !f.unread),
+            GROUP_CHIP => self.set_filter(|f| f.group = None),
+            MORE => {
+                let read = MenuItem::new("Mark all as read", READ_ALL);
+                let read = if events::unread(&self.shared) > 0 {
+                    read
+                } else {
+                    read.disabled("Every event is read")
+                };
+                // With a filter nobody knows whether there are others.
+                let clear = MenuItem::new("Clear all\u{2026}", CLEAR);
+                let clear = if !self.rows.is_empty() || self.filter != Filter::default() {
+                    clear
+                } else {
+                    clear.disabled("There are no events")
+                };
+                self.out.push(Cmd::Menu(Menu {
+                    owner: MORE,
+                    anchor: self.more_at,
+                    items: vec![read, clear],
+                }));
+            }
             ALL_APPS => self.set_filter(|f| f.app = None),
             SEARCH_CLEAR => {
                 self.grab = Some(SEARCH_ID);
@@ -432,9 +493,12 @@ impl Events {
                 let Some(s) = self.rows.iter_mut().find(id) else {
                     return false;
                 };
-                // The panel has it stored.
+                // The panel stores it for the newest; the others of the row are stored here.
                 s.read = true;
                 let id = s.id;
+                for &other in self.same.get(&id).into_iter().flatten() {
+                    store::mark_read(&self.shared, Some(other));
+                }
                 self.selected = Some(id);
                 self.out.push(Cmd::Open(Panel::Event(id)));
             }
@@ -501,27 +565,38 @@ impl Events {
         }
     }
 
+    /// The filter button, a chip for each active filter, and "More" at the right.
     fn draw_filters(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         let group = GROUPS.iter().find(|x| Some(x.0) == self.filter.group);
         let text = group.map_or("All events", |x| x.1);
-        let clear_w = kit::button_width(g, "Clear all");
-        let read_w = kit::button_width(g, "Mark all as read");
-        let clear = rect(r.x + r.w - clear_w, r.y, clear_w, r.h);
-        let read = rect(clear.x - 8.0 - read_w, r.y, read_w, r.h);
-        let check_w = 29.0 + g.text_width("Unread only", TEXT).ceil();
-        let most = read.x - 16.0 - check_w - 16.0 - r.x;
-        let w = kit::choice_width(g, text).min(most);
+        let w = kit::choice_width(g, "Filter");
         self.anchor = rect(r.x, r.y, w, r.h);
         let name = format!("Filter: {text}");
-        kit::choice(g, ui, GROUP, self.anchor, text, name, t);
-        let at = rect(r.x + w + 16.0, r.y, check_w, r.h);
-        kit::check(g, ui, UNREAD, at, "Unread only", self.filter.unread, t);
-        let any = events::unread(&self.shared) > 0;
-        let text = "Mark all as read";
-        kit::button(g, ui, READ_ALL, read, text, Look::Plain, any, t);
-        // With a filter nobody knows whether there are others.
-        let any = !self.rows.is_empty() || self.filter != Filter::default();
-        kit::button(g, ui, CLEAR, clear, "Clear all", Look::Danger, any, t);
+        kit::choice(g, ui, GROUP, self.anchor, "Filter", name, t);
+        let more_w = kit::button_width(g, "More");
+        self.more_at = rect(r.x + r.w - more_w, r.y, more_w, r.h);
+        let mut x = r.x + w + 8.0;
+        let chips = [
+            (GROUP_CHIP, group.map(|x| x.1)),
+            (UNREAD_CHIP, self.filter.unread.then_some("Unread only")),
+        ];
+        for (id, text) in chips {
+            let Some(text) = text else { continue };
+            let most = (self.more_at.x - 8.0 - x).max(0.0);
+            let w = (g.text_width(text, SMALL).ceil() + 45.0).min(most);
+            let at = rect(x, r.y, w, r.h);
+            kit::pill(g, ui, id, at, t);
+            let label = rect(at.x + 14.0, at.y, w - 44.0, at.h);
+            g.text(text, label, SMALL, t.text, Align::Left);
+            let icon = rect(at.x + w - 26.0, at.y + at.h / 2.0 - 7.0, 14.0, 14.0);
+            g.icon("close", icon, t.text);
+            ui.add(Widget {
+                action: id,
+                ..Widget::new(id, Role::Button, at, format!("{text}. Remove this filter"))
+            });
+            x += w + 8.0;
+        }
+        kit::button(g, ui, MORE, self.more_at, "More", Look::Plain, true, t);
     }
 
     /// What to say in place of the rows.
@@ -556,9 +631,6 @@ impl Events {
             if top >= view.y + view.h {
                 break;
             }
-            // Only a little more than what is seen: a card can be very high.
-            let (from, to) = (top.max(view.y - 20.0), bottom.min(view.y + view.h + 20.0));
-            kit::card(g, rect(view.x, from, view.w, to - from), t);
             if top + DAY_H > view.y {
                 let at = rect(view.x + 16.0, top + 4.0, view.w - 32.0, DAY_H - 8.0);
                 let number: String = day.date.chars().filter(char::is_ascii_digit).collect();
@@ -639,16 +711,15 @@ impl Clock {
     }
 }
 
-/// The colored sign of a kind, in `r`.
+/// The sign of a kind, in `r`: in the text color, filled only when it needs attention.
 pub(super) fn sign(g: &mut Gfx, kind: Kind, r: Rect, t: &Theme) {
-    let (fill, ink) = match kind {
-        Kind::NewApp => (t.new_badge, t.on_badge),
+    let ink = match kind {
         Kind::Crash | Kind::Unexpected | Kind::TempHigh | Kind::DiskHealth => {
-            (t.return_live, t.on_return_live)
+            g.rrect(r, r.h * 0.3, Some(t.return_live), None);
+            t.on_return_live
         }
-        _ => (t.event_badge, t.on_badge),
+        _ => t.text,
     };
-    g.rrect(r, r.h * 0.3, Some(fill), None);
     if kind == Kind::NewApp {
         g.text("+1", r, font(12, 700), ink, Align::Center);
     } else {
@@ -702,28 +773,14 @@ fn draw_row(
     t: &Theme,
 ) {
     let id = row_id(s.id);
-    let contrast = high_contrast_theme(t);
-    let base = if s.read { t.card } else { t.unread_row };
-    let marked = selected || ui.hot == Some(id);
-    if marked || !s.read && !contrast {
-        let fill = if marked && !contrast {
-            mix(base, t.text, 0.07)
-        } else {
-            base
-        };
-        let line = edge(t).filter(|_| marked);
-        let at = if line.is_some() {
-            rect(r.x + 4.5, r.y + 0.5, r.w - 9.0, r.h - 1.0)
-        } else {
-            r
-        };
-        g.rrect(at, 0.0, Some(fill), line);
+    if selected || ui.hot == Some(id) {
+        let at = rect(r.x + 4.5, r.y + 0.5, r.w - 9.0, r.h - 1.0);
+        let fill = (!high_contrast_theme(t)).then(|| mix(t.bg_bottom, t.text, 0.07));
+        g.rrect(at, 6.0, fill, edge(t));
     }
     if !s.read {
-        let color = if contrast { t.accent } else { t.return_live };
-        g.rrect(rect(r.x, r.y, 3.0, r.h), 0.0, Some(color), None);
         let dot = rect(r.x + 10.0, r.y + r.h / 2.0 - 3.0, 6.0, 6.0);
-        g.rrect(dot, 3.0, Some(color), None);
+        g.rrect(dot, 3.0, Some(t.accent), None);
     }
     let what = subject(names, s);
     let time = fmt::axis_time(s.ev.t, 0);
@@ -768,10 +825,11 @@ fn draw_row(
             Some(c) => g.text_width(c, SMALL).ceil() + 1.0,
             None => 0.0,
         };
-        let w = g.text_width(name, font(14, 500)).ceil() + 1.0;
+        let w = g.text_width(name, font(14, 700)).ceil() + 1.0;
         let w = w.min((at.w - count_w - 6.0).max(0.0));
         let name_at = rect(at.x, at.y, w, at.h);
-        g.text(name, name_at, font(14, 500), t.text, Align::Left);
+        let weight = if s.read { 400 } else { 700 };
+        g.text(name, name_at, font(14, weight), t.text, Align::Left);
         if let Some(count) = count {
             let at = rect(at.x + w + 6.0, at.y, count_w, at.h);
             g.text(&count, at, SMALL, t.text_secondary, Align::Left);
@@ -932,7 +990,7 @@ impl Screen for Events {
         self.failed = false;
         self.more = rows.len() >= asked.limit as usize;
         if asked.more {
-            self.rows.extend(rows);
+            self.add(rows);
             self.relist();
         } else {
             let keep = self.loaded.as_ref().is_some_and(|l| l.0 == asked.filter);
@@ -1095,7 +1153,7 @@ pub(super) mod tests {
     fn stored(id: i64, t: i64) -> Stored {
         Stored {
             id,
-            ev: event(Kind::Hang, t, None, "a"),
+            ev: event(Kind::Hang, t, None, &id.to_string()),
             app: None,
             read: true,
         }
@@ -1188,12 +1246,15 @@ pub(super) mod tests {
         // Nothing of the last group: says so, and that is not "none yet".
         assert!(b.names(Role::Text)[0].starts_with("No event matches"));
         b.screen.on_event(&Event::Action(PICK));
-        b.press("Unread only");
+        b.screen.on_event(&Event::Action(UNREAD));
+        b.settle();
         assert_eq!(rows(&b), all[1..]);
-        b.press("Mark all as read");
+        b.screen.on_event(&Event::Action(READ_ALL));
+        b.settle();
         assert_eq!((rows(&b).len(), b.screen.badge()), (0, 0));
-        assert!(!b.ui.get(READ_ALL).unwrap().enabled);
-        b.press("Unread only");
+        assert_eq!(crate::events::unread(&b.shared), 0);
+        b.screen.on_event(&Event::Action(UNREAD));
+        b.settle();
         assert_eq!(rows(&b), all);
 
         // Typing searches only after a pause.
@@ -1211,7 +1272,8 @@ pub(super) mod tests {
         assert_eq!(rows(&b), all);
 
         // From another page, only one app.
-        b.press("Unread only");
+        b.screen.on_event(&Event::Action(UNREAD));
+        b.settle();
         b.screen.on_event(&Event::Filter(2));
         b.settle();
         assert_eq!(rows(&b), all[3..4]);
@@ -1230,7 +1292,7 @@ pub(super) mod tests {
     #[test]
     fn keys_go_through_more_than_was_loaded() {
         let t = noon();
-        let evs = (0..250).map(|i| event(Kind::Hang, t - i * 600, None, "a.exe"));
+        let evs = (0..250).map(|i| event(Kind::Hang, t - i * 600, None, &format!("a{i}.exe")));
         let mut b = Bench::new("page-keys", evs.collect());
         b.settle();
         assert!(b.names(Role::ListItem).len() < 25, "only what is seen");
@@ -1249,7 +1311,7 @@ pub(super) mod tests {
     #[test]
     fn new_events_do_not_move_what_is_looked_at() {
         let t = noon();
-        let evs = (0..300).map(|i| event(Kind::Hang, t - i * 600, None, "a.exe"));
+        let evs = (0..300).map(|i| event(Kind::Hang, t - i * 600, None, &format!("a{i}.exe")));
         let mut b = Bench::new("page-place", evs.collect());
         b.settle();
         // At the top a new one is seen at once.
@@ -1312,11 +1374,42 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn equal_events_in_a_row_are_one() {
+        let t = noon();
+        let hang = |at, who| event(Kind::Hang, at, None, who);
+        let mut evs = vec![
+            hang(t, "a"),
+            hang(t - 1, "a"),
+            hang(t - 2, "b"),
+            hang(t - 3, "a"),
+        ];
+        for (e, n) in evs.iter_mut().zip(0..) {
+            e.key = format!("{n}");
+        }
+        let mut b = Bench::new("page-join", evs);
+        b.settle();
+        let rows = b.names(Role::ListItem);
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].ends_with("2 times"), "{rows:?}");
+        // Opening the row reads all of it.
+        let first =
+            b.ui.widgets
+                .iter()
+                .find(|w| w.role == Role::ListItem)
+                .unwrap();
+        let action = first.action;
+        b.screen.on_event(&Event::Action(action));
+        b.settle();
+        assert_eq!(crate::events::unread(&b.shared), 3);
+    }
+
+    #[test]
     fn clear_all_asks_first() {
         let t = noon();
         let mut b = Bench::new("page-clear", vec![event(Kind::Hang, t, None, "a.exe")]);
         b.settle();
-        let asked = b.press("Clear all");
+        b.screen.on_event(&Event::Action(CLEAR));
+        let asked = b.screen.commands();
         let [Cmd::Ask(d)] = &asked[..] else {
             panic!("{asked:?}");
         };
@@ -1333,7 +1426,6 @@ pub(super) mod tests {
         b.settle();
         assert_eq!(b.screen.commands(), [Cmd::Close]);
         assert!(b.names(Role::Text)[0].starts_with("No events yet"));
-        assert!(!b.ui.get(CLEAR).unwrap().enabled);
     }
 
     // --- Pictures ---

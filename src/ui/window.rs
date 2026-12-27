@@ -3012,7 +3012,9 @@ mod tests {
         for (scale, ranges) in [(1.0, &all[..]), (1.25, &all[..2]), (1.5, &all[3..4])] {
             let mut w = Twins::new(scale);
             for range in ranges {
-                w.press("Time period");
+                if ["3 hours", "3 days", "1 year"].contains(range) {
+                    w.press("Time period");
+                }
                 w.press(range);
                 for pinned in [false, true] {
                     let what = format!("{range} at {scale}, pinned: {pinned}");

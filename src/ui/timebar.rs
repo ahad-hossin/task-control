@@ -38,13 +38,13 @@ use crate::recorder::{lock, Query, Reply};
 use crate::rollup::reconstruct;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::graph::{self, Pt};
-use crate::ui::kit::{edge, faded, font, pill, rect};
+use crate::ui::kit::{edge, faded, font, rect};
 use crate::ui::monitor::{value, value_text, Monitor, Part, View, GRAPH, LIVE, TIMEBAR_IDS};
 use crate::ui::theme::{Color, Theme};
 use crate::ui::widgets::{
     high_contrast_theme, inside, popup, Event, Menu, MenuItem, Role, TextBox, Ui, Widget,
 };
-use crate::ui::{fmt, graph::plot_rect, power, strip};
+use crate::ui::{badges, fmt, graph::plot_rect, power, strip};
 
 /// Visible time range. Times are Unix seconds UTC.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -85,6 +85,7 @@ const TOP: usize = 5;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Period {
     Min5,
+    Hour1,
     Hours3,
     Day1,
     Days3,
@@ -94,8 +95,9 @@ pub enum Period {
     Custom,
 }
 
-const PERIODS: [(Period, &str); 8] = [
+const PERIODS: [(Period, &str); 9] = [
     (Period::Min5, "5 minutes"),
+    (Period::Hour1, "1 hour"),
     (Period::Hours3, "3 hours"),
     (Period::Day1, "1 day"),
     (Period::Days3, "3 days"),
@@ -110,6 +112,7 @@ impl Period {
     fn secs(self) -> Option<i64> {
         Some(match self {
             Period::Min5 => 300,
+            Period::Hour1 => 3600,
             Period::Hours3 => 10_800,
             Period::Day1 => DAY,
             Period::Days3 => 3 * DAY,
@@ -249,7 +252,7 @@ pub struct State {
     /// `set_view` is called with the answer already on its way.
     settled: bool,
     /// Level of the points on the graph.
-    level: Level,
+    pub(super) level: Level,
     /// The database has not answered since the view changed: once it is known that it will not,
     /// the points are those of the ring.
     missing: bool,
@@ -943,7 +946,9 @@ fn on_slider(id: u32) -> bool {
 /// The widget of the time bar under the mouse that acts on the press itself.
 fn target(m: &Monitor, x: f32, y: f32) -> Option<u32> {
     let st = &m.timebar;
-    if m.view.pinned.is_some() && inside(st.mark, x, y) {
+    if badges::hit(m, x, y) {
+        None
+    } else if m.view.pinned.is_some() && inside(st.mark, x, y) {
         Some(MOMENT)
     } else if inside(m.layout.graph, x, y) && graph_seen(m) {
         Some(GRAPH)
@@ -1026,6 +1031,9 @@ fn moved(whole: (i64, i64), part: (i64, i64), grip: Grip, by: i64) -> (i64, i64)
 fn mouse_down(m: &mut Monitor, x: f32, y: f32) -> bool {
     m.timebar.down = target(m, x, y);
     let row = m.layout.graph;
+    if badges::hit(m, x, y) {
+        return false;
+    }
     if y >= row.y && y < row.y + row.h {
         let plot = plot_rect(row);
         if let Some(t) = m.time_at(x.clamp(plot.x, plot.x + plot.w)) {
@@ -1265,8 +1273,14 @@ fn moment_id(t: i64) -> u32 {
 
 const TEXT: Font = font(14, 500);
 const SMALL: Font = font(12, 500);
-/// Period button. As wide as its longest text needs, so that the slider stays in place.
-const BUTTON_W: f32 = 113.0;
+/// The ranges that have a button of their own, and its text. The rest is under "More".
+const SHORT: [(Period, &str); 5] = [
+    (Period::Min5, "5 min"),
+    (Period::Hour1, "1 hour"),
+    (Period::Day1, "1 day"),
+    (Period::Days30, "1 month"),
+    (Period::AllTime, "All"),
+];
 const BOX_W: f32 = 136.0;
 
 /// `part` of `a` and the rest of `b`.
@@ -1278,16 +1292,36 @@ fn mixed(a: Color, b: Color, part: f32) -> Color {
     Color(0xFF00_0000 | of(16) | of(8) | of(0))
 }
 
-/// The controls, in `r`. `Monitor::layout` has the other rectangles of the screen.
-pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
+/// True while the graph is not simply the last 5 minutes, so the overview strip says where it is.
+pub fn overview_shown(m: &Monitor) -> bool {
+    m.timebar.form.is_some()
+        || m.view.range != Range::Live(300)
+        || m.view.pinned.is_some()
+        || matches!(m.timebar.drag, Some(Drag::Frame { .. }))
+}
+
+/// Room that a wrong date needs below the boxes.
+pub fn error_room(m: &Monitor) -> f32 {
+    let wrong = m.timebar.form.as_ref().is_some_and(|f| f.error.is_some());
+    if wrong {
+        10.0
+    } else {
+        0.0
+    }
+}
+
+/// The range buttons at the right end of `r`, and the overview strip or the own dates in
+/// `Layout::overview`. Returns where the buttons start.
+pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
     let zoomed = m.timebar.back.is_some();
     let past = m.view.pinned.is_some() || matches!(m.view.range, Range::Fixed(..));
+    let shown = overview_shown(m);
     // A widget that has just gone hands the focus on.
     let next = match ui.focus {
         Some(ZOOM_OUT) if !zoomed => Some(PERIOD),
-        Some(PERIOD) if zoomed => Some(ZOOM_OUT),
         Some(RETURN) if !past => Some(GRAPH),
         Some(FROM | TO | SHOW | CANCEL) if m.timebar.form.is_none() => Some(PERIOD),
+        Some(id) if on_slider(id) && !shown => Some(PERIOD),
         Some(id) if on_slider(id) => Some(SLIDER + m.timebar.moves % 2),
         Some(id) if on_graph(id) && id != GRAPH => Some(m.view.pinned.map_or(GRAPH, moment_id)),
         _ => None,
@@ -1296,69 +1330,83 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         ui.focus = Some(id);
     }
 
-    let mut right = r.x + r.w;
     if past {
-        right = draw_return(m, g, ui, r, t);
+        draw_return(m, g, ui, m.layout.headline, t);
     }
-    let button = rect(r.x, r.y, BUTTON_W, r.h);
-    draw_button(m, g, ui, button, zoomed, t);
-    let x = button.x + button.w + 12.0;
-    let rest = rect(x, r.y, (right - x).max(0.0), r.h);
+    let left = draw_ranges(m, g, ui, r, zoomed, t);
     m.timebar.slider = Rect::default();
     if m.timebar.form.is_some() {
-        draw_form(m, g, ui, rest, t);
-    } else {
-        draw_slider(m, g, ui, rest, t);
+        draw_form(m, g, ui, m.layout.overview, t);
+    } else if shown {
+        draw_slider(m, g, ui, m.layout.overview, t);
     }
+    left
 }
 
-fn draw_button(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, zoomed: bool, t: &Theme) {
-    if zoomed {
-        pill(g, ui, ZOOM_OUT, r, t);
-        let icon = rect(r.x + 11.0, r.y + 8.5, 16.0, 16.0);
-        g.icon("magnifier", icon, t.text);
-        let mid = (icon.x + 7.3, icon.y + 7.3);
-        g.line(
-            (mid.0 - 2.6, mid.1),
-            (mid.0 + 2.6, mid.1),
-            t.text,
-            1.2,
-            false,
-        );
-        let at = rect(r.x + 33.0, r.y, r.w - 38.0, r.h);
-        g.text("Zoom Out", at, TEXT, t.text, Align::Left);
-        ui.add(Widget {
-            action: ZOOM_OUT,
-            ..Widget::new(ZOOM_OUT, Role::Button, r, "Zoom Out")
-        });
-        return;
-    }
+/// Plain text buttons, from the right: "More", the short ranges and, after a zoom, "Zoom Out".
+fn draw_ranges(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, zoomed: bool, t: &Theme) -> f32 {
     let period = m.timebar.period;
-    pill(g, ui, PERIOD, r, t);
-    let at = rect(r.x + 16.0, r.y, r.w - 44.0, r.h);
-    g.text(period.label(), at, TEXT, t.text, Align::Left);
-    let icon = rect(r.x + r.w - 28.0, r.y + 9.5, 14.0, 14.0);
-    g.icon("alt_arrow_down", icon, t.text);
-    ui.add(Widget {
-        action: PERIOD,
-        expanded: Some(false),
-        value: period.label().into(),
-        ..Widget::new(PERIOD, Role::Button, r, "Time period")
-    });
-    if take(&mut m.timebar.menu) {
-        let item = |(i, (p, label)): (usize, &(Period, &str))| {
-            MenuItem::new(*label, PICK + i as u32).checked(*p == period)
-        };
-        ui.open_menu(Menu {
-            owner: PERIOD,
-            anchor: r,
-            items: PERIODS.iter().enumerate().map(item).collect(),
-        });
+    let short = |p: Period| SHORT.iter().any(|s| s.0 == p);
+    let more = if short(period) {
+        "More"
+    } else {
+        period.label()
+    };
+    let mut buttons = vec![(PERIOD, more, !short(period))];
+    for (p, text) in SHORT.iter().rev() {
+        let i = PERIODS.iter().position(|x| x.0 == *p).unwrap_or(0) as u32;
+        buttons.push((PICK + i, text, *p == period));
     }
+    if zoomed {
+        buttons.push((ZOOM_OUT, "Zoom Out", false));
+    }
+    let mut x = r.x + r.w;
+    let mut placed = Vec::new();
+    for (id, text, on) in buttons {
+        let w = g.text_width(text, SMALL).ceil() + 13.0;
+        x -= w;
+        placed.push((id, text, on, rect(x, r.y, w, r.h)));
+    }
+    // Added from the left, so Tab goes the way the eye does.
+    for (id, text, on, at) in placed.into_iter().rev() {
+        if on || ui.hot == Some(id) {
+            g.rrect(at, 6.0, Some(t.nav_pill), edge(t));
+        }
+        let ink = if on { t.text } else { t.text_secondary };
+        g.text(text, at, SMALL, ink, Align::Center);
+        let name = match id {
+            PERIOD => "Time period",
+            ZOOM_OUT => "Zoom Out",
+            _ => PERIODS[(id - PICK) as usize].1,
+        };
+        ui.add(Widget {
+            action: id,
+            selected: on,
+            expanded: (id == PERIOD).then_some(false),
+            value: if id == PERIOD {
+                period.label().into()
+            } else {
+                String::new()
+            },
+            ..Widget::new(id, Role::Button, at, name)
+        });
+        if id == PERIOD && take(&mut m.timebar.menu) {
+            let item = |(i, (p, label)): (usize, &(Period, &str))| {
+                MenuItem::new(*label, PICK + i as u32).checked(*p == period)
+            };
+            let all = PERIODS.iter().enumerate();
+            ui.open_menu(Menu {
+                owner: PERIOD,
+                anchor: at,
+                items: all.filter(|p| !short(p.1 .0)).map(item).collect(),
+            });
+        }
+    }
+    x
 }
 
-/// The button is beside the tabs, or in `r` when they leave no room. Returns where `r` ends then.
-fn draw_return(m: &Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
+/// At the right end of the headline.
+fn draw_return(m: &Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     let text = match m.view.pinned {
         Some(p) if (m.now() - p).abs() < DAY => fmt::axis_time(p, 600),
         Some(p) => fmt::axis_time(p, 30 * DAY),
@@ -1367,16 +1415,7 @@ fn draw_return(m: &Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32
     let text_w = g.text_width(&text, TEXT).ceil() + 1.0;
     let (w, h) = (text_w + 46.0, 28.0);
     let end = r.x + r.w;
-    let free = m.layout.tabs_free;
-    let beside = free.w >= w;
-    if !beside && m.timebar.form.is_some() {
-        return end; // the boxes need all of it
-    }
-    let y = if beside {
-        free.y
-    } else {
-        r.y + (r.h - h) / 2.0
-    };
+    let y = r.y + (r.h - h) / 2.0;
     let at = rect(end - w, y, w, h);
     g.rrect(at, h / 2.0, Some(t.return_live), None);
     if ui.hot == Some(RETURN) {
@@ -1393,11 +1432,6 @@ fn draw_return(m: &Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32
         action: RETURN,
         ..Widget::new(RETURN, Role::Button, at, "Return to live")
     });
-    if beside {
-        end
-    } else {
-        at.x - 10.0
-    }
 }
 
 /// Left and right edge of the frame around `part`, never too thin to be grabbed.
@@ -3393,15 +3427,15 @@ mod tests {
         };
         println!("at rest: {:.1} ms of CPU per second", idle(5));
         hover("5 minutes");
-        for (period, name) in &PERIODS[1..7] {
+        for (period, name) in &PERIODS[2..8] {
             let mut took = Vec::new();
             for _ in 0..3 {
-                press("Time period");
-                pump();
                 press("5 minutes");
                 pump();
-                press("Time period");
-                pump();
+                if ["3 hours", "3 days", "1 year"].contains(name) {
+                    press("Time period");
+                    pump();
+                }
                 let start = Instant::now();
                 press(name);
                 arrive(hwnd);

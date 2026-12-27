@@ -52,7 +52,7 @@ use crate::ui::graph::{self, Pt, Scale};
 use crate::ui::kit::{edge, faded, font, rect};
 use crate::ui::screens::{Cmd, Page};
 use crate::ui::theme::Theme;
-use crate::ui::timebar::Range;
+use crate::ui::timebar::{app_value, from_ring, point_at, Range};
 use crate::ui::widgets::{Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID};
 use crate::ui::{badges, fmt, kit, list, power, strip, timebar};
 
@@ -74,7 +74,7 @@ pub const GRAPH: u32 = 0x100;
 const CORES: u32 = 0x101;
 const DEVICE: u32 = 0x102;
 const DETAILS: u32 = 0x103;
-const BAR: u32 = 0x104;
+const HEADLINE: u32 = 0x104;
 const TAB: u32 = 0x110;
 const BANNER: u32 = 0x120;
 const BANNER_CLOSE: u32 = 0x130;
@@ -125,18 +125,18 @@ pub struct Layout {
     /// All banners together; as many as fit.
     pub banner: Rect,
     pub tabs: Rect,
-    /// What the tabs leave free at their right. Set by `draw`; may be empty.
-    pub tabs_free: Rect,
+    /// The value of the open tab and what it means. "Return to live" is at its right.
+    pub headline: Rect,
     /// `graph::plot_rect` gives the part with the plot.
     pub graph: Rect,
-    /// Between the tabs and the graph. Without height while `badges::shown` is false.
-    pub badges: Rect,
     /// Between the graph and the time labels. Without height while `strip::shown` is false.
     pub strip: Rect,
     pub time_labels: Rect,
-    /// Per-core or device button, used/total bar and details line.
+    /// Per-core or device button and facts, on the line that the range buttons end.
     pub details: Rect,
     pub time_controls: Rect,
+    /// Overview strip or own dates. Without height while neither is shown.
+    pub overview: Rect,
     pub search: Rect,
     pub list: Rect,
 }
@@ -149,7 +149,11 @@ pub enum Part {
     Badges,
     Strip,
     Power,
+    Headline,
 }
+
+/// Number of processors and complete app list.
+type Apps = Option<(u32, Vec<Entry>)>;
 
 pub struct Monitor {
     pub shared: Arc<Shared>,
@@ -187,6 +191,10 @@ pub struct Monitor {
     /// Those with a temperature in the newest row.
     pub warm: Vec<u32>,
     device_menu: bool,
+    facts_menu: bool,
+    /// The complete app list of time `t`, for the headline. `None`: not to be had.
+    apps_at: Option<(i64, Apps)>,
+    apps_asked: Option<(u64, i64)>,
     cores_on: bool,
     cores: VecDeque<(i64, Vec<u16>)>,
     /// More than what `draw_over` draws may have changed since `draw`.
@@ -219,7 +227,7 @@ impl Monitor {
             strip: Default::default(),
             badges: Default::default(),
             power: Default::default(),
-            layout: layout(853.0, 843.0, 0),
+            layout: layout(853.0, 843.0, 0, false),
             focus: None,
             sys: SysVals::default(),
             details: Details::default(),
@@ -233,6 +241,9 @@ impl Monitor {
             present: Vec::new(),
             warm: Vec::new(),
             device_menu: false,
+            facts_menu: false,
+            apps_at: None,
+            apps_asked: None,
             cores_on: false,
             cores: VecDeque::new(),
             stale: true,
@@ -724,6 +735,7 @@ impl Monitor {
                 self.want_cores(true);
             }
             DEVICE => self.device_menu = true,
+            DETAILS => self.facts_menu = true,
             DEVICE_ALL..CORE => {
                 let id = action - DEVICE_ALL;
                 let device = (id != 0).then_some(id);
@@ -769,6 +781,17 @@ impl Monitor {
             Part::Timebar => timebar::on_reply(self, id, reply),
             Part::List => list::on_reply(self, id, reply),
             Part::Badges => badges::on_reply(self, id, reply),
+            Part::Headline => match self.apps_asked.take_if(|a| a.0 == id) {
+                Some((_, t)) => {
+                    let found = match reply {
+                        Reply::Moment(Some((row, apps))) => Some((row.sys.n, apps)),
+                        _ => None,
+                    };
+                    self.apps_at = Some((t, found));
+                    true
+                }
+                None => false,
+            },
             Part::Strip => strip::on_reply(self, id, reply),
             Part::Power => power::on_reply(self, id, reply),
         };
@@ -801,12 +824,19 @@ impl Monitor {
         self.stale = false;
         self.want_cores(true);
         let banners = self.banners();
-        let (badges, strip) = (badges::shown(self), strip::shown(self));
-        let l = layout(r.w, r.h, banners.len()).with(badges, strip);
+        let overview = timebar::overview_shown(self);
+        let l = layout(r.w, r.h, banners.len(), overview);
+        let mut l = l.with(strip::shown(self));
+        // The text under a wrong date needs a line of its own.
+        let room = timebar::error_room(self).min(l.list.h);
+        l.search.y += room;
+        l.list.y += room;
+        l.list.h -= room;
         self.layout = l.at(r.x, r.y);
         let l = self.layout;
         draw_banners(g, ui, l.banner, &banners, t);
         self.draw_tabs(g, ui, t);
+        self.draw_headline(g, ui, t);
         if self.per_core() {
             self.draw_cores(g, ui, t);
         } else {
@@ -814,11 +844,17 @@ impl Monitor {
                 power::draw_graph(self, g, l.graph, t);
             }
             self.draw_graph(g, ui, t);
-            badges::draw(self, g, ui, l.badges, t);
+            badges::draw(self, g, ui, l.graph, t);
             strip::draw(self, g, ui, l.strip, t);
         }
-        self.draw_details(g, ui, t);
-        timebar::draw(self, g, ui, l.time_controls, t);
+        let left = timebar::draw(self, g, ui, l.time_controls, t);
+        let facts = rect(
+            l.details.x,
+            l.details.y,
+            (left - 12.0 - l.details.x).max(0.0),
+            l.details.h,
+        );
+        self.draw_details(g, ui, facts, t);
         list::draw(self, g, ui, l.list, t);
     }
 
@@ -844,35 +880,136 @@ impl Monitor {
                 break;
             }
         }
-        fit_tabs(&mut tabs, self.view.measure, r.w);
         let mut x = r.x;
         for tab in &tabs {
             let id = TAB + tab.measure as u32;
             let on = tab.measure == self.view.measure;
-            let pill = rect(x, r.y, tab.width(), r.h);
-            let (fill, ink, soft) = if on {
-                (t.accent, t.on_accent, t.on_accent)
-            } else if ui.hot == Some(id) {
-                (t.nav_pill, t.text, t.text)
-            } else {
-                (t.tab_idle, t.text, t.text_secondary)
-            };
-            g.rrect(pill, r.h / 2.0, Some(fill), edge(t).filter(|_| !on));
-            let name = rect(x + tab.pad, r.y, tab.name_w, r.h);
-            g.text(tab.name, name, tab.font, ink, Align::Left);
-            if tab.value_w > 0.0 {
-                let value = rect(name.x + name.w + VALUE_GAP, r.y, tab.value_w, r.h);
-                g.text(&tab.value, value, font(12, 500), soft, Align::Right);
+            let at = rect(x, r.y, tab.w, r.h);
+            if ui.hot == Some(id) && !on {
+                g.rrect(at, 6.0, Some(t.nav_pill), edge(t));
+            }
+            let name = rect(at.x + tab.pad, at.y + 2.0, at.w - 2.0 * tab.pad, 16.0);
+            g.text(tab.name, name, SMALL, t.text_secondary, Align::Left);
+            let value = rect(name.x, at.y + 18.0, name.w, 18.0);
+            let ink = if on { t.text } else { t.text_secondary };
+            g.text(&tab.value, value, VALUE, ink, Align::Left);
+            if on {
+                let line = rect(name.x, at.y + at.h - 2.0, name.w, 2.0);
+                g.rrect(line, 1.0, Some(t.accent), None);
             }
             ui.add(Widget {
                 action: id,
                 selected: on,
                 value: tab_value(tab.measure, &self.sys).unwrap_or("unknown".into()),
-                ..Widget::new(id, Role::Tab, pill, tab.name)
+                ..Widget::new(id, Role::Tab, at, tab.name)
             });
-            x += pill.w + tab.gap;
+            x += at.w;
         }
-        self.layout.tabs_free = rect(x, r.y, (r.x + r.w - x).max(0.0), r.h);
+    }
+
+    /// True while the view shows something else than now.
+    fn past(&self) -> bool {
+        self.view.pinned.is_some() || matches!(self.view.range, Range::Fixed(..))
+    }
+
+    /// The complete app list of `t` and the number of processors, kept for the next frames.
+    fn apps_at(&mut self, t: i64) -> Option<(u32, &[Entry])> {
+        if self.apps_at.as_ref().is_none_or(|a| a.0 != t) {
+            let found = from_ring(self, t, true);
+            match found {
+                Some((row, apps)) => self.apps_at = Some((t, Some((row.sys.n, apps)))),
+                // The ring no longer has it: ask the history, once per moment.
+                None if self.past() => {
+                    if self.apps_asked.is_none() {
+                        let level = self.timebar.level;
+                        let id = self.ask(Part::Headline, Query::Moment { level, t });
+                        self.apps_asked = id.map(|id| (id, t));
+                    }
+                    return None;
+                }
+                None => self.apps_at = Some((t, None)),
+            }
+        }
+        let (n, apps) = self.apps_at.as_ref()?.1.as_ref()?;
+        Some((*n, apps))
+    }
+
+    /// The value and the sentence of the headline.
+    fn headline(&mut self) -> (String, String) {
+        let measure = self.view.measure;
+        let time = |t: i64| fmt::axis_time(t, 600);
+        let (value, at, when) = if let Some(p) = self.view.pinned {
+            let point = point_at(&self.pts, self.step, p);
+            let v = point.map(|pt| pt.avg.round() as u64);
+            (v, Some(p), Some(format!("at {}", time(p))))
+        } else if let Range::Fixed(from, to) = self.view.range {
+            let (sum, n) = self.pts.iter().fold((0.0, 0u64), |a, p| {
+                (a.0 + p.avg * f64::from(p.n), a.1 + u64::from(p.n))
+            });
+            let v = (n > 0).then(|| (sum / n as f64).round() as u64);
+            let long = (to - from).max(601);
+            let text = format!(
+                "on average, {} to {}",
+                fmt::axis_time(from, long),
+                fmt::axis_time(to, long)
+            );
+            (v, None, Some(text))
+        } else {
+            (self.current(), self.seen, None)
+        };
+        let mut top = None;
+        let mut sum = None;
+        // One device's use cannot be split by app, and these have no app values.
+        let by_app = matches!(
+            measure,
+            Measure::Cpu | Measure::Mem | Measure::Disk | Measure::Gpu | Measure::Net
+        );
+        if let (true, None, Some(t)) = (by_app, self.view.device, at) {
+            let shared = self.shared.clone();
+            if let Some((n, apps)) = self.apps_at(t) {
+                let each = apps.iter().map(|e| (e.id, app_value(e, measure, n)));
+                sum = Some(each.clone().fold(0, |a: u64, e| a.saturating_add(e.1)));
+                let most = each.max_by_key(|e| e.1).filter(|e| e.1 > 0);
+                let names = lock(&shared.apps);
+                top = most.and_then(|(id, v)| Some((names.meta(id)?.name.clone(), v)));
+            }
+        }
+        let total = self.sys.v[S_MEM_TOTAL].map(|kb| fmt::bytes(kb.saturating_mul(1024)));
+        let card = self.details.devices.iter().any(|d| d.kind == DEV_GPU);
+        let watts = [S_E_CPU, S_E_GPU, S_E_EST, S_E_LOSS].map(|i| self.sys.v[i]);
+        let words = Words {
+            measure,
+            value,
+            device: self.device_name().map(str::to_string),
+            top: top.as_ref().map(|t| (t.0.as_str(), t.1)),
+            sum,
+            memory: total.as_deref(),
+            watts,
+            card,
+            when: when.as_deref(),
+        };
+        let shown = value.map(|v| value_text(measure, v));
+        (shown.unwrap_or("\u{2013}".into()), sentence(&words))
+    }
+
+    fn draw_headline(&mut self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
+        let r = self.layout.headline;
+        let (value, text) = self.headline();
+        let big = font(30, 500);
+        let w = g.text_width(&value, big).ceil() + 1.0;
+        g.text(&value, rect(r.x, r.y, w, r.h), big, t.text, Align::Left);
+        // Room for "Return to live" at the right.
+        let end = r.w - if self.past() { 130.0 } else { 0.0 };
+        let at = rect(
+            r.x + w + 12.0,
+            r.y + 4.0,
+            (end - w - 12.0).max(0.0),
+            r.h - 4.0,
+        );
+        g.text(&text, at, font(14, 400), t.text, Align::Left);
+        let name = format!("{value}. {text}");
+        let all = rect(r.x, r.y, end.max(0.0), r.h);
+        ui.add(Widget::new(HEADLINE, Role::Text, all, name));
     }
 
     fn draw_graph(&self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
@@ -892,7 +1029,7 @@ impl Monitor {
         ui.add(Widget {
             action: timebar::PIN,
             value: timebar::spoken(self),
-            ..Widget::new(GRAPH, Role::Image, r, self.graph_name())
+            ..Widget::new(GRAPH, Role::Image, badges::above(r), self.graph_name())
         });
 
         let labels = self.layout.time_labels;
@@ -1017,46 +1154,43 @@ impl Monitor {
         }
     }
 
-    fn draw_details(&mut self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
-        let r = self.layout.details;
+    fn draw_details(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         let left = self.draw_button(g, ui, r, t);
-        let r = rect(left, r.y, r.x + r.w - left, r.h);
-        let mut line = r;
+        let line = rect(left, r.y, (r.x + r.w - left).max(0.0), r.h);
+
+        let mut items = self.items();
         if let Some((used, total)) = self.used_total() {
-            let row = rect(r.x, r.y, r.w, 20.0);
-            line = rect(r.x, r.y + 20.0, r.w, 20.0);
             let size = |kb: Option<u64>| {
                 let kb = kb.map(|kb| kb.saturating_mul(1024));
                 kb.map_or("\u{2013}".into(), fmt::bytes)
             };
-            let (used_text, of_text) = (size(used), format!(" / {}", size(total)));
-            let of_w = g.text_width(&of_text, SMALL).ceil() + 1.0;
-            let used_w = g.text_width(&used_text, font(12, 700)).ceil() + 1.0;
-            let end = r.x + r.w;
-            let at = rect(end - of_w, row.y, of_w, row.h);
-            g.text(&of_text, at, SMALL, t.text_secondary, Align::Left);
-            let at = rect(end - of_w - used_w, row.y, used_w, row.h);
-            g.text(&used_text, at, font(12, 700), t.text, Align::Right);
-            // Room for `888 GB / 888 GB`, so the bar keeps its length.
-            let texts = (of_w + used_w).max(100.0);
-            let track = rect(r.x, row.y + 8.0, (r.w - texts - 12.0).max(0.0), 4.0);
-            g.rrect(track, 2.0, Some(t.tile), edge(t));
-            if let (Some(used), Some(total @ 1..)) = (used, total) {
-                let w = track.w * (used as f64 / total as f64).min(1.0) as f32;
-                g.rrect(Rect { w, ..track }, 2.0, Some(t.accent), None);
-            }
             let what = if self.view.measure == Measure::Mem {
-                "Memory"
+                "In use"
             } else {
                 "Graphics memory"
             };
-            let name = format!("{what} in use: {} of {}", size(used), size(total));
-            ui.add(Widget::new(BAR, Role::Text, row, name));
+            let item = Item {
+                label: what.into(),
+                value: format!("{} of {}", size(used), size(total)),
+                room: "",
+                tone: None,
+            };
+            // It takes the place of the fact that names only the used part.
+            items.retain(|i| i.label != item.label);
+            items.insert(0, item);
         }
-
-        let items = self.items();
+        let all: Vec<String> = items
+            .iter()
+            .map(|i| format!("{} {}", i.label, i.value).trim().to_string())
+            .collect();
+        // Three facts, and the keys of the graph's colors; the rest is in a menu.
         let mut x = line.x;
+        let (mut facts, mut seen) = (0, 0);
+        let more_w = 20.0;
         for item in &items {
+            if item.tone.is_none() && facts == 3 {
+                continue;
+            }
             let label = if item.label.is_empty() {
                 0.0
             } else {
@@ -1065,34 +1199,50 @@ impl Monitor {
             let room = g.text_width(item.room, VALUE);
             let value = g.text_width(&item.value, VALUE).max(room).ceil() + 1.0;
             let swatch = if item.tone.is_some() { 13.0 } else { 0.0 };
-            let free = line.x + line.w - x - swatch;
-            if free < (label + value).min(label + 40.0) {
-                g.text(
-                    "\u{2026}",
-                    rect(x, line.y, 12.0, line.h),
-                    VALUE,
-                    t.text,
-                    Align::Left,
-                );
+            // A fact is there as a whole or not at all.
+            if x + swatch + label + value > line.x + line.w - more_w {
                 break;
             }
             if let Some(tone) = item.tone {
                 let dot = rect(x, line.y + line.h / 2.0 - 4.0, 8.0, 8.0);
                 g.rrect(dot, 2.0, Some(power::tone(tone, t)), edge(t));
                 x += 13.0;
+            } else {
+                facts += 1;
             }
+            seen += 1;
             let at = rect(x, line.y, label, line.h);
             g.text(&item.label, at, SMALL, t.text_secondary, Align::Left);
-            let at = rect(x + label, line.y, value.min(free - label), line.h);
-            g.text(&item.value, at, VALUE, t.text, Align::Left);
-            x += label + value + 16.0;
+            let at = rect(x + label, line.y, value, line.h);
+            g.text(&item.value, at, SMALL, t.text_secondary, Align::Left);
+            x += label + value + 14.0;
         }
-        let all: Vec<String> = items
-            .iter()
-            .map(|i| format!("{} {}", i.label, i.value).trim().to_string())
-            .collect();
-        if !all.is_empty() {
-            ui.add(Widget::new(DETAILS, Role::Text, line, all.join(", ")));
+        if all.is_empty() {
+            return;
+        }
+        let name = all.join(", ");
+        if seen == items.len() {
+            let at = rect(line.x, line.y, (x - line.x).min(line.w), line.h);
+            ui.add(Widget::new(DETAILS, Role::Text, at, name));
+            return;
+        }
+        let dots = rect(x.min(line.x + line.w - more_w), line.y, more_w, line.h);
+        let at = rect(line.x, line.y, dots.x + dots.w - line.x, line.h);
+        if ui.hot == Some(DETAILS) {
+            g.rrect(at, 6.0, None, Some((t.text_secondary, 1.0)));
+        }
+        g.text("\u{2026}", dots, VALUE, t.text, Align::Center);
+        ui.add(Widget {
+            action: DETAILS,
+            expanded: Some(false),
+            ..Widget::new(DETAILS, Role::Button, at, name)
+        });
+        if take(&mut self.facts_menu) {
+            ui.open_menu(Menu {
+                owner: DETAILS,
+                anchor: at,
+                items: all.into_iter().map(MenuItem::note).collect(),
+            });
         }
     }
 
@@ -1287,25 +1437,19 @@ pub struct Item {
     pub tone: Option<usize>,
 }
 
-/// A tab of one frame.
+/// A tab of one frame: the name above the value.
 struct Tab {
     measure: Measure,
     name: &'static str,
     value: String,
-    font: Font,
-    name_w: f32,
-    /// 0 when there is no room for the value.
-    value_w: f32,
+    w: f32,
     pad: f32,
-    gap: f32,
 }
 
-/// Between the name and the value of a tab.
-const VALUE_GAP: f32 = 5.0;
 const RATE: &str = "888 MB/s";
 const PCT: &str = "88.8%";
 const SMALL: Font = font(12, 400);
-const VALUE: Font = font(12, 500);
+const VALUE: Font = font(13, 500);
 
 impl Tab {
     /// `compact` is for windows too narrow for the normal size.
@@ -1322,54 +1466,117 @@ impl Tab {
             _ if percent => PCT,
             Measure::Procs => "888",
             Measure::Temp => "88 \u{b0}C",
-            Measure::Power => "88.8 W",
+            Measure::Power => "~88.8 W",
             _ => RATE,
         };
-        let name_font = font(if compact { 13 } else { 14 }, 700);
-        let room = g.text_width(room, VALUE);
+        let pad = if compact { 6.0 } else { 12.0 };
+        let value_w = g.text_width(&value, VALUE).max(g.text_width(room, VALUE));
+        let w = value_w.max(g.text_width(name, SMALL)).ceil() + 1.0 + 2.0 * pad;
         Tab {
             measure,
             name,
-            font: name_font,
-            name_w: g.text_width(name, name_font).ceil() + 1.0,
-            value_w: g.text_width(&value, VALUE).max(room).ceil() + 1.0,
             value,
-            pad: if compact { 8.0 } else { 12.0 },
-            gap: if compact { 4.0 } else { 8.0 },
-        }
-    }
-
-    fn width(&self) -> f32 {
-        let value = if self.value_w > 0.0 {
-            VALUE_GAP + self.value_w
-        } else {
-            0.0
-        };
-        self.name_w + value + 2.0 * self.pad
-    }
-}
-
-/// Takes values away until the tabs fit into `w`. A value is there as a whole or not at all: that
-/// of the open tab first, then the others from the left. The screen reader has all of them.
-fn fit_tabs(tabs: &mut [Tab], open: Measure, w: f32) {
-    if row_width(tabs) <= w {
-        return;
-    }
-    let wide: Vec<f32> = tabs.iter().map(|t| t.value_w).collect();
-    tabs.iter_mut().for_each(|t| t.value_w = 0.0);
-    let mut order: Vec<usize> = (0..tabs.len()).collect();
-    order.sort_by_key(|i| tabs[*i].measure != open);
-    for i in order {
-        tabs[i].value_w = wide[i];
-        if row_width(tabs) > w {
-            tabs[i].value_w = 0.0;
+            w,
+            pad,
         }
     }
 }
 
 fn row_width(tabs: &[Tab]) -> f32 {
-    let gaps: f32 = tabs.iter().skip(1).map(|t| t.gap).sum();
-    tabs.iter().map(Tab::width).sum::<f32>() + gaps
+    tabs.iter().map(|t| t.w).sum()
+}
+
+/// What the sentence of the headline is made of. `None` is unknown.
+struct Words<'a> {
+    measure: Measure,
+    /// Of the whole PC or the chosen device, in the unit of the graph.
+    value: Option<u64>,
+    device: Option<String>,
+    /// The app that uses most, and all apps together, in the unit of the list.
+    top: Option<(&'a str, u64)>,
+    sum: Option<u64>,
+    /// Installed memory.
+    memory: Option<&'a str>,
+    /// CPU, graphics card, other parts and power supply loss in 0.1 W.
+    watts: [Option<u64>; 4],
+    card: bool,
+    /// "at 14:32" or "on average, ..." in the past.
+    when: Option<&'a str>,
+}
+
+/// One sentence that says what matters. An app is named only when it clearly is the reason.
+fn sentence(w: &Words) -> String {
+    let past = w.when.is_some();
+    let text = what(w, past);
+    match w.when {
+        Some(when) => format!("{text} {when}"),
+        None => text,
+    }
+}
+
+fn what(w: &Words, past: bool) -> String {
+    let Some(value) = w.value else {
+        return "Not known".into();
+    };
+    if let Some(device) = &w.device {
+        return format!("on {device}");
+    }
+    let nothing = || "Nothing unusual".to_string();
+    match w.measure {
+        Measure::Mem => {
+            let of = w.memory.map_or(String::new(), |m| format!("of {m}, "));
+            match w.top {
+                Some((name, _)) if past => format!("{of}{name} held the most"),
+                Some((name, _)) => format!("{of}{name} holds the most"),
+                None => format!("{of}the largest app is not known"),
+            }
+        }
+        Measure::Cpu | Measure::Gpu | Measure::Disk | Measure::Net => {
+            let worth = match w.measure {
+                Measure::Disk => 5 << 20,
+                Measure::Net => 500 << 10,
+                _ => 1500,
+            };
+            if value < worth {
+                return nothing();
+            }
+            let Some(sum) = w.sum else {
+                return "Which app is not known".into();
+            };
+            match w.top {
+                Some((name, v)) if v >= sum.div_ceil(2) => {
+                    format!("{name} {} most of it", if past { "used" } else { "uses" })
+                }
+                _ => nothing(),
+            }
+        }
+        Measure::Temp if value >= 900 => "Very hot".into(),
+        Measure::Procs | Measure::Temp => nothing(),
+        Measure::Power => {
+            let [cpu, gpu, parts, loss] = w.watts;
+            // Unknown is not zero: without one part nobody knows which takes most.
+            let (Some(cpu), Some(parts), Some(loss)) = (cpu, parts, loss) else {
+                return "Which part takes most is not known".into();
+            };
+            if gpu.is_none() && w.card {
+                return "Which part takes most is not known".into();
+            }
+            let all = [
+                ("The processor", cpu),
+                ("The graphics card", gpu.unwrap_or(0)),
+                ("The other parts", parts),
+                ("The power supply", loss),
+            ];
+            let sum: u64 = all.iter().map(|p| p.1).sum();
+            let most = all.iter().max_by_key(|p| p.1).filter(|p| p.1 > 0);
+            match most {
+                Some((name, v)) if *v >= sum.div_ceil(2) => {
+                    format!("{name} {} most of it", if past { "took" } else { "takes" })
+                }
+                _ => nothing(),
+            }
+        }
+    }
 }
 
 /// Where the seconds that `p` stands for end.
@@ -1397,6 +1604,7 @@ fn events_of(part: Part) -> fn(&mut Monitor, &Event) -> bool {
         Part::Badges => badges::on_event,
         Part::Strip => strip::on_event,
         Part::Power => power::on_event,
+        Part::Headline => |_, _| false,
     }
 }
 
@@ -1459,7 +1667,8 @@ pub fn value_text(measure: Measure, v: u64) -> String {
         Measure::Disk | Measure::Net => fmt::rate(v),
         Measure::Procs => v.to_string(),
         Measure::Temp => fmt::temp(v),
-        Measure::Power => fmt::watts(v),
+        // Some parts are estimates, so the sum is one too.
+        Measure::Power => format!("~{}", fmt::watts(v)),
     }
 }
 
@@ -1567,13 +1776,9 @@ fn draw_banners(g: &mut Gfx, ui: &mut Ui, r: Rect, all: &[(u32, String)], t: &Th
 const MARGIN: f32 = 16.0;
 
 impl Layout {
-    /// Makes room for the rows of badges and temperature. The graph gives it up.
-    fn with(mut self, badges: bool, strip: bool) -> Layout {
+    /// Makes room for the temperature strip. The graph gives it up.
+    fn with(mut self, strip: bool) -> Layout {
         let g = &mut self.graph;
-        if badges {
-            self.badges = rect(g.x, g.y - 13.0, g.w, 18.0);
-            (g.y, g.h) = (g.y + 6.0, g.h - 6.0);
-        }
         if strip {
             g.h -= 12.0;
             self.strip = rect(g.x, g.y + g.h, g.w, 12.0);
@@ -1585,14 +1790,14 @@ impl Layout {
         for r in [
             &mut self.banner,
             &mut self.tabs,
-            &mut self.tabs_free,
+            &mut self.headline,
             &mut self.graph,
             &mut self.time_labels,
             &mut self.details,
             &mut self.time_controls,
+            &mut self.overview,
             &mut self.search,
             &mut self.list,
-            &mut self.badges,
             &mut self.strip,
         ] {
             r.x += x;
@@ -1604,34 +1809,47 @@ impl Layout {
 
 /// `w` and `h` are the content area in DIPs. `banners` is how many there are to show.
 ///
-/// The heights are those of `docs/ui-notes.md`. A higher window gives most of the rest to the
-/// graph; in a lower one the graph shrinks before the list gets shorter than three rows.
-pub fn layout(w: f32, h: f32, banners: usize) -> Layout {
-    /// Everything but banners, graph and list.
-    const REST: f32 = 215.0;
+/// From the top: tabs, headline, graph, the line of facts and ranges, the overview strip if there
+/// is one, search and list. A higher window gives most of the rest to the graph; in a lower one
+/// the graph shrinks before the list gets shorter than two rows.
+pub fn layout(w: f32, h: f32, banners: usize, overview: bool) -> Layout {
+    /// From the banners to the graph.
+    const TOP: f32 = 96.0;
+    /// From the graph to the list, without the overview strip.
+    const BELOW: f32 = 98.0;
+    const OVERVIEW: f32 = 39.0;
     const GRAPH_MIN: f32 = 100.0;
-    let room = ((h - REST - GRAPH_MIN - 2.0 * list::ROW_H) / BANNER_STEP).max(1.0);
+    let strip = if overview { OVERVIEW } else { 0.0 };
+    let rest = TOP + BELOW + strip;
+    let room = ((h - rest - GRAPH_MIN - 2.0 * list::ROW_H) / BANNER_STEP).max(1.0);
     let banner = banners.min(room as usize).min(4) as f32 * BANNER_STEP;
     let graph = if h > 843.0 {
         (272.0 + 0.8 * (h - 843.0)).min(420.0)
     } else {
-        (h - banner - REST - 130.0).clamp(GRAPH_MIN, 272.0)
+        (h - banner - rest - 130.0).clamp(GRAPH_MIN, 272.0)
     };
     let wide = (w - 2.0 * MARGIN).max(0.0);
     let row = |y: f32, h: f32| rect(MARGIN, y, wide, h);
-    let below = banner + 61.0 + graph;
-    let list = below + REST - 61.0;
+    let top = banner + TOP;
+    let below = top + graph;
+    let line = row(below + 22.0, 28.0);
+    let search = below + 60.0 + strip;
+    let list = below + BELOW + strip;
     Layout {
-        banner: row(10.0, banner),
-        tabs: row(banner + 18.0, 28.0),
-        tabs_free: Rect::default(),
-        graph: row(banner + 61.0, graph),
-        time_labels: row(below, 20.0),
-        details: row(below + 23.0, 40.0),
-        time_controls: row(below + 70.0, 33.0),
-        search: row(below + 122.0, 28.0),
+        banner: row(8.0, banner),
+        tabs: row(banner + 8.0, 40.0),
+        headline: row(banner + 52.0, 40.0),
+        graph: row(top, graph),
+        time_labels: row(below, 18.0),
+        details: line,
+        time_controls: line,
+        overview: if overview {
+            row(below + 56.0, 33.0)
+        } else {
+            Rect::default()
+        },
+        search: row(search, 28.0),
         list: row(list, (h - list).max(0.0)),
-        badges: Rect::default(),
         strip: Rect::default(),
     }
 }
@@ -1905,38 +2123,30 @@ pub(crate) mod tests {
     #[test]
     fn layout_at_the_default_and_maximized_size() {
         // The content area of a window of 853 by 959 starts 44 below its top.
-        let l = layout(853.0, 843.0, 0).at(0.0, 44.0);
-        assert_eq!((l.tabs.y, l.tabs.y + l.tabs.h), (62.0, 90.0));
-        assert_eq!((l.graph.y, l.graph.y + l.graph.h), (105.0, 377.0));
-        assert_eq!((l.time_controls.y, l.time_controls.h), (447.0, 33.0));
-        assert_eq!(l.search.y + l.search.h / 2.0, 513.0);
+        let l = layout(853.0, 843.0, 0, false).at(0.0, 44.0);
+        assert_eq!((l.tabs.y, l.tabs.y + l.tabs.h), (52.0, 92.0));
+        assert_eq!((l.graph.y, l.graph.y + l.graph.h), (140.0, 412.0));
+        assert_eq!((l.details, l.overview.h), (l.time_controls, 0.0));
         assert_eq!(l.list.y + l.list.h, 887.0);
-        let l = layout(1920.0, 924.0, 0);
+        let l = layout(1920.0, 924.0, 0, true);
         assert_eq!(l.graph.w, 1920.0 - 2.0 * MARGIN);
-        assert_eq!(list::ROW_H, 40.0);
-        assert!(l.graph.h > 272.0);
+        assert!(l.graph.h > 272.0 && l.overview.h > 0.0);
     }
 
     #[test]
     fn layout_keeps_everything_inside_and_in_order() {
         for (w, h) in [
-            (640.0, 484.0),
-            (640.0, 600.0),
-            (853.0, 843.0),
-            (3840.0, 2044.0),
+            (572.0, 556.0),
+            (572.0, 600.0),
+            (785.0, 843.0),
+            (3772.0, 2044.0),
         ] {
-            for banners in 0..12 {
-                let l = layout(w, h, banners);
-                let rows = [
-                    l.banner,
-                    l.tabs,
-                    l.graph,
-                    l.time_labels,
-                    l.details,
-                    l.time_controls,
-                    l.search,
-                    l.list,
-                ];
+            for (banners, overview) in (0..12).flat_map(|n| [(n, false), (n, true)]) {
+                let l = layout(w, h, banners, overview);
+                let mut rows = vec![l.banner, l.tabs, l.headline, l.graph];
+                rows.extend([l.time_labels, l.details]);
+                rows.extend(overview.then_some(l.overview));
+                rows.extend([l.search, l.list]);
                 for two in rows.windows(2) {
                     assert!(two[0].y + two[0].h <= two[1].y, "{w} {h} {banners} {two:?}");
                 }
@@ -1947,9 +2157,78 @@ pub(crate) mod tests {
         }
         // Sizes that should not come up do not break it either.
         for (w, h) in [(0.0, 0.0), (10.0, 10.0)] {
-            let l = layout(w, h, 3);
+            let l = layout(w, h, 3, true);
             assert!(l.list.h >= 0.0 && l.graph.w >= 0.0);
         }
+    }
+
+    fn words(measure: Measure, value: Option<u64>) -> Words<'static> {
+        Words {
+            measure,
+            value,
+            device: None,
+            top: Some(("Blender", 3000)),
+            sum: Some(4000),
+            memory: Some("32 GB"),
+            watts: [Some(100), Some(900), Some(50), Some(50)],
+            card: true,
+            when: None,
+        }
+    }
+
+    #[test]
+    fn sentences() {
+        let cpu = |v| words(Measure::Cpu, v);
+        assert_eq!(sentence(&cpu(None)), "Not known");
+        assert_eq!(sentence(&cpu(Some(4000))), "Blender uses most of it");
+        // Too little to be worth a word, and no app with half of it.
+        assert_eq!(sentence(&cpu(Some(1499))), "Nothing unusual");
+        let mut w = cpu(Some(4000));
+        w.sum = Some(6001);
+        assert_eq!(sentence(&w), "Nothing unusual");
+        w.sum = None;
+        assert_eq!(sentence(&w), "Which app is not known");
+        w.sum = Some(4000);
+        w.when = Some("at 14:32");
+        assert_eq!(sentence(&w), "Blender used most of it at 14:32");
+        let disk = words(Measure::Disk, Some((5 << 20) - 1));
+        assert_eq!(sentence(&disk), "Nothing unusual");
+        let mut mem = words(Measure::Mem, Some(100));
+        assert_eq!(sentence(&mem), "of 32 GB, Blender holds the most");
+        mem.top = None;
+        assert_eq!(sentence(&mem), "of 32 GB, the largest app is not known");
+        let mut power = words(Measure::Power, Some(1100));
+        assert_eq!(sentence(&power), "The graphics card takes most of it");
+        power.watts[1] = None;
+        assert_eq!(sentence(&power), "Which part takes most is not known");
+        power.card = false;
+        assert_eq!(sentence(&power), "The processor takes most of it");
+    }
+
+    #[test]
+    fn headline_names_the_app_of_the_moment_shown() {
+        let app = entry(1, &[(A_MEM, GB)]);
+        let rows = busy_rows(300).into_iter().map(|r| Row {
+            apps: pack::encode(&[app], true),
+            ..r
+        });
+        let shared = shared(rows);
+        for exe in [r"C:\Apps\Blender.exe", r"C:\Apps\Other.exe"] {
+            lock(&shared.apps).intern(exe);
+        }
+        let name = lock(&shared.apps).meta(1).expect("app 1").name.clone();
+        let mut m = Monitor::new(shared);
+        open(&mut m, Measure::Mem);
+        assert!(m.headline().1.contains(&format!("{name} holds the most")));
+        m.set_view(View {
+            pinned: Some(T0 + 150),
+            ..m.view
+        });
+        let text = m.headline().1;
+        assert!(
+            text.contains(&format!("{name} held the most at ")),
+            "{text}"
+        );
     }
 
     #[test]
@@ -1969,7 +2248,7 @@ pub(crate) mod tests {
         );
         assert_eq!(tab_value(Measure::Power, &sys), None);
         sys.v[S_E_CPU] = Some(84);
-        assert_eq!(tab_value(Measure::Power, &sys).as_deref(), Some("208 W"));
+        assert_eq!(tab_value(Measure::Power, &sys).as_deref(), Some("~208 W"));
         for (m, _) in TABS {
             assert_eq!(tab_value(m, &SysVals::default()), None);
         }
@@ -1992,19 +2271,10 @@ pub(crate) mod tests {
         ] {
             sys.v[i] = Some(v);
         }
-        for (open, _) in TABS {
-            let all = TABS.iter();
-            let all = all.map(|&(m, name)| Tab::new(&mut g, m, name, &sys, true));
-            let mut tabs: Vec<Tab> = all.collect();
-            let wide: Vec<f32> = tabs.iter().map(|t| t.value_w).collect();
-            fit_tabs(&mut tabs, open, 640.0 - 2.0 * MARGIN);
-            assert!(row_width(&tabs) <= 640.0 - 2.0 * MARGIN, "{open:?}");
-            for (tab, wide) in tabs.iter().zip(wide) {
-                assert!([0.0, wide].contains(&tab.value_w), "a part of a value");
-                assert!(tab.measure != open || tab.value_w > 0.0);
-            }
-            assert!(tabs.iter().filter(|t| t.value_w > 0.0).count() >= 3);
-        }
+        let all = TABS.iter();
+        let all = all.map(|&(m, name)| Tab::new(&mut g, m, name, &sys, true));
+        let tabs: Vec<Tab> = all.collect();
+        assert!(row_width(&tabs) <= 640.0 - 68.0 - 2.0 * MARGIN);
     }
 
     #[test]

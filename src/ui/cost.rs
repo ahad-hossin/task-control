@@ -14,7 +14,7 @@ use crate::reg::{self, Root};
 use crate::sensors::split::{self, Costs};
 use crate::ui::fmt;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
-use crate::ui::kit::{self, card, font, heading, mix, rect, AppLine, Look};
+use crate::ui::kit::{self, font, heading, mix, rect, AppLine, Look};
 use crate::ui::screens::{self, Cmd, Panel, Screen, Title, TitleIcon};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{Event, Role, Ui, Widget};
@@ -393,7 +393,6 @@ fn tiles(k: &Known, price: Option<&Price>, g: &mut Gfx, ui: &mut Ui, r: Rect, t:
     let h = if price.is_some() { r.h } else { r.h - 16.0 };
     for (i, (name, dj)) in PERIODS.iter().zip(k.sums).enumerate() {
         let at = rect(r.x + i as f32 * (w + GAP), r.y, w, h);
-        card(g, at, t);
         let line = |y: f32, h: f32| rect(at.x + 4.0, at.y + y, at.w - 8.0, h);
         g.text(
             name,
@@ -446,7 +445,6 @@ fn days(
     t: &Theme,
 ) -> f32 {
     let all = rect(x, y, w, 12.0 + 20.0 + 8.0 + BARS + 4.0 + 16.0 + 8.0);
-    card(g, all, t);
     let head = rect(x + 16.0, y + 12.0, 110.0, 20.0);
     heading(g, ui, DAYS_HEAD, head, "Per day", t);
     let plot = rect(x + 16.0, y + 40.0, w - 32.0, BARS);
@@ -510,7 +508,6 @@ fn apps(
 ) -> f32 {
     let rows = 1 + k.apps.len() + usize::from(k.others.0 > 0);
     let all = rect(x, y, w, 12.0 + 20.0 + 4.0 + rows as f32 * ROW + 8.0);
-    card(g, all, t);
     let head = rect(x + 16.0, y + 12.0, w - 32.0, 20.0);
     heading(g, ui, APPS_HEAD, head, "Apps, last 31 days", t);
     let mut y = head.y + head.h + 4.0;
