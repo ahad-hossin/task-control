@@ -76,7 +76,7 @@ impl Consent {
 }
 
 /// Name of the account this program runs under.
-fn user() -> String {
+pub(super) fn user() -> String {
     let mut buf = [0u16; 257];
     let mut len = buf.len() as u32;
     // SAFETY: the buffer has the length that is passed.
