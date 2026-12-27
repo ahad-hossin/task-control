@@ -2843,6 +2843,7 @@ mod tests {
     fn proc(pid: u32, base: i32) -> ProcRaw {
         ProcRaw {
             key: ProcKey { pid, start: 1 },
+            parent: 0,
             image: "a.exe".into(),
             cpu_100ns: 0,
             mem_kb: 0,

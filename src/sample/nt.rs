@@ -4,7 +4,9 @@ use std::mem::size_of;
 
 use windows::core::{Error, Result};
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
-use windows::Win32::Foundation::{ERROR_INVALID_DATA, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING};
+use windows::Win32::Foundation::{
+    ERROR_INVALID_DATA, HANDLE, NTSTATUS, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING,
+};
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 
 use crate::model::ProcKey;
@@ -12,6 +14,8 @@ use crate::model::ProcKey;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ProcRaw {
     pub key: ProcKey,
+    /// ID the parent had when this process started; a newer process may hold it by now.
+    pub parent: u32,
     pub image: String,
     pub cpu_100ns: u64,
     pub mem_kb: u64,
@@ -163,6 +167,7 @@ fn parse(bytes: &[u8], out: &mut Vec<ProcRaw>) -> Result<()> {
             if n == out.len() {
                 out.push(ProcRaw {
                     key: ProcKey { pid: 0, start: 0 },
+                    parent: 0,
                     image: String::new(),
                     cpu_100ns: 0,
                     mem_kb: 0,
@@ -183,6 +188,7 @@ fn parse(bytes: &[u8], out: &mut Vec<ProcRaw>) -> Result<()> {
                 );
                 slot.key = key;
             }
+            slot.parent = u32::try_from(p.parent).unwrap_or(0);
             slot.cpu_100ns = p.user_time.max(0) as u64 + p.kernel_time.max(0) as u64;
             slot.mem_kb = p.ws_private / 1024;
             slot.read = disk.map(|d| d.bytes_read);
@@ -202,6 +208,55 @@ fn parse(bytes: &[u8], out: &mut Vec<ProcRaw>) -> Result<()> {
         off = end;
     }
     Err(bad("too many process records"))
+}
+
+windows::core::link!("ntdll.dll" "system" fn NtQueryInformationProcess(process: HANDLE,
+    class: u32, info: *mut core::ffi::c_void, len: u32, need: *mut u32) -> NTSTATUS);
+
+/// `ProcessCommandLineInformation`, since Windows 8.1.
+const COMMAND_LINE: u32 = 60;
+/// Longer command lines are cut: nobody reads more, and Windows allows 32,767.
+pub const COMMAND_LINE_MAX: usize = 8192;
+
+/// The command line of `process`, for which `PROCESS_QUERY_LIMITED_INFORMATION` is enough. The
+/// kernel copies it, so 32-bit programs work the same. Cut to `COMMAND_LINE_MAX` UTF-16 units,
+/// with "..." after the cut.
+pub fn command_line(process: HANDLE) -> Result<String> {
+    // Room for the header and the longest `UNICODE_STRING` there is; u64 for its alignment.
+    let mut buf = vec![0u64; (size_of::<UNICODE_STRING>() + usize::from(u16::MAX) + 1) / 8];
+    let cap = buf.len() * 8;
+    // SAFETY: the pointer and length describe `buf`.
+    unsafe {
+        NtQueryInformationProcess(
+            process,
+            COMMAND_LINE,
+            buf.as_mut_ptr().cast(),
+            cap as u32,
+            std::ptr::null_mut(),
+        )
+    }
+    .ok()?;
+    // SAFETY: `buf` is initialised, and u8 has no alignment.
+    let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), cap) };
+    let s: UNICODE_STRING = read_at(bytes, 0).ok_or_else(|| bad("no command line"))?;
+    let len = usize::from(s.Length) / 2;
+    if len == 0 {
+        return Ok(String::new());
+    }
+    // The text follows the header, in the same buffer.
+    let at = (s.Buffer.0 as usize).wrapping_sub(bytes.as_ptr() as usize);
+    let text = at
+        .checked_add(len * 2)
+        .and_then(|end| bytes.get(at..end))
+        .ok_or_else(|| bad("command line outside the buffer"))?;
+    let units = text.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
+    let mut out: String = char::decode_utf16(units.take(COMMAND_LINE_MAX))
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
+    if len > COMMAND_LINE_MAX {
+        out.push_str("...");
+    }
+    Ok(out)
 }
 
 /// Reusable snapshot buffer.
@@ -336,6 +391,7 @@ mod tests {
                 p.image_name.Buffer = PWSTR(unsafe { base.add(name_at) }.cast());
             }
             p.pid = r.pid;
+            p.parent = r.pid / 2;
             p.handles = 7;
             p.base_priority = 8;
             p.read_bytes = 111;
@@ -424,6 +480,7 @@ mod tests {
         );
         assert_eq!((out[1].handles, out[1].base_priority), (7, 8));
         assert_eq!(out[1].image, "a.exe");
+        assert_eq!((out[1].parent, out[2].parent), (50, 100));
         assert_eq!(out[2].image, "b\u{e9}.exe");
         assert_eq!(out[1].cpu_100ns, 130);
         assert_eq!(out[1].mem_kb, 400);
@@ -652,6 +709,46 @@ mod tests {
             gaps.iter().all(|&g| g >= size_of::<DiskCounters>() as i64),
             "{gaps:?}"
         );
+    }
+
+    /// A 64-bit and a 32-bit child, asked through handles with only the limited right.
+    #[test]
+    fn command_line_of_children_through_a_limited_handle() {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let windows = std::env::var("SystemRoot").unwrap();
+        let long = "x".repeat(COMMAND_LINE_MAX);
+        for (dir, last) in [
+            ("System32", "two words"),
+            ("SysWOW64", "two words"),
+            ("System32", long.as_str()),
+        ] {
+            // `/k` waits for more input, so the child lives until it is killed.
+            let mut child = Command::new(format!(r"{windows}\{dir}\cmd.exe"))
+                .args(["/d", "/k", "rem", last])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .unwrap();
+            // SAFETY: the handle only has the right to ask, and is closed by `Owned`.
+            let line = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, child.id()) }
+                .map(|h| unsafe { windows::core::Owned::new(h) })
+                .and_then(|h| command_line(*h));
+            let _ = child.kill();
+            let _ = child.wait();
+            let line = line.unwrap();
+            assert!(line.contains(dir), "{line}");
+            if last.len() < COMMAND_LINE_MAX {
+                assert!(line.ends_with(r#"/d /k rem "two words""#), "{line}");
+            } else {
+                assert!(line.ends_with("xxx..."), "cut");
+                assert_eq!(line.len(), COMMAND_LINE_MAX + 3);
+            }
+        }
     }
 
     #[test]

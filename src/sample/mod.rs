@@ -1062,6 +1062,7 @@ mod tests {
     fn proc(pid: u32, start: i64, cpu_ms: u64) -> ProcRaw {
         ProcRaw {
             key: ProcKey { pid, start },
+            parent: 0,
             image: format!("p{pid}"),
             cpu_100ns: cpu_ms * 10_000,
             mem_kb: 1000,
