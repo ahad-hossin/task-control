@@ -37,7 +37,8 @@ const CRASH_MAX: u64 = 256 * 1024;
 const USAGE: &str = "usage: taskcontrol [--headless | --dbinfo] [--data <dir>] [--dpi <n>]
        taskcontrol --install | --uninstall | --restore [--quiet]
        taskcontrol --uninstall --quiet --all   (deletes the history and all other data too)
-       taskcontrol --version";
+       taskcontrol --version
+       taskcontrol --mcp       (started by an AI client, which talks to it on stdin and stdout)";
 
 #[derive(PartialEq)]
 enum Mode {
@@ -116,6 +117,8 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
                 println!("{}", env!("CARGO_PKG_VERSION"));
                 return 0;
             }
+            // An AI client starts this without rights: no folder, no guard, no window.
+            Some("--mcp") => return crate::ai::mcp::run(),
             // Our own copy asks for a file or folder: see `system::locks::pick`.
             Some("--pick") => return locks::pick_child(args.next().is_some_and(|k| k == "folder")),
             // Our own copy saves a memory dump: see `dump::start_writer`.
