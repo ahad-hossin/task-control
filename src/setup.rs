@@ -61,7 +61,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::block;
-use crate::etw::NetTrace;
+use crate::etw::{DiskTrace, NetTrace};
 use crate::recorder::Shared;
 use crate::reg::{self, Root};
 use crate::sensors::driver::{self, Removal};
@@ -880,6 +880,7 @@ fn do_step(step: Step, waiting: &mut Vec<String>) -> Done<Option<String>> {
             redirect_off()?;
             // A copy that was ended by force leaves it running until the PC restarts.
             let _ = NetTrace::stop_orphan();
+            let _ = DiskTrace::stop_orphan();
         }
         Step::Rules => {
             let rules = block::remove_all().into_iter();

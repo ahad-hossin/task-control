@@ -1,6 +1,6 @@
 //! Raw process snapshot. T4.
 
-use std::mem::size_of;
+use std::mem::{offset_of, size_of};
 
 use windows::core::{Error, Result};
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
@@ -67,7 +67,7 @@ pub struct Spi {
     pub other_bytes: i64,
 }
 
-/// `SYSTEM_THREAD_INFORMATION`: one per thread, after `Spi`. Only its size is used.
+/// `SYSTEM_THREAD_INFORMATION`: one per thread, after `Spi`.
 #[repr(C)]
 #[allow(dead_code)]
 struct Thread {
@@ -76,6 +76,7 @@ struct Thread {
     create_time: i64,
     wait_time: u32,
     start_address: usize,
+    /// Process ID and thread ID.
     client_id: [usize; 2],
     priority: i32,
     base_priority: i32,
@@ -266,6 +267,8 @@ pub fn command_line(process: HANDLE) -> Result<String> {
 pub struct Snapshot {
     /// u64 so that records are aligned.
     buf: Vec<u64>,
+    /// Bytes of `buf` that `procs` is from.
+    len: usize,
     procs: Vec<ProcRaw>,
     /// The snapshot before `procs`, kept for its allocations.
     spare: Vec<ProcRaw>,
@@ -282,6 +285,11 @@ impl Snapshot {
         let len = self.query()?;
         self.load(time, len)?;
         Ok(&self.procs)
+    }
+
+    /// What the last `take` that succeeded returned.
+    pub fn procs(&self) -> &[ProcRaw] {
+        &self.procs
     }
 
     /// When the snapshot that `take` last returned was read: 100 ns units, UTC. It does not move
@@ -332,15 +340,36 @@ impl Snapshot {
         let bytes = unsafe { std::slice::from_raw_parts(self.buf.as_ptr().cast::<u8>(), len) };
         parse(bytes, &mut self.spare)?;
         std::mem::swap(&mut self.procs, &mut self.spare);
-        self.time = time;
+        (self.time, self.len) = (time, len);
         Ok(())
+    }
+
+    /// The ID of every thread, and the place of its process in what the last `take` returned. Only
+    /// after one that succeeded: the next one uses the same buffer.
+    pub fn threads(&self) -> impl Iterator<Item = (u32, usize)> + '_ {
+        // SAFETY: `load` has checked `len`, and u8 has no alignment.
+        let bytes = unsafe { std::slice::from_raw_parts(self.buf.as_ptr().cast::<u8>(), self.len) };
+        let mut next = Some(0);
+        // `parse` has been through these records, so each one begins after the one before.
+        let records = std::iter::from_fn(move || {
+            let off = next?;
+            let p: Spi = read_at(bytes, off)?;
+            next = (p.next != 0).then(|| off + p.next as usize);
+            Some((off, next.unwrap_or(bytes.len()), p))
+        });
+        let known = records.filter(|r| r.2.pid != 0).enumerate();
+        known.flat_map(move |(i, (off, end, p))| {
+            let first = off + size_of::<Spi>() + offset_of!(Thread, client_id) + size_of::<usize>();
+            let id =
+                move |k: usize| read_at::<usize>(&bytes[..end], first + k * size_of::<Thread>());
+            (0..p.threads as usize).map_while(move |k| Some((id(k)? as u32, i)))
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::mem::offset_of;
     use std::time::Instant;
     use windows::core::PWSTR;
     use windows::Win32::Foundation::FILETIME;
@@ -845,5 +874,46 @@ mod tests {
             grew as f64 / MIB as f64
         );
         assert!((64 * MIB..=80 * MIB).contains(&grew), "{grew}");
+    }
+
+    #[test]
+    fn threads_have_their_process() {
+        let mut snap = Snapshot::default();
+        snap.buf = vec![0; 1024];
+        let mut recs = four();
+        recs[2].threads = 0;
+        recs[3].threads = 3;
+        let len = fill(&mut snap.buf, &recs, EXT);
+        let mut off = 0;
+        for (r, n) in recs.iter().zip([10, 20, 30, 40]) {
+            for k in 0..r.threads as usize {
+                let at = off + size_of::<Spi>() + k * size_of::<Thread>();
+                let id = at + offset_of!(Thread, client_id);
+                put(&mut snap.buf, id, [r.pid, n + k]);
+            }
+            let next: u32 = read_at(bytes(&snap.buf, len), off).unwrap();
+            off += next as usize;
+        }
+        snap.load(1, len).unwrap();
+        // The idle process has none that count, and the next one is the first of the list.
+        let got: Vec<_> = snap.threads().collect();
+        assert_eq!(got, [(20, 0), (21, 0), (40, 2), (41, 2), (42, 2)]);
+
+        // A count of threads that the record has no room for ends where the record does.
+        put(&mut snap.buf, 4, 1_000_000u32);
+        assert!(snap.threads().count() < 100);
+        assert_eq!(Snapshot::default().threads().count(), 0);
+    }
+
+    #[test]
+    fn the_threads_of_this_process_are_real() {
+        let mut snap = Snapshot::default();
+        snap.take().unwrap();
+        let me = std::process::id();
+        let thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+        let at = snap.procs().iter().position(|p| p.key.pid == me).unwrap();
+        assert!(snap.threads().any(|t| t == (thread, at)));
+        let all: u32 = snap.procs().iter().map(|p| p.threads).sum();
+        assert_eq!(snap.threads().count(), all as usize);
     }
 }
