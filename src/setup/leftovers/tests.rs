@@ -78,6 +78,7 @@ fn every_place_that_is_written_is_in_the_table() {
         ("db.rs", 7),
         ("dump.rs", 4),
         ("etw.rs", 2),
+        ("measure.rs", 1),
         ("reg.rs", 3),
         ("sensors/driver.rs", 6),
         ("setup.rs", 11),
@@ -145,6 +146,7 @@ fn only_our_own_names_are_ours() {
         "history.damaged-20261226-101500-2.db-wal",
         "history.v1.bak",
         "crash.log",
+        "measure.log",
         "lock",
     ] {
         assert_eq!(kind_of_history(name), Some(HISTORY), "{name}");

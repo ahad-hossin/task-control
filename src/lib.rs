@@ -10,6 +10,7 @@ pub mod etw;
 pub mod events;
 pub mod facts;
 pub mod launch;
+mod measure;
 pub mod model;
 pub mod pack;
 pub mod recorder;
