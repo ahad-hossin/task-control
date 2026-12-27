@@ -155,6 +155,20 @@ impl Ctx {
         self.put(src, key, Some(value));
     }
 
+    /// Removes all of `src`, so that its next `diff` is a first one.
+    pub fn forget(&mut self, src: &str) {
+        let keys: Vec<_> = self
+            .seen
+            .get(src)
+            .into_iter()
+            .flat_map(|s| s.keys())
+            .cloned()
+            .collect();
+        for key in keys {
+            self.put(src, &key, None);
+        }
+    }
+
     /// Asks for one more scan of this source, this long after the present one at the latest.
     pub fn again(&mut self, after: Duration) {
         self.again = Some(self.again.map_or(after, |a| a.min(after)));
