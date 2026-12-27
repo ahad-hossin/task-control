@@ -1837,7 +1837,7 @@ fn draw_tooltip(m: &Monitor, g: &mut Gfx, h: &Hover, x: f32, r: Rect, t: &Theme)
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::rc::Rc;
     use std::sync::mpsc::{channel, Receiver};
@@ -1847,6 +1847,7 @@ mod tests {
     use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
     use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId};
     use windows::Win32::System::WindowsProgramming::QueryThreadCycleTime;
+    use windows::Win32::UI::Controls::WM_MOUSELEAVE;
     use windows::Win32::UI::WindowsAndMessaging::*;
 
     use super::*;
@@ -1855,6 +1856,7 @@ mod tests {
     use crate::recorder::{self, test_dir, Shared, WriterMsg};
     use crate::rollup::sparse;
     use crate::ui::gfx::testutil::*;
+    use crate::ui::screens::{Cmd, Panel};
     use crate::ui::theme::{resolve, Accent, Mode};
     use crate::ui::window;
     use std::time::{Duration, Instant};
@@ -3144,20 +3146,42 @@ mod tests {
     }
 
     /// The screen in the window, which the test can look into.
-    struct Seen(Rc<RefCell<Monitor>>);
+    #[derive(Clone)]
+    struct Seen(Rc<RefCell<Monitor>>, Rc<Cell<(u32, Option<i64>)>>);
+
+    impl Seen {
+        fn new(shared: &Arc<Shared>) -> Seen {
+            let m = Monitor::new(shared.clone());
+            Seen(Rc::new(RefCell::new(m)), Rc::default())
+        }
+
+        /// Frames so far, and the time under the mouse in the last one.
+        fn frames(&self) -> (u32, Option<i64>) {
+            self.1.get()
+        }
+    }
 
     impl crate::ui::screens::Screen for Seen {
         fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
             self.0.borrow_mut().draw(g, ui, r, t);
         }
         fn draw_over(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
-            self.0.borrow_mut().draw_over(g, ui, r, t);
+            let mut m = self.0.borrow_mut();
+            m.draw_over(g, ui, r, t);
+            let hover = m.timebar.hover.as_ref().map(|h| h.t);
+            self.1.set((self.1.get().0 + 1, hover));
         }
         fn over(&self, r: Rect) -> Option<Rect> {
             self.0.borrow().over(r)
         }
         fn on_event(&mut self, ev: &Event) -> bool {
             self.0.borrow_mut().on_event(ev)
+        }
+        fn on_reply(&mut self, id: u64, reply: Reply) -> bool {
+            self.0.borrow_mut().on_reply(id, reply)
+        }
+        fn commands(&mut self) -> Vec<Cmd> {
+            take(&mut self.0.borrow_mut().commands)
         }
     }
 
@@ -3168,6 +3192,107 @@ mod tests {
         }
         // SAFETY: passes on what the system gave.
         unsafe { CallNextHookEx(None, code, w, l) }
+    }
+
+    /// Real messages of a mouse that sends 1000 moves a second.
+    #[test]
+    #[ignore = "opens a window, and measures"]
+    fn mouse_moves_draw_120_frames_a_second() {
+        // SAFETY: a plain call for this thread; the hook ends with it.
+        unsafe { SetWindowsHookExW(WH_CBT, Some(stay_behind), None, GetCurrentThreadId()) }
+            .unwrap();
+        let shared: Arc<Shared> = Shared::new(None);
+        let mut last = HashMap::new();
+        let rows = (T0 - 330..T0).map(|t| row_at(t, 1, Some(&mut last)));
+        lock(&shared.live).ring.extend(rows);
+        let seen = Seen::new(&shared);
+        let make = window::Make {
+            panel: Box::new(window::layers::panel),
+            ..window::Make::only(Box::new(seen.clone()))
+        };
+        let hwnd = window::open_with(shared.clone(), make, None, false).unwrap();
+        let scale = window::scale_of(hwnd).unwrap();
+        // The pointer of the desktop is elsewhere, so Windows says at once that it has left.
+        // Counts the timer messages.
+        let run = |ms: u64| {
+            let (end, mut timers) = (Instant::now() + Duration::from_millis(ms), 0);
+            while Instant::now() < end {
+                let mut msg = MSG::default();
+                // SAFETY: `msg` outlives the calls.
+                unsafe {
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        timers += u32::from(msg.message == WM_TIMER);
+                        if msg.message != WM_MOUSELEAVE {
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                    MsgWaitForMultipleObjectsEx(None, 2, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                }
+            }
+            timers
+        };
+        run(500);
+        const SECS: u64 = 4;
+        for panel in [false, true] {
+            if panel {
+                let open = Cmd::Open(Panel::Cost);
+                seen.0.borrow_mut().commands.push(open);
+                // SAFETY: plain call to a window of this thread.
+                unsafe { SendMessageW(hwnd, crate::ui::WM_TICK, None, None) };
+                run(300);
+            }
+            let p = plot(&seen.0.borrow());
+            let wide = if panel { 300.0 } else { p.w };
+            let place = move |i: u64| {
+                let part = (i as f32 / 900.0 * std::f32::consts::TAU).sin() * 0.45 + 0.5;
+                let (x, y) = (p.x + wide * part, p.y + 40.0);
+                ((x * scale) as i32, (y * scale) as i32)
+            };
+            let (window, moves) = (hwnd.0 as isize, SECS * 1000);
+            let (before, used) = (seen.frames().0, cpu());
+            let mouse = std::thread::spawn(move || {
+                let start = Instant::now();
+                for i in 0..moves {
+                    while start.elapsed() < Duration::from_millis(i) {
+                        std::hint::spin_loop();
+                    }
+                    let (x, y) = place(i);
+                    let at = LPARAM((y as isize) << 16 | x as isize);
+                    let hwnd = HWND(window as _);
+                    // SAFETY: plain call.
+                    unsafe { PostMessageW(Some(hwnd), WM_MOUSEMOVE, WPARAM(0), at) }.unwrap();
+                }
+            });
+            run(SECS * 1000);
+            let used = (cpu() - used).as_secs_f64() * 1000.0 / SECS as f64;
+            mouse.join().unwrap();
+            // The last one is on the screen soon after, and then it is quiet.
+            run(60);
+            let (frames, drawn) = seen.frames();
+            let per_sec = (frames - before) as f64 / SECS as f64;
+            println!(
+                "panel {panel}: 1000 moves, {per_sec:.0} frames and {used:.0} ms of CPU a second"
+            );
+            let x = place(moves - 1).0 as f32 / scale;
+            let m = seen.0.borrow();
+            let there = hover_at(&m, x).expect("over the graph").t;
+            assert_eq!(drawn, Some(there), "not the last place");
+            drop(m);
+            assert!((60.0..126.0).contains(&per_sec));
+            assert_eq!(run(500), 0, "a timer goes on");
+            assert_eq!(seen.frames().0, frames);
+        }
+        // A press does not wait for the next frame.
+        let before = seen.frames().0;
+        for (msg, x) in [(WM_MOUSEMOVE, 60), (WM_LBUTTONDOWN, 60), (WM_LBUTTONUP, 60)] {
+            // SAFETY: plain calls to a window of this thread.
+            unsafe {
+                SendMessageW(hwnd, msg, None, Some(LPARAM(200 << 16 | x)));
+                let _ = UpdateWindow(hwnd);
+            }
+        }
+        assert!(seen.frames().0 >= before + 2);
+        window::Window::close(hwnd);
     }
 
     #[test]
@@ -3188,8 +3313,8 @@ mod tests {
         let rows = (now - 330..now).map(|t| row_at(t, 1, Some(&mut last)));
         lock(&shared.live).ring.extend(rows);
         let threads = recorder::start(shared.clone());
-        let m = Rc::new(RefCell::new(Monitor::new(shared.clone())));
-        let screen = Box::new(Seen(m.clone()));
+        let screen = Box::new(Seen::new(&shared));
+        let m = screen.0.clone();
         let hwnd =
             window::open_with(shared.clone(), window::Make::only(screen), None, false).unwrap();
         shared.ui_hwnd.store(hwnd.0 as isize, Relaxed);

@@ -291,6 +291,8 @@ pub struct Window {
     drag: Option<Spot>,
     /// The screen the pointer is over.
     over: Option<Spot>,
+    /// Size in DIPs of the frame that was last drawn.
+    size: (f32, f32),
     /// Last pointer position, while Windows tracks it.
     pointer: Option<(f32, f32)>,
     /// The key just pressed was used up, so the character it types is dropped.
@@ -361,6 +363,7 @@ impl Window {
             press: None,
             drag: None,
             over: None,
+            size: (0.0, 0.0),
             pointer: None,
             eat: false,
             high: 0,
@@ -885,7 +888,7 @@ impl Window {
 
     /// What is at a point: the panel, the page, or neither.
     fn place(&self, x: f32, y: f32) -> Option<Spot> {
-        let size = client_dips(self.hwnd, self.scale());
+        let size = self.size;
         if self.panel_rect(size).is_some_and(|r| inside(r, x, y)) {
             Some(Spot::Panel)
         } else {
@@ -1167,6 +1170,7 @@ impl Window {
 
     /// Draws everything and rebuilds the widget list. `size` is in DIPs.
     fn frame(&mut self, g: &mut Gfx, size: (f32, f32), zoomed: bool) {
+        self.size = size;
         let t = self.theme.clone();
         let (w, h) = size;
         g.begin(t.bg_bottom);
@@ -1708,13 +1712,6 @@ fn point_of(lp: LPARAM) -> POINT {
         x: i32::from(lp.0 as i16),
         y: i32::from((lp.0 >> 16) as i16),
     }
-}
-
-fn client_dips(hwnd: HWND, scale: f32) -> (f32, f32) {
-    let mut r = RECT::default();
-    // SAFETY: `r` outlives the call.
-    let _ = unsafe { GetClientRect(hwnd, &mut r) };
-    (r.right as f32 / scale, r.bottom as f32 / scale)
 }
 
 /// Area of the screen in a window of `size` DIPs.
@@ -2381,6 +2378,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 }
 
 #[cfg(test)]
+pub(super) mod layers;
+
+#[cfg(test)]
 mod tests {
     use std::path::Path;
     use std::sync::mpsc::{channel, Receiver};
@@ -2844,7 +2844,11 @@ mod tests {
             let rows = (NOW - 330..NOW).map(|t| Twins::row(t).0);
             lock(&shared.live).ring.extend(rows);
             let screen = Box::new(Monitor::new(shared.clone()));
-            let mut win = Window::new(shared, Make::only(screen), Some((96.0 * scale) as u32));
+            let make = Make {
+                panel: Box::new(super::layers::panel),
+                ..Make::only(screen)
+            };
+            let mut win = Window::new(shared, make, Some((96.0 * scale) as u32));
             win.active = true;
             let gfx = || {
                 let px = |v: f32| (v * scale) as u32;
@@ -2941,11 +2945,10 @@ mod tests {
         /// Moves the mouse to a part of the width of the graph.
         fn over(&mut self, part: f32) {
             let graph = self.win.ui.widgets.iter().find(|w| w.id == 0x100);
-            let graph = graph.expect("the graph").rect;
+            let mut graph = graph.expect("the graph").rect;
+            graph.w = self.size.0 - 2.0 * graph.x; // also what is under a panel
             let plot = plot_rect(graph);
-            self.win.drag = Some(Spot::Page); // without a window, nothing else says that it is on the screen
             self.win.mouse_move(plot.x + plot.w * part, plot.y + 20.0);
-            self.win.drag = None;
         }
 
         /// Answers all questions as the writer does. False when there was none.
@@ -3126,6 +3129,57 @@ mod tests {
         reset();
     }
 
+    #[test]
+    fn a_panel_a_dialog_and_a_badge_leave_no_old_picture() {
+        for scale in [1.0, 1.5] {
+            let mut w = Twins::new(scale);
+            let twice = |w: &mut Twins, what: &str| {
+                w.over(0.05);
+                w.check(what, false);
+                for part in [0.1, 0.2, 0.15] {
+                    w.over(part);
+                    w.check(what, true);
+                }
+            };
+            twice(&mut w, "no panel");
+            // With the tooltip and its line where the panel is going to be.
+            w.over(0.9);
+            w.check("right", true);
+            w.win.open_panel(Panel::App(1));
+            w.check("panel opened", false);
+            twice(&mut w, "beside the panel");
+            // The tooltip next to the panel, and the pointer over it.
+            for part in [0.33, 0.34, 0.35, 0.36] {
+                w.over(part);
+                w.check("at the edge of the panel", true);
+            }
+            w.over(0.8);
+            w.check("over the panel", false);
+            twice(&mut w, "back on the page");
+            w.win.open_panel(Panel::Cost);
+            w.check("another panel", false);
+            twice(&mut w, "beside the other panel");
+            w.win.ask_user(Dialog {
+                owner: 0,
+                tag: 1,
+                title: "Title".into(),
+                text: "Text".into(),
+                check: None,
+                buttons: vec![("Cancel".into(), dialog::Look::Plain)],
+            });
+            w.check("dialog", false);
+            w.over(0.3);
+            w.check("under a dialog", false);
+            w.win.answer(0);
+            w.check("dialog closed", false);
+            twice(&mut w, "after the dialog");
+            w.win.close_panel(true);
+            w.check("panel closed", false);
+            twice(&mut w, "after the panel");
+        }
+        reset();
+    }
+
     // --- Tests with real windows or pictures. Run them by hand. ---
 
     fn aware() {
@@ -3282,6 +3336,55 @@ mod tests {
         println!("median after closing 6 to 12 and 14 to 20: {early:.2?}, {late:.2?}");
         assert!(late.0 - early.0 < 0.5, "private bytes climb");
         assert!(late.1 - early.1 < 0.5, "private working set climbs");
+    }
+
+    /// The Monitor screen with a made-up panel of 30 rows, opened and closed 200 times.
+    #[test]
+    #[ignore = "opens a window"]
+    fn panel_memory() {
+        aware();
+        reset();
+        let shared = Shared::new(None);
+        lock(&shared.live)
+            .ring
+            .extend((0..300).map(|t| Twins::row(1_800_000_000 + t).0));
+        let make = Make {
+            panel: Box::new(super::layers::panel),
+            ..Make::only(Box::new(Monitor::new(shared.clone())))
+        };
+        let hwnd = open_with(shared, make, None, false).expect("window");
+        pump();
+        let now = |what: &str| {
+            let (m, (gdi, user)) = (memory(), gui_objects());
+            let (all, set) = (mb(m.private), mb(m.private_ws));
+            println!("{what}: {all:.2} MB private bytes, {set:.2} MB private working set, {gdi} GDI, {user} USER");
+            (all, gdi, user)
+        };
+        let act = |f: &dyn Fn(&mut Window)| {
+            f(&mut state(hwnd).unwrap().borrow_mut());
+            // SAFETY: plain call to a window of this thread.
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            pump();
+        };
+        now("window open");
+        let round = || {
+            act(&|w| _ = w.open_panel(Panel::App(1)));
+            assert!(with_ui(hwnd, |ui| ui.get(PANEL_CLOSE).is_some()).unwrap());
+            act(&|w| w.close_panel(true));
+        };
+        act(&|w| _ = w.open_panel(Panel::App(1)));
+        now("panel open");
+        act(&|w| w.close_panel(true));
+        // Any 2000 frames fill caches of Windows' own libraries by some MB. Then it is flat, also
+        // over 1200 rounds.
+        (0..2000).for_each(|_| act(&|w| w.dirty = true));
+        (0..200).for_each(|_| round());
+        let before = now("closed 200 times");
+        (0..200).for_each(|_| round());
+        let after = now("closed 400 times");
+        assert_eq!((after.1, after.2), (before.1, before.2));
+        assert!(after.0 - before.0 < 1.5, "private bytes climb");
+        Window::close(hwnd);
     }
 
     #[test]
