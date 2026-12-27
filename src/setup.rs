@@ -944,4 +944,4 @@ impl Drop for Com {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

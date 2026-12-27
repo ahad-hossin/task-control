@@ -283,7 +283,7 @@ fn deletes_only_the_program_after_its_end() {
     until("the folder is deleted", || !dir.exists());
 }
 
-pub(super) fn until(what: &str, done: impl Fn() -> bool) {
+pub(crate) fn until(what: &str, done: impl Fn() -> bool) {
     let end = Instant::now() + Duration::from_secs(20);
     while !done() {
         assert!(Instant::now() < end, "not after 20 s: {what}");

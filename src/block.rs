@@ -134,9 +134,16 @@ pub fn found() -> Result<Found, String> {
 pub fn remove_all() -> Vec<(String, Result<(), String>)> {
     type Undo = fn(&str) -> Result<(), String>;
     let mut done = Vec::new();
+    let blocked = match blocked() {
+        // Whoever never blocked an app can go on without the service.
+        Err(e) if e.code() == SERVICE_IS_OFF.to_hresult() && stored().is_ok_and(|s| !s) => {
+            Ok(Vec::new())
+        }
+        rules => rules,
+    };
     for (what, rules, undo) in [
         ("Disabled apps", disabled(), enable as Undo),
-        ("Blocked networks", blocked(), uncut),
+        ("Blocked networks", blocked, uncut),
     ] {
         match rules {
             Ok(rules) => done.extend(rules.into_iter().map(|(path, _)| {
@@ -147,6 +154,26 @@ pub fn remove_all() -> Vec<(String, Result<(), String>)> {
         }
     }
     done
+}
+
+/// Where Windows keeps the rules of the firewall, also while its service is off.
+const WALLS: &str =
+    r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
+
+/// Whether a rule of our group is kept there. Only read: the service writes it.
+fn stored() -> Win<bool> {
+    for name in reg::values(Machine, WALLS)? {
+        if reg::text(Machine, WALLS, &name)?.is_some_and(|rule| of_group(&rule)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `v2.33|Action=Block|...|EmbedCtxt=<group>|`
+fn of_group(rule: &str) -> bool {
+    rule.split('|')
+        .any(|part| part.strip_prefix("EmbedCtxt=") == Some(GROUP))
 }
 
 /// Why our rules could not be read. Windows keeps those of the firewall while its service is off.
@@ -1008,6 +1035,13 @@ mod tests {
     fn a_firewall_that_is_off_is_an_error_to_remove_all() {
         assert!(not_listed(SERVICE_IS_OFF.to_hresult().into()).contains("Start the service"));
         assert!(!not_listed(E_FAIL.into()).contains("service"));
+        let rule = |group: &str| format!("v2.33|Action=Block|App=C:\\a.exe|EmbedCtxt={group}|");
+        assert!(of_group(&rule(GROUP)));
+        assert!(!of_group(&rule("Other")) && !of_group(&rule(&format!("{GROUP} 2"))));
+        assert!(!of_group(&format!("v2.33|Name={GROUP}|")));
+        // Reads what Windows has: the place is right, and the test group is in no real rule.
+        assert!(reg::values(Machine, WALLS).unwrap().len() > 10);
+        assert_eq!(stored(), Ok(false));
     }
 
     #[test]
@@ -1487,9 +1521,12 @@ mod tests {
             assert_eq!(now.whole, [(RuleKind::Network, path.to_string())]);
             assert!(now.halves.is_empty());
             assert_eq!(other_walls().len(), before.len() + 2);
+            // The service may write a little later.
+            setup::tests::until("rule stored", || stored() == Ok(true));
             uncut(&path.to_uppercase()).unwrap();
             uncut(path).unwrap();
             assert_eq!(other_walls(), before);
+            setup::tests::until("rule gone", || stored() == Ok(false));
         }
     }
 
