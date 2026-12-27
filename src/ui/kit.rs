@@ -48,10 +48,20 @@ pub enum Look {
 
 const LABEL: Font = font(13, 500);
 
+/// The fill of `id`: from `rest` to `hot` under the pointer, a little darker while pressed.
+pub fn hover(ui: &Ui, id: u32, rest: Color, hot: Color, t: &Theme) -> Color {
+    let heat = ui.heat(id);
+    let fill = mix(rest, hot, heat.min(1.0));
+    if heat > 1.0 && !high_contrast_theme(t) {
+        mix(fill, t.text, 0.08 * (heat - 1.0))
+    } else {
+        fill
+    }
+}
+
 /// The shape of a button, without text and widget.
 pub fn pill(g: &mut Gfx, ui: &Ui, id: u32, r: Rect, t: &Theme) {
-    let hot = ui.hot == Some(id);
-    let fill = if hot { t.nav_pill } else { t.period_button };
+    let fill = hover(ui, id, t.period_button, t.nav_pill, t);
     g.rrect(r, r.h / 2.0, Some(fill), edge(t));
 }
 
@@ -83,8 +93,11 @@ pub fn button(
             Look::Danger => (t.clear_all, t.on_clear_all),
             _ => (t.accent, t.on_accent),
         };
-        let hot = ui.hot == Some(id) && !high_contrast_theme(t);
-        let fill = if hot { mix(fill, t.text, 0.12) } else { fill };
+        let lit = match high_contrast_theme(t) {
+            true => fill,
+            false => mix(fill, t.text, 0.12),
+        };
+        let fill = hover(ui, id, fill, lit, t);
         g.rrect(r, r.h / 2.0, Some(fill), None);
         ink
     };
@@ -111,10 +124,8 @@ pub fn tile(
 ) {
     let (fill, ink) = if !enabled {
         (t.action_button_disabled, t.text_secondary)
-    } else if ui.hot == Some(id) {
-        (t.nav_pill, t.text)
     } else {
-        (t.action_button, t.text)
+        (hover(ui, id, t.action_button, t.nav_pill, t), t.text)
     };
     g.rrect(r, 8.0, Some(fill), edge(t));
     let at = rect(r.x + r.w / 2.0 - 9.0, r.y + 8.0, 18.0, 18.0);
@@ -138,8 +149,10 @@ pub fn icon_button(
     name: &str,
     t: &Theme,
 ) {
-    if ui.hot == Some(id) {
-        g.rrect(r, r.w.min(r.h) / 2.0, Some(t.nav_pill), edge(t));
+    let heat = ui.heat(id).min(1.0);
+    if heat > 0.0 {
+        let fill = hover(ui, id, faded(t.nav_pill, heat), t.nav_pill, t);
+        g.rrect(r, r.w.min(r.h) / 2.0, Some(fill), edge(t));
     }
     let (x, y) = (r.x + (r.w - size) / 2.0, r.y + (r.h - size) / 2.0);
     g.icon(icon, rect(x, y, size, size), t.text);

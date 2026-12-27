@@ -699,3 +699,29 @@ fn layers_visual() {
         }
     }
 }
+
+#[test]
+fn a_moving_panel_acts_as_if_it_were_there_already() {
+    let mut b = Bench::new();
+    motion::set_on(true);
+    b.cmd(0, Cmd::Open(Panel::App(1)));
+    b.draw();
+    let close = b.win.ui.get(PANEL_CLOSE).unwrap().rect;
+    assert!(motion::moving());
+    std::thread::sleep(Duration::from_secs(1));
+    b.win.dirty = true; // as `paint` does
+    b.draw();
+    assert!(!motion::moving(), "nothing moves at rest");
+    assert_eq!(b.win.ui.get(PANEL_CLOSE).unwrap().rect, close);
+
+    // Closed: gone for input at once, still drawn on its way out.
+    b.key(VK_ESCAPE);
+    b.draw();
+    assert!(b.win.ui.get(PANEL_CLOSE).is_none() && b.win.leaving.is_some());
+    assert!(motion::moving());
+    std::thread::sleep(Duration::from_secs(1));
+    b.win.dirty = true; // as `paint` does
+    b.draw();
+    assert!(b.win.leaving.is_none() && !motion::moving());
+    motion::set_on(false);
+}

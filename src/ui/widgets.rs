@@ -12,6 +12,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use crate::model::Measure;
 use crate::ui::appicons::AppIcons;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
+use crate::ui::motion::{self, Animated};
 use crate::ui::theme::{Color, Theme};
 
 /// First ID and first action number of the window itself.
@@ -157,6 +158,11 @@ pub struct Ui {
     pub focus: Option<u32>,
     /// ID of the widget under the pointer, for hover colors.
     pub hot: Option<u32>,
+    /// ID of the widget the mouse button is down on.
+    pub down: Option<u32>,
+    /// Hover of the widget under the pointer now, and of the one it left last.
+    glow: (Option<u32>, Animated),
+    cool: (Option<u32>, Animated),
     /// The keyboard was used last, so the focus mark is shown.
     pub keyboard: bool,
     /// The open menu. Set it with `open_menu`.
@@ -172,8 +178,41 @@ pub struct Ui {
 }
 
 impl Ui {
+    /// How far the look of `id` has gone: 0 at rest, 1 under the pointer, 2 pressed.
+    pub fn heat(&self, id: u32) -> f32 {
+        let part = |(at, a): (Option<u32>, Animated)| {
+            let mut a = a;
+            (at == Some(id)).then(|| a.value())
+        };
+        if !motion::on() {
+            let under = self.hot == Some(id);
+            return f32::from(u8::from(under) + u8::from(under && self.down == self.hot));
+        }
+        part(self.glow).or_else(|| part(self.cool)).unwrap_or(0.0)
+    }
+
+    /// Takes over what is under the pointer now, for `heat`.
+    fn warm(&mut self) {
+        if self.hot != self.glow.0 {
+            let new = match self.cool.0 == self.hot {
+                true => self.cool.1,
+                false => Animated::new(0.0),
+            };
+            let mut old = std::mem::replace(&mut self.glow, (self.hot, new));
+            old.1.go(0.0, motion::FEEDBACK);
+            self.cool = old;
+        }
+        if self.hot.is_some() {
+            let to = if self.down == self.hot { 2.0 } else { 1.0 };
+            if self.glow.1.target() != to {
+                self.glow.1.go(to, motion::FEEDBACK);
+            }
+        }
+    }
+
     /// Starts a new frame. Focus and the open menu stay.
     pub fn begin(&mut self) {
+        self.warm();
         self.widgets.clear();
         self.icons.begin();
         self.dialog.clear();

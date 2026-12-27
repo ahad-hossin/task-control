@@ -156,6 +156,9 @@ pub struct Gfx {
     hdc: Option<HDC>,
     /// Top left corner of what is bound, in DIPs of the window.
     origin: (f32, f32),
+    /// Where what is moving is drawn, from its own place, and how opaque: see `moved`.
+    shift: (f32, f32),
+    alpha: f32,
     drawing: bool,
     /// Set when a frame could not start; reported by the next `end`.
     lost: bool,
@@ -306,6 +309,8 @@ impl Gfx {
                 dpi,
                 hdc: None,
                 origin: (0.0, 0.0),
+                shift: (0.0, 0.0),
+                alpha: 1.0,
                 drawing: false,
                 lost: false,
                 clips: 0,
@@ -341,7 +346,26 @@ impl Gfx {
         self.dpi / 96.0
     }
 
+    /// Draws what follows `shift` DIPs away from where it says and `alpha` opaque, for what is on
+    /// its way there. `((0.0, 0.0), 1.0)` is the normal state.
+    pub fn moved(&mut self, shift: (f32, f32), alpha: f32) {
+        self.shift = shift;
+        self.alpha = alpha.clamp(0.0, 1.0);
+        if self.drawing {
+            // SAFETY: plain COM call.
+            unsafe { self.set_origin(0.0, 0.0) };
+        }
+    }
+
+    /// `c` as it is drawn now.
+    fn ink(&self, c: Color) -> D2D1_COLOR_F {
+        let mut f = color_f(c);
+        f.a *= self.alpha;
+        f
+    }
+
     pub fn begin(&mut self, background: Color) {
+        (self.shift, self.alpha) = ((0.0, 0.0), 1.0);
         if !self.drawing && !self.bind(self.bounds()) {
             return;
         }
@@ -578,7 +602,7 @@ impl Gfx {
                 Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
                 Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
             });
-            self.brush.SetColor(&color_f(color));
+            self.brush.SetColor(&self.ink(color));
             // shortcut: emoji are drawn in the text color, because color glyphs cost 8 MB
             // while the window is open (measured); add ENABLE_COLOR_FONT if that is acceptable.
             self.rt.DrawText(
@@ -606,7 +630,7 @@ impl Gfx {
         // SAFETY: `text`, `metrics` and the color outlive the calls.
         let drawn = unsafe {
             let _ = format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
-            self.brush.SetColor(&color_f(color));
+            self.brush.SetColor(&self.ink(color));
             self.dwrite
                 .CreateTextLayout(&text, &format, r.w, r.h)
                 .and_then(|layout| {
@@ -678,7 +702,7 @@ impl Gfx {
                     let base = (line * 0.75).round();
                     layout.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line, base)?;
                     if let Some(color) = color.filter(|_| self.drawing) {
-                        self.brush.SetColor(&color_f(color));
+                        self.brush.SetColor(&self.ink(color));
                         let options = D2D1_DRAW_TEXT_OPTIONS_NONE;
                         self.rt
                             .DrawTextLayout(v2!(x, y), &layout, &self.brush, options);
@@ -717,12 +741,12 @@ impl Gfx {
         // SAFETY: `rr` and the colors outlive the calls.
         unsafe {
             if let Some(color) = fill {
-                self.brush.SetColor(&color_f(color));
+                self.brush.SetColor(&self.ink(color));
                 self.rt.FillRoundedRectangle(&rr, &self.brush);
             }
             if let Some((color, width)) = stroke {
                 if width.is_finite() && width > 0.0 {
-                    self.brush.SetColor(&color_f(color));
+                    self.brush.SetColor(&self.ink(color));
                     self.rt
                         .DrawRoundedRectangle(&rr, &self.brush, width, &self.round);
                 }
@@ -744,7 +768,7 @@ impl Gfx {
         let style = if dotted { &self.dotted } else { &self.round };
         // SAFETY: the color outlives the call.
         unsafe {
-            self.brush.SetColor(&color_f(color));
+            self.brush.SetColor(&self.ink(color));
             self.rt.DrawLine(
                 v2!(clamp_coord(from.0), clamp_coord(from.1)),
                 v2!(clamp_coord(to.0), clamp_coord(to.1)),
@@ -765,7 +789,7 @@ impl Gfx {
         };
         // SAFETY: the color outlives the call.
         unsafe {
-            self.brush.SetColor(&color_f(color));
+            self.brush.SetColor(&self.ink(color));
             self.rt.DrawGeometry(&geo, &self.brush, width, &self.round);
         }
     }
@@ -792,7 +816,7 @@ impl Gfx {
             self.rt
                 .PushAxisAlignedClip(&r.d2d(), D2D1_ANTIALIAS_MODE_ALIASED);
             self.set_origin(r.x + (r.w - size) / 2.0, r.y + (r.h - size) / 2.0);
-            self.brush.SetColor(&color_f(color));
+            self.brush.SetColor(&self.ink(color));
             for part in parts {
                 if part.fill {
                     self.rt.FillGeometry(&part.geo, &self.brush, None);
@@ -852,7 +876,7 @@ impl Gfx {
                 self.rt.DrawBitmap(
                     bitmap,
                     Some(&r.d2d()),
-                    1.0,
+                    self.alpha,
                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                     None,
                 );
@@ -971,8 +995,8 @@ impl Gfx {
         let mut holder = D2D1_BRUSH_PROPERTIES::default();
         holder.transform.m11 = 1.0;
         holder.transform.m22 = 1.0;
-        holder.transform.m31 = x - self.origin.0;
-        holder.transform.m32 = y - self.origin.1;
+        holder.transform.m31 = x + self.shift.0 - self.origin.0;
+        holder.transform.m32 = y + self.shift.1 - self.origin.1;
         self.rt.SetTransform(&holder.transform);
     }
 
