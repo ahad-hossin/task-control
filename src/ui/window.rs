@@ -3304,6 +3304,7 @@ mod tests {
                 sys,
                 dev: Vec::new(),
                 apps: pack::encode(&apps, true),
+                by_dev: Vec::new(),
             };
             (row, apps)
         }

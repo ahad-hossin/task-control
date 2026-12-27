@@ -2137,6 +2137,7 @@ pub(crate) mod tests {
             sys,
             dev: pack::encode(&devs, true),
             apps: Vec::new(),
+            by_dev: Vec::new(),
         }
     }
 
@@ -2149,6 +2150,7 @@ pub(crate) mod tests {
             },
             dev: pack::encode(&[], true),
             apps: Vec::new(),
+            by_dev: Vec::new(),
         }
     }
 

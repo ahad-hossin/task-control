@@ -333,6 +333,19 @@ pub struct SysVals {
     pub v: [Option<u64>; NS],
 }
 
+/// What apps did with one disk or graphics card.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct DevUse {
+    /// ID in the `device` table.
+    pub dev: u32,
+    /// Seconds it is known for, which can be fewer than its row covers.
+    pub secs: u32,
+    /// App, and for a disk the bytes read and written, for a graphics card the sum of 0.01% per
+    /// second and 0. App 0 is what could not be assigned to one. An app that is missing did
+    /// nothing.
+    pub apps: Vec<(u32, u64, u64)>,
+}
+
 /// One stored row. `dev` and `apps` are packed lists (see `pack`).
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Row {
@@ -340,6 +353,8 @@ pub struct Row {
     pub sys: SysVals,
     pub dev: Vec<u8>,
     pub apps: Vec<u8>,
+    /// Packed `DevUse` of each device it is known for. Empty: of none.
+    pub by_dev: Vec<u8>,
 }
 
 #[cfg(test)]

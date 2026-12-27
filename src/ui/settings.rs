@@ -1511,6 +1511,7 @@ mod tests {
             t: 1,
             sys: SysVals::default(),
             dev: Vec::new(),
+            by_dev: Vec::new(),
             apps: Vec::new(),
         });
         p.on_event(&Event::Answer {

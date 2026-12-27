@@ -1123,6 +1123,7 @@ mod tests {
             },
             dev: pack::encode(&[], true),
             apps: pack::encode(&[], true),
+            by_dev: Vec::new(),
         }
     }
 

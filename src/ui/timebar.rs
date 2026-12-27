@@ -661,6 +661,7 @@ pub fn from_ring(m: &Monitor, t: i64, complete: bool) -> Option<(Row, Vec<Entry>
         sys: last.sys.clone(),
         dev: last.dev.clone(),
         apps: Vec::new(),
+        by_dev: Vec::new(),
     };
     Some((row, apps))
 }
@@ -1918,6 +1919,7 @@ mod tests {
             sys: sys(1, cpu),
             dev: pack::encode(&[], true),
             apps,
+            by_dev: Vec::new(),
         }
     }
 
@@ -2872,6 +2874,7 @@ mod tests {
             sys,
             dev: pack::encode(&[entry(1, &[(D_DISK_R, 5000)])], true),
             apps,
+            by_dev: Vec::new(),
         }
     }
 
