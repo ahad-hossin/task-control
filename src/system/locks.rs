@@ -23,6 +23,13 @@ pub struct Found {
     pub complete: bool,
 }
 
+impl Found {
+    /// The result in words.
+    pub fn words(&self) -> String {
+        format!("{} programs have it open.", self.holders.len())
+    }
+}
+
 pub fn find(_path: &Path) -> Result<Found, String> {
     Err("This is not available yet".into())
 }
