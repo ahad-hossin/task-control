@@ -28,12 +28,12 @@ use crate::system::services::{self, Care, Run, Service};
 use crate::system::startup::{self, Item, Source};
 use crate::system::Answer;
 use crate::ui::actions::Verb;
-use crate::ui::appicons::ICON;
 use crate::ui::dialog::{Dialog, Look};
 use crate::ui::fmt;
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::graph::{self, Pt, Scale};
-use crate::ui::kit::{self, edge, font, mix, rect, AppLine};
+use crate::ui::kit::{self, edge, faded, font, rect};
+use crate::ui::parts::{self, BLEED, INDENT, MARGIN, NAME, ROW_H, SMALL};
 use crate::ui::screens::{Cmd, Page, Screen};
 use crate::ui::scroll::Scroll;
 use crate::ui::theme::Theme;
@@ -89,6 +89,11 @@ const PICK_FILE: u32 = IDS + 19;
 const PICK_FOLDER: u32 = IDS + 20;
 /// Of the selected row.
 const MORE: u32 = IDS + 21;
+const PATH_CLEAR: u32 = IDS + 22;
+/// The button in place of the rows when the search finds nothing.
+const RESET: u32 = IDS + 23;
+/// The one in place of the rows when they could not be read. It does what `REFRESH` does.
+const RETRY: u32 = IDS + 24;
 /// Rows of the menus.
 const SORT_BY: u32 = IDS + 0x40;
 const KIND_IS: u32 = IDS + 0x50;
@@ -104,11 +109,6 @@ const BUTTONS: u32 = 0x2800_0000;
 /// Added to that number for `AppIcons`: far from the IDs of apps.
 const ICONS: u32 = 0x8000_0000;
 
-const ROW_H: f32 = 40.0;
-const PAD: f32 = 16.0;
-/// From the right edge of the list to what a row says: room for the scroll bar. At the left a row
-/// begins where everything above the list begins.
-const INSET: f32 = 8.0;
 /// Not looked at for so many seconds, a page is read again when it is seen.
 const OLD: u32 = 30;
 const DAY: i64 = 86_400;
@@ -686,8 +686,8 @@ impl System {
                 // What explains the button; the rest is one step deeper.
                 let word = match run {
                     Run::Stopped if s.start == DISABLED => "Disabled",
-                    // The dot and the button say these.
-                    Run::Stopped | Run::Running => "",
+                    // Most are, and the ring says it.
+                    Run::Stopped => "",
                     _ => run_name(run),
                 };
                 Some(View {
@@ -844,8 +844,12 @@ impl System {
 
     fn act(&mut self, a: u32) -> bool {
         match a {
-            REFRESH => self.load(),
-            CLEAR => {
+            REFRESH | RETRY => self.load(),
+            PATH_CLEAR => {
+                self.grab = Some(PATH);
+                self.path.clear();
+            }
+            CLEAR | RESET => {
                 self.grab = Some(SEARCH_ID);
                 self.search.clear();
                 self.relist();
@@ -1041,13 +1045,14 @@ impl Screen for System {
             ui.focus = Some(id);
             ui.keyboard |= id != SEARCH_ID;
         }
-        let (x, w) = (r.x + PAD, (r.w - 2.0 * PAD).max(0.0));
-        self.draw_tabs(g, ui, rect(x, r.y + 18.0, w, 28.0), t);
-        let mut y = r.y + 58.0;
+        let (x, w) = (r.x + MARGIN, (r.w - 2.0 * MARGIN).max(0.0));
+        self.draw_tabs(g, ui, rect(x, r.y + 8.0, w, 32.0), t);
+        let mut y = r.y + 52.0;
+        let line = rect(x, y, w, parts::SEARCH_H);
         y = match self.tab {
-            Tab::Startup | Tab::Services => self.draw_search(g, ui, rect(x, y, w, 32.0), t),
+            Tab::Startup | Tab::Services => self.draw_search(g, ui, line, t),
             Tab::Disks => self.draw_period(g, ui, rect(x, y, w, 28.0), t),
-            Tab::Locks => self.draw_path(g, ui, rect(x, y, w, 32.0), t),
+            Tab::Locks => self.draw_path(g, ui, line, t),
         } + 8.0;
         let help = match self.tab {
             Tab::Startup => "A change counts from your next sign-in. Policies and other hidden places to start from are not listed.",
@@ -1067,17 +1072,18 @@ impl Screen for System {
             }
         }
         self.list = rect(x, y, w, (r.y + r.h - y).max(0.0));
-        if let Some(text) = self.note() {
-            let h = g.paragraph(
-                &text,
-                (x, y + 4.0),
-                w,
-                font(14, 400),
-                Some(t.text_secondary),
-            );
+        if let Some((title, text, button)) = self.note() {
+            parts::say(g, ui, NOTE, self.list, (&title, &text), button, t);
+            self.scroll.set(self.list, 0.0);
+            return;
+        }
+        let found = self.found.as_ref().and_then(|f| f.as_ref().ok());
+        if let Some(found) = found.filter(|_| self.tab == Tab::Locks) {
+            let text = found.words();
+            let h = g.paragraph(&text, (x, y + 4.0), w, NAME, Some(t.text));
             ui.add(Widget::new(NOTE, Role::Text, rect(x, y + 4.0, w, h), text));
-            self.list.y += h + 16.0;
-            self.list.h = (self.list.h - h - 16.0).max(0.0);
+            self.list.y += h + 12.0;
+            self.list.h = (self.list.h - h - 12.0).max(0.0);
         }
         if self.tab == Tab::Disks {
             self.draw_disks(g, ui, t);
@@ -1136,10 +1142,14 @@ impl Screen for System {
 }
 
 impl System {
-    /// What is said above or in place of the list.
-    fn note(&self) -> Option<String> {
-        let reading = |what: &str| Some(format!("Reading {what}"));
-        let failed = |why: &String| Some(format!("{why}\nPress F5 to try again."));
+    /// What is said in place of the list: title, text and a button.
+    #[allow(clippy::type_complexity)]
+    fn note(&self) -> Option<(String, String, Option<(u32, &'static str)>)> {
+        let say = |title: &str, text: &str| Some((title.into(), text.into(), None));
+        let failed = |what: &str, why: &String| {
+            let title = format!("{what} cannot be read now");
+            Some((title, why.clone(), Some((RETRY, "Try again"))))
+        };
         match self.tab {
             Tab::Startup | Tab::Services => {
                 let (what, state) = match self.tab {
@@ -1153,34 +1163,44 @@ impl System {
                     ),
                 };
                 match state {
-                    None => reading(what),
-                    Some(Err(why)) => failed(why),
+                    None => say(&format!("Reading {what}\u{2026}"), ""),
+                    Some(Err(why)) if self.tab == Tab::Startup => failed("Startup apps", why),
+                    Some(Err(why)) => failed("Services", why),
                     Some(Ok(0)) if self.tab == Tab::Startup => {
-                        Some("Nothing starts when you sign in.".into())
+                        say("Nothing starts when you sign in", "")
                     }
-                    Some(Ok(0)) => Some("Windows lists no services.".into()),
-                    Some(Ok(_)) if self.lines.is_empty() => Some(format!(
-                        "Nothing matches \u{201C}{}\u{201D}",
-                        self.search.text.trim()
-                    )),
+                    Some(Ok(0)) => say("Windows lists no services", ""),
+                    Some(Ok(_)) if self.lines.is_empty() => {
+                        let query = self.search.text.trim();
+                        Some((
+                            format!("Nothing matches \u{201C}{query}\u{201D}"),
+                            String::new(),
+                            Some((RESET, "Clear search")),
+                        ))
+                    }
                     _ => None,
                 }
             }
             Tab::Disks => match &self.disks {
-                None => reading("what is known about your disks"),
-                Some(Err(why)) => failed(why),
-                Some(Ok(all)) if all.is_empty() => Some(
-                    "Nothing is known yet. Disks are looked at one minute after Task Control starts, and then every hour.".into(),
+                None => say("Reading what is known about your disks\u{2026}", ""),
+                Some(Err(why)) => failed("Disks", why),
+                Some(Ok(all)) if all.is_empty() => say(
+                    "Nothing is known yet",
+                    "Disks are read a minute after the start, then every hour.",
                 ),
                 _ => None,
             },
-            Tab::Locks if self.asked.iter().any(|a| a.1 == Ask::List(Tab::Locks)) => {
-                Some("Searching. This can take half a minute for a large folder.".into())
-            }
+            Tab::Locks if self.asked.iter().any(|a| a.1 == Ask::List(Tab::Locks)) => say(
+                "Searching\u{2026}",
+                "This can take half a minute for a large folder.",
+            ),
             Tab::Locks => match &self.found {
-                None => Some("Find out which programs keep you from deleting, moving or changing a file or folder.".into()),
-                Some(Err(why)) => Some(why.clone()),
-                Some(Ok(found)) => Some(found.words()),
+                None => say(
+                    "What keeps a file in use?",
+                    "Choose a file or folder that cannot be deleted, moved or changed. You see which programs have it open.",
+                ),
+                Some(Err(why)) => say(why, ""),
+                Some(Ok(_)) => None,
             },
         }
     }
@@ -1191,12 +1211,17 @@ impl System {
             let id = TAB + *tab as u32;
             let on = *tab == self.tab;
             let w = g.text_width(name, font(14, 600)).ceil() + 1.0;
-            let at = rect(x, r.y, w, r.h);
+            let at = rect(x - 8.0, r.y, w + 16.0, r.h);
+            let heat = ui.heat(id).min(1.0);
+            if heat > 0.0 && !on {
+                g.rrect(at, 8.0, Some(faded(t.text, 0.06 * heat)), edge(t));
+            }
             let ink = match on || ui.hot == Some(id) {
                 true => t.text,
                 false => t.text_secondary,
             };
-            g.text(name, at, font(14, 600), ink, Align::Left);
+            let text = rect(x, r.y, w, r.h);
+            g.text(name, text, font(14, 600), ink, Align::Left);
             if on {
                 let line = rect(x, r.y + r.h - 2.0, w, 2.0);
                 g.rrect(line, 1.0, Some(t.accent), None);
@@ -1206,10 +1231,10 @@ impl System {
                 selected: on,
                 ..Widget::new(id, Role::Tab, at, *name)
             });
-            x += w + 20.0;
+            x += w + 16.0;
         }
         if self.tab != Tab::Locks {
-            let at = rect(r.x + r.w - 32.0, r.y - 2.0, 32.0, 32.0);
+            let at = rect(r.x + r.w - 32.0, r.y, 32.0, 32.0);
             kit::icon_button(g, ui, REFRESH, at, ("refresh", 18.0), "Read again", t);
         }
     }
@@ -1247,17 +1272,15 @@ impl System {
     /// Search box, kind and order. Returns the lower end.
     fn draw_search(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
         let tab = self.tab as usize;
-        let w = kit::choice_width(g, "View");
+        // The services can be filtered too; the startup apps only have an order.
+        let order = SORTS[tab][self.sort[tab]];
+        let (label, name) = match self.tab {
+            Tab::Services => ("Filter".to_string(), "Filter and order".to_string()),
+            _ => (format!("Sort by: {order}"), format!("Sort by, {order}")),
+        };
+        let w = kit::choice_width(g, &label);
         let view = rect(r.x + r.w - w, r.y + 2.0, w, 28.0);
-        kit::choice(
-            g,
-            ui,
-            VIEW,
-            view,
-            "View",
-            "View: what is shown, and the order",
-            t,
-        );
+        kit::choice(g, ui, VIEW, view, &label, name, t);
         if self.menu == Some(VIEW) {
             self.menu = None;
             let choices = |all: &[&'static str], chosen: usize, first: u32| {
@@ -1271,7 +1294,7 @@ impl System {
                 items.extend(choices(&KINDS, self.kind, KIND_IS));
                 items.push(MenuItem::separator());
             }
-            items.push(MenuItem::note("Order"));
+            items.push(MenuItem::note("Sort by"));
             items.extend(choices(SORTS[tab], self.sort[tab], SORT_BY));
             ui.open_menu(Menu {
                 owner: VIEW,
@@ -1279,52 +1302,16 @@ impl System {
                 items,
             });
         }
-        let end = view.x - 8.0;
-        let all = rect(r.x, r.y, (end - r.x).max(0.0), r.h);
-        let clear = !self.search.text.is_empty();
-        let field = Rect {
-            w: all.w - if clear { 36.0 } else { 0.0 },
-            ..all
-        };
-        g.rrect(all, r.h / 2.0, Some(t.search), edge(t));
-        let icon = rect(r.x + 12.0, r.y + 8.0, 16.0, 16.0);
-        g.icon("magnifier", icon, t.text_secondary);
-        let line = rect(r.x + 36.0, r.y, (field.w - 48.0).max(0.0), r.h);
-        let focused = ui.focus == Some(SEARCH_ID);
-        self.search.draw(g, line, "Search", focused, t);
-        ui.add(Widget {
-            value: self.search.text.clone(),
-            ..Widget::new(SEARCH_ID, Role::Edit, field, "Search")
-        });
-        if clear {
-            let at = rect(all.x + all.w - 32.0, r.y + 4.0, 24.0, 24.0);
-            kit::icon_button(g, ui, CLEAR, at, ("close", 14.0), "Clear search", t);
-        }
+        let field = rect(r.x, r.y, (view.x - parts::GAP - r.x).max(0.0), r.h);
+        let words = ("magnifier", "Search", "Search");
+        parts::field(g, ui, SEARCH_ID, field, &self.search, words, CLEAR, t);
         if self.tab != Tab::Services || self.kind == 0 {
             return r.y + r.h;
         }
         // What is filtered says so, and one click ends it.
-        let text = KINDS[self.kind];
-        let w = g.text_width(text, font(13, 500)).ceil() + 38.0;
-        let chip = rect(r.x, r.y + r.h + 8.0, w, 24.0);
-        kit::pill(g, ui, CHIP, chip, t);
-        let at = rect(chip.x + 12.0, chip.y, w - 34.0, chip.h);
-        g.text(text, at, font(13, 500), t.text, Align::Left);
-        g.icon(
-            "close",
-            rect(chip.x + w - 22.0, chip.y + 6.0, 12.0, 12.0),
-            t.text,
-        );
-        ui.add(Widget {
-            action: CHIP,
-            ..Widget::new(
-                CHIP,
-                Role::Button,
-                chip,
-                format!("Only {text}. Show services again"),
-            )
-        });
-        chip.y + chip.h
+        let at = (r.x, r.y + r.h + 8.0, r.x + r.w);
+        parts::chip(g, ui, (CHIP, CHIP), at, KINDS[self.kind], t);
+        at.1 + 28.0
     }
 
     /// Only while a graph is shown.
@@ -1352,16 +1339,8 @@ impl System {
         let can = !self.path.text.trim().is_empty();
         kit::button(g, ui, FIND, at, "Find", Look::Main, can, t);
         let field = rect(r.x, r.y, r.w - w - 8.0, r.h);
-        g.rrect(field, r.h / 2.0, Some(t.search), edge(t));
-        let icon = rect(r.x + 12.0, r.y + 8.0, 16.0, 16.0);
-        g.icon("file", icon, t.text_secondary);
-        let line = rect(r.x + 36.0, r.y, (field.w - 48.0).max(0.0), r.h);
-        let focused = ui.focus == Some(PATH);
-        self.path.draw(g, line, "File or folder", focused, t);
-        ui.add(Widget {
-            value: self.path.text.clone(),
-            ..Widget::new(PATH, Role::Edit, field, "File or folder")
-        });
+        let words = ("file", "File or folder", "File or folder");
+        parts::field(g, ui, PATH, field, &self.path, words, PATH_CLEAR, t);
         let picking = self.asked.iter().any(|a| a.1 == Ask::Pick);
         let mut x = r.x;
         for (id, text) in [(PICK_FILE, "Choose file"), (PICK_FOLDER, "Choose folder")] {
@@ -1376,7 +1355,7 @@ impl System {
     fn draw_lines(&mut self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
         let r = self.list;
         let more = self.more();
-        let (mx, mw) = (r.x + 24.0, r.w - INSET - 24.0);
+        let (mx, mw) = (r.x + INDENT, r.w - INDENT);
         self.extra = match more.is_empty() {
             true => 0.0,
             false => g.paragraph(&more, (0.0, 0.0), mw, font(13, 400), None) + 12.0,
@@ -1393,17 +1372,15 @@ impl System {
         if self.lines.is_empty() {
             return;
         }
-        // On whole pixels, or icons and thin lines get soft.
-        let snap = |g: &Gfx, y: f32| (y * g.scale()).round() / g.scale();
         let base = r.y - self.scroll.y;
         let bottom = r.y + r.h;
         let first_widget = ui.widgets.len();
-        g.push_clip(rect(r.x - INSET, r.y, r.w + INSET, r.h));
+        g.push_clip(rect(r.x - BLEED, r.y, r.w + 2.0 * BLEED, r.h));
         let here = self.line_of(self.selected);
         // One line more, because the selected one can be higher.
         let first = ((self.scroll.y - self.extra) / ROW_H).floor().max(0.0) as usize;
         for i in first..self.lines.len() {
-            let y = snap(g, base + self.top(i));
+            let y = parts::snap(g, base + self.top(i));
             if y >= bottom {
                 break;
             }
@@ -1422,7 +1399,7 @@ impl System {
             }
         }
         g.pop_clip();
-        ui.cut(first_widget, r);
+        ui.cut(first_widget, parts::row(r));
         let mut i = 0;
         ui.widgets.retain(|w| {
             i += 1;
@@ -1443,10 +1420,8 @@ impl System {
         let v = self.view(line)?;
         let (id, button) = (ROWS + line.n, BUTTONS + line.n);
         let shown = ui.hot.is_some_and(|h| h == id || h == button) || selected;
-        if shown {
-            let fill = rect(r.x - INSET, r.y + 1.0, r.w + INSET, r.h - 2.0);
-            g.rrect(fill, 8.0, Some(mix(t.card, t.text, 0.06)), edge(t));
-        }
+        let under = if ui.hot == Some(button) { button } else { id };
+        parts::ground(g, ui, under, r, selected, t);
         let state = match v.control {
             Control::Switch(true, _) => "On, ",
             Control::Switch(false, _) => "Off, ",
@@ -1456,10 +1431,15 @@ impl System {
         ui.add(Widget {
             value: format!("{state}{}{by}{}", v.text, v.by),
             selected,
-            ..Widget::new(id, Role::ListItem, rect(r.x, r.y, r.w, ROW_H), v.name)
+            ..Widget::new(
+                id,
+                Role::ListItem,
+                parts::row(Rect { h: ROW_H, ..r }),
+                v.name,
+            )
         });
 
-        let mut end = r.x + r.w - INSET;
+        let mut end = r.x + r.w;
         // All buttons as wide as the widest, and room for one where there is none: so the words
         // before them stand in one line.
         let wide = kit::button_width(g, "Start").max(kit::button_width(g, "Stop"));
@@ -1493,7 +1473,7 @@ impl System {
             }
         }
         if self.tab == Tab::Services {
-            end = r.x + r.w - INSET - wide - 12.0;
+            end = r.x + r.w - wide - 12.0;
         }
         if !v.word.is_empty() {
             let w = g.text_width(v.word, font(13, 400)).ceil() + 1.0;
@@ -1502,41 +1482,34 @@ impl System {
             end = at.x - 12.0;
         }
 
-        let x = r.x;
-        let mut ink = t.clone();
-        if v.dim {
-            ink.text = t.text_secondary;
-        }
-        let first = rect(x, r.y, (end - x).max(0.0), ROW_H);
+        let ink = if v.dim { t.text_secondary } else { t.text };
+        let first = rect(r.x, r.y, (end - r.x).max(0.0), ROW_H);
         if self.tab == Tab::Services {
             let on = !matches!(self.run_of(line.n, self.service(line.n)?), Run::Stopped);
-            let dot = rect(x + 4.0, r.y + ROW_H / 2.0 - 4.0, 8.0, 8.0);
+            let dot = rect(r.x + 6.0, r.y + ROW_H / 2.0 - 4.0, 8.0, 8.0);
             let gray = Some((t.text_secondary, 1.5));
             g.rrect(dot, 4.0, on.then_some(t.accent), gray.filter(|_| !on));
-            let at = rect(x + 24.0, first.y, (first.w - 24.0).max(0.0), first.h);
-            g.text(v.name, at, font(14, 500), ink.text, Align::Left);
+            let at = rect(
+                first.x + INDENT,
+                first.y,
+                (first.w - INDENT).max(0.0),
+                ROW_H,
+            );
+            g.text(v.name, at, NAME, ink, Align::Left);
             return Some(());
         }
         let path = self.icon_path(line);
-        if path.is_empty() {
-            let at = rect(x, r.y + (ROW_H - ICON) / 2.0, ICON, ICON);
-            g.icon("widget", at, t.text_secondary);
-            let at = rect(x + 24.0, first.y, (first.w - 24.0).max(0.0), first.h);
-            let w = (g.text_width(v.name, font(14, 500)).ceil() + 1.0).min(at.w);
-            g.text(v.name, at, font(14, 500), ink.text, Align::Left);
-            let by = rect(at.x + w + 12.0, at.y, at.w - w - 12.0, at.h);
-            if by.w >= 24.0 {
-                g.text(&v.by, by, font(14, 400), t.text_secondary, Align::Left);
-            }
-        } else {
-            let app = AppLine {
-                app: ICONS + line.n,
-                name: v.name,
-                path: &path,
-                by: &v.by,
-                ..AppLine::default()
-            };
-            kit::app_name(g, ui, first, &app, &ink);
+        let x = parts::app(
+            g,
+            ui,
+            first,
+            (ICONS + line.n, &path, v.name),
+            (NAME, ink),
+            t,
+        );
+        let by = rect(x + 12.0, first.y, end - x - 12.0, ROW_H);
+        if by.w >= 24.0 {
+            g.text(&v.by, by, SMALL, t.text_secondary, Align::Left);
         }
         Some(())
     }
@@ -1593,7 +1566,7 @@ impl System {
             (true, true) => 108.0,
             (false, false) if sized(s) => 56.0,
             (false, false) => 38.0,
-            (false, true) => 204.0,
+            (false, true) => 212.0,
         };
         // Each with the heading that stands above it.
         let mut places = Vec::with_capacity(all.len());
@@ -1618,13 +1591,13 @@ impl System {
         }
         self.scroll.set(r, (y - GAP).max(0.0));
         let from = ui.widgets.len();
-        g.push_clip(r);
+        g.push_clip(rect(r.x - BLEED, r.y, r.w + 2.0 * BLEED, r.h));
         let top = r.y - self.scroll.y;
         for (i, s) in all.iter().enumerate() {
             let (heading, y) = places[i];
             let id = CARDS + 16 * i as u32;
             if let Some((y, text)) = heading {
-                let at = rect(r.x, top + y, r.w - INSET, 20.0);
+                let at = rect(r.x, top + y, r.w, 20.0);
                 kit::heading(g, ui, id + UNFOLD - 1, at, text, t);
             }
             let at = rect(r.x, top + y, r.w, high(s));
@@ -1633,15 +1606,24 @@ impl System {
             }
             let unfolded = more(s) && open.contains(&s.key);
             // The arrow at the right end of the first line.
-            let inner = rect(at.x, at.y + 8.0, at.w - INSET - 36.0, at.h - 16.0);
-            let arrow = rect(inner.x + inner.w + 8.0, inner.y - 3.0, 28.0, 28.0);
+            let inner = rect(at.x, at.y + 8.0, at.w - 28.0, at.h - 16.0);
+            let arrow = rect(at.x + at.w - 16.0, inner.y + 3.0, 16.0, 16.0);
             let (icon, name) = match unfolded {
                 true => ("alt_arrow_down", format!("Show less of {}", s.name)),
                 false => ("alt_arrow_right", format!("Show more of {}", s.name)),
             };
+            // The whole of what is seen of a closed card opens it.
+            let press = rect(
+                at.x,
+                at.y,
+                at.w,
+                if s.kind == DEV_DISK { 60.0 } else { 56.0 },
+            );
             if more(s) {
-                kit::icon_button(g, ui, id + UNFOLD, arrow, (icon, 16.0), &name, t);
+                parts::ground(g, ui, id + UNFOLD, press, false, t);
+                g.icon(icon, arrow, t.text_secondary);
             }
+            let first = ui.widgets.len();
             if s.kind == DEV_DISK {
                 draw_drive(g, ui, id, inner, s, (now, unfolded), t);
             } else {
@@ -1652,17 +1634,31 @@ impl System {
                 };
                 draw_volume(g, ui, id, inner, s, (rows, points, self.period), t);
             }
+            if more(s) {
+                // What it says is the value of the button.
+                let inside = |w: &Widget| w.rect.y + w.rect.h <= press.y + press.h;
+                let (said, rest): (Vec<_>, Vec<_>) =
+                    ui.widgets.split_off(first).into_iter().partition(inside);
+                let said: Vec<_> = said.into_iter().skip(1).map(|w| w.name).collect();
+                ui.add(Widget {
+                    action: id + UNFOLD,
+                    value: said.join(", "),
+                    expanded: Some(unfolded),
+                    ..Widget::new(id + UNFOLD, Role::Button, parts::row(press), name)
+                });
+                ui.widgets.extend(rest);
+            }
         }
         g.pop_clip();
-        ui.cut(from, r);
+        ui.cut(from, parts::row(r));
     }
 }
 
 /// Icon and name in the first line of a card, up to `end`.
 fn draw_head(g: &mut Gfx, ui: &mut Ui, id: u32, r: Rect, icon: &str, name: &str, t: &Theme) {
-    g.icon(icon, rect(r.x, r.y + 2.0, 18.0, 18.0), t.text);
-    let at = rect(r.x + 28.0, r.y, (r.w - 28.0).max(0.0), 22.0);
-    g.text(name, at, font(14, 700), t.text, Align::Left);
+    g.icon(icon, rect(r.x + 1.0, r.y + 2.0, 18.0, 18.0), t.text);
+    let at = rect(r.x + INDENT, r.y, (r.w - INDENT).max(0.0), 22.0);
+    g.text(name, at, NAME, t.text, Align::Left);
     ui.add(Widget::new(id, Role::Text, at, name));
 }
 
@@ -1738,26 +1734,31 @@ fn draw_volume(
         (Some((_, free, total)), _) => {
             format!("{} free of {}", fmt::bytes(*free), fmt::bytes(*total))
         }
-        (None, None) => "Reading".into(),
+        (None, None) => "Reading\u{2026}".into(),
         (None, Some(_)) => "Size not known".into(),
     };
     let w = g.text_width(&text, font(13, 500)).ceil() + 1.0;
     let at = rect(r.x + r.w - w, r.y, w, 22.0);
-    g.text(&text, at, font(13, 500), t.text, Align::Left);
+    let ink = if last.is_some() {
+        t.text
+    } else {
+        t.text_secondary
+    };
+    g.text(&text, at, font(13, 500), ink, Align::Left);
     ui.add(Widget::new(id + 1, Role::Text, at, text));
     let head = rect(r.x, r.y, r.w - w - 12.0, 22.0);
     draw_head(g, ui, id, head, "database", &s.name, t);
 
     let Some((_, free, total)) = last else { return };
     let used = (total.saturating_sub(*free) as f64 / *total as f64) as f32;
-    let bar = rect(r.x, r.y + 32.0, r.w + 36.0, 8.0);
-    g.rrect(bar, 4.0, Some(t.tile), edge(t));
+    let bar = rect(r.x + INDENT, r.y + 31.0, r.w - INDENT + 28.0, 6.0);
+    g.rrect(bar, 3.0, Some(faded(t.text, 0.10)), edge(t));
     // Not so short that its round ends are gone.
-    let full = rect(bar.x, bar.y, (bar.w * used).max(8.0), bar.h);
-    g.rrect(full, 4.0, Some(t.accent), None);
+    let full = rect(bar.x, bar.y, (bar.w * used).max(6.0), bar.h);
+    g.rrect(full, 3.0, Some(t.accent), None);
 
     let Some(points) = points else { return };
-    let area = rect(r.x, r.y + 50.0, r.w + 36.0, 118.0);
+    let area = rect(r.x + INDENT, r.y + 58.0, r.w - INDENT + 28.0, 118.0);
     let period = PERIODS[period].0;
     let Some((from, to)) = graph::time_range(points, 3600) else {
         let text = "Nothing was recorded in this period";
