@@ -5,6 +5,7 @@ pub mod apps;
 pub mod block;
 pub mod control;
 pub mod db;
+pub mod dump;
 pub mod etw;
 pub mod events;
 pub mod facts;
