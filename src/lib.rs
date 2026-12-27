@@ -8,6 +8,7 @@ pub mod db;
 pub mod etw;
 pub mod events;
 pub mod facts;
+pub mod launch;
 pub mod model;
 pub mod pack;
 pub mod recorder;
