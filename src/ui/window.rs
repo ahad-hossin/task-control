@@ -766,7 +766,9 @@ impl Window {
     fn ask_user(&mut self, dialog: Dialog) {
         if self.dialogs.is_empty() {
             self.ui.close_menu();
-            self.before = self.ui.focus;
+            // The card would lie over the dialog. It was opened from the cog.
+            let card = take(&mut self.about);
+            self.before = if card { Some(COG) } else { self.ui.focus };
             self.checked = false;
             self.ui.focus = Some(dialog::BUTTON);
             self.ui.hot = None;
@@ -896,11 +898,12 @@ impl Window {
         }
     }
 
-    /// Who gets the keys: the owner of the widget with the focus, or else the panel.
+    /// Who gets the keys: the owner of the widget with the focus, or else the panel. A widget that
+    /// the panel covers is not there any more, though it has the focus back when the panel goes.
     fn keys_to(&self) -> Spot {
-        let on_page = |id: u32| owner(id).is_none_or(|o| o < Page::ALL.len() as u8);
+        let on_page = |w: &Widget| owner(w.id).is_none_or(|o| o < Page::ALL.len() as u8);
         match self.panel {
-            Some(_) if !self.ui.focus.is_some_and(on_page) => Spot::Panel,
+            Some(_) if !self.ui.focused().is_some_and(on_page) => Spot::Panel,
             _ => Spot::Page,
         }
     }
@@ -1139,7 +1142,12 @@ impl Window {
             }
             None => match Gfx::new(self.hwnd, 96.0 * scale) {
                 Ok(g) => g,
-                Err(_) => return, // the theme's color stays; the next redraw tries again
+                Err(_) => {
+                    // The theme's color stays. After three tries it waits for new input, as below.
+                    self.lost += 1;
+                    (self.dirty, self.moved) = (self.lost < 3, false);
+                    return;
+                }
             },
         };
         let size = (client.right as f32 / scale, client.bottom as f32 / scale);

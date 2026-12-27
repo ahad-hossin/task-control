@@ -587,6 +587,28 @@ fn the_focus_goes_back_to_what_opened_it() {
     b.key(VK_ESCAPE);
     assert!(b.win.ui.dialog.is_empty());
     assert_eq!(b.win.ui.focus, Some(opener));
+
+    // One that comes while the card is open takes its place, so nobody answers what they cannot see.
+    b.win.run(ABOUT);
+    b.draw();
+    b.ask(0, 3);
+    assert!(!b.win.about);
+    assert!(b.win.ui.get(dialog::BUTTON).is_some());
+    b.key(VK_ESCAPE);
+    assert!(!b.win.popup_open());
+    assert_eq!(b.win.ui.focus, Some(COG));
+}
+
+#[test]
+fn the_panel_gets_the_keys_of_what_it_covers() {
+    let mut b = Bench::new();
+    b.click_on(id(0, ROWS));
+    b.cmd(0, Cmd::Open(Panel::App(1)));
+    assert!(b.win.keys_to() == Spot::Page, "still to be seen beside it");
+    b.win.ui.focus = Some(id(0, ROWS + 99)); // covered: not in the list of widgets
+    assert!(b.win.keys_to() == Spot::Panel);
+    b.key(VK_ESCAPE);
+    assert_eq!(b.open(), None);
 }
 
 #[test]
