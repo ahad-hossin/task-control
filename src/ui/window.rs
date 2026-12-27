@@ -321,6 +321,8 @@ pub struct Window {
     drawn: Option<Instant>,
     /// `FRAME_TIMER` runs.
     held: bool,
+    /// The last frame had the per-core graphs.
+    per_core: bool,
     opened: Instant,
     /// Position after opening. It is saved on closing only when it changed.
     placed: Option<Place>,
@@ -390,6 +392,7 @@ impl Window {
             tries: 0,
             drawn: None,
             held: false,
+            per_core: false,
             opened: Instant::now(),
             placed: None,
             icons: Vec::new(),
@@ -1148,6 +1151,7 @@ impl Window {
 
     fn paint(&mut self) {
         self.drawn = Some(Instant::now());
+        crate::measure::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut client = RECT::default();
         // SAFETY: `client` outlives the call.
         let _ = unsafe { GetClientRect(self.hwnd, &mut client) };
@@ -1186,7 +1190,10 @@ impl Window {
             self.dirty |= self.lost < 3;
         } else {
             self.lost = 0;
-            self.gfx = Some(gfx);
+            // After the per-core graphs the renderer holds 15 MB more until it is dropped.
+            let per_core = self.shared.want_cores.load(Relaxed);
+            self.gfx = (per_core || !self.per_core).then_some(gfx);
+            self.per_core = per_core;
             self.ui.icons.load(&self.shared);
             // The next frame of a movement; none, and no timer, when all is at rest.
             if motion::moving() {
