@@ -188,6 +188,7 @@ fn libraries_beside_the_program_are_not_loaded() {
         "iphlpapi",
         "powrprof",
         "profapi",
+        "rstrtmgr",
         "taskschd",
         "uxtheme",
         "version",
@@ -212,10 +213,6 @@ fn command_line_refuses_what_it_cannot_do() {
         let out = Command::new(&exe).args(args).output().unwrap();
         (out.status.code(), String::from_utf8(out.stderr).unwrap())
     };
-    assert_eq!(
-        run(&["--pick", "file"]),
-        (Some(1), "--pick is not available in this version.\n".into())
-    );
     // What follows `--taskmgr` is not read. No copy to show and, in a test, nothing to open.
     let (code, text) = run(&["--taskmgr", r"C:\Windows\System32\Taskmgr.exe", "--install"]);
     assert!(

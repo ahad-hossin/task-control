@@ -4,10 +4,10 @@
 //! message that arrives in the middle of another one gets default handling (see `wndproc`).
 
 use std::cell::{Cell, RefCell};
-use std::mem::ManuallyDrop;
+use std::collections::VecDeque;
+use std::mem::{replace, take, ManuallyDrop};
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,60 +26,58 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETAUTOHIDEBAREX, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::events;
 use crate::recorder::{lock, Query, Reply, Shared, WriterMsg};
-use crate::ui::gfx::{Align, Font, Gfx, Rect};
-use crate::ui::monitor::Monitor;
+use crate::ui::actions::Flow;
+use crate::ui::dialog::{self, Dialog};
+use crate::ui::gfx::{Align, Gfx, Rect};
+use crate::ui::kit::{self, edge, font, rect};
+use crate::ui::screens::{self, owner, Cmd, Page, Panel, Screen, TitleIcon};
+use crate::ui::scroll::Scroll;
 use crate::ui::theme::{self, Accent, Color, Mode, Theme};
 use crate::ui::widgets::{
-    high_contrast_theme, inside, popup, Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID,
+    high_contrast_theme, inside, popup, rule, Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID,
     WINDOW_IDS,
 };
-use crate::ui::{make_icon, uia, WM_QUERY_DONE, WM_TICK};
+use crate::ui::{make_icon, uia, WM_QUERY_DONE, WM_SETTINGS, WM_TICK};
 
 /// Runs (`lparam` 0) or focuses (`lparam` 1) the widget whose ID is `wparam`. For `uia`.
 pub const WM_WIDGET: u32 = WM_APP + 16;
 
-/// What fills the area between the title bar and the navigation bar.
-///
-/// It is called while the window's state is in use, so it must not show a dialog or run a
-/// message loop.
-pub trait Screen {
-    /// Draws into `r`, in the window's DIPs, and adds the widgets to `ui`.
-    fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, theme: &Theme);
-    /// Draws what lies on top of that, such as a tooltip. Called after `draw`, and also without
-    /// it while the picture of the last `draw` is still right: see `over`.
-    fn draw_over(&mut self, _g: &mut Gfx, _ui: &mut Ui, _r: Rect, _theme: &Theme) {}
-    /// Where `draw_over` draws something that may have moved or changed since it last did.
-    /// `None` when that is unknown, or when `draw` would not draw exactly the same again: then
-    /// everything is drawn. The window sees to all that it knows itself, such as `Ui` and theme.
-    fn over(&self, _r: Rect) -> Option<Rect> {
-        None
-    }
-    /// True when the screen must be redrawn. For a `Key`, also that the window shall not use it
-    /// to move the focus.
-    fn on_event(&mut self, ev: &Event) -> bool;
+/// Where the window gets its screens from.
+pub struct Make {
+    /// Pages with an item in the navigation bar.
+    pub ready: Vec<Page>,
+    pub page: MakePage,
+    pub panel: MakePanel,
 }
 
-impl Screen for Monitor {
-    fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, theme: &Theme) {
-        Monitor::draw(self, g, ui, r, theme);
+type MakePage = Box<dyn Fn(Page, &Arc<Shared>) -> Option<Box<dyn Screen>>>;
+type MakePanel = Box<dyn Fn(&Panel, &Arc<Shared>) -> Option<Box<dyn Screen>>>;
+
+impl Make {
+    /// The real ones.
+    fn all() -> Make {
+        Make {
+            ready: Page::ALL
+                .into_iter()
+                .filter(|p| screens::ready(*p))
+                .collect(),
+            page: Box::new(screens::page),
+            panel: Box::new(screens::panel),
+        }
     }
 
-    fn draw_over(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, theme: &Theme) {
-        Monitor::draw_over(self, g, ui, r, theme);
+    /// For tests: `screen` in place of Monitor, and nothing else.
+    #[cfg(test)]
+    pub(super) fn only(screen: Box<dyn Screen>) -> Make {
+        let screen = Cell::new(Some(screen));
+        Make {
+            ready: vec![Page::Monitor],
+            page: Box::new(move |_, _| screen.take()),
+            panel: Box::new(|_, _| None),
+        }
     }
-
-    fn over(&self, r: Rect) -> Option<Rect> {
-        Monitor::over(self, r)
-    }
-
-    fn on_event(&mut self, ev: &Event) -> bool {
-        Monitor::on_event(self, ev)
-    }
-}
-
-fn screen(shared: Arc<Shared>) -> Box<dyn Screen> {
-    Box::new(Monitor::new(shared))
 }
 
 // Sizes in DIPs.
@@ -88,32 +86,48 @@ const MINIMUM: (f32, f32) = (640.0, 600.0);
 const TITLE_H: f32 = 44.0;
 const BUTTON_W: f32 = 48.0;
 const NAV_H: f32 = 72.0;
+const NAV_ITEM_W: f32 = 104.0;
+/// Title and close button of the panel.
+const HEAD_H: f32 = 60.0;
 
 // Widget IDs of the window. For all but `CARD` the action has the same number.
 const COG: u32 = WINDOW_IDS + 1;
 const MIN: u32 = WINDOW_IDS + 2;
 const MAX: u32 = WINDOW_IDS + 3;
 const CLOSE: u32 = WINDOW_IDS + 4;
-const NAV_MONITOR: u32 = WINDOW_IDS + 5;
+/// Item of the first page in the navigation bar, plus the place in `Page::ALL`.
+const NAV: u32 = WINDOW_IDS + 0x10;
 const DISMISS: u32 = WINDOW_IDS + 6;
 /// First line of the About card.
 const CARD: u32 = WINDOW_IDS + 0x20;
-// Actions of the cog menu.
-const ABOUT: u32 = WINDOW_IDS + 0x40;
-const EXIT: u32 = WINDOW_IDS + 0x41;
-const THEME: u32 = WINDOW_IDS + 0x50;
-const ACCENT: u32 = WINDOW_IDS + 0x60;
+// Actions of the cog menu, for the settings panel too.
+pub const ABOUT: u32 = WINDOW_IDS + 0x40;
+/// Ends the program.
+pub const EXIT: u32 = WINDOW_IDS + 0x41;
+/// Plus the place in `MODES`.
+pub const THEME: u32 = WINDOW_IDS + 0x50;
+/// Plus the place in `ACCENTS`. Changes the accent of the theme that is shown.
+pub const ACCENT: u32 = WINDOW_IDS + 0x60;
+// The frame of the panel, whose owner number is 7. Its content is numbered by whoever draws it.
+const PANEL_TITLE: u32 = 0x7000_0000;
+const PANEL_CLOSE: u32 = PANEL_TITLE + 1;
+const PANEL_BAR: u32 = PANEL_TITLE + 2;
 
 const RETRY_TIMER: usize = 1;
+/// Draws what the last move of the mouse has changed: see `Window::hold`.
+const FRAME_TIMER: usize = 2;
+/// Moves of the mouse alone draw no more often than this. A mouse can send 1000 a second.
+const FRAME: Duration = Duration::from_micros(8_333);
 /// A saved position that arrives later than this after opening is kept for the next time.
 const LATE: Duration = Duration::from_millis(500);
 
-const MODES: [(&str, &str, Mode); 3] = [
+/// Setting, name for the user, mode.
+pub const MODES: [(&str, &str, Mode); 3] = [
     ("light", "Light", Mode::Light),
     ("dark", "Dark", Mode::Dark),
     ("system", "System", Mode::System),
 ];
-const ACCENTS: [(&str, &str, Accent); 6] = [
+pub const ACCENTS: [(&str, &str, Accent); 6] = [
     ("teal", "Teal", Accent::Teal),
     ("purple", "Purple", Accent::Purple),
     ("blue", "Blue", Accent::Blue),
@@ -203,11 +217,54 @@ fn update_saved(f: impl FnOnce(&mut Saved)) {
     SAVED.set(saved);
 }
 
+/// The theme and accent that are chosen now, for the settings panel.
+pub fn chosen(t: &Theme) -> (Mode, Accent) {
+    let saved = SAVED.get();
+    let accent = saved.accents[usize::from(t.dark)];
+    let mode = saved.mode.unwrap_or(Mode::System);
+    (mode, accent.unwrap_or(Accent::Teal))
+}
+
+/// The open side panel.
+struct Side {
+    what: Panel,
+    screen: Box<dyn Screen>,
+    scroll: Scroll,
+    /// What had the focus before the first panel opened.
+    back: Option<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Spot {
+    Page,
+    Panel,
+}
+
 /// All per-window state. Dropped, with every graphics object, in `WM_NCDESTROY`.
 pub struct Window {
     hwnd: HWND,
     shared: Arc<Shared>,
+    make: Make,
+    /// The page that is shown.
+    page: Page,
     screen: Box<dyn Screen>,
+    /// The others that were shown before.
+    hidden: Vec<(Page, Box<dyn Screen>)>,
+    panel: Option<Side>,
+    /// Menu and questions of `actions.rs`.
+    flow: Flow,
+    /// Open dialogs. The first one is shown.
+    dialogs: VecDeque<Dialog>,
+    /// Its check box is on.
+    checked: bool,
+    /// What had the focus before it.
+    before: Option<u32>,
+    /// The focus was given back: if that widget is gone, the list gets it.
+    restore: bool,
+    /// The panel is scrolled to the widget with the focus.
+    reveal: bool,
+    /// Numbers in the navigation bar, as last drawn.
+    badges: [u32; 4],
     /// Made by the first paint, and again after it was lost.
     gfx: Option<Gfx>,
     /// Frames in a row that could not be drawn.
@@ -230,10 +287,12 @@ pub struct Window {
     told: Option<u32>,
     /// Widget the mouse button went down on.
     press: Option<u32>,
-    /// The mouse button went down on the screen, which gets every move until it is released.
-    drag: bool,
-    /// The pointer is over the screen.
-    over: bool,
+    /// Where the mouse button went down: that screen gets every move until it is released.
+    drag: Option<Spot>,
+    /// The screen the pointer is over.
+    over: Option<Spot>,
+    /// Size in DIPs of the frame that was last drawn.
+    size: (f32, f32),
     /// Last pointer position, while Windows tracks it.
     pointer: Option<(f32, f32)>,
     /// The key just pressed was used up, so the character it types is dropped.
@@ -245,6 +304,10 @@ pub struct Window {
     /// Settings to ask for again.
     failed: Vec<&'static str>,
     tries: u32,
+    /// Start of the last frame.
+    drawn: Option<Instant>,
+    /// `FRAME_TIMER` runs.
+    held: bool,
     opened: Instant,
     /// Position after opening. It is saved on closing only when it changed.
     placed: Option<Place>,
@@ -258,8 +321,7 @@ impl Window {
     /// Call it on the thread that runs the message loop. With a window already open it returns
     /// that one. Bringing it to the front is up to the caller.
     pub fn open(shared: Arc<Shared>, dpi_override: Option<u32>) -> Result<HWND> {
-        let screen = screen(shared.clone());
-        open_with(shared, screen, dpi_override, true)
+        open_with(shared, Make::all(), dpi_override, true)
     }
 
     /// Destroys the window, which frees every graphics object.
@@ -268,11 +330,23 @@ impl Window {
         let _ = unsafe { DestroyWindow(hwnd) };
     }
 
-    fn new(shared: Arc<Shared>, screen: Box<dyn Screen>, dpi_override: Option<u32>) -> Window {
+    fn new(shared: Arc<Shared>, make: Make, dpi_override: Option<u32>) -> Window {
+        let screen = (make.page)(Page::Monitor, &shared);
         let mut win = Window {
             hwnd: HWND::default(),
+            flow: Flow::new(&shared),
             shared,
-            screen,
+            make,
+            page: Page::Monitor,
+            screen: screen.expect("Monitor is always there"),
+            hidden: Vec::new(),
+            panel: None,
+            dialogs: VecDeque::new(),
+            checked: false,
+            before: None,
+            restore: false,
+            reveal: false,
+            badges: [0; 4],
             gfx: None,
             lost: 0,
             ui: Ui::default(),
@@ -287,14 +361,17 @@ impl Window {
             on_top: 0..0,
             told: None,
             press: None,
-            drag: false,
-            over: false,
+            drag: None,
+            over: None,
+            size: (0.0, 0.0),
             pointer: None,
             eat: false,
             high: 0,
             asked: Vec::new(),
             failed: Vec::new(),
             tries: 0,
+            drawn: None,
+            held: false,
             opened: Instant::now(),
             placed: None,
             icons: Vec::new(),
@@ -307,31 +384,36 @@ impl Window {
 
     /// Asks the database for `keys`. The answers come with `WM_QUERY_DONE`.
     fn ask(&mut self, keys: Vec<&'static str>) {
-        static NEXT: AtomicU64 = AtomicU64::new(OWN);
-        let Some(writer) = self.shared.writer.get() else {
-            return;
-        };
         for key in keys {
-            let id = NEXT.fetch_add(1, Relaxed);
-            if writer
-                .send(WriterMsg::Query(Query::Setting(key.into()), id))
-                .is_ok()
-            {
+            if let Some(id) = self.shared.ask(OWN, Query::Setting(key.into())) {
                 self.asked.push((id, key));
             }
         }
     }
 
-    /// Takes the answers that have arrived. True when the saved position is among them.
+    /// Hands every answer that has arrived to the screen that asked. Those whose screen is gone
+    /// are dropped. True when the saved position is among those for the window itself.
     fn take_replies(&mut self) -> bool {
+        let ours = |r: &mut (u64, Reply)| (r.0 >> 56) as u8 != CONTROLLER;
+        let all: Vec<_> = lock(&self.shared.replies).extract_if(.., ours).collect();
         let mut mine = Vec::new();
-        // Answers to a window that was closed before they came are dropped here too.
-        lock(&self.shared.replies).retain_mut(|(id, reply)| {
-            if own(*id) {
-                mine.push((*id, std::mem::replace(reply, Reply::Failed)));
+        for (id, reply) in all {
+            let from = (id >> 56) as u8;
+            if from == OWN {
+                mine.push((id, reply));
+                continue;
             }
-            !own(*id)
-        });
+            let redraw = self.to(from).is_some_and(|s| s.on_reply(id, reply));
+            // The page says itself how much of it that is.
+            if from == self.page.owner() {
+                self.moved |= redraw;
+            } else if self.panel.as_ref().is_some_and(|p| p.what.owner() == from) {
+                self.dirty |= redraw;
+            }
+        }
+        if mine.is_empty() {
+            return false;
+        }
         let mut placed = false;
         for (id, reply) in mine {
             let Some(at) = self.asked.iter().position(|a| a.0 == id) else {
@@ -409,15 +491,18 @@ impl Window {
 
     // --- Actions ---
 
+    /// A menu, dialog or card is in front, and the rest cannot be used.
     fn popup_open(&self) -> bool {
-        self.about || self.ui.menu.is_some()
+        self.about || self.ui.menu.is_some() || !self.dialogs.is_empty()
     }
 
-    /// Closes the menu or card in front.
+    /// Closes the menu, dialog or card in front.
     fn dismiss(&mut self) {
         if self.ui.close_menu() {
             self.dirty = true;
-        } else if std::mem::take(&mut self.about) {
+        } else if !self.dialogs.is_empty() {
+            self.answer(0);
+        } else if take(&mut self.about) {
             self.ui.focus = Some(COG);
             self.ui.hot = None;
             self.dirty = true;
@@ -436,7 +521,23 @@ impl Window {
     fn run(&mut self, action: u32) {
         self.dirty = true;
         match action {
-            0 | NAV_MONITOR => {}
+            0 => {}
+            a if (NAV..NAV + Page::ALL.len() as u32).contains(&a) => {
+                self.go(Page::ALL[(a - NAV) as usize]);
+            }
+            PANEL_CLOSE => self.close_panel(true),
+            dialog::CHECK => self.checked = !self.checked,
+            a if (dialog::BUTTON..dialog::BUTTON + 0x10).contains(&a) => {
+                self.answer((a - dialog::BUTTON) as u8);
+            }
+            COG if self
+                .panel
+                .as_ref()
+                .is_some_and(|p| p.what == Panel::Settings) =>
+            {
+                self.close_panel(true);
+            }
+            COG if self.open_panel(Panel::Settings) => {}
             COG => {
                 let anchor = self.ui.get(COG).map(|w| w.rect).unwrap_or_default();
                 let menu = Menu {
@@ -473,8 +574,242 @@ impl Window {
                 self.retheme();
             }
             a => {
-                self.screen.on_event(&Event::Action(a));
+                if let Some(screen) = self.holder(a) {
+                    screen.on_event(&Event::Action(a));
+                }
             }
+        }
+    }
+
+    // --- Screens ---
+
+    /// The screen with this owner number, if there is one now.
+    fn to(&mut self, owner: u8) -> Option<&mut dyn Screen> {
+        if owner == self.page.owner() {
+            return Some(&mut *self.screen);
+        }
+        if owner == crate::ui::actions::OWNER {
+            return Some(&mut self.flow);
+        }
+        let hidden = self.hidden.iter_mut();
+        if let Some(h) = hidden.into_iter().find(|h| h.0.owner() == owner) {
+            return Some(&mut *h.1);
+        }
+        let side = self.panel.as_mut().filter(|p| p.what.owner() == owner)?;
+        Some(&mut *side.screen)
+    }
+
+    /// The screen that a widget ID or an action belongs to.
+    fn holder(&mut self, id: u32) -> Option<&mut dyn Screen> {
+        self.to(owner(id).unwrap_or(self.page.owner()))
+    }
+
+    /// The page or panel at a place. True when all has to be drawn again.
+    fn send(&mut self, to: Spot, ev: &Event) -> bool {
+        match (to, &mut self.panel) {
+            (Spot::Page, _) => self.screen.on_event(ev),
+            (Spot::Panel, Some(side)) => {
+                let bar = matches!(
+                    ev,
+                    Event::MouseDown { .. }
+                        | Event::MouseMove { .. }
+                        | Event::MouseUp { .. }
+                        | Event::MouseLeave
+                );
+                let wheel = matches!(ev, Event::Wheel { .. });
+                (bar && side.scroll.on_event(ev))
+                    || side.screen.on_event(ev)
+                    || (wheel && side.scroll.on_event(ev))
+            }
+            _ => false,
+        }
+    }
+
+    /// To every screen there is. Only what is seen has to be drawn again.
+    fn send_all(&mut self, ev: &Event) {
+        self.dirty |= self.screen.on_event(ev);
+        for (_, screen) in &mut self.hidden {
+            screen.on_event(ev);
+        }
+        if let Some(side) = &mut self.panel {
+            self.dirty |= side.screen.on_event(ev);
+        }
+    }
+
+    /// Does what the screens have asked for.
+    fn obey(&mut self) {
+        // One command can cause another, but not without end.
+        for _ in 0..8 {
+            let mut all = self.flow.commands();
+            all.extend(self.screen.commands());
+            for (_, screen) in &mut self.hidden {
+                all.extend(screen.commands());
+            }
+            if let Some(side) = &mut self.panel {
+                all.extend(side.screen.commands());
+            }
+            if all.is_empty() {
+                return;
+            }
+            self.dirty = true;
+            for cmd in all {
+                self.command_of_screen(cmd);
+            }
+        }
+    }
+
+    fn command_of_screen(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Go(page) => self.go(page),
+            Cmd::Filter(page, app) => {
+                self.go(page);
+                if self.page == page {
+                    self.screen.on_event(&Event::Filter(app));
+                }
+            }
+            Cmd::Moment { t, measure } => {
+                self.go(Page::Monitor);
+                self.screen.on_event(&Event::Moment { t, measure });
+            }
+            Cmd::Open(what) => _ = self.open_panel(what),
+            Cmd::Close => self.close_panel(true),
+            Cmd::Menu(menu) => self.ui.open_menu(menu),
+            Cmd::Ask(dialog) => self.ask_user(dialog),
+            Cmd::AppMenu { app, owner, anchor } => {
+                if let Some(menu) = self.flow.menu(app, owner, anchor) {
+                    self.ui.open_menu(menu);
+                }
+            }
+            Cmd::Act(app, verb) => self.flow.act(app, verb),
+        }
+    }
+
+    /// Shows another page. The panel closes and nothing has the focus.
+    fn go(&mut self, page: Page) {
+        if page == self.page {
+            return;
+        }
+        let next = match self.hidden.iter().position(|h| h.0 == page) {
+            Some(at) => self.hidden.swap_remove(at).1,
+            None => match (self.make.page)(page, &self.shared) {
+                Some(screen) => screen,
+                None => return,
+            },
+        };
+        self.mouse_cancel();
+        self.leave_screen();
+        self.close_panel(false);
+        self.ui.close_menu();
+        self.ui.focus = None;
+        self.ui.hot = None;
+        self.tell_focus(); // to the old page
+        let old = replace(&mut self.screen, next);
+        self.hidden.push((replace(&mut self.page, page), old));
+        self.dirty = true;
+    }
+
+    /// Opens a panel, or shows something else in the one that is open. False when it is not built.
+    fn open_panel(&mut self, what: Panel) -> bool {
+        if self.panel.as_ref().is_none_or(|p| p.what != what) {
+            let Some(screen) = (self.make.panel)(&what, &self.shared) else {
+                return false;
+            };
+            self.leave_panel();
+            let old = self.panel.take();
+            if old.is_some() && self.in_panel() {
+                self.ui.focus = None; // that widget is gone
+            }
+            self.panel = Some(Side {
+                what,
+                screen,
+                scroll: Scroll::default(),
+                back: old.map_or(self.ui.focus, |p| p.back),
+            });
+            self.ui.hot = None;
+        }
+        if self.ui.keyboard {
+            self.ui.focus = Some(PANEL_CLOSE);
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// `back` gives the focus to what opened the panel, unless something else has got it.
+    fn close_panel(&mut self, back: bool) {
+        self.leave_panel();
+        let inside = self.in_panel();
+        let Some(side) = self.panel.take() else {
+            return;
+        };
+        if back && inside {
+            self.ui.focus = side.back;
+            self.restore = true;
+        }
+        self.ui.hot = None;
+        self.dirty = true;
+    }
+
+    /// The panel gets no more of the mouse.
+    fn leave_panel(&mut self) {
+        self.drag = self.drag.filter(|d| *d != Spot::Panel);
+        if self.over == Some(Spot::Panel) {
+            self.leave_screen();
+        }
+    }
+
+    /// Nothing has the focus, or something in the panel or its frame.
+    fn in_panel(&self) -> bool {
+        self.ui.focus.is_none_or(of_panel)
+    }
+
+    /// Shows a dialog, after those that are open.
+    fn ask_user(&mut self, dialog: Dialog) {
+        if self.dialogs.is_empty() {
+            self.ui.close_menu();
+            // The card would lie over the dialog. It was opened from the cog.
+            let card = take(&mut self.about);
+            self.before = if card { Some(COG) } else { self.ui.focus };
+            self.checked = false;
+            self.ui.focus = Some(dialog::BUTTON);
+            self.ui.hot = None;
+        }
+        self.dialogs.push_back(dialog);
+        self.dirty = true;
+    }
+
+    /// Closes the dialog with button `button` and tells who has asked.
+    fn answer(&mut self, button: u8) {
+        let Some(dialog) = self.dialogs.pop_front() else {
+            return;
+        };
+        let checked = take(&mut self.checked);
+        if self.dialogs.is_empty() {
+            self.ui.focus = self.before.take();
+            self.restore = true;
+        } else {
+            self.ui.focus = Some(dialog::BUTTON);
+        }
+        self.ui.hot = None;
+        self.dirty = true;
+        if let Some(screen) = self.to(dialog.owner) {
+            screen.on_event(&Event::Answer {
+                tag: dialog.tag,
+                button,
+                checked,
+            });
+        }
+    }
+
+    /// The number on the item of a page.
+    fn badge(&self, page: Page) -> u32 {
+        if page == self.page {
+            return self.screen.badge();
+        }
+        match self.hidden.iter().find(|h| h.0 == page) {
+            Some((_, screen)) => screen.badge(),
+            // Counted without the page, so that it need not be made for that.
+            None if page == Page::Events => events::unread(&self.shared),
+            None => 0,
         }
     }
 
@@ -531,18 +866,46 @@ impl Window {
 
     // --- Input. Points are in DIPs. ---
 
-    /// Tells the screen about a changed focus.
+    /// Tells the page and the panel about a changed focus.
     fn tell_focus(&mut self) {
         if self.told != self.ui.focus {
             self.told = self.ui.focus;
-            self.screen.on_event(&Event::Focus(self.told));
+            let ev = Event::Focus(self.told);
+            self.screen.on_event(&ev);
+            if let Some(side) = &mut self.panel {
+                side.screen.on_event(&ev);
+            }
+            self.reveal = self.ui.keyboard;
             self.dirty = true;
         }
     }
 
-    /// Area between the title bar and the navigation bar, as last drawn.
-    fn in_screen(&self, x: f32, y: f32) -> bool {
-        inside(content(client_dips(self.hwnd, self.scale())), x, y)
+    /// Outline of the open panel in a window of `size` DIPs.
+    fn panel_rect(&self, size: (f32, f32)) -> Option<Rect> {
+        let r = content(size);
+        let w = (r.w - 140.0).clamp(0.0, 500.0);
+        self.panel.as_ref()?;
+        Some(rect(r.x + r.w - w, r.y, w, r.h))
+    }
+
+    /// What is at a point: the panel, the page, or neither.
+    fn place(&self, x: f32, y: f32) -> Option<Spot> {
+        let size = self.size;
+        if self.panel_rect(size).is_some_and(|r| inside(r, x, y)) {
+            Some(Spot::Panel)
+        } else {
+            inside(content(size), x, y).then_some(Spot::Page)
+        }
+    }
+
+    /// Who gets the keys: the owner of the widget with the focus, or else the panel. A widget that
+    /// the panel covers is not there any more, though it has the focus back when the panel goes.
+    fn keys_to(&self) -> Spot {
+        let on_page = |w: &Widget| owner(w.id).is_none_or(|o| o < Page::ALL.len() as u8);
+        match self.panel {
+            Some(_) if !self.ui.focused().is_some_and(on_page) => Spot::Panel,
+            _ => Spot::Page,
+        }
     }
 
     fn mouse_move(&mut self, x: f32, y: f32) {
@@ -564,51 +927,60 @@ impl Window {
             }
             return;
         }
-        if self.drag || self.in_screen(x, y) {
-            self.over = true;
-            self.moved |= self.screen.on_event(&Event::MouseMove { x, y });
-        } else {
+        let place = self.drag.or_else(|| self.place(x, y));
+        if place != self.over {
             self.leave_screen();
+        }
+        self.over = place;
+        match place {
+            Some(Spot::Page) => self.moved |= self.screen.on_event(&Event::MouseMove { x, y }),
+            Some(place) => self.dirty |= self.send(place, &Event::MouseMove { x, y }),
+            None => {}
         }
     }
 
     fn leave_screen(&mut self) {
-        if std::mem::take(&mut self.over) {
-            self.dirty |= self.screen.on_event(&Event::MouseLeave);
+        if let Some(place) = self.over.take() {
+            self.dirty |= self.send(place, &Event::MouseLeave);
         }
     }
 
     fn mouse_leave(&mut self) {
         self.pointer = None;
         self.dirty |= self.ui.hot.take().is_some();
-        if !self.drag {
+        if self.drag.is_none() {
             self.leave_screen();
         }
     }
 
     fn mouse_down(&mut self, x: f32, y: f32) {
         let hit = self.ui.hit(x, y);
-        self.dirty |= std::mem::take(&mut self.ui.keyboard);
+        self.dirty |= take(&mut self.ui.keyboard);
         self.press = hit;
         if self.popup_open() {
             if !self.ui.in_front(x, y) {
                 self.press = None;
-                self.dismiss();
+                // A dialog wants an answer.
+                if self.dialogs.is_empty() {
+                    self.dismiss();
+                }
             }
             return;
         }
         self.ui.focus = hit.filter(|id| self.ui.get(*id).is_some_and(Widget::focusable));
         self.tell_focus();
-        if self.in_screen(x, y) {
-            self.drag = true;
-            self.over = true;
-            self.dirty |= self.screen.on_event(&Event::MouseDown { x, y });
+        if let Some(place) = self.place(x, y) {
+            if self.over != Some(place) {
+                self.leave_screen();
+            }
+            (self.drag, self.over) = (Some(place), Some(place));
+            self.dirty |= self.send(place, &Event::MouseDown { x, y });
         }
     }
 
     fn mouse_up(&mut self, x: f32, y: f32) {
-        if std::mem::take(&mut self.drag) {
-            self.dirty |= self.screen.on_event(&Event::MouseUp { x, y });
+        if let Some(place) = self.drag.take() {
+            self.dirty |= self.send(place, &Event::MouseUp { x, y });
         }
         if let Some(id) = self.press.take() {
             if self.ui.hit(x, y) == Some(id) {
@@ -620,10 +992,42 @@ impl Window {
     /// The mouse was taken away while a button was down.
     fn mouse_cancel(&mut self) {
         self.press = None;
-        if std::mem::take(&mut self.drag) {
-            self.over = true;
+        if let Some(place) = self.drag.take() {
+            self.over = Some(place);
             self.leave_screen();
         }
+    }
+
+    /// Opens the menu of what is at the point, or with `None` of the widget with the focus. False
+    /// when that is not for a screen.
+    fn context(&mut self, at: Option<(f32, f32)>) -> bool {
+        if self.popup_open() {
+            let beside = at.is_some_and(|(x, y)| !self.ui.in_front(x, y));
+            if beside && self.dialogs.is_empty() {
+                self.dismiss();
+            }
+            return true;
+        }
+        let (id, place, x, y) = match at {
+            Some((x, y)) => {
+                let Some(place) = self.place(x, y) else {
+                    return false;
+                };
+                let hit = self.ui.hit(x, y);
+                self.dirty |= take(&mut self.ui.keyboard);
+                self.ui.focus = hit.filter(|id| self.ui.get(*id).is_some_and(Widget::focusable));
+                self.tell_focus();
+                (hit.unwrap_or(0), place, x, y)
+            }
+            None => {
+                let Some(w) = self.ui.focused() else {
+                    return true;
+                };
+                (w.id, self.keys_to(), w.rect.x, w.rect.y + w.rect.h)
+            }
+        };
+        self.dirty |= self.send(place, &Event::Context { id, x, y });
+        true
     }
 
     fn key(&mut self, vk: u16, ctrl: bool, shift: bool, repeat: bool) {
@@ -653,23 +1057,41 @@ impl Window {
             _ if self.popup_open() => self.dirty |= self.ui.arrow(vk),
             _ => {
                 self.eat = false;
-                let used = self.screen.on_event(&Event::Key { vk, ctrl, shift });
-                self.dirty |= used || (!ctrl && !shift && self.ui.arrow(vk));
+                let to = self.keys_to();
+                let used = self.send(to, &Event::Key { vk, ctrl, shift });
+                self.dirty |= used;
+                if used {
+                } else if VIRTUAL_KEY(vk) == VK_ESCAPE {
+                    self.close_panel(true);
+                } else if !ctrl && !shift && !self.ui.arrow(vk) {
+                    let side = self.panel.as_mut().filter(|_| to == Spot::Panel);
+                    self.dirty |= side.is_some_and(|p| p.scroll.key(vk));
+                } else {
+                    self.dirty = true;
+                }
             }
         }
         self.tell_focus();
     }
 
+    /// To both, as the focus can have moved since the key went down.
+    fn key_up(&mut self, vk: u16) {
+        for place in [Spot::Page, Spot::Panel] {
+            self.dirty |= self.send(place, &Event::KeyUp { vk });
+        }
+    }
+
     /// One UTF-16 unit of typed text.
     fn char(&mut self, unit: u16) {
-        let high = std::mem::take(&mut self.high);
+        let high = take(&mut self.high);
         let Some(c) = char::decode_utf16([high, unit]).last().and_then(|c| c.ok()) else {
             self.high = unit; // a first half; a second half alone decodes to nothing next time
             return;
         };
-        let typing = self.ui.focused().is_some_and(is_edit);
-        if typing && !self.eat && !c.is_control() {
-            self.dirty |= self.screen.on_event(&Event::Char(c));
+        let typing = self.ui.focused().filter(|w| is_edit(w)).map(|w| w.id);
+        if let Some(id) = typing.filter(|_| !self.eat && !c.is_control()) {
+            let used = self.holder(id).is_some_and(|s| s.on_event(&Event::Char(c)));
+            self.dirty |= used;
         }
     }
 
@@ -688,7 +1110,19 @@ impl Window {
         self.dpi() as f32 / 96.0
     }
 
+    /// For a change by a move of the mouse alone: true when it is too early for another frame.
+    /// Then one comes with the next move that is late enough, or, after the last one, by timer.
+    fn hold(&mut self) -> bool {
+        let early = self.drawn.is_some_and(|t| t.elapsed() < FRAME);
+        if early && !self.held {
+            // SAFETY: plain call. It fires once: see WM_TIMER.
+            self.held = unsafe { SetTimer(Some(self.hwnd), FRAME_TIMER, 10, None) } != 0;
+        }
+        early && self.held
+    }
+
     fn paint(&mut self) {
+        self.drawn = Some(Instant::now());
         let mut client = RECT::default();
         // SAFETY: `client` outlives the call.
         let _ = unsafe { GetClientRect(self.hwnd, &mut client) };
@@ -708,7 +1142,12 @@ impl Window {
             }
             None => match Gfx::new(self.hwnd, 96.0 * scale) {
                 Ok(g) => g,
-                Err(_) => return, // the theme's color stays; the next redraw tries again
+                Err(_) => {
+                    // The theme's color stays. After three tries it waits for new input, as below.
+                    self.lost += 1;
+                    (self.dirty, self.moved) = (self.lost < 3, false);
+                    return;
+                }
             },
         };
         let size = (client.right as f32 / scale, client.bottom as f32 / scale);
@@ -721,13 +1160,14 @@ impl Window {
         } else {
             self.lost = 0;
             self.gfx = Some(gfx);
+            self.ui.icons.load(&self.shared);
         }
         self.tell_focus();
     }
 
     /// Draws as much as needed. True when that was only the top layer of the screen.
     fn draw(&mut self, g: &mut Gfx, size: (f32, f32), zoomed: bool) -> bool {
-        let all = std::mem::take(&mut self.dirty);
+        let all = take(&mut self.dirty);
         self.moved = false;
         let over = !all && self.frame_over(g, size);
         if !over {
@@ -738,6 +1178,7 @@ impl Window {
 
     /// Draws everything and rebuilds the widget list. `size` is in DIPs.
     fn frame(&mut self, g: &mut Gfx, size: (f32, f32), zoomed: bool) {
+        self.size = size;
         let t = self.theme.clone();
         let (w, h) = size;
         g.begin(t.bg_bottom);
@@ -750,12 +1191,18 @@ impl Window {
         g.push_clip(r);
         self.screen.draw(g, &mut self.ui, r, &t);
         g.pop_clip();
-        g.keep(self.top_layer(r), r);
+        let panel = self.panel_rect(size);
+        if let Some(p) = panel {
+            self.ui.cover(0, p);
+        }
         let first = self.ui.widgets.len();
-        g.push_clip(r);
-        self.screen.draw_over(g, &mut self.ui, r, &t);
-        g.pop_clip();
-        self.on_top = first..self.ui.widgets.len();
+        if let Some(p) = panel {
+            self.draw_panel(g, p, r, &t);
+        }
+        // The panel is part of the picture under the top layer, which stays beside it.
+        g.keep(self.top_layer(beside(r, panel)), r);
+        self.on_top = first..first;
+        self.draw_top(g, beside(r, panel), &t);
         self.draw_nav(g, size, &t);
         self.draw_title(g, w, zoomed, &t);
         if self.popup_open() {
@@ -766,8 +1213,93 @@ impl Window {
             self.ui.menu = Some(menu);
         } else if self.about {
             self.draw_about(g, size, &t);
+        } else if let Some(dialog) = self.dialogs.front() {
+            dialog.draw(g, &mut self.ui, size, self.checked, &t);
+        } else if take(&mut self.restore) && self.ui.focused().is_none() {
+            let rows = self.ui.widgets.iter().filter(|w| w.role == Role::ListItem);
+            let row = rows.filter(|w| w.focusable() && w.tab);
+            let row = row.reduce(|a, b| if b.selected && !a.selected { b } else { a });
+            self.ui.focus = row.map(|w| w.id);
         }
         self.draw_focus(g, size, &t);
+    }
+
+    /// Draws the open panel into `p`, a part of the screen `r`.
+    fn draw_panel(&mut self, g: &mut Gfx, p: Rect, r: Rect, t: &Theme) {
+        let Some(side) = &mut self.panel else { return };
+        g.push_clip(r);
+        // Its right and lower edge are outside.
+        popup(g, rect(p.x, p.y, p.w + 20.0, p.h + 20.0), 12.0, t);
+        g.pop_clip();
+        let title = side.screen.title();
+        let mid = p.y + HEAD_H / 2.0;
+        let mut x = p.x + 16.0;
+        let icon = rect(x, mid - 8.0, 16.0, 16.0);
+        match &title.icon {
+            TitleIcon::None => {}
+            TitleIcon::Icon(name) => g.icon(name, rect(x - 1.0, mid - 10.0, 20.0, 20.0), t.text),
+            TitleIcon::App { app, path } => self.ui.icons.draw(g, *app, path, icon, t),
+        }
+        if title.icon != TitleIcon::None {
+            x += 30.0;
+        }
+        let close = rect(p.x + p.w - 48.0, mid - 16.0, 32.0, 32.0);
+        let at = rect(x, p.y, (close.x - 8.0 - x).max(0.0), HEAD_H);
+        g.text(&title.text, at, font(16, 700), t.text, Align::Left);
+        let words = Widget::new(PANEL_TITLE, Role::Text, at, title.text);
+        self.ui.add(words);
+        kit::icon_button(
+            g,
+            &mut self.ui,
+            PANEL_CLOSE,
+            close,
+            ("close", 18.0),
+            "Close panel",
+            t,
+        );
+        let line = p.y + HEAD_H - 0.5;
+        g.line((p.x, line), (p.x + p.w, line), rule(t), 1.0, false);
+
+        let view = rect(
+            p.x + 16.0,
+            p.y + HEAD_H,
+            (p.w - 32.0).max(0.0),
+            (p.h - HEAD_H).max(0.0),
+        );
+        let y = side.scroll.y;
+        let from = self.ui.widgets.len();
+        g.push_clip(rect(p.x + 1.0, view.y, p.w - 1.0, view.h));
+        let all = rect(view.x, view.y - y, view.w, view.h);
+        side.screen.draw(g, &mut self.ui, all, t);
+        g.pop_clip();
+        side.scroll.set(view, side.screen.height());
+        if take(&mut self.reveal) {
+            let body = self.ui.widgets[from..].iter();
+            let focus = self.ui.focus;
+            if let Some(w) = body.into_iter().find(|w| Some(w.id) == focus) {
+                let top = w.rect.y - all.y;
+                side.scroll.reveal(top - 8.0, top + w.rect.h + 8.0);
+                side.scroll.set(view, side.screen.height());
+            }
+        }
+        self.ui.cut(from, view);
+        side.scroll.draw(g, &mut self.ui, PANEL_BAR, t);
+        // It was drawn at another place than it has now.
+        self.dirty |= side.scroll.y != y;
+    }
+
+    /// Draws the top layer of the page into `r`, and its widgets in place of the last ones.
+    fn draw_top(&mut self, g: &mut Gfx, r: Rect, t: &Theme) {
+        // The widgets change places with the drawing: the others stay as they are.
+        let after = self.ui.widgets.split_off(self.on_top.end);
+        self.ui.widgets.truncate(self.on_top.start);
+        g.push_clip(r);
+        self.screen.draw_over(g, &mut self.ui, r, t);
+        g.pop_clip();
+        let panel = rect(r.x + r.w, r.y, f32::MAX, r.h);
+        self.ui.cover(self.on_top.start, panel);
+        self.on_top.end = self.ui.widgets.len();
+        self.ui.widgets.extend(after);
     }
 
     /// Draws only what the screen has on top, over the picture kept by the last `frame`. False,
@@ -777,20 +1309,13 @@ impl Window {
     /// when `dirty` is set, a menu or card is open, the screen does not say `over`, or `Gfx` has
     /// let it go, which it does for a new size or scale.
     fn frame_over(&mut self, g: &mut Gfx, size: (f32, f32)) -> bool {
-        let r = content(size);
+        let r = beside(content(size), self.panel_rect(size));
         let over = self.top_layer(r);
         if !over.is_some_and(|over| g.begin_over(over)) {
             return false;
         }
         let t = self.theme.clone();
-        // The widgets change places with the drawing: the others stay as they are.
-        let after = self.ui.widgets.split_off(self.on_top.end);
-        self.ui.widgets.truncate(self.on_top.start);
-        g.push_clip(r);
-        self.screen.draw_over(g, &mut self.ui, r, &t);
-        g.pop_clip();
-        self.on_top.end = self.ui.widgets.len();
-        self.ui.widgets.extend(after);
+        self.draw_top(g, r, &t);
         self.draw_focus(g, size, &t);
         true
     }
@@ -802,7 +1327,7 @@ impl Window {
 
     fn draw_focus(&self, g: &mut Gfx, size: (f32, f32), t: &Theme) {
         if self.ui.keyboard && self.active {
-            if let Some(w) = self.ui.focused() {
+            if let Some(w) = self.ui.focused().filter(|w| w.rect.h > 0.0) {
                 focus_ring(g, w, size, t);
             }
         }
@@ -860,20 +1385,52 @@ impl Window {
         if high_contrast_theme(t) {
             g.line((0.0, top), (w, top), t.text, 1.0, false);
         }
-        // One item, 104 wide, in phase 1. More go side by side, centered.
-        let x = (w - 104.0) / 2.0;
-        let pill = rect(x + 20.0, top + 11.0, 64.0, 32.0);
-        g.rrect(pill, 16.0, Some(t.nav_pill), edge(t));
-        let icon = rect(x + 40.0, top + 15.0, 24.0, 24.0);
-        g.icon("pulse", icon, t.text);
-        let label = rect(x, top + 45.0, 104.0, 18.0);
-        g.text("Monitor", label, font(12, 500), t.text, Align::Center);
-        let r = rect(x + 12.0, top + 6.0, 80.0, 60.0);
-        self.ui.add(Widget {
-            action: NAV_MONITOR,
-            selected: true,
-            ..Widget::new(NAV_MONITOR, Role::Tab, r, "Monitor")
-        });
+        // Side by side, in the middle.
+        self.badges = Page::ALL.map(|p| self.badge(p));
+        let pages = self.make.ready.clone();
+        let mut x = (w - NAV_ITEM_W * pages.len() as f32) / 2.0;
+        for page in pages {
+            let id = NAV + page as u32;
+            let on = page == self.page;
+            let pill = rect(x + 20.0, top + 11.0, 64.0, 32.0);
+            if on {
+                g.rrect(pill, 16.0, Some(t.nav_pill), edge(t));
+            } else if self.ui.hot == Some(id) {
+                let fill = kit::mix(t.nav, t.nav_pill, 0.5);
+                g.rrect(pill, 16.0, Some(fill), edge(t));
+            }
+            let icon = rect(x + 40.0, top + 15.0, 24.0, 24.0);
+            g.icon(page.icon(), icon, t.text);
+            let label = rect(x, top + 45.0, NAV_ITEM_W, 18.0);
+            let (weight, ink) = if on {
+                (500, t.text)
+            } else {
+                (400, t.text_secondary)
+            };
+            g.text(page.name(), label, font(12, weight), ink, Align::Center);
+            let badge = self.badges[page as usize];
+            if badge > 0 {
+                let text = match badge {
+                    100.. => "99+".into(),
+                    n => n.to_string(),
+                };
+                let wide = (g.text_width(&text, font(11, 700)).ceil() + 9.0).max(17.0);
+                let at = rect(icon.x + 13.0, icon.y - 4.0, wide, 17.0);
+                g.rrect(at, 8.5, Some(t.event_badge), Some((t.nav, 1.5)));
+                g.text(&text, at, font(11, 700), t.on_badge, Align::Center);
+            }
+            let r = rect(x + 12.0, top + 6.0, 80.0, 60.0);
+            self.ui.add(Widget {
+                action: id,
+                selected: on,
+                value: match badge {
+                    0 => String::new(),
+                    n => format!("{n} new"),
+                },
+                ..Widget::new(id, Role::Tab, r, page.name())
+            });
+            x += NAV_ITEM_W;
+        }
     }
 
     fn draw_about(&mut self, g: &mut Gfx, (w, h): (f32, f32), t: &Theme) {
@@ -924,15 +1481,7 @@ impl Window {
             y += 22.0;
         }
         let close = rect(card.x + cw - 48.0, card.y + 20.0, 32.0, 32.0);
-        if self.ui.hot == Some(DISMISS) {
-            g.rrect(close, 16.0, Some(t.nav_pill), edge(t));
-        }
-        let icon = rect(close.x + 8.0, close.y + 8.0, 16.0, 16.0);
-        g.icon("close", icon, t.text);
-        self.ui.add(Widget {
-            action: DISMISS,
-            ..Widget::new(DISMISS, Role::Button, close, "Close")
-        });
+        kit::icon_button(g, &mut self.ui, DISMISS, close, ("close", 16.0), "Close", t);
     }
 
     // --- Messages ---
@@ -978,8 +1527,15 @@ impl Window {
                 DONE
             }
             WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN => {
-                self.dismiss();
+                if self.dialogs.is_empty() {
+                    self.dismiss();
+                }
                 None
+            }
+            // Also sent for the menu key and for Shift+F10, by Windows and with no point.
+            WM_CONTEXTMENU => {
+                let at = (lp.0 != -1).then(|| point(self.to_client(lp)));
+                self.context(at).then_some(LRESULT(0))
             }
             WM_LBUTTONUP => {
                 // Its WM_CAPTURECHANGED comes at once and is not for us: see `wndproc`.
@@ -995,9 +1551,9 @@ impl Window {
             }
             WM_MOUSEWHEEL => {
                 let (x, y) = point(self.to_client(lp));
-                if !self.popup_open() && self.in_screen(x, y) {
+                if let Some(place) = self.place(x, y).filter(|_| !self.popup_open()) {
                     let delta = f32::from((wp.0 >> 16) as i16) / WHEEL_DELTA as f32;
-                    self.dirty |= self.screen.on_event(&Event::Wheel { x, y, delta });
+                    self.dirty |= self.send(place, &Event::Wheel { x, y, delta });
                 }
                 DONE
             }
@@ -1019,9 +1575,9 @@ impl Window {
                 DONE
             }
             WM_KEYUP => {
-                let vk = wp.0 as u16;
-                self.dirty |= self.screen.on_event(&Event::KeyUp { vk });
-                DONE
+                self.key_up(wp.0 as u16);
+                // Windows makes a WM_CONTEXTMENU of this one.
+                (wp.0 != usize::from(VK_APPS.0)).then_some(LRESULT(0))
             }
             WM_CHAR => {
                 self.char(wp.0 as u16);
@@ -1041,8 +1597,7 @@ impl Window {
                     self.dismiss();
                 }
                 // Its release goes to another window.
-                let vk = VK_CONTROL.0;
-                self.screen.on_event(&Event::KeyUp { vk });
+                self.key_up(VK_CONTROL.0);
                 None
             }
             WM_SIZE => {
@@ -1066,12 +1621,23 @@ impl Window {
             WM_TIMER if wp.0 == RETRY_TIMER => {
                 // SAFETY: plain call.
                 let _ = unsafe { KillTimer(Some(self.hwnd), RETRY_TIMER) };
-                let keys = std::mem::take(&mut self.failed);
+                let keys = take(&mut self.failed);
                 self.ask(keys);
                 DONE
             }
+            WM_TIMER if wp.0 == FRAME_TIMER => {
+                // SAFETY: plain call.
+                let _ = unsafe { KillTimer(Some(self.hwnd), FRAME_TIMER) };
+                self.held = false;
+                DONE
+            }
             WM_TICK => {
-                self.dirty |= self.screen.on_event(&Event::Tick);
+                self.send_all(&Event::Tick);
+                self.dirty |= self.badges != Page::ALL.map(|p| self.badge(p));
+                DONE
+            }
+            WM_SETTINGS => {
+                self.dirty = true;
                 DONE
             }
             WM_WIDGET => {
@@ -1112,12 +1678,22 @@ impl Window {
     }
 }
 
-/// First request ID of the window. Screens number theirs from 1, and the controller uses
-/// `u64::MAX`, so this is the quarter of the numbers whose top two bits are 1 and 0.
-const OWN: u64 = 1 << 63;
+/// Owner number of the window's own requests.
+const OWN: u8 = 0x80;
+/// Owner number of those of the controller, which takes the answers itself.
+const CONTROLLER: u8 = 0xFF;
 
-fn own(id: u64) -> bool {
-    id >> 62 == OWN >> 62
+/// True for a widget of a panel or of its frame.
+fn of_panel(id: u32) -> bool {
+    matches!(owner(id), Some(4..=7 | 9))
+}
+
+/// The part of the screen `r` that the panel leaves free.
+fn beside(r: Rect, panel: Option<Rect>) -> Rect {
+    Rect {
+        w: panel.map_or(r.w, |p| p.x - r.x),
+        ..r
+    }
 }
 
 impl Color {
@@ -1138,27 +1714,12 @@ fn is_edit(w: &Widget) -> bool {
     w.role == Role::Edit
 }
 
-fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
-    Rect { x, y, w, h }
-}
-
-fn font(size: u8, weight: u16) -> Font {
-    Font { size, weight }
-}
-
 /// Client coordinates, or screen coordinates, packed in a mouse message.
 fn point_of(lp: LPARAM) -> POINT {
     POINT {
         x: i32::from(lp.0 as i16),
         y: i32::from((lp.0 >> 16) as i16),
     }
-}
-
-fn client_dips(hwnd: HWND, scale: f32) -> (f32, f32) {
-    let mut r = RECT::default();
-    // SAFETY: `r` outlives the call.
-    let _ = unsafe { GetClientRect(hwnd, &mut r) };
-    (r.right as f32 / scale, r.bottom as f32 / scale)
 }
 
 /// Area of the screen in a window of `size` DIPs.
@@ -1198,11 +1759,6 @@ fn title_glyph(g: &mut Gfx, id: u32, mid: (f32, f32), zoomed: bool, scale: f32, 
             g.line(at(-5.0, 5.0), at(5.0, -5.0), color, width, false);
         }
     }
-}
-
-/// Outline that stands in for the fill of a pill in high contrast mode.
-fn edge(t: &Theme) -> Option<(Color, f32)> {
-    high_contrast_theme(t).then_some((t.text, 1.0))
 }
 
 /// 2 px outline around the focused widget, kept inside the window. In a menu row it goes inside.
@@ -1483,7 +2039,7 @@ fn restore_place(hwnd: HWND, dpi_override: Option<u32>) {
 /// `activate` is false in tests, which must not take the focus from the user.
 pub(super) fn open_with(
     shared: Arc<Shared>,
-    screen: Box<dyn Screen>,
+    make: Make,
     dpi_override: Option<u32>,
     activate: bool,
 ) -> Result<HWND> {
@@ -1491,7 +2047,7 @@ pub(super) fn open_with(
         return Ok(hwnd);
     }
     let saved = SAVED.get();
-    let mut win = Window::new(shared, screen, dpi_override);
+    let mut win = Window::new(shared, make, dpi_override);
     let mut keys = Vec::new();
     if saved.place.is_none() {
         keys.push(PLACE_KEY);
@@ -1732,6 +2288,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let mut again = true;
             if let Ok(mut win) = state.try_borrow_mut() {
                 win.paint();
+                win.obey();
                 again = win.dirty || win.moved;
             }
             uia::frame_drawn(hwnd);
@@ -1757,8 +2314,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 && win.opened.elapsed() < LATE
                 && win.placed.is_some()
                 && win.placed == place_of(hwnd);
-            let used = win.screen.on_event(&Event::QueryDone);
-            let redraw = win.dirty || used;
+            win.dirty |= win.ui.icons.take();
+            // Not through `dirty`: the page says itself how much there is to draw.
+            win.moved |= win.screen.on_event(&Event::QueryDone);
+            for (_, screen) in &mut win.hidden {
+                screen.on_event(&Event::QueryDone);
+            }
+            win.dirty |= win.send(Spot::Panel, &Event::QueryDone);
+            win.obey();
+            let redraw = win.dirty || win.moved;
             let dpi_override = win.dpi_override;
             drop(win);
             if fresh {
@@ -1800,9 +2364,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
     let (handled, redraw) = match state.try_borrow_mut() {
         Ok(mut win) => {
+            // Clicks, keys, the wheel and a drag never wait.
+            let calm = msg == WM_MOUSEMOVE && win.drag.is_none() && !win.dirty;
             let handled = win.handle(msg, wp, lp);
-            // Until the frame is drawn: it depends on `dirty` how much of it is.
-            (handled, win.dirty || std::mem::take(&mut win.moved))
+            win.obey();
+            let redraw = win.dirty || win.moved;
+            (handled, redraw && !(calm && win.hold()))
         }
         Err(_) => return default(),
     };
@@ -1819,6 +2386,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 }
 
 #[cfg(test)]
+pub(super) mod layers;
+
+#[cfg(test)]
 mod tests {
     use std::path::Path;
     use std::sync::mpsc::{channel, Receiver};
@@ -1832,6 +2402,7 @@ mod tests {
     use crate::pack;
     use crate::ui::gfx::testutil::{gui_objects, mb, median, memory, out_dir, pump};
     use crate::ui::graph::{plot_rect, Pt};
+    use crate::ui::monitor::Monitor;
     use crate::ui::widgets::TextBox;
 
     const TAB: u32 = 10;
@@ -1936,7 +2507,7 @@ mod tests {
                 ui.add(Widget::new(ROW + i, Role::ListItem, row, name));
                 y += 40.0;
             }
-            if std::mem::take(&mut self.sort_menu) {
+            if take(&mut self.sort_menu) {
                 ui.open_menu(Menu {
                     owner: SORT,
                     anchor: sort,
@@ -1977,7 +2548,7 @@ mod tests {
         reset();
         let fake = Fake::default();
         let log = fake.log.clone();
-        let mut win = Window::new(Shared::new(None), Box::new(fake), Some(96));
+        let mut win = Window::new(Shared::new(None), Make::only(Box::new(fake)), Some(96));
         for (id, role, action) in [
             (TAB, Role::Tab, TAB),
             (SEARCH_ID, Role::Edit, 0),
@@ -2218,7 +2789,11 @@ mod tests {
         assert_eq!(serve(&win, &rx, |_| Reply::Failed), []);
         assert!(!win.take_replies());
         assert_eq!((win.failed.len(), win.asked.len()), (4, 0));
-        assert_eq!(lock(&win.shared.replies).len(), 2, "others keep theirs");
+        assert_eq!(
+            lock(&win.shared.replies).len(),
+            1,
+            "the controller keeps its own"
+        );
         // The user chooses an accent before the second try: the old one must not come back.
         win.ask(vec![PLACE_KEY, THEME_KEY, ACCENT_KEYS[0], ACCENT_KEYS[1]]);
         win.failed.clear();
@@ -2241,10 +2816,13 @@ mod tests {
         assert_eq!(win.accents, [Accent::Orange, Accent::Teal]);
         assert_eq!(SAVED.get().place.unwrap().w, 900);
         // An answer to an earlier window is thrown away.
-        lock(&win.shared.replies).push((OWN | 1 << 40, Reply::Setting(Some("light".into()))));
+        lock(&win.shared.replies).push((
+            u64::from(OWN) << 56 | 1 << 39,
+            Reply::Setting(Some("light".into())),
+        ));
         win.take_replies();
         assert!(win.theme.dark);
-        assert_eq!(lock(&win.shared.replies).len(), 2);
+        assert_eq!(lock(&win.shared.replies).len(), 1);
         reset();
     }
 
@@ -2274,7 +2852,11 @@ mod tests {
             let rows = (NOW - 330..NOW).map(|t| Twins::row(t).0);
             lock(&shared.live).ring.extend(rows);
             let screen = Box::new(Monitor::new(shared.clone()));
-            let mut win = Window::new(shared, screen, Some((96.0 * scale) as u32));
+            let make = Make {
+                panel: Box::new(super::layers::panel),
+                ..Make::only(screen)
+            };
+            let mut win = Window::new(shared, make, Some((96.0 * scale) as u32));
             win.active = true;
             let gfx = || {
                 let px = |v: f32| (v * scale) as u32;
@@ -2371,11 +2953,10 @@ mod tests {
         /// Moves the mouse to a part of the width of the graph.
         fn over(&mut self, part: f32) {
             let graph = self.win.ui.widgets.iter().find(|w| w.id == 0x100);
-            let graph = graph.expect("the graph").rect;
+            let mut graph = graph.expect("the graph").rect;
+            graph.w = self.size.0 - 2.0 * graph.x; // also what is under a panel
             let plot = plot_rect(graph);
-            self.win.drag = true; // without a window, nothing else says that it is on the screen
             self.win.mouse_move(plot.x + plot.w * part, plot.y + 20.0);
-            self.win.drag = false;
         }
 
         /// Answers all questions as the writer does. False when there was none.
@@ -2549,10 +3130,61 @@ mod tests {
         w.over(0.6);
         w.check("back", true);
         w.win.mouse_leave();
-        w.win.over = true;
+        w.win.over = Some(Spot::Page);
         w.win.leave_screen();
         w.check("left", false);
         assert_eq!(w.win.screen.over(content(w.size)), None);
+        reset();
+    }
+
+    #[test]
+    fn a_panel_a_dialog_and_a_badge_leave_no_old_picture() {
+        for scale in [1.0, 1.5] {
+            let mut w = Twins::new(scale);
+            let twice = |w: &mut Twins, what: &str| {
+                w.over(0.05);
+                w.check(what, false);
+                for part in [0.1, 0.2, 0.15] {
+                    w.over(part);
+                    w.check(what, true);
+                }
+            };
+            twice(&mut w, "no panel");
+            // With the tooltip and its line where the panel is going to be.
+            w.over(0.9);
+            w.check("right", true);
+            w.win.open_panel(Panel::App(1));
+            w.check("panel opened", false);
+            twice(&mut w, "beside the panel");
+            // The tooltip next to the panel, and the pointer over it.
+            for part in [0.33, 0.34, 0.35, 0.36] {
+                w.over(part);
+                w.check("at the edge of the panel", true);
+            }
+            w.over(0.8);
+            w.check("over the panel", false);
+            twice(&mut w, "back on the page");
+            w.win.open_panel(Panel::Cost);
+            w.check("another panel", false);
+            twice(&mut w, "beside the other panel");
+            w.win.ask_user(Dialog {
+                owner: 0,
+                tag: 1,
+                title: "Title".into(),
+                text: "Text".into(),
+                check: None,
+                buttons: vec![("Cancel".into(), dialog::Look::Plain)],
+            });
+            w.check("dialog", false);
+            w.over(0.3);
+            w.check("under a dialog", false);
+            w.win.answer(0);
+            w.check("dialog closed", false);
+            twice(&mut w, "after the dialog");
+            w.win.close_panel(true);
+            w.check("panel closed", false);
+            twice(&mut w, "after the panel");
+        }
         reset();
     }
 
@@ -2572,7 +3204,11 @@ mod tests {
     ) {
         reset();
         update_saved(|s| s.mode = Some(mode));
-        let mut win = Window::new(Shared::new(None), Box::new(Fake::default()), Some(96));
+        let mut win = Window::new(
+            Shared::new(None),
+            Make::only(Box::new(Fake::default())),
+            Some(96),
+        );
         win.active = true;
         let s = scale as f32 / 100.0;
         let (w, h) = ((size.0 * s) as u32, (size.1 * s) as u32);
@@ -2609,7 +3245,7 @@ mod tests {
                 w.about = true;
             });
             picture(&format!("{m}-nav-focus"), DEFAULT, 100, mode, |w| {
-                w.ui.focus = Some(NAV_MONITOR);
+                w.ui.focus = Some(NAV);
                 w.ui.keyboard = true;
             });
             picture(&format!("{m}-hover-close"), MINIMUM, 100, mode, |w| {
@@ -2643,7 +3279,8 @@ mod tests {
     }
 
     fn open_test(shared: &Arc<Shared>, fake: Fake) -> HWND {
-        let hwnd = open_with(shared.clone(), Box::new(fake), None, false).expect("window");
+        let hwnd =
+            open_with(shared.clone(), Make::only(Box::new(fake)), None, false).expect("window");
         pump();
         hwnd
     }
@@ -2707,6 +3344,55 @@ mod tests {
         println!("median after closing 6 to 12 and 14 to 20: {early:.2?}, {late:.2?}");
         assert!(late.0 - early.0 < 0.5, "private bytes climb");
         assert!(late.1 - early.1 < 0.5, "private working set climbs");
+    }
+
+    /// The Monitor screen with a made-up panel of 30 rows, opened and closed 200 times.
+    #[test]
+    #[ignore = "opens a window"]
+    fn panel_memory() {
+        aware();
+        reset();
+        let shared = Shared::new(None);
+        lock(&shared.live)
+            .ring
+            .extend((0..300).map(|t| Twins::row(1_800_000_000 + t).0));
+        let make = Make {
+            panel: Box::new(super::layers::panel),
+            ..Make::only(Box::new(Monitor::new(shared.clone())))
+        };
+        let hwnd = open_with(shared, make, None, false).expect("window");
+        pump();
+        let now = |what: &str| {
+            let (m, (gdi, user)) = (memory(), gui_objects());
+            let (all, set) = (mb(m.private), mb(m.private_ws));
+            println!("{what}: {all:.2} MB private bytes, {set:.2} MB private working set, {gdi} GDI, {user} USER");
+            (all, gdi, user)
+        };
+        let act = |f: &dyn Fn(&mut Window)| {
+            f(&mut state(hwnd).unwrap().borrow_mut());
+            // SAFETY: plain call to a window of this thread.
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            pump();
+        };
+        now("window open");
+        let round = || {
+            act(&|w| _ = w.open_panel(Panel::App(1)));
+            assert!(with_ui(hwnd, |ui| ui.get(PANEL_CLOSE).is_some()).unwrap());
+            act(&|w| w.close_panel(true));
+        };
+        act(&|w| _ = w.open_panel(Panel::App(1)));
+        now("panel open");
+        act(&|w| w.close_panel(true));
+        // Any 2000 frames fill caches of Windows' own libraries by some MB. Then it is flat, also
+        // over 1200 rounds.
+        (0..2000).for_each(|_| act(&|w| w.dirty = true));
+        (0..200).for_each(|_| round());
+        let before = now("closed 200 times");
+        (0..200).for_each(|_| round());
+        let after = now("closed 400 times");
+        assert_eq!((after.1, after.2), (before.1, before.2));
+        assert!(after.0 - before.0 < 1.5, "private bytes climb");
+        Window::close(hwnd);
     }
 
     #[test]

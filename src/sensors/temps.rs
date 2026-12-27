@@ -37,6 +37,8 @@ struct Drive {
     /// Does not answer the temperature query, so its health is read instead, half as often.
     by_health: bool,
     asleep: bool,
+    /// See `system::disks::may_ask`.
+    may_ask: bool,
     temp: Option<u32>,
 }
 
@@ -144,6 +146,7 @@ fn open(index: u32) -> Option<Drive> {
         asked: None,
         by_health: false,
         asleep: false,
+        may_ask: system::disks::may_ask(system::disks::driver(index).as_deref()),
         temp: None,
     })
 }
@@ -160,7 +163,7 @@ impl Drive {
         let awake = awake(&self.file);
         self.asleep = awake == Some(false);
         // Where Windows does not say that it runs, it is left alone.
-        if awake != Some(true) {
+        if awake != Some(true) || !self.may_ask {
             return;
         }
         let answer = property(&self.file, StorageDeviceTemperatureProperty);
@@ -295,10 +298,11 @@ mod tests {
             let d = &disks.drives[i];
             let after = awake(&d.file);
             println!(
-                "{} {}: {:?}, {:?} in 0.1 °C, read in {took:?}, running before {before:?} and after {after:?}",
+                "{} {}: {:?}, asked {}, {:?} in 0.1 °C, read in {took:?}, running before {before:?} and after {after:?}",
                 d.index,
                 d.key.split('|').next().unwrap(),
                 d.part,
+                d.may_ask,
                 d.temp,
             );
         }

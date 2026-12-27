@@ -457,35 +457,33 @@ mod tests {
 
     #[test]
     fn live_1000_reads_leak_no_handles() {
+        crate::recorder::in_child("sample::sys::tests::reads_1000_times");
+    }
+
+    #[test]
+    #[ignore = "run by live_1000_reads_leak_no_handles, alone in its process"]
+    fn reads_1000_times() {
         let mut p = SysProbe::new();
         let mut d = Disks::default();
         d.refresh();
         p.read();
         d.read();
-        // Other tests open and close handles at the same time, so a round can be off. A leak
-        // of one handle per read is off by 1000 in every round.
-        let mut seen = Vec::new();
-        for _ in 0..5 {
-            let before = handles();
-            let t = Instant::now();
-            for i in 0..1000 {
-                p.read();
-                p.read_cores();
-                d.read();
-                if i % 100 == 0 {
-                    d.refresh();
-                }
+        let before = handles();
+        let t = Instant::now();
+        for i in 0..1000 {
+            p.read();
+            p.read_cores();
+            d.read();
+            if i % 100 == 0 {
+                d.refresh();
             }
-            let grew = handles() - before;
-            println!(
-                "1000 reads: {:.0} us each, handles {grew:+}",
-                t.elapsed().as_secs_f64() * 1e3
-            );
-            if grew.abs() <= 2 {
-                return;
-            }
-            seen.push(grew);
         }
-        panic!("handle count changed in every round: {seen:?}");
+        let grew = handles() - before;
+        println!(
+            "1000 reads: {:.0} us each, handles {grew:+}",
+            t.elapsed().as_secs_f64() * 1e3
+        );
+        // Windows may open a few of its own on the way.
+        assert!(grew < 20, "{grew:+} handles after 1000 reads");
     }
 }

@@ -27,6 +27,7 @@ use crate::model::Level;
 use crate::recorder::{self, Notice, Shared};
 use crate::setup;
 use crate::single::{self, Guard, Start, DATA_DIR};
+use crate::system::locks;
 use crate::ui;
 
 /// `crash.log` starts again from empty before it would pass this size.
@@ -109,13 +110,10 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
                 println!("{}", env!("CARGO_PKG_VERSION"));
                 return 0;
             }
+            // Our own copy asks for a file or folder: see `system::locks::pick`.
+            Some("--pick") => return locks::pick_child(args.next().is_some_and(|k| k == "folder")),
             // Ends here: what follows `--taskmgr` comes from any program and is never read.
             Some("--taskmgr") => return setup::taskmgr::answer_redirect(),
-            Some("--pick") => {
-                use_console(false);
-                eprintln!("--pick is not available in this version.");
-                return 1;
-            }
             _ => false,
         };
         if !known {

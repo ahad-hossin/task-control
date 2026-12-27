@@ -2,12 +2,15 @@
 //!
 //! IDs: a screen numbers its widgets below `WINDOW_IDS`, the window uses the rest. The same
 //! split holds for actions. A widget keeps its ID for as long as it means the same thing.
+//! Which screen has which numbers is in `screens.rs`.
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_A, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_RIGHT, VK_UP, VK_V,
 };
 
+use crate::model::Measure;
+use crate::ui::appicons::AppIcons;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::theme::{Color, Theme};
 
@@ -26,6 +29,8 @@ pub enum Role {
     Edit,
     MenuItem,
     Text,
+    /// A switch or a check box: `selected` is its state.
+    Switch,
     /// The graph; its current value is the name.
     Image,
 }
@@ -45,6 +50,9 @@ pub struct Widget {
     pub selected: bool,
     /// `Some` for a button that opens a menu. `Ui::add` sets it to true while its menu is open.
     pub expanded: Option<bool>,
+    /// Tab and the arrow keys stop here, if it can be used at all. False for what a list row has
+    /// besides itself, such as its menu button: only mouse and screen reader get there.
+    pub tab: bool,
 }
 
 impl Widget {
@@ -60,6 +68,7 @@ impl Widget {
             enabled: true,
             selected: false,
             expanded: None,
+            tab: true,
         }
     }
 
@@ -108,9 +117,30 @@ pub enum Event {
     Focus(Option<u32>),
     /// A widget's `action` was run.
     Action(u32),
+    /// The menu of a widget is wanted, by a right click at the point or by keyboard, which gives
+    /// the lower left corner of the widget. `id` is 0 where there is no widget. The mouse has
+    /// put the focus on the widget before.
+    Context {
+        id: u32,
+        x: f32,
+        y: f32,
+    },
+    /// Show only what belongs to this app. For a page, after `Cmd::Filter`.
+    Filter(u32),
+    /// Show this measure at this time. For Monitor, after `Cmd::Moment`.
+    Moment {
+        t: i64,
+        measure: Measure,
+    },
+    /// The dialog with this tag was closed with the button of this number; 0 is Cancel.
+    Answer {
+        tag: u32,
+        button: u8,
+        checked: bool,
+    },
     /// A new row is in the live ring.
     Tick,
-    /// `Shared::replies` has a new entry.
+    /// A thread has something new. Replies do not come this way, but to `Screen::on_reply`.
     QueryDone,
 }
 
@@ -131,6 +161,10 @@ pub struct Ui {
     pub keyboard: bool,
     /// The open menu. Set it with `open_menu`.
     pub menu: Option<Menu>,
+    /// The icons of apps, for all screens.
+    pub icons: AppIcons,
+    /// Title and text of the dialog in front, for the screen reader; else empty.
+    pub dialog: String,
     /// Widgets before this one are behind a menu or card and take no input.
     modal: usize,
     /// Outline of that menu or card.
@@ -141,6 +175,8 @@ impl Ui {
     /// Starts a new frame. Focus and the open menu stay.
     pub fn begin(&mut self) {
         self.widgets.clear();
+        self.icons.begin();
+        self.dialog.clear();
         self.modal = 0;
     }
 
@@ -159,6 +195,34 @@ impl Ui {
     /// The widgets that can be used now: all of them, or only those of the menu or card in front.
     pub fn active(&self) -> &[Widget] {
         &self.widgets[self.modal.min(self.widgets.len())..]
+    }
+
+    /// Something is in front of what was added since `from`, at `r`: what lies under it is gone,
+    /// and what lies partly under it ends there. For a panel, which covers the right part.
+    pub fn cover(&mut self, from: usize, r: Rect) {
+        let mut i = 0;
+        self.widgets.retain_mut(|w| {
+            i += 1;
+            let apart = w.rect.x + w.rect.w <= r.x
+                || w.rect.x >= r.x + r.w
+                || w.rect.y + w.rect.h <= r.y
+                || w.rect.y >= r.y + r.h;
+            if i <= from || apart {
+                return true;
+            }
+            w.rect.w = r.x - w.rect.x;
+            w.rect.w > 0.0
+        });
+    }
+
+    /// Cuts what was added since `from` at the upper and lower edge of `view`. What is outside
+    /// stays with no height: Tab goes there, and then it is scrolled into view.
+    pub fn cut(&mut self, from: usize, view: Rect) {
+        for w in &mut self.widgets[from..] {
+            let top = w.rect.y.clamp(view.y, view.y + view.h);
+            let bottom = (w.rect.y + w.rect.h).clamp(view.y, view.y + view.h);
+            (w.rect.y, w.rect.h) = (top, bottom - top);
+        }
     }
 
     pub fn add(&mut self, mut w: Widget) {
@@ -187,7 +251,7 @@ impl Ui {
     /// whose other members are reached with the arrow keys.
     fn stops(&self) -> Vec<u32> {
         let mut stops: Vec<&Widget> = Vec::new();
-        for w in self.active().iter().filter(|w| w.focusable()) {
+        for w in self.active().iter().filter(|w| w.focusable() && w.tab) {
             let grouped = matches!(w.role, Role::Tab | Role::ListItem);
             match stops.last_mut() {
                 Some(last) if grouped && last.role == w.role => {
@@ -235,7 +299,8 @@ impl Ui {
             _ => return false,
         };
         // The run of neighbors with the same role that the focus is in; all rows of a menu.
-        let usable: Vec<&Widget> = self.active().iter().filter(|w| w.focusable()).collect();
+        let usable = self.active().iter();
+        let usable: Vec<&Widget> = usable.filter(|w| w.focusable() && w.tab).collect();
         let ids: Vec<u32> = usable
             .chunk_by(|a, b| a.role == b.role)
             .find(|run| match self.focused() {
@@ -297,6 +362,9 @@ pub struct MenuItem {
     action: u32,
     checked: bool,
     swatch: Option<Color>,
+    icon: Option<&'static str>,
+    /// Why it cannot be chosen now.
+    why: Option<String>,
 }
 
 impl MenuItem {
@@ -306,6 +374,8 @@ impl MenuItem {
             action,
             checked: false,
             swatch: None,
+            icon: None,
+            why: None,
         }
     }
 
@@ -327,6 +397,18 @@ impl MenuItem {
     /// Dot of color at the right end.
     pub fn swatch(mut self, color: Color) -> MenuItem {
         self.swatch = Some(color);
+        self
+    }
+
+    /// Icon at the left end, where the check mark goes.
+    pub fn icon(mut self, name: &'static str) -> MenuItem {
+        self.icon = Some(name);
+        self
+    }
+
+    /// Gray, and it cannot be chosen. A screen reader says `why`; show it as a `note` too.
+    pub fn disabled(mut self, why: impl Into<String>) -> MenuItem {
+        self.why = Some(why.into());
         self
     }
 
@@ -363,7 +445,7 @@ const NOTE_FONT: Font = Font {
 impl Menu {
     /// Row to start on: the checked one, else the first that can be chosen.
     fn first(&self) -> Option<u32> {
-        let usable = |i: &MenuItem| i.action != 0;
+        let usable = |i: &MenuItem| i.action != 0 && i.why.is_none();
         let checked = self.items.iter().position(|i| usable(i) && i.checked);
         let at = checked.or_else(|| self.items.iter().position(usable))?;
         Some(MENU_IDS + at as u32)
@@ -421,11 +503,12 @@ impl Menu {
                 continue;
             }
             let id = MENU_IDS + i as u32;
-            let usable = item.action != 0;
-            let (indent, font, mut color) = if usable {
-                (44.0, MENU_FONT, t.text)
-            } else {
-                (16.0, NOTE_FONT, t.text_secondary)
+            let row_of_menu = item.action != 0;
+            let usable = row_of_menu && item.why.is_none();
+            let (indent, font, mut color) = match (row_of_menu, usable) {
+                (true, true) => (44.0, MENU_FONT, t.text),
+                (true, false) => (44.0, MENU_FONT, t.text_secondary),
+                (false, _) => (16.0, NOTE_FONT, t.text_secondary),
             };
             let marked = usable && ui.focus == Some(id);
             if marked && high_contrast_theme(t) {
@@ -442,6 +525,14 @@ impl Menu {
                     (cx + 5.5, mid - 4.0),
                 ];
                 g.polyline(&tick, color, 1.5);
+            } else if let Some(name) = item.icon {
+                let at = Rect {
+                    x: r.x + 15.0,
+                    y: mid - 9.0,
+                    w: 18.0,
+                    h: 18.0,
+                };
+                g.icon(name, at, color);
             }
             let label = Rect {
                 x: r.x + indent,
@@ -458,10 +549,16 @@ impl Menu {
                 };
                 g.rrect(dot, 7.0, Some(c), Some((t.text_secondary, 1.0)));
             }
-            let role = if usable { Role::MenuItem } else { Role::Text };
+            let role = if row_of_menu {
+                Role::MenuItem
+            } else {
+                Role::Text
+            };
             ui.add(Widget {
                 action: item.action,
                 selected: item.checked,
+                enabled: item.why.is_none(),
+                value: item.why.clone().unwrap_or_default(),
                 ..Widget::new(id, role, row, item.label.clone())
             });
         }
@@ -475,7 +572,7 @@ pub fn high_contrast_theme(t: &Theme) -> bool {
 }
 
 /// Color of borders and dividing lines.
-fn rule(t: &Theme) -> Color {
+pub fn rule(t: &Theme) -> Color {
     if high_contrast_theme(t) {
         t.text
     } else {
@@ -512,9 +609,22 @@ pub struct TextBox {
     pub caret: usize,
     /// Everything is selected: the next input replaces it.
     all: bool,
+    /// Takes digits only, and one point or comma.
+    numbers: bool,
 }
 
 impl TextBox {
+    /// A box for a number.
+    pub fn numbers(text: impl Into<String>) -> TextBox {
+        let text = text.into();
+        TextBox {
+            caret: text.chars().count(),
+            text,
+            all: false,
+            numbers: true,
+        }
+    }
+
     /// True when the event changed the text or caret. Give it `Key` and `Char` events while its
     /// widget has the focus.
     pub fn on_event(&mut self, ev: &Event) -> bool {
@@ -566,8 +676,15 @@ impl TextBox {
 
     /// Puts typed or pasted text at the caret, without control characters and cut to what fits.
     fn insert(&mut self, s: &str) -> bool {
-        let mut new = s.chars().filter(|c| !c.is_control()).peekable();
-        if new.peek().is_none() {
+        let mut point = self.all || !self.text.contains(['.', ',']);
+        let numbers = self.numbers;
+        let fits = |c: &char| match c {
+            _ if !numbers => !c.is_control(),
+            '.' | ',' => std::mem::take(&mut point),
+            _ => c.is_ascii_digit(),
+        };
+        let new: String = s.chars().filter(fits).collect();
+        if new.is_empty() {
             return false;
         }
         if self.all {
@@ -575,7 +692,7 @@ impl TextBox {
         }
         let len = self.text.chars().count();
         self.caret = self.caret.min(len);
-        let new: String = new.take(MAX_CHARS.saturating_sub(len)).collect();
+        let new: String = new.chars().take(MAX_CHARS.saturating_sub(len)).collect();
         self.text.insert_str(self.byte(self.caret), &new);
         self.caret += new.chars().count();
         !new.is_empty()
@@ -713,6 +830,69 @@ mod tests {
         assert_eq!(u.hit(60.0, 60.0), None);
         u.add(widget(4, Role::Button));
         assert_eq!(u.hit(45.0, 5.0), Some(4));
+    }
+
+    #[test]
+    fn what_is_covered_is_gone_or_narrower() {
+        let at = |id, x, y, w| Widget::new(id, Role::Button, rect(x, y, w, 10.0), "");
+        let mut u = ui(vec![
+            at(1, 10.0, 60.0, 50.0),  // beside
+            at(2, 50.0, 60.0, 100.0), // partly under
+            at(3, 120.0, 60.0, 50.0), // under
+            at(4, 100.0, 60.0, 10.0), // from the edge on
+            at(5, 120.0, 10.0, 50.0), // above
+            at(6, 50.0, 60.0, 50.0),  // up to the edge
+        ]);
+        u.cover(0, rect(100.0, 50.0, 200.0, 300.0));
+        let left: Vec<(u32, f32)> = u.widgets.iter().map(|w| (w.id, w.rect.w)).collect();
+        assert_eq!(left, [(1, 50.0), (2, 50.0), (5, 50.0), (6, 50.0)]);
+        assert_eq!(u.hit(110.0, 65.0), None);
+        // What was there before stays.
+        u.cover(2, rect(0.0, 0.0, 900.0, 900.0));
+        assert_eq!(u.widgets.len(), 2);
+        // Cut at the edges of a view, and still in the list.
+        let mut u = ui(vec![
+            at(1, 0.0, 0.0, 9.0),
+            at(2, 0.0, 95.0, 9.0),
+            at(3, 0.0, 300.0, 9.0),
+        ]);
+        u.cut(0, rect(0.0, 50.0, 100.0, 50.0));
+        let left: Vec<(f32, f32)> = u.widgets.iter().map(|w| (w.rect.y, w.rect.h)).collect();
+        assert_eq!(left, [(50.0, 0.0), (95.0, 5.0), (100.0, 0.0)]);
+    }
+
+    #[test]
+    fn a_menu_button_per_row_leaves_one_stop() {
+        let mut u = ui(Vec::new());
+        for i in 1..=5 {
+            u.add(widget(10 + i, Role::ListItem));
+            u.add(Widget {
+                tab: false,
+                ..widget(20 + i, Role::Button)
+            });
+        }
+        u.add(widget(40, Role::Button));
+        assert_eq!(u.stops(), [11, 40]);
+        u.focus = Some(12);
+        assert!(u.arrow(VK_DOWN.0));
+        assert_eq!(u.focus, Some(13));
+        assert!(
+            u.get(23).unwrap().focusable(),
+            "for mouse and screen reader"
+        );
+    }
+
+    #[test]
+    fn a_box_for_numbers_takes_nothing_else() {
+        let mut b = TextBox::numbers("3");
+        for c in "a0,-5.1 ".chars() {
+            b.on_event(&Event::Char(c));
+        }
+        assert_eq!(b.text, "30,51");
+        b.on_event(&ctrl(VK_A));
+        assert!(!b.on_event(&Event::Char('x')), "and what is selected stays");
+        b.on_event(&Event::Char('.'));
+        assert_eq!(b.text, ".");
     }
 
     #[test]
