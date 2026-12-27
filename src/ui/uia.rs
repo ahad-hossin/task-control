@@ -1338,7 +1338,7 @@ mod tests {
             }
             assert_eq!(
                 all.len(),
-                7 + 3 + 1 + 4,
+                8 + 3 + 1 + 4,
                 "each widget once, and nothing else"
             );
             let kinds = |kind| {

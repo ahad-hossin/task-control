@@ -74,6 +74,8 @@ pub enum Verb {
     Priority(Option<Prio>),
     Details,
     Events,
+    /// Of no app: ends the taskbar and desktop, and starts them again.
+    RestartShell,
 }
 
 impl Verb {
@@ -90,6 +92,7 @@ impl Verb {
             Verb::Priority(_) => "CPU priority",
             Verb::Details => "Details",
             Verb::Events => "Events",
+            Verb::RestartShell => "Restart",
         }
     }
 
@@ -104,6 +107,7 @@ impl Verb {
             Verb::Priority(_) => "speedometer_middle",
             Verb::Details => "info_circle",
             Verb::Events => "bell",
+            Verb::RestartShell => "restart",
         }
     }
 
@@ -113,6 +117,7 @@ impl Verb {
             Verb::KillOne(_) => format!("A process of {name}"),
             Verb::Block | Verb::Unblock => format!("The network of {name}"),
             Verb::Priority(_) => format!("The priority of {name}"),
+            Verb::RestartShell => "Explorer".into(),
             _ => name.to_string(),
         };
         let done = match self {
@@ -125,6 +130,7 @@ impl Verb {
             Verb::Unblock => "allowed",
             Verb::Priority(_) => "changed",
             Verb::Details | Verb::Events => "opened",
+            Verb::RestartShell => "restarted",
         };
         (what, done)
     }
@@ -179,7 +185,7 @@ impl Subject {
             // What was done can be taken back whatever the app is now.
             Verb::Resume | Verb::Enable | Verb::Unblock | Verb::Priority(None) => None,
             Verb::Events => (!ready(Page::Events)).then(|| "There is no such page".into()),
-            Verb::Details => None,
+            Verb::Details | Verb::RestartShell => None,
         }
     }
 
@@ -448,6 +454,7 @@ impl Flow {
         match verb {
             Verb::Details => return self.out.push(Cmd::Open(Panel::App(app))),
             Verb::Events => return self.out.push(Cmd::Filter(Page::Events, app)),
+            Verb::RestartShell => return self.ask_restart(),
             _ => {}
         }
         let Some(s) = Subject::of(&self.shared, app) else {
@@ -480,6 +487,29 @@ impl Flow {
         }
     }
 
+    fn ask_restart(&mut self) {
+        let tag = self.next();
+        self.asked.push(Asked {
+            tag,
+            app: 0,
+            verb: Verb::RestartShell,
+            key: None,
+        });
+        self.out.push(Cmd::Ask(Dialog {
+            owner: OWNER,
+            tag,
+            title: "Restart Explorer?".into(),
+            text: "The taskbar and the desktop disappear for a moment. Open folder windows close \
+                   and do not come back."
+                .into(),
+            check: None,
+            buttons: vec![
+                ("Cancel".into(), Look::Plain),
+                ("Restart".into(), Look::Main),
+            ],
+        }));
+    }
+
     fn answered(&mut self, tag: u32, yes: bool, checked: bool) {
         let Some(at) = self.asked.iter().position(|a| a.tag == tag) else {
             return; // what only tells something
@@ -508,6 +538,7 @@ impl Flow {
             Verb::Block => Job::Network(app, true),
             Verb::Unblock => Job::Network(app, false),
             Verb::Priority(prio) => Job::Priority(app, prio),
+            Verb::RestartShell => Job::RestartShell,
             Verb::Details | Verb::Events => return,
         };
         match control::ask(&self.shared, OWNER, job) {
@@ -534,7 +565,11 @@ impl Flow {
     /// Tells what the user has to know about the result. What went well is seen in the lists.
     fn result(&mut self, app: u32, verb: Verb, r: Report) {
         let s = Subject::of(&self.shared, app);
-        let name = s.as_ref().map_or("The app", |s| s.meta.name.as_str());
+        let name = match &s {
+            Some(s) => s.meta.name.as_str(),
+            None if verb == Verb::RestartShell => "Explorer",
+            None => "The app",
+        };
         let (what, done) = verb.outcome(name);
         let (whole, each): (Vec<_>, Vec<_>) = r.failed.iter().partition(|f| f.0 == 0);
         let mut lines = Vec::new();
@@ -809,6 +844,27 @@ mod tests {
         let named = |m: Menu| line(&m, "Details").is_some();
         assert!(named(f.menu(app, ROW, AT).unwrap()));
         assert!(!named(f.menu(app, 0x4000_0004, AT).unwrap()));
+    }
+
+    #[test]
+    fn explorer_restarts_only_after_a_yes() {
+        let (mut f, rx) = flow();
+        for yes in [0, 1] {
+            f.act(0, Verb::RestartShell);
+            let d = dialog(&mut f);
+            assert!(d.text.contains("folder windows close"), "{}", d.text);
+            idle(&rx);
+            answer(&mut f, d.tag, yes, false);
+        }
+        let (id, job) = job(&rx);
+        assert_eq!(job, Job::RestartShell);
+        let failed = vec![(0, "It has not ended yet".to_string())];
+        let report = Report {
+            failed,
+            ..Report::default()
+        };
+        f.on_reply(id, Reply::Action(report));
+        assert_eq!(dialog(&mut f).title, "Explorer could not be restarted");
     }
 
     #[test]

@@ -64,7 +64,7 @@ const NET_QUIET: i64 = 5;
 const SHELL_BACK: Duration = Duration::from_secs(2);
 const SHELL_UP: Duration = Duration::from_secs(10);
 const BELOW_GUARDED: &str = "It was started by a program that is left alone";
-const NO_SHELL: &str = "Explorer did not start. Use Run new task and type explorer";
+const NO_SHELL: &str = "Explorer did not start. Open Run and type explorer";
 
 /// Windows does not run without these, in the Windows folder or in System32.
 const CORE: [&str; 17] = [

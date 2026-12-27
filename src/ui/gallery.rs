@@ -239,6 +239,12 @@ pub fn frame(
                 Align::Center,
             );
         }
+        for (name, icon, up) in [("Run", "play", 116.0), ("Settings", "settings", 60.0)] {
+            let y = h - up;
+            g.icon(icon, rect(24.0, y + 8.0, 20.0, 20.0), t.text);
+            let at = rect(6.0, y + 30.0, 56.0, 16.0);
+            g.text(name, at, font(11, 400), t.text_secondary, Align::Center);
+        }
         ui.begin();
         g.push_clip(r);
         screen.draw(&mut g, &mut ui, r, t);

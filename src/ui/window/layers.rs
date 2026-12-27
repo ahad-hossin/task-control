@@ -447,6 +447,20 @@ fn keys_go_to_the_owner_of_the_focus_or_the_panel() {
 }
 
 #[test]
+fn the_items_below_open_and_close_their_panel() {
+    let mut b = Bench::new();
+    let mut open = |id| {
+        b.win.run(id);
+        b.win.panel.as_ref().map(|p| p.what)
+    };
+    assert_eq!(open(RUN), Some(Panel::Run));
+    assert_eq!(open(COG), Some(Panel::Settings));
+    assert_eq!(open(COG), None);
+    assert_eq!(open(RUN), Some(Panel::Run));
+    assert_eq!(open(RUN), None);
+}
+
+#[test]
 fn tab_goes_through_what_can_be_seen() {
     let round = |b: &mut Bench| {
         b.win.ui.focus = None;
@@ -464,7 +478,7 @@ fn tab_goes_through_what_can_be_seen() {
         }
     };
     let mut b = Bench::new();
-    let bars = [MIN, MAX, CLOSE, NAV, COG];
+    let bars = [MIN, MAX, CLOSE, NAV, RUN, COG];
     // One stop for all rows, although each has a menu button.
     let page = [SEARCH_ID, id(0, ROWS), id(0, PUSH)];
     assert_eq!(round(&mut b), [&bars[..], &page].concat());
