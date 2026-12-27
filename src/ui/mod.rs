@@ -22,6 +22,7 @@ pub mod monitor;
 pub mod motion;
 pub mod parts;
 pub mod power;
+pub mod run;
 pub mod screens;
 pub mod scroll;
 pub mod settings;

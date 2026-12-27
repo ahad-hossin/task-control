@@ -96,6 +96,8 @@ const HEAD_H: f32 = 60.0;
 // Widget IDs of the window. For all but `CARD` the action has the same number.
 /// Settings, at the bottom of the rail.
 const COG: u32 = WINDOW_IDS + 1;
+/// Run, above it.
+const RUN: u32 = WINDOW_IDS + 5;
 const MIN: u32 = WINDOW_IDS + 2;
 const MAX: u32 = WINDOW_IDS + 3;
 const CLOSE: u32 = WINDOW_IDS + 4;
@@ -548,13 +550,10 @@ impl Window {
             a if (dialog::BUTTON..dialog::BUTTON + 0x10).contains(&a) => {
                 self.answer((a - dialog::BUTTON) as u8);
             }
-            COG if self
-                .panel
-                .as_ref()
-                .is_some_and(|p| p.what == Panel::Settings) =>
-            {
+            COG | RUN if self.panel.as_ref().is_some_and(|p| p.what == below(action)) => {
                 self.close_panel(true);
             }
+            RUN => _ = self.open_panel(Panel::Run),
             COG if self.open_panel(Panel::Settings) => {}
             COG => {
                 let anchor = self.ui.get(COG).map(|w| w.rect).unwrap_or_default();
@@ -1451,17 +1450,14 @@ impl Window {
         }
     }
 
-    /// The pages from the top, Settings at the bottom. `h` is the height of the window.
+    /// The pages from the top, Run and Settings at the bottom. `h` is the height of the window.
     fn draw_rail(&mut self, g: &mut Gfx, h: f32, t: &Theme) {
         g.rrect(rail(h), 0.0, Some(t.panel), None);
         if high_contrast_theme(t) {
             g.line((RAIL_W, TITLE_H), (RAIL_W, h), t.text, 1.0, false);
         }
         self.badges = Page::ALL.map(|p| self.badge(p));
-        let settings = self
-            .panel
-            .as_ref()
-            .is_some_and(|p| p.what == Panel::Settings);
+        let panel = self.panel.as_ref().map(|p| p.what);
         let menu = self.ui.menu.as_ref().is_some_and(|m| m.owner == COG);
         // The mark of the chosen page glides to it.
         if let Some(i) = self.make.ready.iter().position(|p| *p == self.page) {
@@ -1474,17 +1470,19 @@ impl Window {
             let at = rect(6.0, self.mark.value(), RAIL_W - 12.0, RAIL_ITEM.0);
             g.rrect(at, 10.0, Some(t.nav_pill), edge(t));
         }
-        let pages = self.make.ready.clone().into_iter().map(Some);
-        for (i, page) in pages.chain([None]).enumerate() {
-            let (id, icon, name) = match page {
-                Some(p) => (NAV + p as u32, p.icon(), p.name()),
-                None => (COG, "settings", "Settings"),
-            };
-            let on = page.map_or(settings || menu, |p| p == self.page);
-            let y = match page {
-                Some(_) => TITLE_H + 8.0 + i as f32 * RAIL_ITEM.1,
-                None => h - 8.0 - RAIL_ITEM.0,
-            };
+        let pages = self.make.ready.iter().enumerate();
+        let mut items: Vec<_> = pages
+            .map(|(i, p)| {
+                let y = TITLE_H + 8.0 + i as f32 * RAIL_ITEM.1;
+                (Some(*p), NAV + *p as u32, p.icon(), p.name(), y)
+            })
+            .collect();
+        let y = h - 8.0 - RAIL_ITEM.0;
+        items.push((None, RUN, "play", "Run", y - RAIL_ITEM.1));
+        items.push((None, COG, "settings", "Settings", y));
+        for (page, id, icon, name, y) in items {
+            let open = panel == Some(below(id)) || menu && id == COG;
+            let on = page.map_or(open, |p| p == self.page);
             let r = rect(6.0, y, RAIL_W - 12.0, RAIL_ITEM.0);
             let heat = self.ui.heat(id);
             if on && page.is_none() {
@@ -1780,9 +1778,17 @@ const OWN: u8 = 0x80;
 /// Owner number of those of the controller, which takes the answers itself.
 const CONTROLLER: u8 = 0xFF;
 
+/// The panel of an item at the bottom of the rail.
+fn below(id: u32) -> Panel {
+    match id {
+        RUN => Panel::Run,
+        _ => Panel::Settings,
+    }
+}
+
 /// True for a widget of a panel or of its frame.
 fn of_panel(id: u32) -> bool {
-    matches!(owner(id), Some(4..=7 | 9))
+    matches!(owner(id), Some(4..=7 | 9 | 10))
 }
 
 /// The part of the screen `r` that the panel leaves free.
