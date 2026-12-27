@@ -209,14 +209,10 @@ enum Folder {
 /// Creates or opens the folder once, judges that handle, then takes the lock file.
 /// Nothing is repaired: a folder we did not make correctly is refused.
 fn claim(dir: &Path) -> Folder {
-    let folder = match open_folder(dir, FOLDER_SDDL) {
-        Ok((h, _)) => h,
+    let folder = match private_folder(dir) {
+        Ok(h) => h,
         Err(why) => return Folder::Refused(why),
     };
-    let rules = describe_handle(*folder, SE_FILE_OBJECT).ok_or(Why::Open);
-    if let Err(why) = rules.and_then(|d| folder_ok(&d)) {
-        return Folder::Refused(why);
-    }
     // By path, which is safe now: `folder` pins the name, and only Administrators and SYSTEM can
     // write inside. The reparse flag means a link named `lock` is opened itself, never followed.
     let lock = wide(dir.join("lock"));
@@ -258,6 +254,14 @@ fn on_fixed_drive(h: HANDLE) -> bool {
         && buf[6] == 92;
     // DRIVE_FIXED
     ok && unsafe { GetDriveTypeW(PCWSTR([buf[4], buf[5], 92, 0].as_ptr())) } == 3
+}
+
+/// Opens or creates a folder that only Administrators and SYSTEM can use. One that was there with
+/// other rights is refused.
+pub(crate) fn private_folder(dir: &Path) -> std::result::Result<Owned<HANDLE>, Why> {
+    let (folder, _) = open_folder(dir, FOLDER_SDDL)?;
+    folder_ok(&describe_handle(*folder, SE_FILE_OBJECT).ok_or(Why::Open)?)?;
+    Ok(folder)
 }
 
 /// Opens the folder, or creates it with the rights `sddl` (true: it is new). The rights of a folder
