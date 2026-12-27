@@ -74,7 +74,7 @@ pub const LIST_PROCS: Ids<u32> = 0x800_0000..0x1000_0000;
 /// The graph. Its widget is there unless the per-core view is open.
 pub const GRAPH: u32 = 0x100;
 const CORES: u32 = 0x101;
-const DEVICE: u32 = 0x102;
+pub const DEVICE: u32 = 0x102;
 const DETAILS: u32 = 0x103;
 const HEADLINE: u32 = 0x104;
 const PAGE_FILE: u32 = 0x105;
@@ -847,6 +847,9 @@ impl Monitor {
         l.search.y += room;
         l.list.y += room;
         l.list.h -= room;
+        let own = list::own::room(&self.view).min(l.list.h);
+        l.list.y += own;
+        l.list.h -= own;
         self.layout = l.at(r.x, r.y);
         let l = self.layout;
         draw_banners(g, ui, l.banner, &banners, t);
@@ -1143,7 +1146,7 @@ impl Monitor {
         }
     }
 
-    fn device_name(&self) -> Option<&str> {
+    pub fn device_name(&self) -> Option<&str> {
         let id = self.view.device?;
         let d = self.details.devices.iter().find(|d| d.id == id)?;
         Some(&d.name)

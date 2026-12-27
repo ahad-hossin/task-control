@@ -878,8 +878,10 @@ mod tests {
 
     #[test]
     fn threads_have_their_process() {
-        let mut snap = Snapshot::default();
-        snap.buf = vec![0; 1024];
+        let mut snap = Snapshot {
+            buf: vec![0; 1024],
+            ..Snapshot::default()
+        };
         let mut recs = four();
         recs[2].threads = 0;
         recs[3].threads = 3;

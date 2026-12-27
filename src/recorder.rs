@@ -333,6 +333,14 @@ pub enum Query {
         to: i64,
         max_rows: u32,
     },
+    /// What apps did with one device. The answer is `Reply::Rows`.
+    DevRows {
+        level: Level,
+        from: i64,
+        to: i64,
+        device: u32,
+        width: i64,
+    },
     Moment {
         level: Level,
         t: i64,
@@ -511,6 +519,13 @@ fn answer(db: &Db, q: &Query) -> rusqlite::Result<Reply> {
             to,
             max_rows,
         } => Reply::Rows(db.rows(level, from, to, max_rows)?),
+        Query::DevRows {
+            level,
+            from,
+            to,
+            device,
+            width,
+        } => Reply::Rows(db.dev_rows(level, from, to, device, width)?),
         Query::Moment { level, t } => Reply::Moment(db.moment(level, t)?),
         Query::Bounds => Reply::Bounds(db.bounds()?),
         Query::Setting(ref key) => Reply::Setting(db.get_setting(key)?),

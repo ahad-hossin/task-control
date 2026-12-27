@@ -8,7 +8,7 @@
 //!
 //! What a file says of itself is marked as that. Only `Sign` tells who it is from.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem::take;
 use std::sync::atomic::Ordering::Acquire;
 use std::sync::mpsc::{channel, Receiver};
@@ -27,7 +27,7 @@ use crate::dump::{self, Status};
 use crate::facts::{More, Sign};
 use crate::model::*;
 use crate::pack;
-use crate::recorder::{lock, Reply, Shared};
+use crate::recorder::{lock, DeviceInfo, Reply, Shared, DEV_DISK};
 use crate::ui::actions::{prio_name, Verb};
 use crate::ui::apps::{unix_now, used, Used, ACTIVITIES};
 use crate::ui::fmt;
@@ -129,6 +129,9 @@ struct Details {
     usage: Vec<(&'static str, String)>,
     /// GPU and VRAM were above zero in the live ring or since.
     gpu: [bool; 2],
+    /// Disks and graphics cards it has used in that time, and its use of each now.
+    devs: BTreeSet<u32>,
+    split: Vec<(&'static str, String)>,
     activity: [i64; 4],
     /// Running processes.
     procs: Vec<ProcKey>,
@@ -185,6 +188,8 @@ impl Details {
             rules: Vec::new(),
             usage: Vec::new(),
             gpu: [false; 2],
+            devs: BTreeSet::new(),
+            split: Vec::new(),
             activity: [0; 4],
             procs: Vec::new(),
             tree: Procs::default(),
@@ -221,9 +226,12 @@ impl Details {
         let rows = lock(&self.shared.live)
             .ring
             .iter()
-            .map(|r| r.apps.clone())
+            .map(|r| (r.apps.clone(), r.by_dev.clone()))
             .collect::<Vec<_>>();
-        for (_, apps) in rows.iter().filter_map(|r| pack::decode(r).ok()) {
+        for (_, by_dev) in &rows {
+            self.note_devs(by_dev);
+        }
+        for (_, apps) in rows.iter().filter_map(|r| pack::decode(&r.0).ok()) {
             if let Some(e) = apps.iter().find(|e| e.id == self.app) {
                 self.gpu[0] |= e.v[A_GPU] > 0;
                 self.gpu[1] |= e.v[A_VRAM] > 0;
@@ -231,15 +239,46 @@ impl Details {
         }
     }
 
+    /// Notes the devices of a `Row::by_dev` that the app has used, and returns its use of each.
+    fn note_devs(&mut self, by_dev: &[u8]) -> Vec<(u32, u64)> {
+        let all = pack::decode_use(by_dev).unwrap_or_default().into_iter();
+        let one = |d: DevUse| {
+            let mine = d.apps.iter().find(|a| a.0 == self.app);
+            (d.dev, mine.map_or(0, |a| a.1.saturating_add(a.2)))
+        };
+        let all: Vec<(u32, u64)> = all.map(one).collect();
+        let used = all.iter().filter(|d| d.1 > 0);
+        self.devs.extend(used.map(|d| d.0));
+        all
+    }
+
+    /// The use of each disk and card, from the newest row, as in the list about that device.
+    fn split(&mut self, by_dev: &[u8], devices: &[DeviceInfo]) -> Vec<(&'static str, String)> {
+        let all = self.note_devs(by_dev);
+        let one = |dev: &u32| {
+            let info = devices.iter().find(|d| d.id == *dev)?;
+            let (name, measure) = match info.kind {
+                DEV_DISK => ("Disk", Measure::Disk),
+                _ => ("GPU", Measure::Gpu),
+            };
+            let now = all.iter().find(|d| d.0 == *dev);
+            let now = now.map_or("Not known".into(), |d| app_text(measure, d.1));
+            Some((name, format!("{now} on {}", info.name)))
+        };
+        self.devs.iter().filter_map(one).collect()
+    }
+
     /// Takes what is known now. True when something that is shown has changed.
     fn update(&mut self) -> bool {
         let mut new = false;
-        let (entry, no_net, no_gpu);
+        let (entry, no_net, no_gpu, by_dev, devices);
         let mut procs: Vec<ProcKey>;
         {
             let live = lock(&self.shared.live);
             entry = live.now.iter().find(|e| e.id == self.app).copied();
             no_net = live.unknown.net;
+            by_dev = live.ring.back().map(|r| r.by_dev.clone());
+            devices = live.details.devices.clone();
             no_gpu = live.unknown.gpu || live.unknown.gpu_apps.contains(&self.app);
             let mine = live.procs.iter().filter(|p| *p.1 == self.app);
             procs = mine.map(|p| *p.0).collect();
@@ -262,6 +301,9 @@ impl Details {
         let usage = usage(entry.as_ref(), no_net, no_gpu, self.gpu);
         new |= usage != self.usage;
         self.usage = usage;
+        let split = self.split(&by_dev.unwrap_or_default(), &devices);
+        new |= split != self.split;
+        self.split = split;
 
         let activity = lock(&self.shared.activity).get(&self.app).copied();
         let activity = activity.unwrap_or_default();
@@ -759,7 +801,15 @@ impl Details {
         }
         if !self.procs.is_empty() {
             let head = Part::Head("Uses now".into(), None);
-            out.push((0, vec![head, Part::Numbers(self.usage.clone())]));
+            let mut card = vec![head, Part::Numbers(self.usage.clone())];
+            let split = self.split.iter().cloned();
+            card.extend(split.map(|(name, text)| Part::Field(name, text, None)));
+            if self.meta.path == "System" {
+                let text = "Windows writes many files a little later, from its own memory. That \
+                            disk use counts here and not for the app that saved the file.";
+                card.push(Part::Words(text.into(), true));
+            }
+            out.push((0, card));
         }
         if !self.rules.is_empty() {
             out.push((1, self.rules_card()));
@@ -1434,6 +1484,54 @@ mod tests {
             _ => format!("{}\n", w.name),
         };
         ui.widgets.iter().map(line).collect()
+    }
+
+    #[test]
+    fn each_used_disk_is_named_and_system_explains_its_writes() {
+        let shared = pc("System", &[4]);
+        let disk = |id, name: &str| DeviceInfo {
+            id,
+            kind: DEV_DISK,
+            key: name.into(),
+            name: name.into(),
+        };
+        lock(&shared.live).details.devices =
+            vec![disk(5, "Fast"), disk(6, "Large"), disk(7, "Old")];
+        type One<'a> = (u32, &'a [(u32, u64, u64)]);
+        let second = |t, all: &[One]| {
+            let one = |d: &One| DevUse {
+                dev: d.0,
+                secs: 1,
+                apps: d.1.to_vec(),
+            };
+            lock(&shared.live).ring.push_back(Row {
+                t,
+                by_dev: pack::encode_use(&all.iter().map(one).collect::<Vec<_>>()),
+                ..Row::default()
+            });
+        };
+        second(
+            1,
+            &[
+                (5, &[(1, 0, 4096)]),
+                (6, &[(1, 1024, 1024)]),
+                (7, &[(2, 9, 9)]),
+            ],
+        );
+        second(2, &[(5, &[(1, 1024, 2048)]), (6, &[]), (7, &[(2, 9, 9)])]);
+        let mut d = Details::new(&shared, 1);
+        let text = said(&mut d);
+        assert!(
+            text.contains("Disk: 3.0 KB/s on Fast\nDisk: 0 B/s on Large\n"),
+            "{text}"
+        );
+        assert!(!text.contains("Old"));
+        assert!(text.contains("writes many files a little later"));
+        second(3, &[]);
+        assert!(d.update());
+        assert!(said(&mut d).contains("Disk: Not known on Fast"));
+        let other = said(&mut Details::new(&pc(PATH, &[100]), 1));
+        assert!(!other.contains("a little later"));
     }
 
     #[test]

@@ -2576,7 +2576,9 @@ mod tests {
         assert!(contents(&d.file()) == before);
     }
 
-    fn uses(row: &Row, dev: u32) -> Option<(u32, Vec<(u32, u64, u64)>)> {
+    type Uses = Vec<(u32, u64, u64)>;
+
+    fn uses(row: &Row, dev: u32) -> Option<(u32, Uses)> {
         pack::use_of(&row.by_dev, dev).map(|d| (d.secs, d.apps))
     }
 
@@ -3606,5 +3608,89 @@ mod tests {
             "index on m5 per year: {with_dev:.1} MB with dev, {without_dev:.1} MB without, so dev costs {:.1} MB",
             with_dev - without_dev
         );
+    }
+
+    /// Run with: `cargo test --release --lib bench_by_dev -- --ignored --nocapture --test-threads=1`
+    ///
+    /// What the use per app and device costs in the file. Reads for 60 seconds how many programs use a disk
+    /// here in a second and in a minute, and stores that, each on one to three disks.
+    #[test]
+    #[ignore = "size and speed measurement; run in a release build"]
+    fn bench_by_dev() {
+        use crate::sample::nt::{ProcRaw, Snapshot};
+        let mut snap = Snapshot::default();
+        let sums = |procs: &[ProcRaw]| {
+            let mut all: HashMap<String, u64> = HashMap::new();
+            for p in procs {
+                *all.entry(p.image.clone()).or_default() +=
+                    p.read.unwrap_or(0) + p.write.unwrap_or(0);
+            }
+            all
+        };
+        let first = sums(snap.take().unwrap());
+        let (mut last, mut each) = (first.clone(), 0);
+        let grew = |a: &HashMap<String, u64>, b: &HashMap<String, u64>| {
+            b.iter().filter(|(k, v)| a.get(*k) != Some(v)).count() as u64
+        };
+        for _ in 0..60 {
+            std::thread::sleep(Duration::from_secs(1));
+            let now = sums(snap.take().unwrap());
+            each += grew(&last, &now);
+            last = now;
+        }
+        let (second, minute) = (each.div_ceil(60), grew(&first, &last));
+        println!("programs that use a disk: {second} in a second, {minute} in a minute");
+
+        let tmp = Temp::new("bench-by-dev");
+        let mut db = tmp.open().0;
+        db.conn.execute_batch("PRAGMA synchronous=OFF").unwrap();
+        let mut g = Lcg(7);
+        for (level, secs, apps) in [
+            (Level::S1, 3 * DAY, second),
+            (Level::M1, 30 * DAY, minute),
+            // Not measured: twice as many as in a minute.
+            (Level::M5, 365 * DAY, 2 * minute),
+        ] {
+            let before = settled(&db);
+            let step = level.secs();
+            {
+                let tx = db.conn.transaction().unwrap();
+                let sql = format!("INSERT INTO {}_dev VALUES(?1,?2)", level.table());
+                let mut stmt = tx.prepare(&sql).unwrap();
+                for i in 0..secs / step {
+                    let mut all: Vec<DevUse> = (1..=3)
+                        .map(|dev| DevUse {
+                            dev,
+                            secs: step as u32,
+                            apps: Vec::new(),
+                        })
+                        .collect();
+                    for app in 0..apps {
+                        for d in all.iter_mut().take(1 + (app % 5 / 3) as usize) {
+                            let bytes = |g: &mut Lcg| 4096 * g.next(200) * step as u64 / 10;
+                            d.apps
+                                .push((300 + app as u32, bytes(&mut g), bytes(&mut g)));
+                        }
+                    }
+                    stmt.execute((T0 - secs + i * step, pack::encode_use(&all)))
+                        .unwrap();
+                }
+                drop(stmt);
+                tx.commit().unwrap();
+            }
+            let size = settled(&db) - before;
+            println!("{level:?}, {} days: {size:.1} MB", secs / DAY);
+        }
+        for (level, days) in [(Level::M1, 1), (Level::M1, 30), (Level::M5, 365)] {
+            let t = Instant::now();
+            let rows = db
+                .dev_rows(level, T0 - days * DAY, T0, 2, days * DAY / 60)
+                .unwrap();
+            println!(
+                "list of {days} days: {:?}, {} parts",
+                t.elapsed(),
+                rows.len()
+            );
+        }
     }
 }
