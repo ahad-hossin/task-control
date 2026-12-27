@@ -28,8 +28,9 @@ use windows::core::{GUID, PCWSTR};
 use windows::Win32::Storage::FileSystem::GetLongPathNameW;
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::{
-    PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
-    PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE,
+    GetActiveProcessorGroupCount, GetCurrentProcess, GetProcessAffinityMask, PROCESS_ACCESS_RIGHTS,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SUSPEND_RESUME,
+    PROCESS_TERMINATE,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_ProgramData, FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
@@ -148,6 +149,8 @@ pub enum RuleKind {
     Disable = 1,
     Network = 2,
     Priority = 3,
+    /// `Rule::value`: the mask of the cores, as `i64` bits.
+    Cores = 6,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -167,7 +170,12 @@ pub struct Rule {
 
 impl RuleKind {
     fn from_stored(n: i64) -> Option<RuleKind> {
-        let all = [RuleKind::Disable, RuleKind::Network, RuleKind::Priority];
+        let all = [
+            RuleKind::Disable,
+            RuleKind::Network,
+            RuleKind::Priority,
+            RuleKind::Cores,
+        ];
         all.into_iter().find(|k| *k as i64 == n)
     }
 }
@@ -179,6 +187,8 @@ pub struct State {
     pub disabled: Option<bool>,
     pub blocked: Option<bool>,
     pub prio: Option<Prio>,
+    /// The cores of the kept rule, one bit for each logical processor.
+    pub cores: Option<u64>,
     pub paused: bool,
     /// The processes that are paused, one by one or with their whole app.
     pub frozen: Vec<ProcKey>,
@@ -344,6 +354,13 @@ pub enum Job {
     Network(u32, bool),
     /// `None` takes the rule away.
     Priority(u32, Option<Prio>),
+    /// One bit for each logical processor. `None`: all cores again. A rule stays only with a
+    /// mask and `keep`, so that the app gets it each time it starts.
+    Cores {
+        app: u32,
+        mask: Option<u64>,
+        keep: bool,
+    },
     Look(u32),
     /// Shows the file in Explorer.
     Reveal(u32),
@@ -404,6 +421,9 @@ pub struct Look {
     pub more: facts::More,
     /// Running processes.
     pub procs: Vec<ProcLook>,
+    /// The cores its processes have (0: they differ) and those of the PC. `None` on a PC with
+    /// more than 64 logical processors, where they cannot be set.
+    pub cores: Option<(u64, u64)>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -541,6 +561,29 @@ fn live_guard(meta: &AppMeta, keys: &[ProcKey]) -> Option<Guard> {
             Ok(_) | Err(No::Gone | No::Other | No::Said(_)) => None,
         }
     })
+}
+
+const MANY_CORES: &str = "Not available on PCs with more than 64 logical processors";
+
+/// The mask to set. `all` is that of the PC and `groups` its processor groups.
+fn core_mask(want: Option<u64>, all: u64, groups: u16) -> Result<u64, &'static str> {
+    if groups != 1 || all == 0 {
+        return Err(MANY_CORES);
+    }
+    match want.unwrap_or(all) & all {
+        0 => Err("Choose at least one core"),
+        mask => Ok(mask),
+    }
+}
+
+/// The cores of the PC and its number of processor groups.
+fn pc_cores() -> (u64, u16) {
+    let (mut own, mut all) = (0, 0);
+    // SAFETY: the pseudo handle of this process, and pointers to locals.
+    unsafe {
+        let _ = GetProcessAffinityMask(GetCurrentProcess(), &mut own, &mut all);
+        (all as u64, GetActiveProcessorGroupCount())
+    }
 }
 
 /// Opens Explorer at this file.
@@ -740,6 +783,7 @@ impl Worker {
             Job::Disable(..)
                 | Job::Network(..)
                 | Job::Priority(..)
+                | Job::Cores { .. }
                 | Job::Started(_)
                 | Job::Drifted(_)
                 | Job::Known(_)
@@ -762,6 +806,7 @@ impl Worker {
             Job::Disable(app, on) => self.lasting(app, RuleKind::Disable, on),
             Job::Network(app, on) => self.lasting(app, RuleKind::Network, on),
             Job::Priority(app, prio) => self.priority(app, prio),
+            Job::Cores { app, mask, keep } => self.cores(app, mask, keep),
             Job::Look(app) => return self.look(id, app),
             Job::Reveal(app) => return self.reveal(id, app),
             Job::RestartShell => return self.restart_shell(id),
@@ -797,6 +842,7 @@ impl Worker {
                 RuleKind::Disable => state.disabled = Some(rule.holds),
                 RuleKind::Network => state.blocked = Some(rule.holds),
                 RuleKind::Priority => state.prio = Prio::from_stored(rule.value),
+                RuleKind::Cores => state.cores = Some(rule.value as u64),
             }
             new.list.push(rule.clone());
         }
@@ -1147,7 +1193,7 @@ impl Worker {
         match kind {
             RuleKind::Disable => (self.block.enable)(path),
             RuleKind::Network => (self.block.uncut)(path),
-            RuleKind::Priority => Ok(()),
+            RuleKind::Priority | RuleKind::Cores => Ok(()),
         }
     }
 
@@ -1335,14 +1381,95 @@ impl Worker {
         r
     }
 
-    /// Gives one process the priority its app has a rule for.
+    fn cores(&mut self, app: u32, want: Option<u64>, keep: bool) -> Report {
+        let Some(meta) = self.meta(app) else {
+            return Report::failed(app, No::Gone);
+        };
+        let (all, groups) = pc_cores();
+        let mask = match core_mask(want, all, groups) {
+            Ok(mask) => mask,
+            Err(why) => return Report::failed(app, why),
+        };
+        let keep = keep && want.is_some();
+        // Taking a rule away is always allowed, as for priority.
+        if want.is_some() {
+            // A rule is for a path, and a bare name is none.
+            let bare = (keep && !is_file_path(&meta.path)).then_some(Guard::NoPath);
+            if let Some(guard) = guard_of(&meta, false).or(bare) {
+                return Report::failed(app, guard);
+            }
+        }
+        let mut r = Report {
+            app,
+            ..Report::default()
+        };
+        let keys = self.running(app);
+        let targets = open_all(&meta, &keys, true, PROCESS_SET_INFORMATION, &mut r);
+        for t in &targets {
+            match t.set_cores(mask) {
+                Ok(()) => r.done += 1,
+                Err(No::Gone) => {}
+                Err(e) => r.failed.push((t.pid(), e.to_string())),
+            }
+        }
+        // Windows took it for none of them: then it is not the state either.
+        if r.done == 0 && !r.failed.is_empty() {
+            return r;
+        }
+        let saved = match (keep, self.rule(app, RuleKind::Cores).cloned()) {
+            (true, Some(rule)) => {
+                let id = rule.id;
+                for (_, r) in self.rules.iter_mut().filter(|(_, r)| r.id == id) {
+                    r.value = mask as i64;
+                }
+                let set = move |db: &mut Db| {
+                    let sql = "UPDATE rule SET value=?2 WHERE id=?1";
+                    db.conn().execute(sql, (id, mask as i64))
+                };
+                self.db(set).is_some()
+            }
+            (true, None) => {
+                let mut rule = new_rule(RuleKind::Cores, &meta.path);
+                rule.value = mask as i64;
+                self.add(app, rule)
+            }
+            (false, Some(rule)) => {
+                self.rules.retain(|(_, r)| r.id != rule.id);
+                self.forget(vec![rule.id])
+            }
+            (false, None) => true,
+        };
+        if !saved {
+            unsaved(&mut r.note);
+        }
+        if r.done == 0 && !keep {
+            r.note = Some("It was not running any more".into());
+        }
+        r
+    }
+
+    /// Gives one process the priority and the cores its app has rules for.
     fn hold(&self, key: ProcKey, app: u32) {
         let rule = self.rule(app, RuleKind::Priority);
         let prio = rule.and_then(|r| Prio::from_stored(r.value));
-        if let (Some(prio), Some(meta)) = (prio, self.meta(app)) {
-            // What does not work shows up as the next drift, and `Watch` counts those.
-            let target = Target::open(key, &meta, true, PROCESS_SET_INFORMATION);
-            let _ = target.and_then(|t| t.set_class(prio));
+        // A rule of another PC may name cores that this one does not have.
+        let (all, groups) = pc_cores();
+        let rule = self.rule(app, RuleKind::Cores);
+        let cores = rule.and_then(|r| core_mask(Some(r.value as u64), all, groups).ok());
+        if prio.is_none() && cores.is_none() {
+            return;
+        }
+        let Some(meta) = self.meta(app) else {
+            return;
+        };
+        // A priority that does not work shows up as the next drift, and `Watch` counts those.
+        if let Ok(t) = Target::open(key, &meta, true, PROCESS_SET_INFORMATION) {
+            if let Some(prio) = prio {
+                let _ = t.set_class(prio);
+            }
+            if let Some(mask) = cores {
+                let _ = t.set_cores(mask);
+            }
         }
     }
 
@@ -1395,7 +1522,7 @@ impl Worker {
 
     /// An app whose rule was for another folder: some change it with each update.
     fn known(&mut self, app: u32) {
-        let lasting = |r: &Rule| r.kind != RuleKind::Priority;
+        let lasting = |r: &Rule| matches!(r.kind, RuleKind::Disable | RuleKind::Network);
         let rules: Vec<Rule> = self.rules.iter().map(|(_, r)| r.clone()).collect();
         let Some(meta) = self.meta(app).filter(|_| rules.iter().any(lasting)) else {
             return;
@@ -1466,7 +1593,9 @@ impl Worker {
         }
         let has = |kind, path: &str| found.whole.iter().any(|(k, p)| *k == kind && same(p, path));
         for (_, rule) in &mut self.rules {
-            rule.holds = rule.kind == RuleKind::Priority || has(rule.kind, &rule.path);
+            // Priority and cores are ours alone: Windows has nothing to compare them with.
+            let ours = matches!(rule.kind, RuleKind::Priority | RuleKind::Cores);
+            rule.holds = ours || has(rule.kind, &rule.path);
         }
         for (kind, path) in &found.whole {
             // We were ended before it was stored, or the history was lost. The user has to see it.
@@ -1482,6 +1611,7 @@ impl Worker {
             return self.answer(id, Reply::Failed);
         };
         let keys = self.running(app);
+        let kept = self.rule(app, RuleKind::Cores).map(|r| r.value as u64);
         // Reading the file and the names of users can take long.
         self.shared.work(id, move || {
             let guard = guard_of(&meta, false).or_else(|| live_guard(&meta, &keys));
@@ -1498,10 +1628,23 @@ impl Worker {
                     elevated,
                 })
             };
-            let procs = keys.iter().filter_map(proc);
+            let procs: Vec<ProcLook> = keys.iter().filter_map(proc).collect();
+            let (all, groups) = pc_cores();
+            let has = |p: &ProcLook| {
+                let right = PROCESS_QUERY_LIMITED_INFORMATION;
+                Target::open(p.key, &meta, true, right).ok()?.cores()
+            };
+            let mut masks = procs.iter().filter_map(has);
+            // Not running: what it gets when it starts.
+            let first = masks
+                .next()
+                .unwrap_or_else(|| kept.map_or(all, |k| k & all));
+            let one = if masks.all(|m| m == first) { first } else { 0 };
+            let cores = (groups == 1 && all != 0).then_some((one, all));
             Reply::App(Box::new(Look {
                 guard,
-                procs: procs.collect(),
+                procs,
+                cores,
                 more: facts::more(&meta.path),
             }))
         });
@@ -2042,6 +2185,27 @@ mod target {
             Some(elevation.TokenIsElevated != 0)
         }
 
+        /// The cores it may run on. `None` when Windows does not say.
+        pub fn cores(&self) -> Option<u64> {
+            let (mut own, mut all) = (0, 0);
+            // SAFETY: the handle is open, and the pointers are to locals.
+            unsafe { GetProcessAffinityMask(*self.h, &mut own, &mut all) }.ok()?;
+            Some(own as u64)
+        }
+
+        pub fn set_cores(&self, mask: u64) -> Result<(), No> {
+            // SAFETY: the handle is open.
+            match unsafe { SetProcessAffinityMask(self.act()?, mask as usize) } {
+                Err(_) if self.ended(Duration::ZERO) => return Err(No::Gone),
+                res => res?,
+            }
+            // A job the process is in can keep it from some, as with the priority.
+            match self.cores() {
+                Some(now) if now == mask => Ok(()),
+                _ => Err(No::Said("Windows did not take the new cores")),
+            }
+        }
+
         /// Name of the user it runs as. May ask another PC, which can take long.
         pub fn user(&self) -> Option<String> {
             let mut token = HANDLE::default();
@@ -2403,6 +2567,7 @@ mod tests {
             "OpenProcess(",
             "TerminateProcess(",
             "SetPriorityClass(",
+            "SetProcessAffinityMask(",
             "NtChangeProcessState(",
         ] {
             assert!(!outside.contains(call), "{call}");
@@ -2412,7 +2577,8 @@ mod tests {
             );
         }
         // Each act takes its handle from `act`, which knows the test programs.
-        assert_eq!(inside.matches("self.act()?").count(), 3);
+        // End, freeze, priority and cores.
+        assert_eq!(inside.matches("self.act()?").count(), 4);
         assert_eq!(inside.matches("fn act(").count(), 1);
     }
 
@@ -2431,6 +2597,7 @@ mod tests {
             t.end().map_err(|e| e.to_string()),
             t.freeze().map(drop).map_err(|e| e.to_string()),
             t.set_class(Prio::Low).map_err(|e| e.to_string()),
+            t.set_cores(1).map_err(|e| e.to_string()),
         ] {
             assert_eq!(res, Err("not a test program".into()));
         }
@@ -2905,6 +3072,11 @@ mod tests {
             Job::Disable(a, true),
             Job::Network(a, true),
             Job::Priority(a, Some(Prio::Low)),
+            Job::Cores {
+                app: a,
+                mask: Some(1),
+                keep: true,
+            },
         ] {
             let r = do_job(&mut w, job);
             assert_eq!(r.failed, [(0, Guard::Core.to_string())]);
@@ -3117,6 +3289,60 @@ mod tests {
         // SAFETY: our own child.
         unsafe { TerminateProcess(*process, 0) }.unwrap();
         assert_eq!(elevated, Some(false));
+    }
+
+    // ---- cores
+
+    #[test]
+    fn a_core_mask_is_never_empty() {
+        assert_eq!(core_mask(Some(0b101), 0b1111, 1), Ok(0b101));
+        assert_eq!(core_mask(None, 0b1111, 1), Ok(0b1111));
+        assert_eq!(core_mask(Some(u64::MAX), 0b11, 1), Ok(0b11));
+        for none in [0, 0b1_0000] {
+            assert!(core_mask(Some(none), 0b1111, 1).is_err());
+        }
+        assert_eq!(core_mask(Some(1), 0b1111, 2), Err(MANY_CORES));
+        assert_eq!(core_mask(None, 0, 1), Err(MANY_CORES));
+    }
+
+    #[test]
+    fn cores_are_set_kept_and_taken_back() {
+        let (all, groups) = pc_cores();
+        if groups != 1 || all.count_ones() < 2 {
+            return;
+        }
+        let one = 1 << all.trailing_zeros();
+        let mut p = Program::new("cores");
+        let first = p.start();
+        let mut w = worker(&Fake::default());
+        let a = see(&w.shared, &p.path, &[first]);
+        let meta = app(&p.path);
+        let has = |key| {
+            let right = PROCESS_QUERY_LIMITED_INFORMATION;
+            Target::open(key, &meta, true, right).unwrap().cores()
+        };
+        let cores = |mask, keep| Job::Cores { app: a, mask, keep };
+        let r = do_job(&mut w, cores(Some(one), true));
+        assert_eq!((r.done, r.failed, has(first)), (1, vec![], Some(one)));
+        assert_eq!(state(&w.shared, a).cores, Some(one));
+        // An empty mask changes nothing.
+        assert_eq!(do_job(&mut w, cores(Some(0), true)).failed.len(), 1);
+        assert_eq!(state(&w.shared, a).cores, Some(one));
+        let later = p.start();
+        see(&w.shared, &p.path, &[later]);
+        w.take(Job::Started(vec![(later, a)]));
+        assert_eq!(has(later), Some(one));
+        w.take(Job::Asked(3, Box::new(Job::Look(a))));
+        let Reply::App(look) = wait_reply(&w.shared, 3) else {
+            panic!("no look");
+        };
+        assert_eq!(look.cores, Some((one, all)));
+        let r = do_job(&mut w, cores(None, true));
+        assert_eq!((r.done, has(first), has(later)), (2, Some(all), Some(all)));
+        assert_eq!(state(&w.shared, a), State::default());
+        // Without `keep` it is for what runs now only.
+        do_job(&mut w, cores(Some(one), false));
+        assert_eq!((has(first), state(&w.shared, a).cores), (Some(one), None));
     }
 
     // ---- the shell
