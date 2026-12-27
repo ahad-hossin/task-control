@@ -580,7 +580,9 @@ mod tests {
         };
         store(ON).unwrap();
         again();
-        assert!(state() == Redirect::On && is_volatile());
+        // The copy is there before it has made the key.
+        until("Task Manager is redirected", || state() == Redirect::On);
+        assert!(is_volatile());
         let shown = Path::new(single::DATA_DIR).join("shown");
         let _ = fs::remove_file(&shown);
         // The copy has no window in this test, as if it hung: the target opens all the same,
@@ -598,7 +600,7 @@ mod tests {
 
         // Taken away by someone while the copy runs: off, and not put back.
         again();
-        assert_eq!(look().unwrap(), Key::Ours);
+        until("it is redirected again", || look() == Ok(Key::Ours));
         reg::delete_key(Machine, &key).unwrap();
         close(copies()).unwrap();
         assert_eq!(
