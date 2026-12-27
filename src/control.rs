@@ -40,7 +40,7 @@ use crate::block::{self, Firewall};
 use crate::db::Db;
 use crate::facts::{self, Sign};
 use crate::launch::{self, Rights};
-use crate::model::{Entry, ProcKey, A_NET_RX, A_NET_TX};
+use crate::model::{self, Entry, ProcKey, A_NET_RX, A_NET_TX};
 use crate::recorder::{lock, Notice, Reply, Shared};
 use crate::sample::nt::{ProcRaw, Snapshot};
 use target::{Frozen, No, Target};
@@ -62,6 +62,7 @@ const NET_QUIET: i64 = 5;
 /// How long Windows gets to start the shell again by itself, and then a shell we started.
 const SHELL_BACK: Duration = Duration::from_secs(2);
 const SHELL_UP: Duration = Duration::from_secs(10);
+const BELOW_GUARDED: &str = "It was started by a program that is left alone";
 const NO_SHELL: &str = "Explorer did not start. Use Run new task and type explorer";
 
 /// Windows does not run without these, in the Windows folder or in System32.
@@ -179,6 +180,8 @@ pub struct State {
     pub blocked: Option<bool>,
     pub prio: Option<Prio>,
     pub paused: bool,
+    /// The processes that are paused, one by one or with their whole app.
+    pub frozen: Vec<ProcKey>,
     /// What only a look at its processes can tell. `guard_of` tells the rest.
     pub guard: Option<Guard>,
 }
@@ -323,6 +326,16 @@ pub enum Job {
         app: u32,
         only: Option<ProcKey>,
     },
+    /// `root`, a process of the app, and everything it started. A protected process below it is
+    /// left alone, with everything it started.
+    KillTree {
+        app: u32,
+        root: ProcKey,
+    },
+    SuspendOne(u32, ProcKey),
+    ResumeOne(u32, ProcKey),
+    /// `Report::note` is the command line. Protected processes are answered too: it only reads.
+    CommandLine(u32, ProcKey),
     /// What the app starts later, or the user starts of it, runs. Everything runs again when Task
     /// Control ends.
     Suspend(u32),
@@ -389,8 +402,17 @@ impl Report {
 pub struct Look {
     pub guard: Option<Guard>,
     pub more: facts::More,
-    /// Running processes with the name of their user, empty when it is not known.
-    pub procs: Vec<(ProcKey, String)>,
+    /// Running processes.
+    pub procs: Vec<ProcLook>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ProcLook {
+    pub key: ProcKey,
+    /// Name of the user, empty when it is not known.
+    pub user: String,
+    /// Whether it has administrator rights. `None`: not known.
+    pub elevated: Option<bool>,
 }
 
 /// Starts the control thread. It ends on `Job::Stop`. When it ends, and when the whole program
@@ -485,6 +507,11 @@ fn rounds(
 
 /// Ends these processes and waits until they are gone.
 fn end(targets: Vec<Target>, r: &mut Report) {
+    end_held(&targets, r);
+}
+
+/// The same for processes that the caller keeps, so that their IDs are not given to others.
+fn end_held(targets: &[Target], r: &mut Report) {
     let mut ending = Vec::new();
     // All at once: programs that watch each other start again what has ended.
     for t in targets {
@@ -726,6 +753,10 @@ impl Worker {
         };
         let report = match job {
             Job::Kill { app, only } => self.kill(app, only),
+            Job::KillTree { app, root } => self.kill_tree(app, root),
+            Job::SuspendOne(app, key) => self.suspend_one(app, key),
+            Job::ResumeOne(app, key) => self.resume_one(app, key),
+            Job::CommandLine(app, key) => self.command_line(app, key),
             Job::Suspend(app) => self.suspend(app),
             Job::Resume(app) => self.resume(app),
             Job::Disable(app, on) => self.lasting(app, RuleKind::Disable, on),
@@ -769,8 +800,11 @@ impl Worker {
             }
             new.list.push(rule.clone());
         }
-        for app in self.frozen.keys() {
-            new.apps.entry(*app).or_default().paused = true;
+        for (app, list) in &self.frozen {
+            let state = new.apps.entry(*app).or_default();
+            state.paused = true;
+            state.frozen = list.iter().map(|(t, _)| t.key()).collect();
+            state.frozen.sort_by_key(|k| (k.pid, k.start));
         }
         for (app, guard) in &self.guards {
             new.apps.entry(*app).or_default().guard = Some(*guard);
@@ -862,6 +896,162 @@ impl Worker {
             .map(|(_, r)| r)
     }
 
+    /// Whether the sampler has seen this process as one of the app.
+    fn mine(&self, app: u32, key: ProcKey) -> bool {
+        lock(&self.shared.live).procs.get(&key) == Some(&app)
+    }
+
+    /// A process of the app that was named one by one, opened.
+    fn one(&self, app: u32, key: ProcKey, right: PROCESS_ACCESS_RIGHTS) -> Result<Target, No> {
+        let meta = self.meta(app).filter(|_| self.mine(app, key));
+        Target::open(key, &meta.ok_or(No::Gone)?, true, right)
+    }
+
+    fn kill_tree(&self, app: u32, root: ProcKey) -> Report {
+        let mut r = Report {
+            app,
+            ..Report::default()
+        };
+        // A protected root: nothing of the tree is touched.
+        let first = match self.one(app, root, PROCESS_TERMINATE) {
+            Ok(t) => t,
+            Err(e) => {
+                r.failed.push((root.pid, e.to_string()));
+                return r;
+            }
+        };
+        let procs = lock(&self.shared.live).proc_now.clone();
+        let mut held = vec![first];
+        let mut tried = HashSet::from([root]);
+        let mut spared = HashSet::new();
+        for key in model::below(&procs, root).into_iter().skip(1) {
+            let Some(p) = procs.iter().find(|p| p.key == key) else {
+                continue;
+            };
+            tried.insert(key);
+            if spared.contains(&p.parent) {
+                spared.insert(key.pid);
+                r.failed.push((key.pid, BELOW_GUARDED.into()));
+                continue;
+            }
+            // With the facts of its own app.
+            let opened = match self.meta(p.app) {
+                Some(meta) => Target::open(key, &meta, true, PROCESS_TERMINATE),
+                None => Err(No::Guarded(Guard::Refused)),
+            };
+            match opened {
+                Ok(t) => held.push(t),
+                Err(No::Gone) => {}
+                Err(e) => {
+                    spared.insert(key.pid);
+                    r.failed.push((key.pid, e.to_string()));
+                }
+            }
+        }
+        end_held(&held, &mut r);
+        // What was started while we were at it.
+        for round in 0..=ROUNDS {
+            std::thread::sleep(AGAIN);
+            let mut snap = Snapshot::default();
+            let Ok(now) = snap.take() else {
+                break;
+            };
+            let parents: HashMap<u32, i64> =
+                held.iter().map(|t| (t.pid(), t.key().start)).collect();
+            let new: Vec<ProcKey> = now
+                .iter()
+                .filter(|p| parents.get(&p.parent).is_some_and(|&s| s <= p.key.start))
+                .map(|p| p.key)
+                .filter(|k| tried.insert(*k))
+                .collect();
+            if new.is_empty() {
+                break;
+            }
+            if round == ROUNDS {
+                let left = new.iter().map(|k| (k.pid, "It started again".to_string()));
+                r.failed.extend(left);
+                break;
+            }
+            let mut more = Vec::new();
+            for key in new {
+                let meta = target::path_of(key).and_then(|p| self.meta(self.app_of(&p)));
+                let Some(meta) = meta else {
+                    continue;
+                };
+                match Target::open(key, &meta, false, PROCESS_TERMINATE) {
+                    Ok(t) => more.push(t),
+                    Err(No::Gone) => {}
+                    Err(e) => r.failed.push((key.pid, e.to_string())),
+                }
+            }
+            end_held(&more, &mut r);
+            held.extend(more);
+        }
+        r
+    }
+
+    fn suspend_one(&mut self, app: u32, key: ProcKey) -> Report {
+        let mut r = Report {
+            app,
+            ..Report::default()
+        };
+        let held = self.frozen.get(&app);
+        if held.is_some_and(|l| l.iter().any(|(t, _)| t.key() == key)) {
+            r.note = Some("It is paused already".into());
+            return r;
+        }
+        let right = PROCESS_SUSPEND_RESUME | PROCESS_SET_INFORMATION;
+        let frozen = self
+            .one(app, key, right)
+            .and_then(|t| t.freeze().map(|f| (t, f)));
+        match frozen {
+            Ok(one) => {
+                r.done = 1;
+                self.frozen.entry(app).or_default().push(one);
+            }
+            Err(e) => r.failed.push((key.pid, e.to_string())),
+        }
+        r
+    }
+
+    fn resume_one(&mut self, app: u32, key: ProcKey) -> Report {
+        let mut r = Report {
+            app,
+            ..Report::default()
+        };
+        if let Some(list) = self.frozen.get_mut(&app) {
+            list.retain(|(t, _)| {
+                let this = t.key() == key;
+                r.done += u32::from(this && !t.ended(Duration::ZERO));
+                !this
+            });
+            if list.is_empty() {
+                self.frozen.remove(&app);
+            }
+        }
+        if r.done == 0 {
+            r.note = Some("It was not paused".into());
+        }
+        r
+    }
+
+    fn command_line(&self, app: u32, key: ProcKey) -> Report {
+        let line = if self.mine(app, key) {
+            target::command_line(key)
+        } else {
+            Err(No::Gone)
+        };
+        let mut r = Report {
+            app,
+            ..Report::default()
+        };
+        match line {
+            Ok(text) => (r.done, r.note) = (1, Some(text)),
+            Err(e) => r.failed.push((key.pid, e.to_string())),
+        }
+        r
+    }
+
     fn kill(&self, app: u32, only: Option<ProcKey>) -> Report {
         let Some(meta) = self.meta(app) else {
             return Report::failed(app, No::Gone);
@@ -871,13 +1061,7 @@ impl Worker {
             ..Report::default()
         };
         if let Some(key) = only {
-            let mine = lock(&self.shared.live).procs.get(&key) == Some(&app);
-            let target = if mine {
-                Target::open(key, &meta, true, PROCESS_TERMINATE)
-            } else {
-                Err(No::Gone)
-            };
-            match target {
+            match self.one(app, key, PROCESS_TERMINATE) {
                 Ok(t) => end(vec![t], &mut r),
                 Err(e) => r.failed.push((key.pid, e.to_string())),
             }
@@ -1301,15 +1485,20 @@ impl Worker {
         // Reading the file and the names of users can take long.
         self.shared.work(id, move || {
             let guard = guard_of(&meta, false).or_else(|| live_guard(&meta, &keys));
-            let user = |key: &ProcKey| {
-                let open = Target::open(*key, &meta, true, PROCESS_QUERY_LIMITED_INFORMATION);
-                match open {
-                    Ok(t) => Some(t.user().unwrap_or_default()),
-                    Err(No::Gone) => None,
-                    Err(_) => Some(String::new()),
-                }
+            let proc = |&key: &ProcKey| {
+                let open = Target::open(key, &meta, true, PROCESS_QUERY_LIMITED_INFORMATION);
+                let (user, elevated) = match open {
+                    Ok(t) => (t.user().unwrap_or_default(), t.elevated()),
+                    Err(No::Gone) => return None,
+                    Err(_) => (String::new(), None),
+                };
+                Some(ProcLook {
+                    key,
+                    user,
+                    elevated,
+                })
             };
-            let procs = keys.iter().filter_map(|k| Some((*k, user(k)?)));
+            let procs = keys.iter().filter_map(proc);
             Reply::App(Box::new(Look {
                 guard,
                 procs: procs.collect(),
@@ -1326,8 +1515,11 @@ impl Worker {
         }
         let win = windows_dir();
         // `sihost` has the desktop user's rights also when no shell runs.
-        let sihost = self.app_of(&format!(r"{win}\System32\sihost.exe"));
-        let donors: Vec<u32> = self.running(sihost).iter().map(|k| k.pid).collect();
+        let path = format!(r"{win}\System32\sihost.exe");
+        let sihost = self.running(self.app_of(&path)).into_iter();
+        // By the full path of each as it is now, not only by what the sampler listed.
+        let real = sihost.filter(|&k| target::path_of(k).is_some_and(|p| same(&p, &path)));
+        let donors: Vec<u32> = real.map(|k| k.pid).collect();
         let explorer = format!("\"{win}\\explorer.exe\"");
         self.shared.work(id, move || {
             let start = || launch::run(&explorer, false, &donors).map(|(_, rights)| rights);
@@ -1498,7 +1690,8 @@ mod target {
         ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, NTSTATUS, WAIT_OBJECT_0,
     };
     use windows::Win32::Security::{
-        GetTokenInformation, LookupAccountSidW, TokenUser, SID_NAME_USE, TOKEN_QUERY, TOKEN_USER,
+        GetTokenInformation, LookupAccountSidW, TokenElevation, TokenUser, SID_NAME_USE,
+        TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
     };
     use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
     use windows::Win32::System::Threading::*;
@@ -1596,6 +1789,22 @@ mod target {
             let rest = native.strip_prefix(&String::from_utf16_lossy(&buf[..len]))?;
             rest.starts_with('\\').then(|| format!("{c}:{rest}"))
         })
+    }
+
+    /// The file a process was started from. Nothing is checked: for finding its app.
+    pub fn path_of(key: ProcKey) -> Option<String> {
+        let t = Target::opened(key.pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+        let native = path(*t.h, PROCESS_NAME_NATIVE).filter(|_| t.key == key)?;
+        dos_path(&native)
+    }
+
+    /// Only reads, so protected processes are answered too, and no handle leaves here.
+    pub fn command_line(key: ProcKey) -> Result<String, No> {
+        let t = Target::opened(key.pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        if t.key != key {
+            return Err(No::Gone);
+        }
+        Ok(crate::sample::nt::command_line(*t.h)?)
     }
 
     impl Target {
@@ -1820,6 +2029,19 @@ mod target {
             }
         }
 
+        /// Whether it has administrator rights. `None` when Windows does not say.
+        pub fn elevated(&self) -> Option<bool> {
+            let mut token = HANDLE::default();
+            // SAFETY: the handle is closed by `Owned`.
+            let token = unsafe {
+                OpenProcessToken(*self.h, TOKEN_QUERY, &mut token).ok()?;
+                Owned::new(token)
+            };
+            let elevation =
+                crate::single::token_value::<TOKEN_ELEVATION>(&token, TokenElevation).ok()?;
+            Some(elevation.TokenIsElevated != 0)
+        }
+
         /// Name of the user it runs as. May ask another PC, which can take long.
         pub fn user(&self) -> Option<String> {
             let mut token = HANDLE::default();
@@ -1878,7 +2100,8 @@ mod tests {
     use std::thread::sleep;
     use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, FILETIME, HANDLE};
     use windows::Win32::System::Threading::{
-        GetProcessTimes, IsProcessCritical, OpenProcess, CREATE_NO_WINDOW, PROCESS_ALL_ACCESS,
+        GetProcessTimes, IsProcessCritical, OpenProcess, CREATE_NO_WINDOW, DETACHED_PROCESS,
+        PROCESS_ALL_ACCESS,
     };
 
     const CHILD_VAR: &str = "TASKCONTROL_CONTROL_CHILD";
@@ -1933,13 +2156,19 @@ mod tests {
         }
 
         fn run(&mut self, exe: &str, mode: &str) -> ProcKey {
+            // A console of its own would add a `conhost` below it.
+            let flags = if mode.starts_with("tree ") {
+                DETACHED_PROCESS
+            } else {
+                CREATE_NO_WINDOW
+            };
             let child = Command::new(exe)
                 .args(["--exact", "control::tests::child", "--ignored"])
                 .env(CHILD_VAR, format!("{mode}|{}", self.dir.display()))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW.0)
+                .creation_flags(flags.0)
                 .spawn()
                 .unwrap();
             let key = key_of(&child);
@@ -2008,6 +2237,7 @@ mod tests {
     /// Not a test of its own: what a `Program` does. Does nothing when run directly.
     #[test]
     #[ignore = "helper run by the other tests in a child process"]
+    #[allow(clippy::zombie_processes)] // The tree stays until it is ended.
     fn child() {
         let Ok(job) = std::env::var(CHILD_VAR) else {
             return;
@@ -2036,6 +2266,20 @@ mod tests {
             std::fs::write(dir.join("frozen"), b"").unwrap();
             loop {
                 sleep(Duration::from_secs(1));
+            }
+        }
+        if let Some(below) = mode.strip_prefix("tree ") {
+            // Starts a copy of itself, which starts the next one.
+            let below: u32 = below.parse().unwrap();
+            if below > 0 {
+                let mut next = Command::new(std::env::current_exe().unwrap());
+                next.args(["--exact", "control::tests::child", "--ignored"])
+                    .env(CHILD_VAR, format!("tree {}|{}", below - 1, dir.display()))
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(DETACHED_PROCESS.0);
+                next.spawn().unwrap();
             }
         }
         let file = dir.join(std::process::id().to_string());
@@ -2682,6 +2926,199 @@ mod tests {
         }
     }
 
+    // ---- trees and single processes
+
+    /// A root that started a child that started a child, root first. All of them count.
+    fn tree_of(p: &mut Program) -> Vec<ProcKey> {
+        let root = p.run(&p.path.clone(), "tree 2");
+        let mut keys = vec![root];
+        let begun = Instant::now();
+        while keys.len() < 3 {
+            assert!(begun.elapsed() < Duration::from_secs(20), "no tree");
+            sleep(Duration::from_millis(20));
+            let mut snap = Snapshot::default();
+            let last = keys[keys.len() - 1].pid;
+            let next = snap.take().unwrap().iter().find(|q| q.parent == last);
+            keys.extend(next.map(|q| q.key));
+        }
+        assert!(keys.iter().all(|&k| p.runs(k)));
+        keys
+    }
+
+    /// What the sampler publishes about these processes, each with its app.
+    fn see_tree(shared: &Shared, procs: &[(ProcKey, u32)]) {
+        let mut snap = Snapshot::default();
+        let now = snap.take().unwrap();
+        let mut live = lock(&shared.live);
+        for &(key, app) in procs {
+            let parent = now.iter().find(|q| q.key == key).unwrap().parent;
+            live.procs.insert(key, app);
+            live.proc_now.push(crate::model::ProcNow {
+                key,
+                parent,
+                app,
+                cpu: 0,
+                mem_kb: 0,
+            });
+        }
+    }
+
+    /// Whether the process of a test program, also one it has not started itself, has ended.
+    fn gone(key: ProcKey) -> bool {
+        let mut snap = Snapshot::default();
+        let procs = snap.take().unwrap();
+        procs.iter().all(|q| q.key != key)
+    }
+
+    #[test]
+    fn a_tree_is_ended_and_nothing_else() {
+        let mut p = Program::new("tree-end");
+        let other = p.start();
+        let tree = tree_of(&mut p);
+        let mut w = worker(&Fake::default());
+        let a = see(&w.shared, &p.path, &[]);
+        let all: Vec<_> = tree.iter().chain([&other]).map(|&k| (k, a)).collect();
+        see_tree(&w.shared, &all);
+        let root = tree[0];
+        let r = do_job(&mut w, Job::KillTree { app: a, root });
+        assert_eq!((r.done, r.failed), (3, vec![]));
+        assert!(tree.iter().all(|&k| gone(k)));
+        assert!(p.lives(other) && p.runs(other));
+    }
+
+    #[test]
+    fn what_is_left_alone_takes_what_it_started_with_it() {
+        let mut p = Program::new("tree-spare");
+        let tree = tree_of(&mut p);
+        let mut w = worker(&Fake::default());
+        let a = see(&w.shared, &p.path, &[]);
+        // The middle one is listed with an app that it does not belong to.
+        let other = see(&w.shared, &p.path.replace("tc test", "other"), &[]);
+        see_tree(&w.shared, &[(tree[0], a), (tree[1], other), (tree[2], a)]);
+        let r = do_job(
+            &mut w,
+            Job::KillTree {
+                app: a,
+                root: tree[0],
+            },
+        );
+        let why = [
+            (tree[1].pid, No::Other.to_string()),
+            (tree[2].pid, BELOW_GUARDED.to_string()),
+        ];
+        assert_eq!((r.done, r.failed), (1, why.to_vec()));
+        assert!(p.runs(tree[1]) && p.runs(tree[2]));
+        for root in [tree[1], tree[2]] {
+            let app = if root == tree[1] { other } else { a };
+            do_job(&mut w, Job::KillTree { app, root });
+        }
+        let left = tree[2];
+        do_job(
+            &mut w,
+            Job::Kill {
+                app: a,
+                only: Some(left),
+            },
+        );
+        assert!(gone(left));
+    }
+
+    #[test]
+    fn a_protected_root_refuses_the_whole_tree() {
+        let mut p = Program::new("tree-root");
+        let kid = p.start();
+        let mut snap = Snapshot::default();
+        let pid = std::process::id();
+        let procs = snap.take().unwrap();
+        let me = procs.iter().find(|q| q.key.pid == pid).unwrap().key;
+        let mut w = worker(&Fake::default());
+        let ours = see(&w.shared, own_path(), &[]);
+        let a = see(&w.shared, &p.path, &[]);
+        see_tree(&w.shared, &[(me, ours), (kid, a)]);
+        let r = do_job(
+            &mut w,
+            Job::KillTree {
+                app: ours,
+                root: me,
+            },
+        );
+        assert_eq!((r.done, r.failed), (0, vec![(pid, Guard::Own.to_string())]));
+        assert!(p.runs(kid));
+    }
+
+    #[test]
+    fn one_process_is_paused_and_the_others_run() {
+        let mut p = Program::new("one-paused");
+        let (one, two) = (p.start(), p.start());
+        assert!(p.runs(one) && p.runs(two));
+        let mut w = worker(&Fake::default());
+        let a = see(&w.shared, &p.path, &[one, two]);
+        assert_eq!(do_job(&mut w, Job::SuspendOne(a, one)).done, 1);
+        assert!(do_job(&mut w, Job::SuspendOne(a, one)).note.is_some());
+        assert!(p.stands_still(one) && p.runs(two));
+        let s = state(&w.shared, a);
+        assert_eq!((s.paused, s.frozen), (true, vec![one]));
+        assert_eq!(do_job(&mut w, Job::ResumeOne(a, one)).done, 1);
+        assert!(p.runs(one));
+        assert_eq!(state(&w.shared, a), State::default());
+        assert!(do_job(&mut w, Job::ResumeOne(a, one)).note.is_some());
+        do_job(&mut w, Job::SuspendOne(a, two));
+        drop(w);
+        assert!(p.runs(two));
+    }
+
+    #[test]
+    fn command_line_and_rights_are_told() {
+        let mut p = Program::new("command-line");
+        let key = p.start();
+        let mut w = worker(&Fake::default());
+        let a = see(&w.shared, &p.path, &[key]);
+        let r = do_job(&mut w, Job::CommandLine(a, key));
+        let line = r.note.unwrap();
+        let quoted = format!("\"{}\"", p.path);
+        assert!(line.starts_with(&quoted), "{line}");
+        assert!(line.ends_with("control::tests::child --ignored"), "{line}");
+        let old = ProcKey { start: 1, ..key };
+        assert_eq!(do_job(&mut w, Job::CommandLine(a, old)).failed.len(), 1);
+        let t = Target::open(key, &app(&p.path), true, PROCESS_QUERY_LIMITED_INFORMATION);
+        assert_eq!(t.unwrap().elevated(), Some(crate::single::is_elevated()));
+    }
+
+    /// A child without the administrator part of our rights.
+    #[test]
+    #[ignore = "needs admin"]
+    fn admin_a_restricted_child_is_not_elevated() {
+        use windows::core::HSTRING;
+        use windows::Win32::System::Threading::{TerminateProcess, CREATE_SUSPENDED};
+        assert!(crate::single::is_elevated());
+        let p = Program::new("restricted");
+        let exe = HSTRING::from(&p.path);
+        let mut line: Vec<u16> = format!("\"{}\"", p.path)
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let flags = CREATE_SUSPENDED | CREATE_NO_WINDOW;
+        let made =
+            crate::launch::start_restricted(PCWSTR(exe.as_ptr()), &mut line, flags, PCWSTR::null())
+                .unwrap();
+        // SAFETY: the handles are new and ours.
+        let (process, _thread) = unsafe {
+            (
+                windows::core::Owned::new(made.hProcess),
+                windows::core::Owned::new(made.hThread),
+            )
+        };
+        let mut snap = Snapshot::default();
+        let procs = snap.take().unwrap();
+        let found = procs.iter().find(|q| q.key.pid == made.dwProcessId);
+        let key = found.unwrap().key;
+        let t = Target::open(key, &app(&p.path), true, PROCESS_QUERY_LIMITED_INFORMATION);
+        let elevated = t.unwrap().elevated();
+        // SAFETY: our own child.
+        unsafe { TerminateProcess(*process, 0) }.unwrap();
+        assert_eq!(elevated, Some(false));
+    }
+
     // ---- the shell
 
     #[test]
@@ -3168,8 +3605,9 @@ mod tests {
         };
         assert_eq!((look.guard, look.procs.len()), (None, 2));
         let user = std::env::var("USERNAME").unwrap();
-        for (_, name) in &look.procs {
-            assert!(name.eq_ignore_ascii_case(&user), "{name}");
+        for proc in &look.procs {
+            assert!(proc.user.eq_ignore_ascii_case(&user), "{}", proc.user);
+            assert_eq!(proc.elevated, Some(crate::single::is_elevated()));
         }
         w.take(Job::Asked(4, Box::new(Job::Look(99))));
         assert_eq!(wait_reply(&w.shared, 4), Reply::Failed);
