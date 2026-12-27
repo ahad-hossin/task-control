@@ -15,7 +15,8 @@ use crate::recorder::{lock, Reply, Shared};
 use crate::ui::events::{subject, Clock, Subject};
 use crate::ui::fmt;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
-use crate::ui::kit::{self, font, mix, rect, AppLine, Look};
+use crate::ui::kit::{self, font, rect, Look};
+use crate::ui::parts::{self, NAME, SMALL, TEXT};
 use crate::ui::screens::{self, Cmd, Panel, Screen, Title, TitleIcon};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{Event, Role, Ui, Widget};
@@ -49,10 +50,8 @@ const ABOUT: u32 = IDS + 0x108;
 /// One for each line of the details.
 const DETAIL: u32 = IDS + 0x1000;
 
-const TEXT: Font = font(14, 400);
-const SMALL: Font = font(13, 400);
-const PAD: f32 = 16.0;
-const GAP: f32 = 16.0;
+/// Between two sections.
+const GAP: f32 = 20.0;
 
 enum State {
     Reading,
@@ -119,82 +118,71 @@ impl EventPanel {
 
     fn draw_event(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, s: &Stored, t: &Theme) -> f32 {
         let what = subject(&lock(&self.shared.apps), s);
-        let when = when(&self.clock, s);
-        let h = g.paragraph(
-            &when,
-            (r.x, r.y + PAD),
-            r.w,
-            font(13, 500),
-            Some(t.text_secondary),
-        );
-        ui.add(Widget::new(
-            WHEN,
-            Role::Text,
-            rect(r.x, r.y + PAD, r.w, h),
-            when,
-        ));
-        let mut y = r.y + PAD + h + 8.0;
+        // What happened comes first and in one sentence, then when.
         let text = sentence(s, &what);
-        y = Self::say(g, ui, SAYS, (rect(r.x, y, r.w, 0.0), TEXT), &text, t) + 12.0;
+        let at = (rect(r.x, r.y + 12.0, r.w, 0.0), font(16, 500));
+        let mut y = Self::say(g, ui, SAYS, at, &text, t) + 4.0;
+        let when = when(&self.clock, s);
+        let ink = Some(t.text_secondary);
+        let h = g.paragraph(&when, (r.x, y), r.w, SMALL, ink);
+        ui.add(Widget::new(WHEN, Role::Text, rect(r.x, y, r.w, h), when));
+        y += h + 12.0;
         let w = kit::button_width(g, "Show on graph");
         let at = rect(r.x, y, w, 28.0);
         kit::button(g, ui, GRAPH, at, "Show on graph", Look::Plain, true, t);
         y += 28.0 + GAP;
 
-        let inner = rect(r.x + PAD, 0.0, r.w - 2.0 * PAD, 0.0);
         let head = |g: &mut Gfx, ui: &mut Ui, id: u32, y: f32, text: &str| {
-            let at = rect(inner.x, y + 12.0, inner.w, 20.0);
-            kit::heading(g, ui, id, at, text, t);
-            y + 40.0
+            kit::heading(g, ui, id, rect(r.x, y, r.w, 20.0), text, t);
+            y + 28.0
         };
+        // What it means is what most people want to know next.
+        let at = head(g, ui, ABOUT_HEAD, y, "What this means");
+        let place = (rect(r.x, at, r.w, 0.0), TEXT);
+        y = Self::say(g, ui, ABOUT, place, s.ev.kind.about(), t) + GAP;
+
         if let Some((app, path)) = &what.app {
             let names = lock(&self.shared.apps);
             let by = names.meta(*app).map_or(String::new(), |m| m.by().into());
             drop(names);
-            let path_h = g.paragraph(path, (0.0, 0.0), inner.w, SMALL, None);
-            let mut at = head(g, ui, APP_HEAD, y, "App info");
-            let row = rect(r.x + 8.0, at, r.w - 16.0, 36.0);
-            if self.app_opens && ui.hot == Some(APP) {
-                g.rrect(row, 8.0, Some(mix(t.card, t.text, 0.07)), kit::edge(t));
+            let mut at = head(g, ui, APP_HEAD, y, "App");
+            // The ground of the row goes beyond the text.
+            let row = rect(r.x, at, r.w, parts::ROW_H);
+            if self.app_opens {
+                parts::ground(g, ui, APP, row, false, t);
+                let icon = rect(row.x + row.w - 16.0, row.y + 11.0, 14.0, 14.0);
+                g.icon("alt_arrow_right", icon, t.text_secondary);
             }
-            let line = AppLine {
-                app: *app,
-                name: &what.name,
-                path,
-                by: &by,
-                ..AppLine::default()
-            };
-            let room = rect(row.x + 8.0, row.y, row.w - 40.0, row.h);
-            kit::app_name(g, ui, room, &line, t);
+            let by_w = g.text_width(&by, SMALL).ceil() + 1.0;
+            let by_w = by_w.min(row.w * 0.4);
+            let end = row.x + row.w - 28.0;
+            let place = rect(end - by_w, row.y, by_w, row.h);
+            g.text(&by, place, SMALL, t.text_secondary, Align::Right);
+            let room = rect(row.x, row.y, (place.x - 12.0 - row.x).max(0.0), row.h);
+            parts::app(g, ui, room, (*app, path, &what.name), (NAME, t.text), t);
             let mut widget = Widget::new(APP, Role::Text, row, what.name.clone());
             widget.value.clone_from(&by);
             if self.app_opens {
-                let icon = rect(row.x + row.w - 24.0, row.y + 11.0, 14.0, 14.0);
-                g.icon("alt_arrow_right", icon, t.text);
                 widget.role = Role::Button;
                 widget.action = APP;
                 widget.name = format!("Details of {}", what.name);
             }
             ui.add(widget);
-            at += 44.0;
-            g.paragraph(path, (inner.x, at), inner.w, SMALL, Some(t.text_secondary));
-            let file = rect(inner.x, at, inner.w, path_h);
-            let file = Widget::new(FILE, Role::Text, file, format!("File: {path}"));
-            ui.add(file);
-            y = at + path_h + 14.0 + GAP;
+            at += row.h + 4.0;
+            let h = g.paragraph(path, (r.x, at), r.w, SMALL, Some(t.text_secondary));
+            let file = rect(r.x, at, r.w, h);
+            ui.add(Widget::new(FILE, Role::Text, file, format!("File: {path}")));
+            y = at + h + GAP;
         }
         if !s.ev.detail.is_empty() {
-            y = self.draw_detail(g, ui, rect(r.x, y, r.w, 0.0), &s.ev.detail, t) + GAP;
+            y = self.draw_detail(g, ui, rect(r.x, y, r.w, 0.0), &s.ev.detail, t);
         }
-        let about = s.ev.kind.about();
-        let at = head(g, ui, ABOUT_HEAD, y, "About");
-        let place = (rect(inner.x, at, inner.w, 0.0), TEXT);
-        Self::say(g, ui, ABOUT, place, about, t) + 16.0 + GAP
+        y
     }
 
     /// The lines of `Event::detail`: label at the left, value beside it. Returns where it ends.
     fn draw_detail(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, detail: &str, t: &Theme) -> f32 {
-        let inner = rect(r.x + PAD, r.y, r.w - 2.0 * PAD, 0.0);
+        let inner = r;
         // Whatever comes before the first ": " is a label, unless it is too long for one.
         let lines: Vec<_> = detail
             .lines()
@@ -213,9 +201,9 @@ impl EventPanel {
             .iter()
             .map(|l| g.paragraph(l.1, (0.0, 0.0), place(l.0).1, SMALL, None))
             .collect();
-        let at = rect(inner.x, r.y + 12.0, inner.w, 20.0);
+        let at = rect(inner.x, r.y, inner.w, 20.0);
         kit::heading(g, ui, DETAIL_HEAD, at, "Details", t);
-        let mut y = r.y + 40.0;
+        let mut y = r.y + 28.0;
         for (i, ((label, value), h)) in lines.iter().zip(&heights).enumerate() {
             // As high as the first line of the value.
             let at = rect(inner.x, y, label_w, 18.0);
@@ -240,13 +228,17 @@ impl Screen for EventPanel {
         let end = match &self.state {
             State::Shown(s) => self.draw_event(g, ui, r, s, t),
             other => {
-                let text = match other {
-                    State::Gone => "This event was deleted.",
-                    State::Failed => "This event cannot be read now. It is tried again by itself.",
-                    _ => "Reading the event",
+                let state = match other {
+                    State::Gone => ("This event was deleted.", ""),
+                    State::Failed => (
+                        "This event cannot be read now",
+                        "It is tried again by itself.",
+                    ),
+                    _ => ("Reading the event\u{2026}", ""),
                 };
-                let at = (rect(r.x, r.y + PAD, r.w, 0.0), TEXT);
-                Self::say(g, ui, SAYS, at, text, t) + PAD
+                let at = rect(r.x, r.y, r.w, 160.0);
+                parts::say(g, ui, SAYS, at, state, None, t);
+                at.y + at.h
             }
         };
         self.height = end - r.y;
@@ -460,7 +452,7 @@ mod tests {
         ] {
             assert!(says.iter().any(|s| s == text), "{text}: {says:?}");
         }
-        assert!(says[0].contains("12:00:00 to 12:02:05 (2 min 5 s)"));
+        assert!(says[1].contains("12:00:00 to 12:02:05 (2 min 5 s)"));
         assert_eq!(b.screen.title().text, "Slowdown");
         assert!(b.screen.height() > 300.0);
         assert_eq!(crate::events::unread(&b.shared), 0);
@@ -476,7 +468,7 @@ mod tests {
         let mut b = bench("panel-gone", vec![event(Kind::Hang, 1000, None, "a")], 1);
         b.settle();
         assert_eq!(
-            b.names(Role::Text)[1],
+            b.names(Role::Text)[0],
             "a did not react any more and was closed."
         );
         store::clear(&b.shared);
@@ -505,8 +497,8 @@ mod tests {
         assert!(!b.screen.on_reply(id, Reply::Failed));
         b.settle();
         let says = b.names(Role::Text);
-        assert_eq!(says[1], "An unknown app used the camera.");
-        assert!(!says.contains(&"App info".into()));
+        assert_eq!(says[0], "An unknown app used the camera.");
+        assert!(!says.contains(&"App".into()));
 
         let shared = Shared::new(None);
         let mut b = Bench::new("panel-off", Vec::new());
@@ -528,6 +520,7 @@ mod tests {
                 let what = Subject {
                     name: if name.is_empty() { item } else { name }.into(),
                     by: String::new(),
+                    item: false,
                     unsigned: false,
                     app: (!name.is_empty()).then(|| (1, String::new())),
                 };

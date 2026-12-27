@@ -22,14 +22,13 @@ use crate::events::store::{self, Filter};
 use crate::events::{self, Group, Kind, Stored};
 use crate::recorder::{lock, Reply, Shared};
 use crate::ui::dialog::{Dialog, Look};
-use crate::ui::gfx::{Align, Font, Gfx, Rect};
-use crate::ui::kit::{self, edge, font, mix, rect, AppLine};
+use crate::ui::gfx::{Align, Gfx, Rect};
+use crate::ui::kit::{self, font, rect};
+use crate::ui::parts::{self, INDENT, MARGIN, ROW_H, SMALL, TEXT};
 use crate::ui::screens::{Cmd, Page, Panel, Screen};
 use crate::ui::scroll::Scroll;
 use crate::ui::theme::Theme;
-use crate::ui::widgets::{
-    high_contrast_theme, Event, Menu, MenuItem, Role, TextBox, Ui, Widget, SEARCH_ID,
-};
+use crate::ui::widgets::{Event, Menu, MenuItem, Role, TextBox, Ui, Widget, SEARCH_ID};
 use crate::ui::{fmt, WM_QUERY_DONE};
 
 /// True once `open` gives a page. Then it has an item in the navigation bar.
@@ -52,6 +51,8 @@ const BAR: u32 = IDS + 0x107;
 const MORE: u32 = IDS + 0x108;
 const GROUP_CHIP: u32 = IDS + 0x109;
 const UNREAD_CHIP: u32 = IDS + 0x10A;
+/// The button in place of the rows when nothing matches.
+const RESET: u32 = IDS + 0x10B;
 /// Actions of the filter menu: everything, and then each of `GROUPS`.
 const PICK: u32 = IDS + 0x200;
 /// The heading of a day has this plus its date as a number.
@@ -66,14 +67,12 @@ const AHEAD: f32 = 800.0;
 /// How long typing has to rest before a search starts: it reads every event.
 const REST: Duration = Duration::from_millis(250);
 
-const ROW_H: f32 = 40.0;
-const DAY_H: f32 = 44.0;
-/// Below the last row of a day, inside and outside of its card.
-const CARD_END: f32 = 8.0;
+/// A heading is as high as a row.
+const DAY_H: f32 = ROW_H;
+/// Between two days.
 const GAP: f32 = 12.0;
-
-const TEXT: Font = font(14, 400);
-const SMALL: Font = font(12, 500);
+/// Width of the time in front of a row.
+const TIME_W: f32 = 64.0;
 
 const GROUPS: [(Group, &str); 7] = [
     (Group::Apps, "New and updated apps"),
@@ -110,7 +109,7 @@ impl Day {
     }
 
     fn bottom(&self) -> f32 {
-        self.row_top(self.end) + CARD_END
+        self.row_top(self.end)
     }
 }
 
@@ -471,6 +470,12 @@ impl Events {
                 self.grab = Some(SEARCH_ID);
                 self.clear_search();
             }
+            RESET => {
+                self.search.clear();
+                self.typed = None;
+                self.set_filter(|f| *f = Filter::default());
+                self.grab = Some(SEARCH_ID);
+            }
             READ_ALL => {
                 store::mark_read(&self.shared, None);
                 self.ask_again();
@@ -515,107 +520,71 @@ impl Events {
 
     // --- Drawing ---
 
-    fn draw_search(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
-        let mut field = r;
-        let mut chip = None;
-        if let Some(app) = self.filter.app {
-            let name = lock(&self.shared.apps).meta(app).map(|m| m.name.clone());
-            let name = name.unwrap_or("Unknown app".into());
-            let text = format!("Only {name}");
-            let w = (g.text_width(&text, SMALL).ceil() + 45.0).min(r.w * 0.45);
-            field.w -= w + 8.0;
-            let at = rect(field.x + field.w + 8.0, r.y, w, r.h);
-            kit::pill(g, ui, ALL_APPS, at, t);
-            let label = rect(at.x + 14.0, at.y, w - 44.0, at.h);
-            g.text(&text, label, SMALL, t.text, Align::Left);
-            let icon = rect(at.x + w - 26.0, at.y + at.h / 2.0 - 7.0, 14.0, 14.0);
-            g.icon("close", icon, t.text);
-            chip = Some(Widget {
-                action: ALL_APPS,
-                ..Widget::new(
-                    ALL_APPS,
-                    Role::Button,
-                    at,
-                    format!("{text}. Show all apps again"),
-                )
-            });
-        }
-        let focused = ui.focus == Some(SEARCH_ID);
-        let line = edge(t).or(focused.then_some((t.focus, 1.0)));
-        g.rrect(field, r.h / 2.0, Some(t.search), line);
-        let icon = rect(field.x + 12.0, r.y + r.h / 2.0 - 8.0, 16.0, 16.0);
-        g.icon("magnifier", icon, t.text_secondary);
-        let clear = rect(field.x + field.w - 28.0, r.y + r.h / 2.0 - 11.0, 22.0, 22.0);
-        let inner = rect(field.x + 36.0, r.y, (field.w - 70.0).max(0.0), r.h);
-        self.search.draw(g, inner, "Search", focused, t);
-        let has = !self.search.text.is_empty();
-        if has {
-            field.w -= 32.0;
-        }
-        ui.add(Widget {
-            value: self.search.text.clone(),
-            ..Widget::new(SEARCH_ID, Role::Edit, field, "Search events")
-        });
-        if has {
-            let icon = ("close", 14.0);
-            kit::icon_button(g, ui, SEARCH_CLEAR, clear, icon, "Clear search", t);
-        }
-        if let Some(chip) = chip {
-            ui.add(chip);
-        }
-    }
-
-    /// The filter button, a chip for each active filter, and "More" at the right.
-    fn draw_filters(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
-        let group = GROUPS.iter().find(|x| Some(x.0) == self.filter.group);
-        let text = group.map_or("All events", |x| x.1);
-        let w = kit::choice_width(g, "Filter");
-        self.anchor = rect(r.x, r.y, w, r.h);
-        let name = format!("Filter: {text}");
-        kit::choice(g, ui, GROUP, self.anchor, "Filter", name, t);
+    /// Search, filter and "More" in one line, and below it a chip for each filter that is on.
+    /// Returns where it ends.
+    fn draw_head(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
+        let filter_w = kit::choice_width(g, "Filter");
         let more_w = kit::button_width(g, "More");
-        self.more_at = rect(r.x + r.w - more_w, r.y, more_w, r.h);
-        let mut x = r.x + w + 8.0;
+        let field_w = (r.w - filter_w - more_w - 2.0 * parts::GAP).max(0.0);
+        let field = rect(r.x, r.y, field_w, parts::SEARCH_H);
+        let words = ("magnifier", "Search", "Search events");
+        parts::field(
+            g,
+            ui,
+            SEARCH_ID,
+            field,
+            &self.search,
+            words,
+            SEARCH_CLEAR,
+            t,
+        );
+
+        let group = GROUPS.iter().find(|x| Some(x.0) == self.filter.group);
+        let group = group.map(|x| x.1);
+        let x = field.x + field.w + parts::GAP;
+        self.anchor = rect(x, r.y + 2.0, filter_w, 28.0);
+        let name = format!("Filter: {}", group.unwrap_or("All events"));
+        kit::choice(g, ui, GROUP, self.anchor, "Filter", name, t);
+        self.more_at = rect(r.x + r.w - more_w, r.y + 2.0, more_w, 28.0);
+        kit::button(g, ui, MORE, self.more_at, "More", Look::Plain, true, t);
+
+        let app = self.filter.app.map(|app| {
+            let name = lock(&self.shared.apps).meta(app).map(|m| m.name.clone());
+            name.unwrap_or("Unknown app".into())
+        });
         let chips = [
-            (GROUP_CHIP, group.map(|x| x.1)),
-            (UNREAD_CHIP, self.filter.unread.then_some("Unread only")),
+            (ALL_APPS, app),
+            (GROUP_CHIP, group.map(String::from)),
+            (UNREAD_CHIP, self.filter.unread.then(|| "Unread".into())),
         ];
+        let mut y = r.y + parts::SEARCH_H + 8.0;
+        let mut x = r.x;
         for (id, text) in chips {
             let Some(text) = text else { continue };
-            let most = (self.more_at.x - 8.0 - x).max(0.0);
-            let w = (g.text_width(text, SMALL).ceil() + 45.0).min(most);
-            let at = rect(x, r.y, w, r.h);
-            kit::pill(g, ui, id, at, t);
-            let label = rect(at.x + 14.0, at.y, w - 44.0, at.h);
-            g.text(text, label, SMALL, t.text, Align::Left);
-            let icon = rect(at.x + w - 26.0, at.y + at.h / 2.0 - 7.0, 14.0, 14.0);
-            g.icon("close", icon, t.text);
-            ui.add(Widget {
-                action: id,
-                ..Widget::new(id, Role::Button, at, format!("{text}. Remove this filter"))
-            });
-            x += w + 8.0;
+            let at = (x, y, r.x + r.w);
+            x = parts::chip(g, ui, (id, id), at, &text, t) + parts::GAP;
         }
-        kit::button(g, ui, MORE, self.more_at, "More", Look::Plain, true, t);
+        if x > r.x {
+            y += 36.0;
+        }
+        y
     }
 
     /// What to say in place of the rows.
-    fn note(&self) -> (&'static str, &'static str) {
+    fn note(&self) -> (&'static str, &'static str, Option<(u32, &'static str)>) {
         match &self.loaded {
             _ if self.failed => (
                 "Events cannot be read now",
                 "The history file cannot be used. This page tries again by itself.",
+                None,
             ),
-            None => ("Reading events", ""),
+            None => ("Reading events\u{2026}", "", None),
             Some((f, _)) if *f == Filter::default() => (
                 "No events yet",
-                "New apps, use of the camera and microphone, crashes and other changes on this PC \
-                 will be listed here.",
+                "New apps, use of the camera, crashes and other changes are listed here.",
+                None,
             ),
-            Some(_) => (
-                "No event matches",
-                "Try another search or choose another filter.",
-            ),
+            Some(_) => ("No event matches", "", Some((RESET, "Show all events"))),
         }
     }
 
@@ -632,11 +601,11 @@ impl Events {
                 break;
             }
             if top + DAY_H > view.y {
-                let at = rect(view.x + 16.0, top + 4.0, view.w - 32.0, DAY_H - 8.0);
+                let at = rect(view.x, top, view.w, DAY_H);
                 let number: String = day.date.chars().filter(char::is_ascii_digit).collect();
                 let id = DAYS + number.parse::<u32>().unwrap_or(0) % (ROWS - DAYS);
                 let name = self.clock.day_name(&day.date);
-                g.text(&name, at, font(14, 700), t.text, Align::Left);
+                parts::group(g, at, &name, "", t);
                 ui.add(Widget::new(id, Role::Text, at, name));
             }
             let above = ((view.y - top - DAY_H) / ROW_H).max(0.0) as usize;
@@ -646,7 +615,7 @@ impl Events {
                     break;
                 }
                 let s = &self.rows[i];
-                let r = rect(view.x, y, view.w, ROW_H);
+                let r = rect(view.x, parts::snap(g, y), view.w, ROW_H);
                 draw_row(g, ui, r, s, &names, self.selected == Some(s.id), t);
             }
         }
@@ -735,6 +704,9 @@ pub(super) struct Subject {
     pub name: String,
     /// What the event says besides the app, or else who the app is from.
     pub by: String,
+    /// It is about something of this PC or of the app, such as a service or an extension: `by`,
+    /// or `name` when there is no app.
+    pub item: bool,
     pub unsigned: bool,
     /// ID and path.
     pub app: Option<(u32, String)>,
@@ -746,6 +718,10 @@ pub(super) fn subject(names: &Registry, s: &Stored) -> Subject {
         return Subject {
             name: s.ev.subject.clone(),
             by: String::new(),
+            item: matches!(
+                s.ev.kind.group(),
+                Group::Startup | Group::Browser | Group::Hardware
+            ),
             unsigned: false,
             app: None,
         };
@@ -758,6 +734,7 @@ pub(super) fn subject(names: &Registry, s: &Stored) -> Subject {
     Subject {
         name: meta.name.clone(),
         by: by.into(),
+        item,
         unsigned,
         app: Some((id, meta.path.clone())),
     }
@@ -773,68 +750,72 @@ fn draw_row(
     t: &Theme,
 ) {
     let id = row_id(s.id);
-    if selected || ui.hot == Some(id) {
-        let at = rect(r.x + 4.5, r.y + 0.5, r.w - 9.0, r.h - 1.0);
-        let fill = (!high_contrast_theme(t)).then(|| mix(t.bg_bottom, t.text, 0.07));
-        g.rrect(at, 6.0, fill, edge(t));
-    }
+    parts::ground(g, ui, id, r, selected, t);
     if !s.read {
-        let dot = rect(r.x + 10.0, r.y + r.h / 2.0 - 3.0, 6.0, 6.0);
-        g.rrect(dot, 3.0, Some(t.accent), None);
+        let dot = rect(r.x - 7.0, r.y + r.h / 2.0 - 2.0, 4.0, 4.0);
+        g.rrect(dot, 2.0, Some(t.accent), None);
     }
     let what = subject(names, s);
     let time = fmt::axis_time(s.ev.t, 0);
-    let at = rect(r.x + 24.0, r.y, 64.0, r.h);
-    g.text(&time, at, TEXT, t.text_secondary, Align::Left);
-    sign(g, s.ev.kind, rect(r.x + 98.0, r.y + 8.0, 24.0, 24.0), t);
+    let at = rect(r.x, r.y, TIME_W, r.h);
+    g.text(&time, at, SMALL, t.text_secondary, Align::Left);
 
+    // Who, and beside it what happened: two columns to look down.
     let title = s.ev.kind.title();
-    let left = r.x + 134.0;
-    let mut end = r.x + r.w - 16.0;
-    // Without a name, the title is all there is to say.
-    let name = if what.name.is_empty() {
-        title
-    } else {
-        let w = (g.text_width(title, TEXT).ceil() + 1.0).min((end - left) * 0.5);
-        let at = rect(end - w, r.y, w, r.h);
-        g.text(title, at, TEXT, t.text_secondary, Align::Right);
-        end -= w + 16.0;
-        &what.name
+    let mid = r.y + r.h / 2.0;
+    let all = rect(r.x + TIME_W, r.y, (r.w - TIME_W).max(0.0), r.h);
+    let who_w = (all.w * 0.44).round();
+    let item = match &what.app {
+        Some(_) => &what.by,
+        None => &what.name,
     };
-    let at = rect(left, r.y, (end - left).max(0.0), r.h);
-    if let Some((app, path)) = &what.app {
-        let tag_w = g.text_width("Unsigned", SMALL).ceil() + 29.0;
-        let line = AppLine {
-            app: *app,
-            name,
-            path,
-            by: if what.unsigned { "" } else { &what.by },
-            procs: s.ev.n,
-            running: false,
-        };
-        let room = if what.unsigned { tag_w } else { 0.0 };
-        let at = rect(at.x, at.y, (at.w - room).max(0.0), at.h);
-        let x = kit::app_name(g, ui, at, &line, t);
-        if what.unsigned {
-            let at = (x + 12.0, r.y + r.h / 2.0);
-            kit::tag(g, at, "Unsigned", (t.unsigned, t.on_unsigned), t);
+    let text = match what.item && !item.is_empty() {
+        true => format!("{title}: {item}"),
+        false => title.to_string(),
+    };
+    let weight = if s.read { 400 } else { 600 };
+    let mark = what
+        .unsigned
+        .then(|| parts::mark_width(g, "Unsigned") + 8.0);
+    let room = (who_w - 16.0 - mark.unwrap_or(0.0)).max(0.0);
+    let room = rect(all.x, all.y, room, all.h);
+    let look = (font(14, weight), t.text);
+    match &what.app {
+        Some((app, path)) => {
+            let x = parts::app(g, ui, room, (*app, path, &what.name), look, t);
+            if mark.is_some() {
+                parts::mark(g, (x + 8.0, mid), "Unsigned", t);
+            }
         }
-    } else {
-        let count = (s.ev.n > 1).then(|| format!("\u{D7}{}", s.ev.n));
-        let count_w = match &count {
-            Some(c) => g.text_width(c, SMALL).ceil() + 1.0,
-            None => 0.0,
-        };
-        let w = g.text_width(name, font(14, 700)).ceil() + 1.0;
-        let w = w.min((at.w - count_w - 6.0).max(0.0));
-        let name_at = rect(at.x, at.y, w, at.h);
-        let weight = if s.read { 400 } else { 700 };
-        g.text(name, name_at, font(14, weight), t.text, Align::Left);
-        if let Some(count) = count {
-            let at = rect(at.x + w + 6.0, at.y, count_w, at.h);
-            g.text(&count, at, SMALL, t.text_secondary, Align::Left);
+        // An app that is not known any more.
+        None if !what.item && !what.name.is_empty() => {
+            parts::app(g, ui, room, (0, "", &what.name), look, t);
+        }
+        None => {
+            let icon = rect(room.x + 2.0, mid - 8.0, 16.0, 16.0);
+            g.icon("monitor", icon, t.text_secondary);
+            let at = rect(room.x + INDENT, room.y, (room.w - INDENT).max(0.0), room.h);
+            g.text("This PC", at, TEXT, t.text_secondary, Align::Left);
         }
     }
+
+    let x = all.x + who_w;
+    sign(g, s.ev.kind, rect(x, mid - 10.0, 20.0, 20.0), t);
+    let mut at = rect(x + INDENT, all.y, (all.w - who_w - INDENT).max(0.0), all.h);
+    if s.ev.n > 1 {
+        let count = format!("{} times", s.ev.n);
+        let w = g.text_width(&count, SMALL).ceil() + 1.0;
+        let end = rect(at.x + at.w - w, at.y, w, at.h);
+        g.text(&count, end, SMALL, t.text_secondary, Align::Right);
+        at.w = (at.w - w - 12.0).max(0.0);
+    }
+    // Without an app, this is what stands out.
+    let font = if what.name.is_empty() || what.app.is_none() && what.item {
+        look.0
+    } else {
+        TEXT
+    };
+    g.text(&text, at, font, t.text, Align::Left);
     let mut spoken = format!("{time}, {title}");
     for part in [&what.name, &what.by] {
         if !part.is_empty() {
@@ -849,7 +830,7 @@ fn draw_row(
         action: id,
         selected,
         value: if s.read { "" } else { "unread" }.into(),
-        ..Widget::new(id, Role::ListItem, r, spoken)
+        ..Widget::new(id, Role::ListItem, parts::row(r), spoken)
     });
 }
 
@@ -860,47 +841,34 @@ impl Screen for Events {
             ui.focus = Some(id);
             ui.keyboard |= id != SEARCH_ID;
         }
-        let wide = (r.w - 32.0).max(0.0);
-        self.draw_search(g, ui, rect(r.x + 16.0, r.y + 18.0, wide, 32.0), t);
-        self.draw_filters(g, ui, rect(r.x + 16.0, r.y + 62.0, wide, 28.0), t);
-        self.view = rect(r.x + 16.0, r.y + 104.0, wide, (r.h - 104.0).max(0.0));
+        let head = rect(
+            r.x + MARGIN,
+            r.y + parts::TOP,
+            (r.w - 2.0 * MARGIN).max(0.0),
+            0.0,
+        );
+        let y = self.draw_head(g, ui, head, t);
+        self.view = rect(head.x, y, head.w, (r.y + r.h - y).max(0.0));
         self.scroll.set(self.view, self.height());
         if take(&mut self.reveal) {
             if let Some(i) = self.selected.and_then(|id| self.find(id)) {
                 let top = self.top_of(i);
                 // With the heading, if it is the first row.
                 let above = if i == 0 { 0.0 } else { top };
-                self.scroll.reveal(above, top + ROW_H + CARD_END);
+                self.scroll.reveal(above, top + ROW_H + 8.0);
                 self.scroll.set(self.view, self.height());
             }
         }
         if self.rows.is_empty() {
-            let (title, text) = self.note();
-            let at = rect(self.view.x + 24.0, self.view.y + 48.0, wide - 48.0, 24.0);
-            g.text(title, at, font(16, 700), t.text, Align::Center);
-            let mut all = title.to_string();
-            let y = at.y + 32.0;
-            if !text.is_empty() {
-                // Not wider than it is easy to read, and in the middle as a whole.
-                let w = g.text_width(text, TEXT).ceil() + 1.0;
-                let w = w.min(at.w).min(420.0);
-                let x = at.x + (at.w - w) / 2.0;
-                g.paragraph(text, (x, y), w, TEXT, Some(t.text_secondary));
-                all = format!("{title}. {text}");
-            }
-            ui.add(Widget::new(
-                NOTE,
-                Role::Text,
-                rect(at.x, at.y, at.w, 90.0),
-                all,
-            ));
+            let (title, text, button) = self.note();
+            parts::say(g, ui, NOTE, self.view, (title, text), button, t);
             return;
         }
         let from = ui.widgets.len();
         g.push_clip(rect(r.x, self.view.y, r.w, self.view.h));
         self.draw_rows(g, ui, t);
         g.pop_clip();
-        ui.cut(from, self.view);
+        ui.cut(from, parts::row(self.view));
         self.scroll.draw(g, ui, BAR, t);
     }
 
@@ -1193,7 +1161,7 @@ pub(super) mod tests {
         // One minute later all of it has moved on.
         assert_eq!(names(at(day) + 60), "Yesterday, Dec 15, Dec 14, 2025-12-16");
         // Places go up from one to the next, and back from place to row.
-        for (row, y) in [(0, 44.0), (1, 148.0), (2, 188.0), (3, 292.0)] {
+        for (row, y) in [(0, 36.0), (1, 120.0), (2, 156.0), (3, 240.0)] {
             assert_eq!(page.top_of(row), y);
             page.scroll.y = y;
             assert_eq!(page.first_seen(), row);
@@ -1277,7 +1245,7 @@ pub(super) mod tests {
         b.screen.on_event(&Event::Filter(2));
         b.settle();
         assert_eq!(rows(&b), all[3..4]);
-        b.press("Only Chatter");
+        b.press("Remove filter: Chatter");
         assert_eq!(rows(&b), all);
 
         // Opening one marks it at once.

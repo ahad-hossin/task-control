@@ -117,7 +117,7 @@ impl Verb {
         };
         let done = match self {
             Verb::Kill | Verb::KillOne(_) => "ended",
-            Verb::Suspend => "paused",
+            Verb::Suspend => "suspended",
             Verb::Resume => "resumed",
             Verb::Disable => "disabled",
             Verb::Enable => "enabled",
@@ -1113,7 +1113,10 @@ mod tests {
         );
         assert_eq!(
             told(Verb::Suspend, report(0, &[denied], None)),
-            is("Notes could not be paused", "Process 101: Access is denied")
+            is(
+                "Notes could not be suspended",
+                "Process 101: Access is denied"
+            )
         );
         // The whole action.
         assert_eq!(

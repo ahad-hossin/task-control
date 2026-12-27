@@ -160,6 +160,7 @@ pub fn desk(busy: bool) -> Arc<Shared> {
     }
     drop(live);
     lock(&shared.activity).insert(5, [i64::MAX, i64::MAX, 0, 0]);
+    lock(&shared.activity).insert(1, [i64::MAX, 0, 0, 0]);
     shared
 }
 
