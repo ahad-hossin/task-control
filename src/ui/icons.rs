@@ -312,32 +312,79 @@ macro_rules! icons {
 }
 
 /// Icon name and file text, from `assets/icons/<name>.xml`.
+///
+/// The names are those of the icon set. What the newer ones are for:
+///
+/// | For | Name |
+/// |---|---|
+/// | Apps, System, Events in the bar | `widget`, `server_square`, `bell` |
+/// | kill, suspend, resume, restart | `close_square`, `pause`, `play`, `restart` |
+/// | disable, block network, priority | `forbidden_circle`, `wi_fi_off`, `speedometer_middle` |
+/// | more, chevron right, check | `menu_dots`, `alt_arrow_right`, `check` |
+/// | folder, file, user | `folder`, `file`, `user` |
+/// | microphone, camera, location, network | `microphone`, `camera`, `map_point`, `global` |
+/// | shield, warning, lock | `shield`, `danger_triangle`, `lock` |
+/// | power on and off, electricity, money | `power`, `bolt`, `dollar_minimalistic` |
+/// | temperature, sleep | `temperature`, `moon_sleep` |
+/// | wrench (there is none) | `toolbox` |
+/// | puzzle piece (there is none) | `blocks` |
+/// | refresh, keyboard, database | `refresh`, `keyboard`, `database` |
 pub const ICONS: &[(&str, &str)] = icons![
     "alt_arrow_down",
+    "alt_arrow_right",
+    "bell",
+    "blocks",
+    "bolt",
     "calendar",
+    "camera",
+    "check",
     "close",
     "close_circle",
+    "close_square",
     "cpu",
+    "danger_triangle",
+    "database",
+    "dollar_minimalistic",
     "double_alt_arrow_right",
+    "file",
+    "folder",
+    "forbidden_circle",
     "global",
     "history",
     "info_circle",
+    "keyboard",
+    "lock",
     "magnifier",
+    "map_point",
     "maximize",
+    "menu_dots",
+    "microphone",
     "minimize",
     "monitor",
     "moon",
+    "moon_sleep",
     "pause",
     "pin",
     "play",
     "plug_circle",
+    "power",
     "pulse",
     "quit_full_screen_square",
+    "refresh",
+    "restart",
     "server_minimalistic",
+    "server_square",
     "settings",
+    "shield",
     "sort_vertical",
+    "speedometer_middle",
     "ssd_round",
     "sun",
+    "temperature",
+    "toolbox",
+    "user",
+    "wi_fi_off",
+    "widget",
     "widget_2",
 ];
 
@@ -362,7 +409,7 @@ mod tests {
 
     #[test]
     fn every_shipped_icon_parses() {
-        assert_eq!(ICONS.len(), 26);
+        assert_eq!(ICONS.len(), 56);
         for (name, xml) in ICONS {
             let icon = parse(xml).unwrap_or_else(|e| panic!("{name}: {e:?}"));
             assert_eq!(icon.viewport, 24.0, "{name}");

@@ -1,11 +1,28 @@
 //! Controller window: tray, hotkey, power, clock, Explorer restart, show/hide. T13.
 
+pub mod actions;
+pub mod appicons;
+pub mod apps;
+pub mod badges;
+pub mod cost;
+pub mod details;
+pub mod dialog;
+pub mod event_panel;
+pub mod events;
 pub mod fmt;
 pub mod gfx;
 pub mod graph;
 pub mod icons;
+pub mod keys;
+pub mod kit;
 pub mod list;
 pub mod monitor;
+pub mod power;
+pub mod screens;
+pub mod scroll;
+pub mod settings;
+pub mod strip;
+pub mod system;
 pub mod theme;
 pub mod timebar;
 pub mod uia;
