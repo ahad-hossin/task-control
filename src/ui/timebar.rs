@@ -22,6 +22,7 @@
 //! and End go to the ends, Enter zooms in on the middle. In the custom fields: Enter applies.
 //! Esc closes the custom fields, or else unpins, or else zooms out.
 
+use std::borrow::Cow;
 use std::mem::take;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -1255,10 +1256,10 @@ pub fn spoken(m: &Monitor) -> String {
 }
 
 /// What the tooltip says under the time, besides the apps: names and values at the time `t`.
-fn lines(m: &Monitor, t: i64) -> Vec<(&'static str, String)> {
-    let mut lines = power::lines(m, t);
-    lines.extend(strip::line(m, t));
-    lines
+fn lines(m: &Monitor, t: i64) -> Vec<(Cow<'static, str>, String)> {
+    let parts = power::lines(m, t).into_iter();
+    let parts = parts.map(|(name, value)| (name.into(), value));
+    parts.chain(strip::line(m, t)).collect()
 }
 
 /// The most of them that there can be for this view.

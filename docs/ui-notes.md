@@ -57,7 +57,7 @@ Top to bottom, at the default size:
    on the right. The scale adapts: CPU showed 100%, memory 65%, GPU 30%.
    - Event badges sit above the graph with a thin vertical line. Nearby events merge into a count.
    - No data is a dotted line with a small plug icon.
-   - CPU and GPU have a thin temperature strip under the graph. It gets thicker and redder with heat.
+   - CPU, GPU, Disk and Power have a line of the temperature over the graph, from blue at 40 °C to red at the critical temperature, with its own scale at the left. A click on its value below the graph hides it.
    - Memory shows a used/total bar there instead ("16 GB / 32 GB").
    - Net adds a dotted middle line (68 KB/s) under a much higher top label (19 MB/s), so one spike
      does not flatten the rest.

@@ -342,6 +342,8 @@ pub enum Query {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Reply {
     Graph(Vec<Pt>),
+    /// The device whose temperature was the highest, `None` for the CPU, and its points.
+    Hottest(Option<u32>, Vec<Pt>),
     Rows(Vec<Row>),
     Moment(Option<(Row, Vec<Entry>)>),
     Bounds([Option<(i64, i64)>; 3]),
