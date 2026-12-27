@@ -1836,7 +1836,7 @@ mod tests {
         assert_eq!(l.list.y + l.list.h, 887.0);
         let l = layout(1920.0, 924.0, 0);
         assert_eq!(l.graph.w, 1920.0 - 2.0 * MARGIN);
-        assert_eq!(list::ROW_H, 40.0);
+        assert_eq!(list::ROW_H, 36.0);
         assert!(l.graph.h > 272.0);
     }
 
