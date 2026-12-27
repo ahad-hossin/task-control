@@ -198,9 +198,11 @@ pub fn restore(quiet: bool) -> i32 {
         left.push(format!("The history could not be told. {}", plain(e)));
     }
     // First, and before the copies end: they leave alone what is switched off.
-    left.extend(taskmgr::set(false).err());
+    let _ = taskmgr::set(false);
     // A running copy would go on ending disabled apps.
     left.extend(close(copies()).err());
+    // Again, as a copy may have switched it on until it was closed.
+    left.extend(taskmgr::set(false).err());
     let rules = block::remove_all();
     let count = rules.len();
     for (what, result) in rules {
@@ -659,6 +661,19 @@ fn take_out() -> Result<Owned<HANDLE>, (i32, String)> {
 
     close(copies()).map_err(failed)?;
     let steps = || -> Done {
+        // Again, as a copy may have switched it on until it was closed.
+        taskmgr::set(false)?;
+        // Without the program, nothing could take these back.
+        let left: Vec<_> = block::remove_all()
+            .into_iter()
+            .filter_map(|(what, result)| Some(format!("{what}: {}", result.err()?)))
+            .collect();
+        if !left.is_empty() {
+            return Err(format!(
+                "These apps are still disabled or blocked:\n{}",
+                left.join("\n")
+            ));
+        }
         task::remove()
             .map_err(|e| format!("The scheduled task could not be removed. {}", plain(e)))?;
         remove(programs_dir()?.join(LINK))?;

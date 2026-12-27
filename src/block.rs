@@ -17,7 +17,7 @@ use windows::Win32::System::Ole::IEnumVARIANT;
 use windows::Win32::System::Variant::VARIANT;
 
 use crate::apps::{fold, is_file_path, windows_dir, AppMeta};
-use crate::control::{guard_of, Rule, RuleKind};
+use crate::control::{guard_of, Guard, Rule, RuleKind};
 use crate::facts::same_maker;
 use crate::reg::{self, Root::Machine};
 use crate::setup::{self, name, plain, Com};
@@ -109,9 +109,14 @@ pub fn uncut(path: &str) -> Result<(), String> {
 /// Every rule of ours in Windows, found without the database.
 pub fn found() -> Result<Found, String> {
     let mut all = Found::default();
+    let blocked = match blocked() {
+        // Nothing is blocked then, so none of our rules is in force.
+        Err(e) if e.code() == SERVICE_IS_OFF.to_hresult() => Ok(Vec::new()),
+        rules => rules,
+    };
     for (kind, rules) in [
         (RuleKind::Disable, disabled()),
-        (RuleKind::Network, blocked()),
+        (RuleKind::Network, blocked),
     ] {
         for (path, whole) in rules.map_err(plain)? {
             let to = if whole {
@@ -138,16 +143,25 @@ pub fn remove_all() -> Vec<(String, Result<(), String>)> {
                 let result = undo(&path);
                 (path, result)
             })),
-            Err(e) => done.push((what.into(), Err(plain(e)))),
+            Err(e) => done.push((what.into(), Err(not_listed(e)))),
         }
     }
     done
 }
 
+/// Why our rules could not be read. Windows keeps those of the firewall while its service is off.
+fn not_listed(e: Error) -> String {
+    if e.code() == SERVICE_IS_OFF.to_hresult() {
+        return "The service \"Windows Defender Firewall\" is not running, so its rules cannot be \
+                removed. Start the service and run this again."
+            .into();
+    }
+    plain(e)
+}
+
 /// The rules to make for `new`, an app that may be one with a rule at another path. `old` gives
 /// the app at a path. Changes nothing, and does not ask whether `new` is protected.
 pub fn moved(rules: &[Rule], old: impl Fn(&str) -> Option<AppMeta>, new: &AppMeta) -> Vec<Rule> {
-    let file = |path: &str| fold(place(path).0);
     let make = |kind: RuleKind| {
         let mut rules = rules.iter().filter(|r| r.kind == kind);
         if !is_file_path(&new.path) || rules.clone().any(|r| fold(&r.path) == fold(&new.path)) {
@@ -156,8 +170,8 @@ pub fn moved(rules: &[Rule], old: impl Fn(&str) -> Option<AppMeta>, new: &AppMet
         // One that Windows does not have any more was taken away by someone, who may have meant it.
         let from = rules.find(|r| {
             r.holds
-                && file(&r.path) == file(&new.path)
-                && old(&r.path).is_some_and(|old| same_maker(&old, new))
+                && r.value != PINNED
+                && old(&r.path).is_some_and(|old| same_maker(&old, new) && reaches(&old, new))
         })?;
         Some(Rule {
             id: 0,
@@ -173,6 +187,67 @@ pub fn moved(rules: &[Rule], old: impl Fn(&str) -> Option<AppMeta>, new: &AppMet
         .collect()
 }
 
+/// `Rule::value` of a disable or network rule that stays with its path: the user freed another path
+/// that it would reach.
+pub const PINNED: i64 = 1;
+
+/// Files that many products bring along, or of which several versions are used side by side.
+const COMMON: [&str; 15] = [
+    "node.exe",
+    "python.exe",
+    "pythonw.exe",
+    "python3.exe",
+    "java.exe",
+    "javaw.exe",
+    "ruby.exe",
+    "php.exe",
+    "perl.exe",
+    "go.exe",
+    "dotnet.exe",
+    "pwsh.exe",
+    "setup.exe",
+    "install.exe",
+    "installer.exe",
+];
+
+/// Whether `new` is `old` in another folder: the same file name, and the same Store package or the
+/// version folder of an update. Does not look at who made them.
+pub fn reaches(old: &AppMeta, new: &AppMeta) -> bool {
+    let package = !old.package.is_empty() && old.package.eq_ignore_ascii_case(&new.package);
+    fold(place(&old.path).0) == fold(place(&new.path).0)
+        && (package || updated(&old.path, &new.path))
+}
+
+/// The paths differ in one folder only, which is a version in both, and the new one is higher.
+///
+/// shortcut: a program not in `COMMON` that is kept in several versions side by side, in folders
+/// that are only a version, looks like an update; ask the user first if that is ever seen.
+fn updated(old: &str, new: &str) -> bool {
+    let (a, b): (Vec<_>, Vec<_>) = (old.split('\\').collect(), new.split('\\').collect());
+    let mut other = a.iter().zip(&b).filter(|(a, b)| fold(a) != fold(b));
+    let (Some((from, to)), None) = (other.next(), other.next()) else {
+        return false;
+    };
+    // The address of a server has the form of a version.
+    a.len() == b.len()
+        && !old.starts_with(r"\\")
+        && !COMMON.iter().any(|c| c.eq_ignore_ascii_case(place(new).0))
+        && matches!((version(from), version(to)), (Some(a), Some(b)) if a.0 == b.0 && a.1 < b.1)
+}
+
+/// `1.2`, `v1.2` or `app-1.2`, as the text before the numbers and the numbers.
+fn version(folder: &str) -> Option<(&'static str, Vec<u64>)> {
+    let folder = folder.to_ascii_lowercase();
+    let (before, numbers) = ["app-", "v", ""]
+        .into_iter()
+        .find_map(|p| Some((p, folder.strip_prefix(p)?)))?;
+    let numbers: Vec<u64> = numbers
+        .split('.')
+        .map(|n| n.parse().ok())
+        .collect::<Option<_>>()?;
+    (numbers.len() > 1).then_some((before, numbers))
+}
+
 const IN_WINDOWS: &str = "Programs in the Windows folder cannot be disabled";
 
 /// The last check before a rule is made, whoever asks: a rule for the wrong program could leave a
@@ -184,6 +259,10 @@ fn guarded(path: &str) -> Result<(), String> {
     };
     if let Some(guard) = guard_of(&meta, true) {
         return Err(guard.to_string());
+    }
+    // The caller may be a copy from another folder, which only knows its own file.
+    if fold(path) == fold(setup::EXE) {
+        return Err(Guard::Own.to_string());
     }
     // The stand-in for Task Manager has its place under this name, whatever the folder.
     if place(path).0.eq_ignore_ascii_case("taskmgr.exe") {
@@ -697,12 +776,8 @@ fn block(path: &str, app: &str) -> Win<Firewall> {
 
 /// The path of every blocked program, and whether its rules are both there and complete.
 fn blocked() -> Win<Vec<(String, bool)>> {
-    let ours = match Wall::open().and_then(|w| Ok((w.ours()?, w))) {
-        // Nothing is blocked then, so none of our rules is in force.
-        Err(e) if e.code() == SERVICE_IS_OFF.to_hresult() => return Ok(Vec::new()),
-        ours => ours?,
-    };
-    let mut rest = ours.0;
+    let wall = Wall::open()?;
+    let mut rest = wall.ours()?;
     let mut all = Vec::new();
     while let Some(path) = rest.first().map(|m| fold(&m.path)) {
         let these: Vec<Mine>;
@@ -914,6 +989,10 @@ mod tests {
         for path in ["", "Registry", "a.exe", r"\\?\C:\a.exe", r"D:\Taskmgr.EXE"] {
             assert!(guarded(path).is_err(), "{path}");
         }
+        // The installed copy, whichever copy asks.
+        let exe = setup::EXE.to_uppercase();
+        assert_eq!(disable(&exe), Err(Guard::Own.to_string()));
+        assert_eq!(cut(&exe, "x"), Err(Guard::Own.to_string()));
         for path in [r"C:\Program Files\App\csrss.exe", r"\\pc\share\a.exe"] {
             assert_eq!(guarded(path), Ok(()));
         }
@@ -922,6 +1001,48 @@ mod tests {
             let path = format!(r"{win}\{file}");
             assert_eq!(disable(&path.to_uppercase()), Err(IN_WINDOWS.into()));
             assert_eq!(guarded(&path), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_firewall_that_is_off_is_an_error_to_remove_all() {
+        assert!(not_listed(SERVICE_IS_OFF.to_hresult().into()).contains("Start the service"));
+        assert!(!not_listed(E_FAIL.into()).contains("service"));
+    }
+
+    #[test]
+    fn only_a_version_folder_is_an_update() {
+        for (old, new) in [
+            (r"C:\App\1.0\a.exe", r"C:\App\1.1\a.exe"),
+            (r"C:\App\1.9\a.exe", r"c:\app\1.10\A.exe"),
+            (r"C:\App\120.0.1\bin\a.exe", r"C:\App\121.0\bin\a.exe"),
+            (r"C:\App\app-1.0.9\a.exe", r"C:\App\App-1.0.10\a.exe"),
+            (r"C:\App\v1.0\a.exe", r"C:\App\v2.0\a.exe"),
+        ] {
+            assert!(updated(old, new), "{old} {new}");
+            assert!(!updated(new, old), "back: {new} {old}");
+        }
+        for (old, new) in [
+            (r"C:\App\1.0\a.exe", r"C:\App\1.0\a.exe"),
+            // Another product, or a folder that has another meaning.
+            (r"C:\One\a.exe", r"C:\Two\a.exe"),
+            (r"C:\One\1.0\a.exe", r"C:\Two\1.1\a.exe"),
+            (r"C:\App\1.0\a.exe", r"C:\App\beta\a.exe"),
+            (r"C:\App\1.0\a.exe", r"C:\App\v1.1\a.exe"),
+            (r"C:\App\1.0\2.0\a.exe", r"C:\App\1.1\2.1\a.exe"),
+            (r"C:\App\1.0\a.exe", r"C:\App\1.1\x64\a.exe"),
+            (r"C:\App\a.exe", r"C:\App\1.1\a.exe"),
+            (r"C:\Temp\1234\a.exe", r"C:\Temp\1235\a.exe"),
+            (r"C:\One 1.0\a.exe", r"C:\Two 1.1\a.exe"),
+            (r"C:\Studio 11.0\a.exe", r"C:\Studio 12.0\a.exe"),
+            (r"\\10.0.0.1\x\a.exe", r"\\10.0.0.2\x\a.exe"),
+            // Several versions side by side, or an installer of anything.
+            (r"C:\nvm\v18.0.0\node.exe", r"C:\nvm\v20.0.0\node.exe"),
+            (r"C:\py\3.11.4\python.exe", r"C:\py\3.12.0\Python.exe"),
+            (r"C:\Python311\python.exe", r"C:\Python312\python.exe"),
+            (r"C:\Temp\1.0\setup.exe", r"C:\Temp\1.1\SETUP.EXE"),
+        ] {
+            assert!(!updated(old, new), "{old} {new}");
         }
     }
 
@@ -975,6 +1096,10 @@ mod tests {
         let mut gone = rules[1].clone();
         gone.holds = false;
         assert_eq!(to(&[gone], &old, &new), []);
+        // The user freed another path of it.
+        let mut pinned = rules[1].clone();
+        pinned.value = PINNED;
+        assert_eq!(to(&[pinned], &old, &new), []);
 
         let mut bad = new.clone();
         bad.sign = Sign::Bad;
@@ -984,6 +1109,7 @@ mod tests {
             ("signature does not hold", bad),
             ("other file name", app(r"C:\App\1.1\app2.exe", "Maker")),
             ("no path", app("app.exe", "Maker")),
+            ("other product", app(r"C:\Other\1.1\app.exe", "Maker")),
         ] {
             assert_eq!(to(&rules, &old, &new), [], "{why}");
         }

@@ -311,6 +311,7 @@ impl Clean {
         let _com = Com::new();
         let _ = fs::remove_file(data("hang"));
         let _ = close(copies());
+        let _ = block::remove_all();
         let _ = task::tests::delete_any(task::NAME);
         let _ = reg::delete_key(Root::Machine, ENTRY);
         let _ = reg::delete_key(Root::Machine, STATE_KEY);
@@ -426,7 +427,12 @@ fn admin_install_update_remove() {
     );
     fs::remove_file(data("hang")).unwrap();
 
+    // What is disabled or blocked runs again without the program.
+    let app = data("app.exe").display().to_string();
+    block::disable(&app).unwrap();
+    block::cut(&app, "app").unwrap();
     take_out().map(drop).unwrap();
+    assert_eq!(block::found(), Ok(block::Found::default()));
     let nothing = Seen {
         files: Vec::new(),
         task: None,

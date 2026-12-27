@@ -9,6 +9,7 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::channel;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,13 +19,15 @@ use windows::Win32::System::Diagnostics::Debug::{
     DebugActiveProcessStop, DebugSetProcessKillOnExit,
 };
 use windows::Win32::System::Threading::{
-    CreateMutexW, OpenMutexW, DEBUG_ONLY_THIS_PROCESS, SYNCHRONIZATION_SYNCHRONIZE,
+    CreateMutexW, OpenMutexW, OpenProcess, DEBUG_ONLY_THIS_PROCESS,
+    PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZATION_SYNCHRONIZE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetSystemMetrics, IsHungAppWindow, IsWindowVisible, SM_CLEANBOOT,
+    FindWindowExW, GetSystemMetrics, GetWindowThreadProcessId, IsHungAppWindow, IsWindowVisible,
+    SM_CLEANBOOT,
 };
 
-use super::{installed, name, plain, start_by_task, tell, EXE, RESTORE, STATE_KEY};
+use super::{image, installed, is_exe, name, plain, start_by_task, tell, EXE, RESTORE, STATE_KEY};
 use crate::recorder::{Notice, Shared};
 use crate::reg::{self, Root::Machine};
 use crate::single::{self, wide, SHOW_EVENT};
@@ -159,9 +162,14 @@ fn on() -> Result<()> {
 
 /// Takes away what is ours, and nothing else.
 fn off() -> Result<()> {
+    let key = key();
     match look()? {
-        Key::Ours => reg::delete_key(Machine, &key()),
-        Key::Shared => reg::delete_value(Machine, &key(), DEBUGGER),
+        Key::Ours => reg::delete_key(Machine, &key),
+        Key::Shared => reg::delete_value(Machine, &key, DEBUGGER),
+        // Also beside a filter or keys of another program: it would point to a removed file.
+        Key::Other if reg::text(Machine, &key, DEBUGGER)?.is_some_and(|v| ours(&v)) => {
+            reg::delete_value(Machine, &key, DEBUGGER)
+        }
         _ => Ok(()),
     }
 }
@@ -246,8 +254,8 @@ pub fn ended() {
     }
     match look() {
         Ok(Key::Ours | Key::Shared) => drop(off()),
-        // Someone took it away and may have meant it: it is not put back.
-        Ok(_) => drop(store(TAKEN)),
+        // Someone took it away or changed the key, and may have meant it: it is not put back.
+        Ok(_) => drop(store(TAKEN).and_then(|()| off())),
         Err(_) => {}
     }
 }
@@ -309,7 +317,7 @@ pub fn answer_redirect() -> i32 {
         }
         Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult(),
     };
-    if !again && !safe_mode() && shown() {
+    if !again && !safe_mode() && in_time(Duration::from_secs(15), shown) {
         return 0;
     }
     // SAFETY: as above. Held until this process ends.
@@ -331,24 +339,55 @@ pub fn answer_redirect() -> i32 {
     }
 }
 
+/// What `f` says, or false if it takes longer: Task Scheduler has no time limit of its own.
+fn in_time(limit: Duration, f: impl FnOnce() -> bool + Send + 'static) -> bool {
+    let (tx, rx) = channel();
+    let started = std::thread::Builder::new().spawn(move || {
+        let _ = tx.send(f()); // nobody waits any more
+    });
+    started.is_ok() && rx.recv_timeout(limit).unwrap_or(false)
+}
+
 /// A copy runs, or was started through its task, and its window is there and answers.
 fn shown() -> bool {
     if !single::signal(SHOW_EVENT) && !start_by_task() {
         return false;
     }
-    let class = wide(MAIN);
     let end = Instant::now() + Duration::from_secs(4);
     loop {
-        // SAFETY: plain calls; `class` ends with NUL.
-        let seen = unsafe {
-            FindWindowW(PCWSTR(class.as_ptr()), None)
-                .is_ok_and(|w| IsWindowVisible(w).as_bool() && !IsHungAppWindow(w).as_bool())
-        };
+        let seen = window_answers();
         if seen || Instant::now() >= end {
             return seen;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// Any program can make a window of our class, also in front of ours.
+fn window_answers() -> bool {
+    let class = wide(MAIN);
+    let mut last = None;
+    // SAFETY: plain calls; `class` ends with NUL.
+    unsafe {
+        while let Ok(w) = FindWindowExW(None, last, PCWSTR(class.as_ptr()), None) {
+            let mut pid = 0;
+            GetWindowThreadProcessId(w, Some(&mut pid));
+            if IsWindowVisible(w).as_bool() && !IsHungAppWindow(w).as_bool() && runs_exe(pid) {
+                return true;
+            }
+            last = Some(w);
+        }
+    }
+    false
+}
+
+/// Whether this process runs from the installed file.
+fn runs_exe(pid: u32) -> bool {
+    // SAFETY: the handle is closed once.
+    let process = unsafe {
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map(|h| Owned::new(h))
+    };
+    process.is_ok_and(|p| image(&p).is_some_and(|i| is_exe(&i)))
 }
 
 #[cfg(test)]
@@ -357,9 +396,10 @@ mod tests {
     use std::path::Path;
 
     use windows::Win32::Foundation::ERROR_CHILD_MUST_BE_VOLATILE;
+    use windows::Win32::System::Threading::GetProcessId;
 
     use super::super::tests::{until, Clean};
-    use super::super::{close, copies, put_in, task, Com};
+    use super::super::{close, copies, put_in, take_out, task, Com};
     use super::*;
     use crate::apps::windows_dir;
     use crate::single::tests::{run_child_unelevated, CHILD_VAR};
@@ -381,6 +421,24 @@ mod tests {
             assert!(!ours(other), "{other}");
         }
         assert!(Redirect::Off.note().contains("Antivirus"));
+    }
+
+    #[test]
+    fn a_check_that_hangs_ends_in_time() {
+        let began = Instant::now();
+        let hangs = || {
+            std::thread::sleep(Duration::from_secs(30));
+            true
+        };
+        assert!(!in_time(Duration::from_millis(50), hangs));
+        assert!(began.elapsed() < Duration::from_secs(10));
+        let limit = Duration::from_secs(10);
+        assert!(in_time(limit, || true) && !in_time(limit, || false));
+    }
+
+    #[test]
+    fn only_the_installed_file_is_ours() {
+        assert!(!runs_exe(std::process::id()) && !runs_exe(0));
     }
 
     /// Reads only. The test names are in nobody's Windows.
@@ -476,18 +534,32 @@ mod tests {
                 _ => reg::set_number(Machine, &key, DEBUGGER, 1).unwrap(),
             }
             let before = dump();
+            let names = || {
+                (
+                    reg::values(Machine, &key).unwrap(),
+                    reg::subkeys(Machine, &key).unwrap(),
+                )
+            };
+            let (mut values, keys) = names();
             let refused = on().unwrap_err();
             println!("{what}: {}", refused.message());
             assert_eq!(state(), Redirect::Other, "{what}");
             let _ = set(false);
             let _ = off();
-            assert_eq!(dump(), before, "{what}");
+            if what.starts_with("ours") {
+                values.retain(|v| v != DEBUGGER);
+            } else {
+                assert_eq!(dump(), before, "{what}");
+            }
+            assert_eq!(names(), (values, keys), "{what}");
             reg::delete_key(Machine, &key).unwrap();
         }
 
         // ----- With an installed copy that runs -----
         put_in(|_| Ok(())).unwrap();
         until("the copy runs", || !copies().is_empty());
+        // SAFETY: the handle is open.
+        assert!(runs_exe(unsafe { GetProcessId(*copies()[0].process) }));
         assert_eq!(look().unwrap(), Key::None); // not stored, so not made
         let target = original().unwrap();
         fs::copy(format!(r"{}\System32\hostname.exe", windows_dir()), &target).unwrap();
@@ -546,6 +618,12 @@ mod tests {
         again();
         close(copies()).unwrap();
         assert_eq!((dump(), stored().unwrap()), (before, Some(ON)));
+
+        // Switched on by a copy after the uninstallation had switched it off.
+        reg::delete_key(Machine, &key).unwrap();
+        on().unwrap();
+        take_out().map(drop).unwrap();
+        assert_eq!((look().unwrap(), stored().unwrap()), (Key::None, Some(OFF)));
     }
 
     /// Not a test of its own: what the test above runs as a normal program.

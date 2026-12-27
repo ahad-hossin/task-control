@@ -148,7 +148,7 @@ pub struct Rule {
     pub id: i64,
     pub kind: RuleKind,
     pub path: String,
-    /// A priority rule: the `Prio`.
+    /// A priority rule: the `Prio`. Others: 0, or `block::PINNED`.
     pub value: i64,
     /// A priority rule: the class before.
     pub undo: Option<i64>,
@@ -954,34 +954,50 @@ impl Worker {
         r
     }
 
-    /// Takes a rule away, and with it those that were made from the same one: the next start of
-    /// the app would bring it back.
+    /// Takes the rule of this path away. Those that would bring it back at the next start of the app
+    /// stay in force, but only for their own paths from now on.
     fn lift(&mut self, app: u32, kind: RuleKind) -> Report {
         let mut r = Report {
             app,
             ..Report::default()
         };
-        let Some(rule) = self.rule(app, kind) else {
+        let Some(rule) = self.rule(app, kind).cloned() else {
             r.note = Some("There was nothing to turn off".into());
             return r;
         };
-        let root = rule.origin.unwrap_or(rule.id);
-        let group = |r: &Rule| r.kind == kind && (r.id == root || r.origin == Some(root));
-        let (mine, rest): (Vec<_>, _) = std::mem::take(&mut self.rules)
-            .into_iter()
-            .partition(|(_, r)| group(r));
-        self.rules = rest;
-        let mut gone = Vec::new();
-        for (app, rule) in mine {
-            match self.unmake(kind, &rule.path) {
-                Ok(()) => gone.push(rule.id),
-                Err(e) => {
-                    r.failed.push((0, format!("{}: {e}", rule.path)));
-                    self.rules.push((app, rule));
-                }
-            }
+        if let Err(e) = self.unmake(kind, &rule.path) {
+            r.failed.push((0, format!("{}: {e}", rule.path)));
+            return r;
         }
-        if !self.forget(gone) {
+        self.rules.retain(|(_, r)| r.id != rule.id);
+        // The package of an app may not be known yet, so the origin counts too.
+        let root = |r: &Rule| r.origin.unwrap_or(r.id);
+        let meta = self.meta(app);
+        let back = |a: u32, r: &Rule| {
+            let old = self.meta(a);
+            r.kind == kind
+                && (root(r) == root(&rule)
+                    || old
+                        .zip(meta.as_ref())
+                        .is_some_and(|(old, new)| block::reaches(&old, new)))
+        };
+        let pin: Vec<i64> = self
+            .rules
+            .iter()
+            .filter(|(a, r)| back(*a, r))
+            .map(|(_, r)| r.id)
+            .collect();
+        for (_, r) in self.rules.iter_mut().filter(|(_, r)| pin.contains(&r.id)) {
+            r.value = block::PINNED;
+        }
+        let save = move |db: &mut Db| {
+            let sql = "UPDATE rule SET value=?2 WHERE id=?1";
+            for id in pin {
+                db.conn().execute(sql, (id, block::PINNED))?;
+            }
+            db.conn().execute("DELETE FROM rule WHERE id=?1", [rule.id])
+        };
+        if self.db(save).is_none() {
             unsaved(&mut r.note);
         }
         r
@@ -2628,7 +2644,7 @@ mod tests {
     }
 
     #[test]
-    fn rules_of_one_origin_go_together_and_what_fails_stays() {
+    fn a_freed_path_stays_free_and_what_fails_stays() {
         let fake = Fake::default();
         let mut w = worker(&fake);
         let old = see(&w.shared, r"C:\App\1.0\a.exe", &[]);
@@ -2647,14 +2663,38 @@ mod tests {
         assert_eq!(lock(&w.shared.notices).len(), 1);
         fake.calls();
 
-        *lock(&fake.fail) = Some("1.0".into());
+        *lock(&fake.fail) = Some("1.1".into());
         let r = do_job(&mut w, Job::Disable(new, false));
         assert_eq!(r.failed.len(), 1);
-        assert_eq!(state(&w.shared, old).disabled, Some(true));
-        assert_eq!(state(&w.shared, new).disabled, None);
+        assert_eq!(state(&w.shared, new).disabled, Some(true));
         *lock(&fake.fail) = None;
+        fake.calls();
+        let facts = facts::Facts {
+            sign: Sign::Valid,
+            signer: "Maker".into(),
+            ..Default::default()
+        };
+        for app in [old, new, other] {
+            lock(&w.shared.apps).set_facts(app, &facts);
+        }
+        // Both when it was extended to the path and when the user made it for the path.
+        for _ in 0..2 {
+            do_job(&mut w, Job::Disable(new, false));
+            assert_eq!(fake.calls(), [r"enable C:\App\1.1\a.exe"]);
+            w.take(Job::Known(new));
+            assert_eq!(state(&w.shared, new).disabled, None);
+            assert_eq!(state(&w.shared, old).disabled, Some(true));
+            let id = w.rule(old, RuleKind::Disable).unwrap().id;
+            for (_, r) in w.rules.iter_mut().filter(|(_, r)| r.id == id) {
+                r.value = 0;
+            }
+            do_job(&mut w, Job::Disable(new, true));
+            fake.calls();
+        }
+        assert_eq!(w.rule(other, RuleKind::Disable).unwrap().value, 0);
         do_job(&mut w, Job::Disable(old, false));
         assert_eq!(state(&w.shared, old).disabled, None);
+        assert_eq!(state(&w.shared, new).disabled, Some(true));
         assert_eq!(state(&w.shared, other).disabled, Some(true));
     }
 
@@ -2816,6 +2856,7 @@ mod tests {
             !out.stdout.is_empty()
         };
         let mut p = Program::new("rules");
+        p.path = p.copy(r"1.0\tc test rules.exe");
         let (one, moved) = (p.start(), p.copy(r"2.0\tc test rules.exe"));
         let dir = test_dir("control-real");
         let start = || {
@@ -2861,9 +2902,8 @@ mod tests {
             assert!(!starts(&moved));
             let r = do_job(&mut w, Job::Disable(b, false));
             assert!(r.failed.is_empty());
-            assert!(starts(&moved) && starts(&p.path));
-            let r = do_job(&mut w, Job::Disable(a, true));
-            assert!(r.failed.is_empty() && !starts(&p.path));
+            w.take(Job::Known(b));
+            assert!(starts(&moved) && !starts(&p.path));
             stop();
         }
         assert_eq!(crate::setup::restore(true), 0);
