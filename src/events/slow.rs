@@ -1,6 +1,7 @@
-//! Slowdowns (E6).
+//! Slowdowns (E6) and critical temperatures (P7).
 //!
-//! Arithmetic on the values of the sampler; nothing is allocated while all is below its limits.
+//! Arithmetic on the values of the sampler; nothing is allocated while all is below its limits
+//! and no temperature limit is set.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -8,16 +9,22 @@ use std::sync::Arc;
 use super::{record, Event, Kind, Who};
 use crate::apps::clean;
 use crate::model::{
-    Entry, SysVals, A_CPU, A_DISK_R, A_DISK_W, A_MEM, D_DISK_ACT, S_CPU, S_DISK_ACT, S_DISK_R,
-    S_DISK_W, S_MEM, S_MEM_TOTAL,
+    Entry, SysVals, A_CPU, A_DISK_R, A_DISK_W, A_GPU, A_MEM, D_DISK_ACT, D_TEMP, S_CPU, S_CPU_TEMP,
+    S_DISK_ACT, S_DISK_R, S_DISK_W, S_MEM, S_MEM_TOTAL,
 };
 use crate::pack;
-use crate::recorder::{lock, DeviceInfo, Shared, DEV_DISK};
+use crate::recorder::{lock, DeviceInfo, Notice, Shared, DEV_DISK, DEV_GPU};
+use crate::ui::fmt;
 
 /// A longer time between two values ends what was going on: nobody knows what happened.
 const GAP: i64 = 5;
 /// An event that goes on is brought up to date this often.
 const AGAIN: i64 = 60;
+/// A sensor is not told as a notification more often than this.
+const QUIET: i64 = 1800;
+/// Limits of the settings `temp_max_*`, °C.
+const LIMITS: std::ops::RangeInclusive<u64> = 40..=120;
+
 /// Says when a value has been high for long enough, and when it is over.
 #[derive(Clone, Debug)]
 pub struct Held {
@@ -183,8 +190,23 @@ impl Measure {
     }
 }
 
+/// A temperature sensor: the processor, or a device by its ID.
+type Sensor = (u8, u32);
+const PROCESSOR: Sensor = (u8::MAX, 0);
+
+struct Heat {
+    held: Held,
+    limit: u64,
+    name: String,
+    highest: u64,
+    app: String,
+    told: i64,
+    notified: Option<i64>,
+}
+
 pub struct Slow {
     measures: [Measure; 3],
+    heat: HashMap<Sensor, Heat>,
 }
 
 impl Default for Slow {
@@ -195,6 +217,7 @@ impl Default for Slow {
                 Measure::new("mem", "Memory", 9000, 8500),
                 Measure::new("disk", "Disk", 9500, 9000),
             ],
+            heat: HashMap::new(),
         }
     }
 }
@@ -205,6 +228,11 @@ fn app_name(shared: &Shared, app: u32) -> String {
     name.unwrap_or_else(|| "Unknown app".into())
 }
 
+fn most(cur: &[Entry], field: usize) -> Option<u32> {
+    let used = cur.iter().filter(|e| e.v[field] > 0);
+    used.max_by_key(|e| e.v[field]).map(|e| e.id)
+}
+
 impl Slow {
     /// Called by the sampler for each row: its time, system values and packed device list.
     /// `cur` is every running app with its values, empty when they are not known.
@@ -212,6 +240,7 @@ impl Slow {
         // shortcut: at exit an open event ends where it was last brought up to date, up to 60 s
         // short.
         self.slowdowns(shared, t, sys, dev, cur);
+        self.temperatures(shared, t, sys, dev, cur);
     }
 
     fn slowdowns(
@@ -279,6 +308,149 @@ impl Slow {
             }
         }
     }
+
+    fn temperatures(
+        &mut self,
+        shared: &Arc<Shared>,
+        t: i64,
+        sys: &SysVals,
+        dev: &[u8],
+        cur: &[Entry],
+    ) {
+        // Without a setting there is no limit, and nothing is said.
+        let limits = {
+            let all = lock(&shared.settings);
+            ["temp_max_cpu", "temp_max_gpu", "temp_max_disk"].map(|key| {
+                let limit = all.get(key).and_then(|v| v.parse::<u64>().ok());
+                limit.filter(|l| LIMITS.contains(l)).map(|l| l * 10)
+            })
+        };
+        let [cpu, gpu, disk] = limits;
+        if limits == [None; 3] {
+            self.heat.clear();
+            return;
+        }
+        let mut values = Vec::new();
+        if let Some(limit) = cpu {
+            let name = || Some("Processor".to_owned());
+            values.push((PROCESSOR, sys.v[S_CPU_TEMP], limit, name()));
+        }
+        if gpu.is_some() || disk.is_some() {
+            let devices = pack::decode(dev).map(|d| d.1).unwrap_or_default();
+            let live = lock(&shared.live);
+            for e in devices {
+                let Some(d) = live.details.devices.iter().find(|d| d.id == e.id) else {
+                    continue;
+                };
+                let limit = match d.kind {
+                    DEV_GPU => gpu,
+                    DEV_DISK => disk,
+                    _ => None,
+                };
+                let Some(limit) = limit else {
+                    continue;
+                };
+                // 0 is unknown.
+                let value = Some(e.v[D_TEMP]).filter(|&v| v > 0);
+                values.push(((d.kind, e.id), value, limit, Some(clean(&d.name, 128))));
+            }
+        }
+        for (sensor, value, limit, name) in values {
+            let held = || Held {
+                off_secs: 60,
+                ..Held::new(limit - 30, limit - 50, 60)
+            };
+            let heat = self.heat.entry(sensor).or_insert_with(|| Heat {
+                held: held(),
+                limit,
+                name: name.unwrap_or_default(),
+                highest: 0,
+                app: String::new(),
+                told: 0,
+                notified: None,
+            });
+            // A new limit starts over: what was high under the old one says nothing now.
+            if heat.limit != limit {
+                (heat.held, heat.limit) = (held(), limit);
+            }
+            let step = heat.held.push(t, value);
+            if heat.held.since.is_none() && !matches!(step, Step::Ended(..)) {
+                heat.highest = 0;
+            }
+            heat.highest = heat.highest.max(value.unwrap_or(0));
+            let field = match sensor.0 {
+                u8::MAX => Some(A_CPU),
+                DEV_GPU => Some(A_GPU),
+                _ => None,
+            };
+            match step {
+                Step::Began(since) => {
+                    let app = field.and_then(|f| most(cur, f));
+                    heat.app = app.map_or(String::new(), |a| app_name(shared, a));
+                    heat.told = t;
+                    record(shared, heat.event(sensor, Kind::TempHigh, since, t, 1));
+                    if heat.notified.is_none_or(|n| t - n >= QUIET) {
+                        heat.notified = Some(t);
+                        let mut text = format!(
+                            "{} is at {}.",
+                            heat.name,
+                            fmt::temp(value.unwrap_or(heat.highest))
+                        );
+                        if !heat.app.is_empty() {
+                            text += &format!(" {} uses it the most.", heat.app);
+                        }
+                        shared.notify(Notice::Say {
+                            title: Kind::TempHigh.title().into(),
+                            text,
+                            warning: true,
+                        });
+                    }
+                }
+                Step::Going if t - heat.told >= AGAIN => {
+                    heat.told = t;
+                    let since = heat.held.since.unwrap_or(t);
+                    let until = heat.held.high;
+                    record(shared, heat.event(sensor, Kind::TempHigh, since, until, 0));
+                }
+                Step::Ended(since, until) => {
+                    record(shared, heat.event(sensor, Kind::TempHigh, since, until, 0));
+                    // A sensor that fails, or a gap, is not "back to normal".
+                    if heat.held.cooled {
+                        record(shared, heat.event(sensor, Kind::TempOk, t, t, 1));
+                    }
+                    heat.highest = 0;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Heat {
+    fn event(&self, sensor: Sensor, kind: Kind, t: i64, until: i64, n: u32) -> Event {
+        let mut detail = format!(
+            "Highest: {}\nLimit: {}",
+            fmt::temp(self.highest),
+            fmt::temp(self.limit)
+        );
+        if !self.app.is_empty() {
+            detail += &format!("\nApp: {}", self.app);
+        }
+        Event {
+            t,
+            until,
+            kind,
+            who: Who::Nobody,
+            key: match sensor {
+                PROCESSOR => "cpu".into(),
+                (DEV_GPU, id) => format!("gpu {id}"),
+                (_, id) => format!("disk {id}"),
+            },
+            subject: self.name.clone(),
+            detail,
+            n,
+        }
+    }
 }
 
 /// The name of the disk with the most active time.
@@ -327,14 +499,15 @@ mod tests {
         assert_eq!(h.push(131, None), Step::Ended(100, 130));
     }
 
-    fn sys(cpu: u64) -> SysVals {
+    fn sys(cpu: u64, temp: Option<u64>) -> SysVals {
         let mut s = SysVals::default();
         s.v[S_CPU] = Some(cpu);
+        s.v[S_CPU_TEMP] = temp;
         s
     }
 
     #[test]
-    fn a_slowdown_is_recorded() {
+    fn a_slowdown_and_a_temperature_are_recorded() {
         let (shared, dir, thread) = test_writer("slow");
         let mut slow = Slow::default();
         let mut app = Entry {
@@ -342,11 +515,20 @@ mod tests {
             ..Entry::default()
         };
         app.v[A_CPU] = 5000;
-        for t in 200..=330 {
-            slow.tick(&shared, t, &sys(10_000), &[], &[app]);
+        // No limit set: hot says nothing.
+        for t in 0..200 {
+            slow.tick(&shared, t, &sys(100, Some(990)), &[], &[app]);
         }
-        for t in 331..=345 {
-            slow.tick(&shared, t, &sys(100), &[], &[app]);
+        lock(&shared.settings).insert("temp_max_cpu".into(), "90".into());
+        for t in 200..=260 {
+            slow.tick(&shared, t, &sys(10_000, Some(871)), &[], &[app]);
+        }
+        // 2 °C below the limit goes on; below 85 °C for 60 s it is over.
+        for t in 261..=330 {
+            slow.tick(&shared, t, &sys(10_000, Some(880)), &[], &[app]);
+        }
+        for t in 331..=391 {
+            slow.tick(&shared, t, &sys(100, Some(800)), &[], &[app]);
         }
         let all = on_db(&shared, |c| page(c, &Filter::default(), None, 20).unwrap()).unwrap();
         let mut got: Vec<_> = all
@@ -354,10 +536,15 @@ mod tests {
             .map(|s| (s.ev.kind as u8, s.ev.t, s.ev.until, s.ev.n))
             .collect();
         got.sort_unstable();
-        let want = [(Kind::Slow as u8, 200, 330, 1)];
+        let want = [
+            (Kind::TempHigh as u8, 200, 330, 1),
+            (Kind::TempOk as u8, 391, 391, 1),
+            (Kind::Slow as u8, 200, 330, 1),
+        ];
         assert_eq!(got, want);
         let slowdown = all.iter().find(|s| s.ev.kind == Kind::Slow).unwrap();
         assert!(slowdown.ev.detail.contains("Most: Unknown app (50%)"));
+        assert_eq!(lock(&shared.notices).len(), 1);
         shared.writer.get().unwrap().send(WriterMsg::Stop).unwrap();
         thread.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
@@ -370,7 +557,7 @@ mod tests {
         let mut slow = Slow::default();
         let begun = std::time::Instant::now();
         for t in 0..100_000 {
-            slow.tick(&shared, t, &sys(100), &[], &[]);
+            slow.tick(&shared, t, &sys(100, None), &[], &[]);
         }
         let each = begun.elapsed() / 100_000;
         println!("{each:?}");
