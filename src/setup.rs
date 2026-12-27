@@ -494,6 +494,9 @@ fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
     if version.as_deref().is_some_and(|v| newer(v, VERSION)) {
         return Err("A newer version is installed. Uninstall it first.".into());
     }
+    if leftovers::data_waits()? {
+        return Err("Restart the PC first. It still has to delete the old data of Task Control, and would delete the new data too.".into());
+    }
     let old_task = task::xml().map_err(plain)?;
     let old_state = task::state().map_err(plain)?;
     at('a')?;

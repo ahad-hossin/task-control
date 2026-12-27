@@ -350,3 +350,29 @@ fn only_reports_about_our_program_go() {
     }
     assert!(others.iter().all(|d| d.join("memory.hdmp").exists()));
 }
+
+#[test]
+fn data_that_waits_for_the_restart_is_seen() {
+    let dir = r"C:\ProgramData\Task Control";
+    let list = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+    for path in [
+        r"\??\C:\ProgramData\Task Control\history.db",
+        r"\??\c:\programdata\task control",
+        r"*1\??\C:\ProgramData\Task Control\dumps\a.dmp",
+    ] {
+        assert!(
+            waits_in(&list(&[r"\??\C:\x.tmp", "", path, ""]), dir),
+            "{path}"
+        );
+    }
+    for path in [
+        "",
+        r"\??\C:\ProgramData\Task Control Center\history.db",
+        r"\??\C:\ProgramData",
+        r"\??\D:\C:\ProgramData\Task Control\history.db",
+    ] {
+        assert!(!waits_in(&list(&[path]), dir), "{path}");
+    }
+    // Only reads: this PC has the list or not, both are fine.
+    data_waits().unwrap();
+}

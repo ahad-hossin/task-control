@@ -395,6 +395,26 @@ fn at_restart(path: &Path) -> Done {
     .map_err(plain)
 }
 
+/// Whether Windows will delete something of the data folder at the next restart. New data there
+/// would go with it.
+pub(super) fn data_waits() -> Done<bool> {
+    let key = r"SYSTEM\CurrentControlSet\Control\Session Manager";
+    let list = reg::texts(Machine, key, "PendingFileRenameOperations").map_err(plain)?;
+    Ok(waits_in(&list, DATA_DIR))
+}
+
+/// Windows writes `\??\C:\folder\file`, followed by the new name or an empty line.
+fn waits_in(list: &[String], dir: &str) -> bool {
+    let dir = dir.to_lowercase();
+    list.iter().any(|path| {
+        let path = path.trim_start_matches(['*', '1', '2', '!']).to_lowercase();
+        let rest = path
+            .strip_prefix(r"\??\")
+            .and_then(|p| p.strip_prefix(&dir));
+        rest.is_some_and(|r| r.is_empty() || r.starts_with('\\'))
+    })
+}
+
 // ----- What Windows writes when we crash -----
 
 const REPORTS: [&str; 2] = [
