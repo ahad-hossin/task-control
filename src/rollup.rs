@@ -14,8 +14,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::model::{
-    DevUse, Entry, Kind, Row, SysVals, A_CPU, A_CPU_PK, A_DISK_PK, A_DISK_R, A_DISK_W, A_ENERGY, A_GPU,
-    A_GPU_PK, A_MEM, A_MEM_PK, A_NET_PK, A_NET_RX, A_NET_TX, A_PROCS, A_VRAM, A_VRAM_PK,
+    DevUse, Entry, Kind, Row, SysVals, A_CPU, A_CPU_PK, A_DISK_PK, A_DISK_R, A_DISK_W, A_ENERGY,
+    A_GPU, A_GPU_PK, A_MEM, A_MEM_PK, A_NET_PK, A_NET_RX, A_NET_TX, A_PROCS, A_VRAM, A_VRAM_PK,
     D_DISK_ACT_PK, D_DISK_PK, D_DISK_R, D_DISK_W, D_GPU_PK, D_TEMP, D_TEMP_PK, D_VRAM_PK, NF, NS,
     SYS_KIND, S_DISK_PK, S_DISK_R, S_DISK_W, S_E_CPU, S_E_EST, S_E_GPU, S_E_LOSS, S_NET_PK,
     S_NET_RX, S_NET_TX, S_POWER_PK,

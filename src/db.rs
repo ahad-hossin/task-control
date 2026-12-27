@@ -1281,9 +1281,9 @@ mod tests {
 
     use super::*;
     use crate::model::{
-        DevUse, A_CPU, A_CPU_PK, A_DISK_R, A_DISK_W, A_ENERGY, A_GPU, A_MEM, A_MEM_PK, A_NET_RX, A_NET_TX,
-        A_PROCS, A_VRAM, S_CPU, S_CPU_PK, S_CPU_TEMP, S_DISK_R, S_DISK_W, S_E_CPU, S_E_GPU,
-        S_E_LOSS, S_MEM, S_POWER_PK,
+        DevUse, A_CPU, A_CPU_PK, A_DISK_R, A_DISK_W, A_ENERGY, A_GPU, A_MEM, A_MEM_PK, A_NET_RX,
+        A_NET_TX, A_PROCS, A_VRAM, S_CPU, S_CPU_PK, S_CPU_TEMP, S_DISK_R, S_DISK_W, S_E_CPU,
+        S_E_GPU, S_E_LOSS, S_MEM, S_POWER_PK,
     };
     use crate::sensors::split::{costs, Part, Power, Set};
     use crate::sensors::Out;
@@ -2653,7 +2653,10 @@ mod tests {
 
         // Written again without it: what was there is no longer true.
         db.write_rows(Level::S1, &[s1(659, 1)]).unwrap();
-        assert_eq!(uses(&db.moment(Level::S1, 659).unwrap().unwrap().0, 3), None);
+        assert_eq!(
+            uses(&db.moment(Level::S1, 659).unwrap().unwrap().0, 3),
+            None
+        );
 
         // It goes with its row, and with the history.
         let count = |db: &Db, t: &str| one::<i64>(db, &format!("SELECT count(*) FROM {t}"));
