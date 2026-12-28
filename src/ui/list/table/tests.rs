@@ -1039,6 +1039,9 @@ fn table_visual() {
     shot("60", 60, DEFAULT, 100, &dark, &[], None);
     shot("300", 300, DEFAULT, 100, &dark, &[], None);
     shot("open", 300, DEFAULT, 100, &dark, &[CLAUDE], None);
+    shot("name-60", 60, DEFAULT, 100, &dark, &[], Some(Name));
+    shot("name-light", 60, DEFAULT, 100, &light, &[3], Some(Name));
+    shot("name-high", 60, DEFAULT, 150, &high, &[], Some(Name));
     shot("open-150", 300, DEFAULT, 150, &dark, &[CLAUDE], None);
     shot("light", 300, DEFAULT, 100, &light, &[CLAUDE], None);
     shot("high", 300, DEFAULT, 100, &high, &[CLAUDE], None);
@@ -1170,4 +1173,74 @@ fn windows_programs_are_left_out_by_the_app_at_the_top() {
     assert!(d.m.list.lines.contains(&Line::Windows));
     d.event(Event::Action(WINDOWS));
     assert!(d.rows().contains(&14));
+}
+
+/// As in the Task Manager of Windows. By a value there are no groups.
+#[test]
+fn by_name_the_rows_are_in_groups() {
+    use crate::apps::AppKind::{self, App, Background, Windows};
+    let shared = crowd(300);
+    let mut d = Desk::new(&shared, (1200.0, 4000.0));
+    let heads = |d: &Desk| -> Vec<AppKind> {
+        let head = |l: &Line| match l {
+            Line::Head(kind) => Some(*kind),
+            _ => None,
+        };
+        d.m.list.lines.iter().filter_map(head).collect()
+    };
+    let kinds = |d: &Desk| -> Vec<(AppKind, String)> {
+        let row = |l: &Line| match l {
+            Line::Row(i) => {
+                let row = &d.m.list.rows[*i];
+                Some((row.kind, row.name.to_lowercase()))
+            }
+            _ => None,
+        };
+        d.m.list.lines.iter().filter_map(row).collect()
+    };
+    assert_eq!(heads(&d), []);
+    d.click(HEAD + Name as u32);
+    assert_eq!(heads(&d), [App, Background]);
+    assert_eq!(d.m.list.lines.last(), Some(&Line::Windows), "its heading");
+    let all = kinds(&d);
+    assert!(all.is_sorted_by_key(|r| (r.0 as u8, r.1.clone())));
+    let apps = all.iter().filter(|r| r.0 == App).count();
+    let said = |d: &Desk, kind: AppKind| {
+        let id = crate::ui::list::HEAD + kind as u32;
+        d.widget(id).unwrap().name
+    };
+    assert_eq!(said(&d, App), format!("Apps ({apps})"));
+    assert!(d
+        .widget(WINDOWS)
+        .unwrap()
+        .name
+        .starts_with("Windows processes ("));
+    // A row is an app too if only a helper in it has the window.
+    let claude = |d: &Desk| kinds(d).into_iter().find(|r| r.1 == "claude").unwrap().0;
+    {
+        let mut windows = lock(&shared.windows);
+        windows.remove(&20_000);
+        windows.insert(20_100, Shown::default());
+    }
+    (d.m.list.old, d.m.list.resort) = (true, true);
+    d.draw();
+    assert_eq!(claude(&d), Background, "that one is an app of its own then");
+    lock(&shared.windows).insert(20_004, Shown::default());
+    (d.m.list.old, d.m.list.resort) = (true, true);
+    d.draw();
+    assert_eq!(claude(&d), App);
+
+    // The other way around the groups stay, and the names in them turn.
+    d.click(HEAD + Name as u32);
+    let turned = kinds(&d);
+    assert!(turned.is_sorted_by_key(|r| r.0 as u8) && turned[0].1 > turned[1].1);
+    // The programs of Windows, shown below their heading or with one of their own.
+    d.event(Event::Action(WINDOWS));
+    assert_eq!(heads(&d), [App, Background]);
+    assert_eq!(kinds(&d).last().unwrap().0, Windows);
+    d.all();
+    assert_eq!(heads(&d), [App, Background, Windows]);
+    assert!(said(&d, Windows).starts_with("Windows processes ("));
+    d.click(HEAD + Cpu as u32);
+    assert_eq!(heads(&d), []);
 }

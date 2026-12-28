@@ -868,6 +868,9 @@ impl State {
                     }
                     row.unsigned = unsigned(meta);
                     row.kind = self.kind_of(e.id, meta, row.running);
+                    if row.kind == AppKind::Background && self.table.has_window(e.id) {
+                        row.kind = AppKind::App;
+                    }
                 }
                 self.rows.push(row);
             }
@@ -1006,7 +1009,8 @@ impl State {
 
     /// Makes the lines from the rows, after the rows, the search or what is open have changed.
     /// Quiet apps are left out unless they are searched for, but never all apps. The programs of
-    /// Windows are one line at the end, or at the top while they lead.
+    /// Windows are one line at the end, or at the top while they lead. The table by name is in three
+    /// groups, and there they are the last one.
     fn relist(&mut self) {
         self.table.status_due = true;
         let mut lines = take(&mut self.lines);
@@ -1019,6 +1023,8 @@ impl State {
         let mut folded = 0;
         let mut head = None;
         let mut windows = Vec::new();
+        let by_type = self.table.by_type();
+        let mut last = None; // where the group of Windows begins
         let small = query.to_lowercase();
         for (i, hit) in self.rows.iter().enumerate() {
             if !matches(hit, &small) && !self.table.finds(hit.app, &small) {
@@ -1034,9 +1040,17 @@ impl State {
                     continue;
                 }
             }
-            if self.by == SortBy::AppType && !self.table.on && head != Some(hit.kind) {
+            let grouped = by_type || self.by == SortBy::AppType && !self.table.on;
+            if grouped && head != Some(hit.kind) {
                 head = Some(hit.kind);
-                lines.push(Line::Head(hit.kind));
+                if hit.kind == AppKind::Windows {
+                    last = Some(lines.len());
+                }
+                // An open one stands below the line for all of them, which is the heading then.
+                let one_line = by_type && hit.kind == AppKind::Windows && self.hide;
+                if !one_line || !query.is_empty() {
+                    lines.push(Line::Head(hit.kind));
+                }
             }
             self.push_row(i, &mut lines);
         }
@@ -1048,7 +1062,11 @@ impl State {
             for i in windows.into_iter().filter(|_| self.show_windows) {
                 self.push_row(i, &mut part);
             }
-            let at = if self.windows_first { 0 } else { lines.len() };
+            let at = match (by_type, self.windows_first) {
+                (true, _) => last.unwrap_or(lines.len()),
+                (_, true) => 0,
+                _ => lines.len(),
+            };
             lines.splice(at..at, part);
         }
         self.tops.clear();

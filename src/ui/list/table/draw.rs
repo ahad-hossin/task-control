@@ -1,5 +1,6 @@
 //! How the table looks: columns and their places, the head, the rows, and the line above them.
 
+use crate::apps::AppKind;
 use crate::control::Prio;
 use crate::model::*;
 use crate::ui::actions::{prio_name, why_not, Verb};
@@ -34,6 +35,8 @@ fn indent(depth: u8) -> f32 {
 const SIDE_H: f32 = 12.0;
 const APP: Font = font(13, 500);
 const TOTAL: Font = font(13, 600);
+/// The heading of a group.
+const TYPE: Font = TOTAL;
 const HEAD_NAME: Font = font(12, 400);
 /// The name beside columns that the user has chosen: they are scrolled, so it need not be cut.
 const NAME_BESIDE: f32 = 220.0;
@@ -646,6 +649,16 @@ impl State {
     }
 }
 
+/// The heading of a group.
+fn type_text(kind: AppKind, n: usize) -> String {
+    let name = match kind {
+        AppKind::App => "Apps",
+        AppKind::Background => "Background processes",
+        AppKind::Windows => "Windows processes",
+    };
+    format!("{name} ({n})")
+}
+
 /// The lines in view, in `r`.
 pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     let sys = m.sys.clone();
@@ -897,13 +910,24 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
                 });
                 cells.push((y, n));
             }
+            Line::Head(kind) => {
+                let of = |l: &&Line| matches!(l, Line::Row(i) if s.rows[*i].kind == kind);
+                let text = type_text(kind, s.lines.iter().filter(of).count());
+                let at = rect(r.x + TWIST, y, name_end - r.x - TWIST, ROW_H);
+                g.text(&text, at, TYPE, t.text_secondary, Align::Left);
+                let id = super::super::HEAD + kind as u32;
+                ui.add(Widget::new(id, Role::Text, seen, text));
+            }
             Line::Windows => {
                 let (count, _) = s.left_out();
                 ground(g, ui, WINDOWS, ui.focus == Some(WINDOWS));
                 draw_twist(g, (r.x, mid), s.show_windows, t);
-                let text = windows_text(count);
+                let (text, font) = match tb.by_type() {
+                    true => (type_text(AppKind::Windows, count), TYPE),
+                    false => (windows_text(count), APP),
+                };
                 let at = rect(r.x + TWIST, y, name_end - r.x - TWIST, ROW_H);
-                g.text(&text, at, APP, t.text_secondary, Align::Left);
+                g.text(&text, at, font, t.text_secondary, Align::Left);
                 let vals = tb.sum(s.rows.iter().filter(|r| s.is_left_out(r)).map(|r| r.app));
                 let of = Cells {
                     vals: &vals,

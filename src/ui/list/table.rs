@@ -407,6 +407,8 @@ pub struct Group {
     procs: Vec<usize>,
     /// How many of them are of other apps than the one it is named after.
     pub others: usize,
+    /// One of them has a window.
+    window: bool,
     /// One of its windows does not answer.
     hung: bool,
     since: i64,
@@ -671,7 +673,9 @@ pub(super) fn take_now(m: &mut Monitor) {
         row.vals.add(&t.vals[i]);
         row.procs.push(i);
         row.others += usize::from(p.app != t.places[i].top);
-        row.hung |= t.windows.get(&p.key.pid).is_some_and(|w| w.hung);
+        let shown = t.windows.get(&p.key.pid);
+        row.window |= shown.is_some();
+        row.hung |= shown.is_some_and(|w| w.hung);
         row.since = row.since.min(p.key.start);
         row.prio = row.prio.filter(|v| p.more.is_some_and(|m| m.prio == *v));
     }
@@ -864,6 +868,17 @@ impl State {
         self.sort.down == self.sort.col.high_first()
     }
 
+    /// By name the rows are in groups: apps, background, Windows. By a value they are not, so that
+    /// what uses the most is at the top.
+    pub(super) fn by_type(&self) -> bool {
+        self.on && self.sort.col == Name
+    }
+
+    /// A process in this row has a window.
+    pub(super) fn has_window(&self, app: u32) -> bool {
+        self.on && self.rows.get(&app).is_some_and(|r| r.window)
+    }
+
     pub(super) fn sort_rows(&self, rows: &mut Vec<RowVm>) {
         let none = Group::default();
         let key = |r: &RowVm| {
@@ -884,7 +899,11 @@ impl State {
             key
         };
         let mut all: Vec<(Order, RowVm)> = rows.drain(..).map(|r| (key(&r), r)).collect();
-        all.sort_by(|a, b| a.0.cmp(&b.0, self.is_down()));
+        let kind = |r: &RowVm| self.by_type().then_some(r.kind as u8);
+        all.sort_by(|a, b| {
+            let group = kind(&a.1).cmp(&kind(&b.1));
+            group.then_with(|| a.0.cmp(&b.0, self.is_down()))
+        });
         rows.extend(all.into_iter().map(|r| r.1));
     }
 
