@@ -406,6 +406,7 @@ fn sentence(s: &Stored, what: &Subject) -> String {
         Kind::Wake => "The PC woke up.".into(),
         Kind::Unexpected => "Windows ended without shutting down.".into(),
         Kind::DiskHealth => with("A drive reports a problem"),
+        Kind::AppRemoved => with("An app was uninstalled"),
     }
 }
 

@@ -335,7 +335,7 @@ fn readable<T>(read: Result<T>) -> Result<Option<T>> {
 }
 
 /// The command line a link stands for. The target is not looked for or touched.
-fn link(path: &Path) -> Result<String> {
+pub(crate) fn link(path: &Path) -> Result<String> {
     let (mut to, mut args) = (vec![0; 1024], vec![0; MAX_COMMAND]);
     // SAFETY: COM calls; both buffers are longer than what Windows writes into them.
     unsafe {
@@ -578,7 +578,7 @@ pub(crate) fn file_of(command: &str) -> Option<PathBuf> {
 
 /// The file at the start of a command line, and what follows it. Without quotes a path with spaces
 /// is ambiguous: the longest one that is a file.
-fn program(command: &str) -> Option<(PathBuf, &str)> {
+pub(crate) fn program(command: &str) -> Option<(PathBuf, &str)> {
     if let Some(quoted) = command.strip_prefix('"') {
         let (file, rest) = quoted.split_once('"').unwrap_or((quoted, ""));
         return Some((find(file.trim())?, rest));
@@ -622,7 +622,7 @@ fn is_file(path: &Path) -> bool {
 
 /// A full path on a drive in this PC that is not asleep. Network paths are never touched: that could
 /// take minutes, and would sign us in at whatever computer the entry names.
-fn is_awake(path: &Path) -> bool {
+pub(crate) fn is_awake(path: &Path) -> bool {
     let bytes = path.as_os_str().as_encoded_bytes();
     let [letter, b':', b'\\', ..] = *bytes else {
         return false;
@@ -651,7 +651,7 @@ fn is_awake(path: &Path) -> bool {
 }
 
 /// Puts in the values of `%NAMES%`. An unknown one stays, as with Windows.
-pub(super) fn expand(s: &str) -> String {
+pub(crate) fn expand(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
     while let Some((before, after)) = rest.split_once('%') {
@@ -676,10 +676,10 @@ pub(super) fn expand(s: &str) -> String {
 
 /// COM for the calling thread, for as long as this lives. A thread that has another kind already
 /// keeps it, and that serves as well.
-struct Com(bool);
+pub(crate) struct Com(bool);
 
 impl Com {
-    fn start() -> Com {
+    pub(crate) fn start() -> Com {
         // SAFETY: undone in `drop`, on the same thread, only if it succeeded.
         Com(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
     }

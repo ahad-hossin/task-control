@@ -186,6 +186,8 @@ pub struct Shared {
     pub paused: AtomicBool,
     /// The app that is being uninstalled. Changed by the thread "uninstall".
     pub uninstall: Mutex<Option<uninstall::Flow>>,
+    /// How that thread is told to stop, and which flow is the present one.
+    pub(crate) uninstall_ctl: uninstall::Ctl,
     /// Set at the end, and what wakes those in `wait_stop`.
     ending: Mutex<bool>,
     ended: Condvar,
@@ -235,6 +237,7 @@ impl Shared {
             settings: Mutex::default(),
             paused: AtomicBool::new(false),
             uninstall: Mutex::default(),
+            uninstall_ctl: Default::default(),
             ending: Mutex::default(),
             ended: Condvar::new(),
             #[cfg(test)]

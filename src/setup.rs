@@ -96,7 +96,7 @@ const RESTORE: &str = name!(
     r"\restore-task-manager.reg"
 );
 const LINK: &str = name!("Task Control", ".lnk");
-const ENTRY: &str = name!(
+pub(crate) const ENTRY: &str = name!(
     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Task Control",
     ""
 );
