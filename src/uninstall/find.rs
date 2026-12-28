@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use super::guard::{is_claimed, is_gone, Named, Place, World};
 use super::{list, App, Class, Find, Hive, Notes, Origin, What};
 use crate::facts::{self, Sign};
+use crate::lang;
 use crate::reg::{self, Root};
 use crate::system::{services, startup};
 use crate::uninstall::run::Desk;
@@ -447,7 +448,7 @@ struct Search<'a> {
     until: Instant,
 }
 
-const SIMILAR: &str = "Has a similar name";
+const SIMILAR: &str = n!("Has a similar name");
 
 impl Search<'_> {
     fn add(&mut self, what: What, class: Class, why: impl Into<String>) {
@@ -463,7 +464,7 @@ impl Search<'_> {
     fn late(&mut self) -> bool {
         let late = Instant::now() >= self.until;
         if late {
-            self.miss("Not everything: the search took too long".into());
+            self.miss(t!("Not everything: the search took too long").into());
         }
         late
     }
@@ -475,8 +476,8 @@ impl Search<'_> {
         if n.product(name) {
             let sure = n.distinctive(name) && !n.claimed.iter().any(|c| c == name);
             return Some(match sure {
-                true => (Class::Sure, format!("Has exactly the name of {app}")),
-                false => (Class::Probably, SIMILAR.into()),
+                true => (Class::Sure, tf!("Has exactly the name of {app}", app = app)),
+                false => (Class::Probably, lang::get(SIMILAR).into()),
             });
         }
         if n.others.contains(name) {
@@ -493,7 +494,7 @@ impl Search<'_> {
             && !n.maker(name)
             && !n.others.contains(name)
             && self.traces.programs.iter().any(|p| fold(p) == name);
-        (program || n.starts(name)).then(|| (Class::Probably, SIMILAR.into()))
+        (program || n.starts(name)).then(|| (Class::Probably, lang::get(SIMILAR).into()))
     }
 
     /// A folder or key in one of the app's maker.
@@ -504,7 +505,7 @@ impl Search<'_> {
             let sure = !n.others.contains(name) && !n.claimed.iter().any(|c| c == name);
             let class = if sure { Class::Sure } else { Class::Probably };
             let app = &self.app.name;
-            return Some((class, format!("Data of {app}, by maker and name")));
+            return Some((class, tf!("Data of {app}, by maker and name", app = app)));
         }
         if n.others.contains(name) {
             return None;
@@ -545,9 +546,9 @@ fn search_with(
     } else {
         s.installed(world);
         if s.is_twice(world) {
-            s.miss(format!(
-                "what another installation of {} uses too",
-                app.name
+            s.miss(tf!(
+                "what another installation of {app} uses too",
+                app = app.name
             ));
         } else {
             s.folders(world);
@@ -592,14 +593,17 @@ impl Search<'_> {
             return;
         }
         if let Some((hive, key)) = self.app.entry(sid.unwrap_or_default()) {
-            let why = format!("{}'s entry in the list of apps", self.app.name);
+            let why = tf!("{app}'s entry in the list of apps", app = self.app.name);
             self.add(What::Key(hive, key), Class::Sure, why);
         }
     }
 
     /// What was noted as starting its programs, is still there, and now starts nothing.
     fn started(&mut self) {
-        let why = format!("Started a program of {} that is gone", self.app.name);
+        let why = tf!(
+            "Started a program of {app} that is gone",
+            app = self.app.name
+        );
         for (what, program) in &self.traces.starts {
             if self.pc.starts.iter().any(|(now, _)| now == what) && is_gone(program) {
                 self.add(what.clone(), Class::Sure, why.clone());
@@ -623,10 +627,10 @@ impl Search<'_> {
             apps && within(&folder, at) && !same(&folder, at)
         });
         if usual && self.traces.proven {
-            let why = format!("{} was installed here", self.app.name);
+            let why = tf!("{app} was installed here", app = self.app.name);
             self.folder(folder, Class::Sure, why);
         } else {
-            self.folder(folder, Class::Probably, "Its entry names this folder");
+            self.folder(folder, Class::Probably, t!("Its entry names this folder"));
         }
     }
 
@@ -650,7 +654,7 @@ impl Search<'_> {
                 return;
             }
             let Some(inside) = listed(base) else {
-                self.miss(format!("{} could not be read", base.display()));
+                self.miss(tf!("{file} could not be read", file = base.display()));
                 continue;
             };
             for (name, path, meta) in inside {
@@ -661,14 +665,15 @@ impl Search<'_> {
                 let name = fold(&name);
                 if *place == Temp {
                     if self.names.product(&name) && self.names.distinctive(&name) {
-                        let why = format!("Temporary files of {}", self.app.name);
+                        let why = tf!("Temporary files of {app}", app = self.app.name);
                         self.folder(path, Class::Sure, why);
                     }
                 } else if self.names.maker(&name) {
                     self.maker_folder(&name, path);
                 } else if let Some((class, mut why)) = self.by_name(&name) {
-                    if why == SIMILAR && self.names.starts(&name) && self.same_signer(&path) {
-                        why = "Made by the same company".into();
+                    let similar = class == Class::Probably; // see `by_name`
+                    if similar && self.names.starts(&name) && self.same_signer(&path) {
+                        why = t!("Made by the same company").into();
                     }
                     self.folder(path, class, why);
                 }
@@ -679,15 +684,15 @@ impl Search<'_> {
     /// A maker's folder as a whole is never offered, unless nothing is in it.
     fn maker_folder(&mut self, name: &str, path: PathBuf) {
         let Some(inside) = listed(&path) else {
-            self.miss(format!("{} could not be read", path.display()));
+            self.miss(tf!("{file} could not be read", file = path.display()));
             return;
         };
         let ours = self.names.makers.iter().any(|m| m == name);
         let empty = fs::read_dir(&path).is_ok_and(|mut d| d.next().is_none());
         if self.names.product(name) && !self.names.other_makers.contains(name) {
-            self.folder(path, Class::Probably, SIMILAR);
+            self.folder(path, Class::Probably, lang::get(SIMILAR));
         } else if ours && empty {
-            self.folder(path, Class::Probably, "An empty folder of its maker");
+            self.folder(path, Class::Probably, t!("An empty folder of its maker"));
         } else if ours {
             for (name, path, meta) in inside {
                 if let Some((class, why)) = self.in_maker(&fold(&name)).filter(|_| meta.is_dir()) {
@@ -721,13 +726,13 @@ impl Search<'_> {
             (Hive::Machine, r"SOFTWARE\WOW6432Node"),
         ];
         let user = self.pc.sid.clone();
-        places.extend(user.map(|sid| (Hive::User(sid), "Software")));
+        places.extend(user.map(|sid| (Hive::User(sid), "Software"))); // lang: no
         for (hive, base) in places {
             if self.late() {
                 return;
             }
             let Some(keys) = (self.pc.keys)(&hive, base) else {
-                self.miss("Part of the registry could not be read".into());
+                self.miss(t!("Part of the registry could not be read").into());
                 continue;
             };
             for key in keys {
@@ -745,7 +750,7 @@ impl Search<'_> {
                 let ours = self.names.makers.contains(&name);
                 if (self.pc.bare)(&hive, &path) {
                     if ours {
-                        let why = "An empty key of its maker";
+                        let why = t!("An empty key of its maker");
                         self.add(What::Key(hive.clone(), path), Class::Probably, why);
                     }
                 } else if ours {
@@ -756,7 +761,11 @@ impl Search<'_> {
                         }
                     }
                 } else if self.names.product(&name) && !self.names.other_makers.contains(&name) {
-                    self.add(What::Key(hive.clone(), path), Class::Probably, SIMILAR);
+                    self.add(
+                        What::Key(hive.clone(), path),
+                        Class::Probably,
+                        lang::get(SIMILAR),
+                    );
                 }
             }
         }
@@ -768,7 +777,7 @@ impl Search<'_> {
                 continue;
             }
             let Some(inside) = listed(base) else {
-                self.miss(format!("{} could not be read", base.display()));
+                self.miss(tf!("{file} could not be read", file = base.display()));
                 continue;
             };
             for (name, path, meta) in inside {
@@ -791,7 +800,7 @@ impl Search<'_> {
                     .filter(|p| !WORDS.contains(&p.as_str()))
                     .any(|p| program.contains(p.as_str()) || p.contains(&program));
                 let class = if named { Class::Sure } else { Class::Probably };
-                let why = format!("Crash report of {}", self.app.name);
+                let why = tf!("Crash report of {app}", app = self.app.name);
                 self.add(What::File(path), class, why);
             }
         }
@@ -811,7 +820,11 @@ impl Search<'_> {
             }
             let folder = base.join(&family);
             if fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) {
-                self.add(What::Folder(folder), Class::Sure, "Data of this Store app");
+                self.add(
+                    What::Folder(folder),
+                    Class::Sure,
+                    t!("Data of this Store app"),
+                );
             }
         }
     }
@@ -865,7 +878,7 @@ impl Search<'_> {
         let finds = finds.collect();
         if short {
             self.miss(
-                "Some folders were not counted to the end: they are larger than shown".into(),
+                t!("Some folders were not counted to the end: they are larger than shown").into(),
             );
         }
         (finds, self.notes)
@@ -907,7 +920,7 @@ impl Pc {
             None => blind = true,
         }
         if blind {
-            missed.push("The list of installed apps could not be read".into());
+            missed.push(t!("The list of installed apps could not be read").into());
         }
         Pc {
             starts: starts(world, sid.as_deref(), &mut missed),
@@ -953,7 +966,7 @@ fn starts(
     for (hive, key) in run {
         let (root, at) = in_hive(&hive, key);
         let Ok(names) = reg::values(root, &at) else {
-            missed.push("Startup entries could not be read".into());
+            missed.push(t!("Startup entries could not be read").into());
             continue;
         };
         for name in names {
@@ -977,7 +990,7 @@ fn starts(
                 .filter(|s| !s.driver)
                 .map(|s| (What::Service(s.id), startup::file_of(&s.path))),
         ),
-        Err(_) => missed.push("Services could not be read".into()),
+        Err(_) => missed.push(t!("Services could not be read").into()),
     }
     shortcuts(world, &mut found);
     found

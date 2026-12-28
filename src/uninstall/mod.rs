@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::events::{self, Event, Kind, Who};
+use crate::lang;
 use crate::recorder::{lock, Notice, Shared};
 use crate::reg::{self, Root};
 use crate::ui::{fmt, WM_QUERY_DONE};
@@ -68,7 +69,7 @@ pub enum How {
     Package(String),
     /// Its uninstaller is gone.
     Missing,
-    /// It cannot be uninstalled, and why.
+    /// It cannot be uninstalled, and why, in English: `lang::get` shows it.
     Refused(&'static str),
 }
 
@@ -271,9 +272,9 @@ impl Hands for Real {
     }
 }
 
-const BUSY: &str = "Another app is being uninstalled";
+const BUSY: &str = n!("Another app is being uninstalled");
 const RUNS: &str =
-    "Its uninstaller may still be running. When it is not, restart Task Control and try again.";
+    n!("Its uninstaller may still be running. When it is not, restart Task Control and try again.");
 
 /// Starts the flow for `app`. `forced`: without its uninstaller. Refused while there is another.
 pub fn begin(s: &Arc<Shared>, app: App, forced: bool) -> Result<(), String> {
@@ -282,7 +283,7 @@ pub fn begin(s: &Arc<Shared>, app: App, forced: bool) -> Result<(), String> {
 
 fn begin_with(s: &Arc<Shared>, app: App, forced: bool, hands: impl Hands) -> Result<(), String> {
     if let How::Refused(why) = app.how {
-        return Err(why.into());
+        return Err(lang::get(why).into());
     }
     let ctl = &s.uninstall_ctl;
     let number;
@@ -290,7 +291,7 @@ fn begin_with(s: &Arc<Shared>, app: App, forced: bool, hands: impl Hands) -> Res
         let mut flow = lock(&s.uninstall);
         // Under this lock, by which `update` looks here after it has said so.
         if update::installing(s) {
-            return Err(update::INSTALLING.into());
+            return Err(lang::get(update::INSTALLING).into());
         }
         let failed = match flow.as_ref() {
             None => false,
@@ -298,17 +299,17 @@ fn begin_with(s: &Arc<Shared>, app: App, forced: bool, hands: impl Hands) -> Res
             // Its uninstaller failed, and the user now wants it gone without it.
             Some(f) if forced && f.app.id == app.id => match f.step {
                 Step::StillInstalled(_) => !ctl.no_force.load(SeqCst),
-                _ => return Err(BUSY.into()),
+                _ => return Err(lang::get(BUSY).into()),
             },
-            Some(_) => return Err(BUSY.into()),
+            Some(_) => return Err(lang::get(BUSY).into()),
         };
         // Windows Installer and the Store keep lists of their own, which would be left wrong.
         let may = app.how == How::Missing || failed && matches!(app.how, How::Command(_));
         if forced && !may {
-            return Err("This app can only be removed by its uninstaller".into());
+            return Err(t!("This app can only be removed by its uninstaller").into());
         }
         if forced && lock(&ctl.running).contains(&app.id) {
-            return Err(RUNS.into());
+            return Err(lang::get(RUNS).into());
         }
         ctl.stop.store(false, SeqCst);
         ctl.no_force.store(false, SeqCst);
@@ -346,7 +347,11 @@ fn spawn(
         .spawn(run)
         .is_err()
     {
-        set(s, number, Step::Failed("Windows could not start it".into()));
+        set(
+            s,
+            number,
+            Step::Failed(t!("Windows could not start it").into()),
+        );
     }
 }
 
@@ -369,7 +374,7 @@ fn keep(s: &Shared, number: u64, left: Option<Listed>) {
 }
 
 fn installed_again(app: &App) -> String {
-    format!("{} is installed again.", app.name)
+    tf!("{app} is installed again.", app = app.name)
 }
 
 /// False once the flow was dropped or the program ends.
@@ -453,7 +458,7 @@ fn uninstall_flow(
         if !finds.iter().any(|f| f.what == what) {
             finds.push(Find {
                 what,
-                why: format!("{}'s entry in the list of apps", app.name),
+                why: tf!("{app}'s entry in the list of apps", app = app.name),
                 class: Class::Sure,
                 size: None,
                 ticked: true,
@@ -516,8 +521,8 @@ fn remove_with(s: &Arc<Shared>, mut ticked: Vec<What>, hands: impl Hands) {
         }
         if update::installing(s) {
             return s.notify(Notice::Say {
-                title: "Nothing was removed".into(),
-                text: update::INSTALLING.into(),
+                title: t!("Nothing was removed").into(), // lang: max 63
+                text: lang::get(update::INSTALLING).into(),
                 warning: true,
             });
         }
@@ -535,7 +540,11 @@ fn remove_with(s: &Arc<Shared>, mut ticked: Vec<What>, hands: impl Hands) {
         let again = || {
             let now = hands.listed(&desk, &app).map_err(|why| {
                 let name = &app.name;
-                format!("It could not be checked whether {name} is installed again. {why}")
+                let text = tf!(
+                    "It could not be checked whether {app} is installed again.",
+                    app = name
+                );
+                format!("{text} {why}")
             })?;
             let mut left = lock(&ctl.left);
             if !left.as_ref().is_some_and(|l| l.is_still(&now)) {
@@ -581,6 +590,8 @@ fn entry_went(app: &App, ticked: &[What], outcome: &Outcome) -> bool {
 }
 
 fn record(s: &Arc<Shared>, app: &App, t: i64, outcome: Option<&Outcome>, n: u32) {
+    // It is stored, so all of it is English. `lang::stored` shows it.
+    // lang: no
     let mut detail = Vec::new();
     for (label, value) in [("Publisher", &app.publisher), ("Version", &app.version)] {
         if !value.is_empty() {
@@ -591,7 +602,7 @@ fn record(s: &Arc<Shared>, app: &App, t: i64, outcome: Option<&Outcome>, n: u32)
         detail.push(format!(
             "Moved to the Recycle Bin: {} ({})",
             o.files,
-            fmt::bytes(o.bytes)
+            lang::english(|| fmt::bytes(o.bytes))
         ));
         detail.push(format!("Registry entries removed: {}", o.entries));
         detail.extend(o.backup.iter().map(|b| format!("Backup: {b}")));
