@@ -557,7 +557,7 @@ fn set_disabled_time(key: &str, now: u64) -> Result<()> {
 
 /// The program a command line starts, or the DLL it loads through `rundll32`. `None` if there is no
 /// such file, or it was not looked for; see `Item::file`.
-fn file_of(command: &str) -> Option<PathBuf> {
+pub(crate) fn file_of(command: &str) -> Option<PathBuf> {
     let command = expand(command);
     let (file, rest) = program(command.trim())?;
     let is_rundll = file

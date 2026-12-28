@@ -533,8 +533,9 @@ impl Screen for AiPanel {
         y = head(g, ui, SEES_HEAD, y, "What it can see");
         let text = "Your apps, who made them, where they lie and what they use. What starts with \
                     Windows, services and drivers, events, and open connections with the addresses \
-                    they lead to.\nNever what is in your files or windows, or what you type. Your \
-                    user name is taken out of paths.";
+                    they lead to. When your hosts file changes: how many lines, and the names of \
+                    the websites and computers in them.\nNothing else that is in your files, and \
+                    never your windows or what you type. Your user name is taken out of paths.";
         y = Self::say(g, ui, SEES, (at(y), SMALL, false), text, t) + 16.0;
 
         y = head(g, ui, KNOW_HEAD, y, "Good to know");

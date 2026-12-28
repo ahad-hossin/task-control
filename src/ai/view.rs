@@ -3,8 +3,9 @@
 //! Nothing here changes anything but `flag`, and `came` and `log` for the client itself. A list gives at most one page; its `next` goes back
 //! as `after`. Every function blocks, and a failed read says so in `error`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::ErrorKind;
+use std::net::IpAddr;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::sync_channel;
 use std::sync::Arc;
@@ -28,6 +29,7 @@ use crate::ai::{About, Client, ClientState, Flag, FlagState, Level, NewFlag, Sub
 use crate::apps::{fold, is_file_path, AppMeta};
 use crate::control;
 use crate::events::store::{self, Filter};
+use crate::events::system::HOSTS_LINES;
 use crate::events::{Group, Kind};
 use crate::facts::{self, Sign};
 use crate::model::{
@@ -707,43 +709,33 @@ fn startup_file(item: &Item) -> Option<String> {
     }
 }
 
-/// The program of a command line and nothing that follows it. When that cannot be told, the part
-/// up to the first space: too little rather than an argument.
+/// The program of a command line and nothing that follows it: the file on this PC that it starts.
+/// When there is none, only what is surely no argument, which can be too little.
 fn program_of(line: &str) -> String {
-    let line = line.trim();
-    let (text, quoted) = match line.strip_prefix('"') {
-        Some(rest) => (rest.split('"').next().unwrap_or_default(), true),
-        None => (line, false),
-    };
-    // No letter changes its length, so the places fit both texts.
-    let lower = text.to_ascii_lowercase();
-    let end = [".exe", ".sys", ".dll", ".com", ".bat", ".cmd", ".lnk"]
-        .iter()
-        .flat_map(|ext| lower.match_indices(ext).map(|(at, ext)| at + ext.len()))
-        .filter(|&end| matches!(lower.as_bytes().get(end), None | Some(b' ' | b',')))
-        .min();
-    let program = end.and_then(|end| text.get(..end)).filter(|p| {
-        // An argument before the first such name: the name is part of the arguments.
-        let switch = p
-            .split(' ')
-            .skip(1)
-            .any(|w| w.starts_with('/') || (w.len() > 1 && w.starts_with('-')));
-        !switch && !p.contains(['=', '"'])
-    });
-    // A full path, or one word.
-    let program = program.filter(|p| {
-        let first = p.split(' ').next().unwrap_or_default();
-        first == *p || first.contains(['\\', '%'])
-    });
-    match program {
-        Some(p) => p.to_string(),
-        None if quoted && !text.contains([' ']) => text.to_string(),
-        None => text
-            .split([' ', '"', '\t'])
+    let line = services::full(line.trim());
+    if let Some(file) = startup::file_of(&line) {
+        return file.to_string_lossy().into_owned();
+    }
+    let first = |s: &str| {
+        s.split([' ', '\t', '"'])
             .next()
             .unwrap_or_default()
-            .to_string(),
+            .to_string()
+    };
+    let Some(quoted) = line.strip_prefix('"') else {
+        return first(&line);
+    };
+    let text = quoted.split('"').next().unwrap_or_default();
+    // All of it can stand in the quotes, arguments too.
+    let mut words: Vec<_> = text.split([' ', '\t']).collect();
+    words.pop();
+    let ends = |w: &&str| w.rsplit('\\').next().is_some_and(|n| n.contains('.'));
+    let switch = [" -", " /", "="].iter().any(|s| text.contains(s));
+    let drives = text.matches(':').count();
+    if switch || drives > 1 || words.iter().any(ends) {
+        return first(text);
     }
+    text.to_string()
 }
 
 fn startup_rows(items: &[Item], commands: bool, after: u64) -> String {
@@ -854,6 +846,44 @@ fn detail_line(kind: Kind, line: &str) -> String {
     }
 }
 
+/// Of the hosts file only how many lines came or went, and the names in them. The rest of a line is
+/// what somebody has written into a file, and can be anything.
+fn hosts_lines(detail: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (label, what) in [("Added: ", "added"), ("Removed: ", "removed")] {
+        let lines: Vec<_> = detail
+            .lines()
+            .filter_map(|l| l.strip_prefix(label))
+            .collect();
+        if lines.is_empty() {
+            continue;
+        }
+        let more = match lines.len() >= HOSTS_LINES {
+            true => " or more",
+            false => "",
+        };
+        out.push(format!("Lines {what}: {}{more}", lines.len()));
+        let names: BTreeSet<&str> = lines.iter().flat_map(|l| host_names(l)).collect();
+        if !names.is_empty() {
+            let names: Vec<_> = names.into_iter().collect();
+            out.push(format!("Host names {what}: {}", names.join(" ")));
+        }
+    }
+    if out.is_empty() {
+        out.push("Changed, too large to compare".into());
+    }
+    out
+}
+
+/// The names in a line that Windows would take: an address, names, and maybe a comment.
+fn host_names(line: &str) -> impl Iterator<Item = &str> {
+    let line = line.split('#').next().unwrap_or_default();
+    let mut words = line.split_whitespace();
+    let is_line = words.next().is_some_and(|w| w.parse::<IpAddr>().is_ok());
+    let ok = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_');
+    words.filter(move |w| is_line && w.len() <= 253 && w.bytes().all(ok))
+}
+
 fn event_rows(list: &[store::Stored], commands: bool) -> String {
     let mut page = Page::new(PAGE);
     for e in list {
@@ -865,17 +895,12 @@ fn event_rows(list: &[store::Stored], commands: bool) -> String {
         if let Some(app) = e.app {
             row.id("app", "app", app);
         }
-        let lines: Vec<String> =
-            e.ev.detail
-                .lines()
-                .map(|line| {
-                    if commands {
-                        line.to_string()
-                    } else {
-                        detail_line(e.ev.kind, line)
-                    }
-                })
-                .collect();
+        let lines = e.ev.detail.lines();
+        let lines: Vec<String> = match e.ev.kind {
+            Kind::Hosts => hosts_lines(&e.ev.detail),
+            _ if commands => lines.map(str::to_string).collect(),
+            kind => lines.map(|line| detail_line(kind, line)).collect(),
+        };
         let mut pc = Pc::new();
         pc.text("subject", &e.ev.subject, NAME).lines(
             "detail",
@@ -1276,6 +1301,10 @@ mod tests {
             format!(r"cmd /c C:\x.exe {secret}"),
             format!(r"C:\a\x /c y.exe {secret}"),
             format!("x.cmd {secret}"),
+            r"C:\Tools\mount.vbs hunter2 C:\Tools\vc.exe".into(),
+            r#""C:\Tools\mount.vbs hunter2 C:\Tools\vc.exe""#.into(),
+            r#""C:\Tools\mount.vbs hunter2.exe""#.into(),
+            r"C:\Tools\mount hunter2.exe".into(),
         ];
         let t = Test::new("commands");
         for (i, line) in lines.iter().enumerate() {
@@ -1305,12 +1334,46 @@ mod tests {
             }
         }
         assert_eq!(program_of(&lines[0]), r"C:\a b\x.exe");
-        assert_eq!(program_of(&lines[1]), r"C:\a b\x.exe");
-        assert_eq!(
-            program_of(r"%windir%\system32\y.exe"),
-            r"%windir%\system32\y.exe"
-        );
+        assert_eq!(program_of(&lines[1]), r"C:\a");
+        // A file that is there is told apart from what follows it, also without quotes.
+        let dir = std::env::temp_dir().join(format!("tc view {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("my app.exe");
+        std::fs::write(&file, "").unwrap();
+        let path = file.to_str().unwrap();
+        assert_eq!(program_of(&format!("{path} hunter2 C:\\b.exe")), path);
+        let _ = std::fs::remove_dir_all(dir);
+        let system = std::env::var("SystemRoot").unwrap() + r"\system32\ntdll.dll";
+        for start in [r"%windir%", r"\SystemRoot"] {
+            let found = program_of(&format!(r"{start}\system32\ntdll.dll"));
+            assert!(found.eq_ignore_ascii_case(&system), "{found}");
+        }
         assert_eq!(program_of(""), "");
+    }
+
+    #[test]
+    fn of_the_hosts_file_only_host_names() {
+        let t = Test::new("hosts");
+        lock(&t.view.shared.settings).insert(COMMANDS.into(), "1".into());
+        let detail = "Added: 10.1.2.3 bank.example nas.example # the password is hunter2\n\
+                      Added: # hunter2 was here\nAdded: hunter2 is no address\n\
+                      Added: 10.1.2.4 hunter2@example <hunter2>\n\
+                      Removed: ::1 old.example";
+        t.events(vec![event(Kind::Hosts, "hosts", "hosts", detail)]);
+        let a = t.view.events(None, None, 0, 0, 0);
+        assert!(!a.contains("hunter2") && !a.contains("10.1.2"), "{a}");
+        assert!(a.contains("Lines added: 4"), "{a}");
+        assert!(
+            a.contains("Host names added: bank.example nas.example"),
+            "{a}"
+        );
+        assert!(a.contains("Host names removed: old.example"), "{a}");
+        let many = "Added: 0.0.0.0 a.example\n".repeat(HOSTS_LINES);
+        assert_eq!(hosts_lines(&many)[0], "Lines added: 20 or more");
+        assert_eq!(
+            hosts_lines("Changed, too large to compare"),
+            ["Changed, too large to compare"]
+        );
     }
 
     /// The IDs of the rows of all pages, and whether each page stayed under 60 KB.

@@ -666,7 +666,8 @@ fn home(id: &str, base: &str, path: &str) -> Home {
     }
 }
 
-fn service_dll(id: &str, base: &str) -> Option<String> {
+/// `base` is the ID without what Windows adds for a user.
+pub(crate) fn service_dll(id: &str, base: &str) -> Option<String> {
     const ALL: &str = r"SYSTEM\CurrentControlSet\Services";
     [id, base].iter().find_map(|name| {
         let keys = [
@@ -694,6 +695,11 @@ fn file_of(path: &str) -> String {
             &path[..end.map_or(path.len(), |e| e + 4)]
         }
     };
+    full(file)
+}
+
+/// The start of a path or command line as only services write it, as other programs do.
+pub(crate) fn full(file: &str) -> String {
     let file = file.strip_prefix(r"\??\").unwrap_or(file);
     let windows = windows_dir();
     for start in [r"%systemroot%\", r"%windir%\", r"\systemroot\"] {

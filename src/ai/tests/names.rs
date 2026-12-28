@@ -39,6 +39,7 @@ const VIEW: &str = "
     crate::apps: AppMeta fold is_file_path
     crate::control: guard_of
     crate::events: Group Kind
+    crate::events::system: HOSTS_LINES
     crate::events::store: Filter Stored one page
     crate::facts: Sign content
     crate::model: A_CPU A_DISK_R A_DISK_W A_GPU A_MEM A_NET_RX A_NET_TX ProcKey ProcNow S_CPU S_GPU S_MEM S_MEM_TOTAL
@@ -46,10 +47,11 @@ const VIEW: &str = "
     crate::recorder: Notice Reply Shared lock
     crate::reg: Root text
     crate::sample::nt: command_line
-    crate::system::services: Care Run Service list
-    crate::system::startup: Item Source list
+    crate::system::services: Care Run Service full list
+    crate::system::startup: Item Source file_of list
     rusqlite: Connection OptionalExtension Result
     std::io: ErrorKind
+    std::net: IpAddr
     windows::Win32::Foundation: FILETIME
     windows::Win32::Security::Cryptography: BCRYPT_SHA256_ALG_HANDLE BCryptHash
     windows::Win32::System::Threading: GetProcessTimes OpenProcess PROCESS_QUERY_LIMITED_INFORMATION

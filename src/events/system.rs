@@ -38,7 +38,7 @@ const TEXT: u64 = 256 * 1024;
 /// And up to this size its hash is kept.
 const HASHED: u64 = 8 * 1024 * 1024;
 /// Lines of the hosts file that one event lists, each way.
-const LINES: usize = 20;
+pub(crate) const HOSTS_LINES: usize = 20;
 
 /// One for each of the places that are watched.
 pub fn sources(_shared: &Arc<Shared>) -> Sources {
@@ -389,7 +389,7 @@ fn hosts_events(ctx: &mut Ctx, value: Option<String>) -> Vec<Event> {
             let mut out = Vec::new();
             for (label, from, other) in [("Added", &is, &was), ("Removed", &was, &is)] {
                 let other: HashSet<_> = other.iter().collect();
-                let new = from.iter().filter(|l| !other.contains(l)).take(LINES);
+                let new = from.iter().filter(|l| !other.contains(l)).take(HOSTS_LINES);
                 out.extend(new.map(|l| format!("{label}: {}", clean(l, 500))));
             }
             if out.is_empty() {
