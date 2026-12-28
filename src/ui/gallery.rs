@@ -304,7 +304,11 @@ pub fn frame_with(
         for (i, p) in ready.enumerate() {
             let at = rect(
                 RAIL_EDGE,
-                52.0 + i as f32 * 56.0,
+                if p == Page::Notifications {
+                    h - 172.0
+                } else {
+                    52.0 + i as f32 * 56.0
+                },
                 RAIL_W - 2.0 * RAIL_EDGE,
                 52.0,
             );

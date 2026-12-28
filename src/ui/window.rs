@@ -313,6 +313,8 @@ pub struct Window {
     front: Option<Front>,
     /// Top of the mark of the chosen page in the rail.
     mark: Animated,
+    /// The page it is at.
+    mark_of: Option<Page>,
     /// When the blurred page behind what is in front was last made, or found not to be wanted.
     frosted: Option<Instant>,
     /// Surfaces may be glass, as found by `check_glass` at that time.
@@ -422,6 +424,7 @@ impl Window {
             pop: Animated::new(0.0),
             front: None,
             mark: Animated::new(0.0),
+            mark_of: None,
             frosted: None,
             glass: false,
             looked: None,
@@ -1782,7 +1785,17 @@ impl Window {
         }
     }
 
-    /// The pages from the top, Run and Settings at the bottom. `h` is the height of the window.
+    /// Where the item of a page is in the rail: from the top, or above Run and Settings.
+    fn rail_y(&self, page: Page, h: f32) -> f32 {
+        if page == Page::Notifications {
+            return h - 8.0 - RAIL_ITEM.0 - 2.0 * RAIL_ITEM.1;
+        }
+        let i = self.make.ready.iter().position(|p| *p == page);
+        TITLE_H + 8.0 + i.unwrap_or(0) as f32 * RAIL_ITEM.1
+    }
+
+    /// The main pages from the top; Alerts, Run and Settings at the bottom. `h` is the height of
+    /// the window.
     fn draw_rail(&mut self, g: &mut Gfx, h: f32, t: &Theme) {
         if high_contrast_theme(t) {
             g.line((RAIL_W, TITLE_H), (RAIL_W, h), t.text, 1.0, false);
@@ -1791,12 +1804,14 @@ impl Window {
         let panel = self.panel.as_ref().map(|p| p.what);
         let menu = self.ui.menu.as_ref().is_some_and(|m| m.owner == COG);
         // The mark of the chosen page glides to it.
-        if let Some(i) = self.make.ready.iter().position(|p| *p == self.page) {
-            let y = TITLE_H + 8.0 + i as f32 * RAIL_ITEM.1;
-            if self.mark.target() == 0.0 {
-                self.mark.set(y);
-            } else if self.mark.target() != y {
-                self.mark.go(y, motion::FOLLOW);
+        if self.make.ready.contains(&self.page) {
+            let y = self.rail_y(self.page, h);
+            let from = self.mark_of.replace(self.page);
+            if self.mark.target() != y {
+                match from {
+                    Some(from) if from != self.page => self.mark.go(y, motion::FOLLOW),
+                    _ => self.mark.set(y), // it is new, or the window has another height
+                }
             }
             let at = rect(
                 RAIL_EDGE,
@@ -1806,10 +1821,10 @@ impl Window {
             );
             g.rrect(at, 10.0, Some(t.nav_pill), edge(t));
         }
-        let pages = self.make.ready.iter().enumerate();
+        let pages = self.make.ready.iter();
         let mut items: Vec<_> = pages
-            .map(|(i, p)| {
-                let y = TITLE_H + 8.0 + i as f32 * RAIL_ITEM.1;
+            .map(|p| {
+                let y = self.rail_y(*p, h);
                 (Some(*p), NAV + *p as u32, p.icon(), p.name(), y)
             })
             .collect();
@@ -3168,6 +3183,36 @@ mod tests {
             panel: Box::new(|_, _| None),
         };
         Window::new(Shared::new(None), make, Some(96))
+    }
+
+    #[test]
+    fn alerts_stand_at_the_foot_above_run_and_settings() {
+        let mut win = with_notifications();
+        let mut g = Gfx::offscreen(853, 959, 96.0).expect("gfx");
+        for size in [DEFAULT, MINIMUM] {
+            win.frame(&mut g, size, false);
+            assert!(!g.end());
+            let rail = win.ui.widgets.iter().filter(|w| w.rect.x == RAIL_EDGE);
+            let rail: Vec<_> = rail.map(|w| (w.name.as_str(), w.rect.y)).collect();
+            let names: Vec<_> = rail.iter().map(|r| r.0).collect();
+            let all = [
+                "Monitor", "Apps", "System", "Events", "Alerts", "Run", "Settings",
+            ];
+            assert_eq!(names, all); // the keyboard goes this way too
+            let gaps: Vec<_> = rail.windows(2).map(|r| r[1].1 - r[0].1).collect();
+            assert!(gaps[3] > RAIL_ITEM.1 + 24.0, "{gaps:?}");
+            assert_eq!(gaps[4..], [RAIL_ITEM.1; 2]);
+            assert_eq!(rail[6].1, size.1 - 8.0 - RAIL_ITEM.0);
+        }
+        // The mark follows the foot of the window at once, and glides from page to page.
+        motion::set_on(true);
+        win.go(Page::Notifications);
+        win.frame(&mut g, DEFAULT, false);
+        assert!(!g.end());
+        assert_ne!(win.mark.value(), win.mark.target());
+        win.frame(&mut g, MINIMUM, false);
+        assert!(!g.end());
+        assert_eq!(win.mark.value(), win.rail_y(Page::Notifications, MINIMUM.1));
     }
 
     #[test]
