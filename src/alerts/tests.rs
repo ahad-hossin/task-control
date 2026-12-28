@@ -12,6 +12,7 @@ use crate::ai::flags::tests::Temp as File;
 use crate::apps::AppMeta;
 use crate::events::{on_db, record, store as diary, test_writer, Event, Kind, Who};
 use crate::facts::Sign;
+use crate::hitch::{Blame, Summary, What, Worst};
 use crate::model::{Entry, ProcKey, ProcNow, Row, SysVals, A_CPU, A_DISK_W, A_MEM, A_NET_TX};
 use crate::model::{S_CPU_TEMP, S_MEM, S_MEM_TOTAL};
 use crate::recorder::{lock, WriterMsg};
@@ -1038,7 +1039,7 @@ fn numbers_do_not_change() {
     for (i, a) in Act::ALL.into_iter().enumerate() {
         assert_eq!(a as usize, i);
     }
-    assert_eq!((Cause::from_i64(0), Cause::from_i64(12)), (None, None));
+    assert_eq!((Cause::from_i64(0), Cause::from_i64(13)), (None, None));
 }
 
 // ----- What the user reads -----
@@ -1139,6 +1140,279 @@ fn sentences_are_short_and_plain() {
     ] {
         assert_eq!(text::span(secs), text);
     }
+}
+
+// ----- A play that stuttered -----
+
+fn play(count: u32, blame: Option<Blame>) -> Summary {
+    // At a full minute, so that the time can be compared.
+    let from = START + 21 * 3600;
+    Summary {
+        secs: 52 * 60 + 10,
+        count,
+        longest_ms: 210,
+        worst: Some(Worst {
+            count,
+            from,
+            to: from + 590,
+        }),
+        blame,
+        lasting: None,
+    }
+}
+
+fn blame(what: What) -> Option<Blame> {
+    Some(Blame {
+        what,
+        hits: 9,
+        of: 14,
+        calm: 400,
+    })
+}
+
+#[test]
+fn a_play_that_stuttered_is_told_with_what_was_busy() {
+    let (shared, dir, thread) = test_writer("alerts-stutter");
+    let app = |path: &str| {
+        let id = lock(&shared.apps).intern(path);
+        let path = path.into();
+        let tx = shared.writer.get().unwrap();
+        tx.send(WriterMsg::NewApp { id, path }).unwrap();
+        id
+    };
+    let (game, drive) = (
+        app(r"D:\nowhere\Night City.exe"),
+        app(r"D:\nowhere\Cloud Drive.exe"),
+    );
+    let list = || on_db(&shared, |db| list(db).unwrap()).unwrap();
+    // Too few, or spread over the evening.
+    stutter(&shared, game, &play(9, blame(What::Disk(drive))));
+    stutter(&shared, game, &Summary::default());
+    assert!(list().is_empty());
+
+    stutter(&shared, game, &play(14, blame(What::Disk(drive))));
+    let a = list().remove(0);
+    assert_eq!(a.title(), "Night City stuttered");
+    assert_eq!(
+        a.why(),
+        "The picture stood still for a moment 14 times. 9 of these came while Cloud Drive used the \
+         disk. That is no proof, but it is worth playing once without it."
+    );
+    assert_eq!(
+        (a.app, a.value, a.usual),
+        (Some(game), Some(14), Some(drive.into()))
+    );
+    assert_eq!((a.live, a.acts()), (false, vec![Act::Details, Act::Normal]));
+    let time = |t| crate::ui::fmt::axis_time(t, DAY);
+    let worst = format!("{} to {}", time(a.first), time(a.last));
+    let facts: Vec<_> = a.facts.iter().map(|f| (&*f.0, &*f.1)).collect();
+    assert_eq!(
+        facts,
+        [
+            ("Stutters", "14 in 52 minutes"),
+            ("Longest", "210 ms"),
+            ("Worst time", &*worst),
+            ("At the same time", "Cloud Drive used the disk, 9 of 14"),
+            ("While it ran well", "Only 4% of the time"),
+        ]
+    );
+
+    // The next play is the same alert. One in which nothing fits does not take away the name.
+    stutter(&shared, game, &play(20, None));
+    let all = list();
+    assert_eq!((all.len(), all[0].count, all[0].value), (1, 2, Some(14)));
+    assert_eq!((all[0].usual, all[0].facts.len()), (Some(drive.into()), 5));
+    assert_eq!(all[0].title(), "Night City stuttered again");
+    stutter(&shared, game, &play(20, blame(What::Vram)));
+    let all = list();
+    assert_eq!((all.len(), all[0].count, all[0].value), (1, 3, Some(20)));
+    assert_eq!(all[0].usual, None);
+    shared.writer.get().unwrap().send(WriterMsg::Stop).unwrap();
+    thread.join().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// As it is stored. The app with the number 1 is the game.
+fn stuttered(what: Option<What>, now: i64) -> Found {
+    let meta = |app| {
+        Some(AppMeta {
+            path: format!(r"C:\{app}.exe"),
+            name: ["", "Game", "Tool, small and good"][app as usize].into(),
+            ..AppMeta::default()
+        })
+    };
+    let mut f = news::stuttered(1, &play(14, what.and_then(blame)), meta).unwrap();
+    (f.first, f.last) = (now, now);
+    f
+}
+
+#[test]
+fn what_is_no_app_has_words_of_its_own() {
+    let mut file = File::new("alerts-stutter-words");
+    let db = file.0.conn();
+    for (i, (what, words)) in [
+        (
+            What::Cpu(2),
+            "Tool, small and good used the processor. That is no proof",
+        ),
+        (
+            What::Gpu(2),
+            "Tool, small and good used the graphics card. That is no proof",
+        ),
+        (
+            What::Vram,
+            "the graphics memory was full. Lower texture quality in the game often helps.",
+        ),
+        (
+            What::Memory,
+            "this PC was almost out of memory. Close other programs before you play.",
+        ),
+        (
+            What::GameDisk,
+            "the game read a lot from the disk. It was probably loading.",
+        ),
+        (
+            What::HotGpu,
+            "the graphics card was close to its heat limit. Check that air can get in and out.",
+        ),
+        (
+            What::HotCpu,
+            "the processor was close to its heat limit. Check that air can get in and out.",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let now = NOW + i as i64 * DAY;
+        put_one(db, &stuttered(Some(what), now), now).unwrap();
+        let a = all(db, now).remove(0);
+        let want = format!("14 times. 9 of these came while {words}");
+        assert!(a.why().contains(&want), "{}", a.why());
+        assert_eq!(a.usual, what.app().map(u64::from));
+    }
+    let mut a = all(db, NOW + 9 * DAY).remove(0);
+    a.facts.truncate(3);
+    assert!(!a.explained());
+    assert_eq!(
+        a.why(),
+        "The picture stood still for a moment 14 times. Nothing measured here fits. It can be the \
+         game itself or a driver. The driver check can tell more while you play."
+    );
+}
+
+/// Told as a fact, and not as what was there at some of them.
+#[test]
+fn what_lasted_nearly_the_whole_time_is_told_if_nothing_else_fits() {
+    let mut file = File::new("alerts-stutter-lasting");
+    let db = file.0.conn();
+    let meta = |_| {
+        Some(AppMeta {
+            path: r"C:\1.exe".into(),
+            name: "Game".into(),
+            ..AppMeta::default()
+        })
+    };
+    let put = |lasting, blame, day: i64| {
+        let play = Summary {
+            lasting,
+            ..play(14, blame)
+        };
+        let mut f = news::stuttered(1, &play, meta).unwrap();
+        (f.first, f.last) = (NOW + day * DAY, NOW + day * DAY);
+        put_one(db, &f, f.last).unwrap();
+        all(db, f.last).remove(0)
+    };
+    for (what, words) in [
+        (
+            What::Memory,
+            "This PC was almost out of memory nearly the whole time. Close other programs before you play.",
+        ),
+        (
+            What::HotGpu,
+            "The graphics card was close to its heat limit nearly the whole time. Check that air can \
+             get in and out.",
+        ),
+        (
+            What::Vram,
+            "The graphics memory was full nearly the whole time. Lower texture quality in the game \
+             often helps.",
+        ),
+    ] {
+        let a = put(Some(what), None, 0);
+        let still = "The picture stood still for a moment 14 times.";
+        assert_eq!(a.why(), format!("{still} {words}"));
+        assert!(a.explained() && a.usual.is_none());
+    }
+    // An evening in which nothing fits does not take it away, but a name does, and then stays.
+    assert!(put(None, None, 1).why().contains("memory was full nearly"));
+    assert!(put(None, blame(What::Disk(1)), 2)
+        .why()
+        .contains("9 of these"));
+    assert!(put(Some(What::Vram), None, 3).why().contains("9 of these"));
+}
+
+#[test]
+fn the_details_say_what_was_found() {
+    let say = |blame, lasting| {
+        let play = Summary {
+            lasting,
+            ..play(14, blame)
+        };
+        text::beside(&play, |app| (app == 2).then(|| "Tool".into()))
+    };
+    for (blame, lasting, want) in [
+        (
+            blame(What::Disk(2)),
+            None,
+            Some("9 of them came while Tool used the disk."),
+        ),
+        (
+            blame(What::Vram),
+            None,
+            Some("9 of them came while the graphics memory was full."),
+        ),
+        (
+            None,
+            Some(What::Vram),
+            Some("The graphics memory was full nearly the whole time."),
+        ),
+        (blame(What::Cpu(3)), None, None),
+        (None, None, None),
+    ] {
+        assert_eq!(say(blame, lasting).as_deref(), want);
+    }
+}
+
+#[test]
+fn a_game_is_quiet_for_a_week_after_an_ok_unless_there_is_a_name() {
+    let mut file = File::new("alerts-stutter-week");
+    let db = file.0.conn();
+    let put = |what, now| put_one(db, &stuttered(what, now), now).unwrap();
+    let ok = |id, now| store::decide(db, id, FlagState::Acted, None, now).unwrap();
+    let first = put(None, NOW).unwrap();
+    ok(first, NOW + 10);
+    assert_eq!(put(None, NOW + DAY), None);
+    assert_eq!(all(db, NOW + DAY).len(), 1);
+    // Something fits for the first time.
+    let named = put(Some(What::Disk(2)), NOW + 2 * DAY).expect("a name is news");
+    // As long as it waits, the next play belongs to it.
+    assert_eq!(put(None, NOW + 3 * DAY), None);
+    assert_eq!(all(db, NOW + 3 * DAY)[0].count, 2);
+    assert_eq!(put(Some(What::Disk(2)), NOW + 3 * DAY), None);
+    ok(named, NOW + 3 * DAY);
+    assert_eq!(put(Some(What::Cpu(2)), NOW + 4 * DAY), None);
+    assert_eq!(put(None, NOW + 10 * DAY - 1), None);
+    // The week is over.
+    let last = put(None, NOW + 10 * DAY + 1).unwrap();
+    store::decide(db, last, FlagState::Kept, None, NOW + 11 * DAY).unwrap();
+    // "Don't tell me again" holds, name or not, and for this game only.
+    assert_eq!(put(Some(What::Vram), NOW + 90 * DAY), None);
+    let mut other = stuttered(None, NOW + 90 * DAY);
+    other.key = "other".into();
+    assert!(put_one(db, &other, NOW + 90 * DAY).unwrap().is_some());
+    // It waits until somebody has seen it.
+    store::tidy(db, NOW + 95 * DAY).unwrap();
+    assert_eq!(store::count_waiting(db).unwrap(), 1);
 }
 
 // ----- From events to the count -----

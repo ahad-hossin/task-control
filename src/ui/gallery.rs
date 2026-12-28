@@ -534,6 +534,7 @@ fn gallery_monitor_visual() {
         let mut m = Monitor::new(desk(false));
         shot("idle", &mut m, DEFAULT, 100);
     }
+    crate::ui::game::tests::pictures();
 }
 
 /// The programs of Windows, left out and shown, on both pages.

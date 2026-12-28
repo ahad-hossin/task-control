@@ -4,6 +4,7 @@
 use super::{Act, Alert, Cause, DAY};
 use crate::ai::FlagState;
 use crate::apps::runs_others;
+use crate::hitch::{Summary, What};
 use crate::ui::fmt;
 
 /// The text of the fact "Runs" for a program that nobody sees. It cannot be opened again by hand.
@@ -11,6 +12,72 @@ pub(super) const HIDDEN: &str = "In the background, without a window";
 /// Of the fact "Now", for a window that hung.
 pub(super) const ANSWERS: &str = "It answers again";
 pub(super) const ENDED: &str = "It has ended";
+/// The fact that says what was busy when a game stuttered, and at how many of its stutters:
+/// "Cloud Drive used the disk, 9 of 14".
+pub(super) const BESIDE: &str = "At the same time";
+/// In place of it: what was there nearly the whole time, so that nothing can be compared.
+pub(super) const LASTING: &str = "Nearly all the time";
+/// What is no app: how it is said, and what helps.
+const NO_APPS: [(What, &str, &str); 5] = [
+    (
+        What::GameDisk,
+        "The game read a lot from the disk",
+        "It was probably loading.",
+    ),
+    (
+        What::Vram,
+        "The graphics memory was full",
+        "Lower texture quality in the game often helps.",
+    ),
+    (
+        What::Memory,
+        "This PC was almost out of memory",
+        "Close other programs before you play.",
+    ),
+    (
+        What::HotCpu,
+        "The processor was close to its heat limit",
+        AIR,
+    ),
+    (
+        What::HotGpu,
+        "The graphics card was close to its heat limit",
+        AIR,
+    ),
+];
+const AIR: &str = "Check that air can get in and out.";
+
+/// What was busy, as `BESIDE` has it. `app`: its name, if it is one.
+pub(super) fn busy(what: What, app: &str) -> String {
+    let part = match what {
+        What::Cpu(_) => "processor",
+        What::Disk(_) => "disk",
+        What::Gpu(_) => "graphics card",
+        _ => {
+            let is = NO_APPS.iter().find(|n| n.0 == what);
+            return is.map_or("", |n| n.1).into();
+        }
+    };
+    format!("{app} used the {part}")
+}
+
+/// The same in the middle of a sentence, but for the name of an app.
+fn inside(busy: &str) -> String {
+    busy[..1].to_lowercase() + &busy[1..]
+}
+
+/// What was found out about the stutters of a play, for the details of the game.
+pub(crate) fn beside(play: &Summary, name: impl Fn(u32) -> Option<String>) -> Option<String> {
+    let Some(blame) = play.blame else {
+        let what = play.lasting?;
+        return Some(format!("{} nearly the whole time.", busy(what, "")));
+    };
+    let busy = match blame.what.app() {
+        Some(app) => busy(blame.what, &name(app)?),
+        None => inside(&busy(blame.what, "")),
+    };
+    Some(format!("{} of them came while {busy}.", blame.hits))
+}
 
 /// "14 minutes", "2 hours".
 pub(super) fn span(secs: i64) -> String {
@@ -35,7 +102,7 @@ fn times(a: &Alert) -> String {
     }
 }
 
-fn percent(v: u64) -> String {
+pub(super) fn percent(v: u64) -> String {
     format!("{}%", (v + 50) / 100)
 }
 
@@ -69,6 +136,11 @@ impl Alert {
             && !low.contains(r"\windowsapps\")
             && !runs_others(path)
             && self.fact("Runs") != Some(HIDDEN)
+    }
+
+    /// Of a game that stuttered: something fits, so nobody has to look for a driver.
+    pub fn explained(&self) -> bool {
+        self.fact(BESIDE).or(self.fact(LASTING)).is_some()
     }
 
     fn hosts(&self) -> bool {
@@ -108,6 +180,8 @@ impl Alert {
             Cause::Restarted => "Windows stopped without shutting down".into(),
             Cause::Unsafe if self.hosts() => "The way to a web address was changed".into(),
             Cause::Unsafe => format!("{name} is new, and nobody has signed it"),
+            Cause::Stutter if many => format!("{name} stuttered again"),
+            Cause::Stutter => format!("{name} stuttered"),
         }
     }
 
@@ -222,13 +296,41 @@ impl Alert {
                      it. If you do not know it, stop it."
                 )
             }
+            Cause::Stutter => {
+                let still = format!("The picture stood still for a moment {value} times.");
+                let beside = self.fact(BESIDE).and_then(|b| b.rsplit_once(", "));
+                let lasting = self.fact(LASTING);
+                if let Some(n) = NO_APPS
+                    .iter()
+                    .find(|n| beside.is_none() && lasting == Some(n.1))
+                {
+                    return format!("{still} {} nearly the whole time. {}", n.1, n.2);
+                }
+                let Some((busy, part)) = beside else {
+                    return format!(
+                        "{still} Nothing measured here fits. It can be the game itself or a driver. \
+                         The driver check can tell more while you play."
+                    );
+                };
+                let hits = part.split(' ').next().unwrap_or_default();
+                let known = NO_APPS.iter().find(|n| n.1 == busy && self.usual.is_none());
+                let (busy, helps) = match known {
+                    Some((_, busy, helps)) => (inside(busy), *helps),
+                    None => (
+                        busy.into(),
+                        "That is no proof, but it is worth playing once without it.",
+                    ),
+                };
+                format!("{still} {hits} of these came while {busy}. {helps}")
+            }
         }
     }
 
     /// What can be done about it now, the recommended one first. After a decision only `Details`.
     ///
     /// `Later` of a window that hangs means to wait for it. `Normal` of `Restarted` means that it
-    /// was seen: the next time is told again.
+    /// was seen: the next time is told again. There is nothing to end for `Stutter`: the play is over,
+    /// and beside the name of the game nobody would know what is ended.
     pub fn acts(&self) -> Vec<Act> {
         use Act::*;
         if matches!(self.state, FlagState::Kept | FlagState::Acted) {
@@ -255,7 +357,7 @@ impl Alert {
             }
             Cause::DiskFull => of(&[(Storage, true), (Later, true)]),
             Cause::DiskHealth => of(&[(Details, true), (Later, true)]),
-            Cause::Restarted => of(&[(Details, true), (Normal, true)]),
+            Cause::Restarted | Cause::Stutter => of(&[(Details, true), (Normal, true)]),
             // A driver, or the hosts file, is no app.
             Cause::Unsafe => of(&[(Disable, app), (End, app), (Details, !app), (Normal, true)]),
         }

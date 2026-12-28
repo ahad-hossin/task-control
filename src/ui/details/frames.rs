@@ -1,17 +1,19 @@
 //! The frame rate of the app. A card of the details panel.
 //!
-//! Nothing is shown of a program that was never played, unless it keeps the graphics card busy now:
-//! then the user can say that it is a game.
+//! Nothing is shown of a program that is not known as a game and was never played, unless it keeps the
+//! graphics card busy now: then the user can say that it is a game.
 
 use std::time::{Duration, Instant};
 
 use super::{Part, Seen, CARD_IDS, CARD_ID_STEP, DASH, OWNER};
+use crate::alerts;
 use crate::apps::{self, AppKind};
-use crate::frames::{self, Live, Pt, Sec};
+use crate::frames::{self, known, Live, Play, Pt, Sec, Sum};
 use crate::model::A_GPU;
 use crate::recorder::{lock, Reply};
 use crate::ui::apps::unix_now;
 use crate::ui::gfx::Rect;
+use crate::ui::monitor::span_text;
 use crate::ui::screens::Cmd;
 use crate::ui::{fmt, graph};
 
@@ -22,11 +24,20 @@ const DRAWS: u64 = 1000;
 const EVERY: Duration = Duration::from_secs(75);
 const RETRY: Duration = Duration::from_secs(3);
 
+pub(in crate::ui) const WAITING: &str = "Waiting for the next frames.";
+
 #[derive(Default)]
 pub(super) struct Card {
     live: Live,
+    /// It is played, also while the user is elsewhere: here, for example.
+    play: Option<Play>,
+    /// What was found out about its stutters.
+    beside: Option<String>,
     /// The user's word on it.
     marked: Option<bool>,
+    /// Who else knows it as a game, and whether that was asked.
+    why: Option<known::Why>,
+    asked_why: bool,
     /// It has kept the graphics card busy since the panel was opened.
     draws: bool,
     /// The last hour of play.
@@ -55,23 +66,31 @@ fn fps(frame_us: f64) -> String {
     }
 }
 
-fn now(s: &Sec) -> [String; 2] {
+/// Of this second, and of its slowest 1%.
+pub(in crate::ui) fn now(s: &Sec) -> [String; 2] {
     let each = f64::from(s.us) / f64::from(s.frames.max(1));
     [fps(each), fps(f64::from(s.slow_us))]
 }
 
-/// The same two of a whole stretch, in which a minute counts for as long as it was played.
-fn mean(past: &[Pt]) -> [String; 2] {
-    let (mut frames, mut us, mut slow) = (0.0, 0.0, 0.0);
+/// The same two of a longer time.
+pub(in crate::ui) fn mean(sum: &Sum) -> [String; 2] {
+    sum.means().map(fps)
+}
+
+fn sum(past: &[Pt]) -> Sum {
+    let mut sum = Sum::default();
     for p in past.iter().filter(|p| p.fps > 0.0) {
-        let time = f64::from(p.n) / p.fps * 1e6;
-        frames += f64::from(p.n);
-        us += time;
-        slow += p.slow_ms * 1e3 * time;
+        sum.add(p.n, f64::from(p.n) / p.fps * 1e6, p.slow_ms * 1e3);
     }
-    match frames > 0.0 {
-        true => [fps(us / frames), fps(slow / us)],
-        false => [DASH.into(), DASH.into()],
+    sum
+}
+
+/// Why a game that is played has no frame rate.
+pub(in crate::ui) fn trouble(live: &Live) -> Option<String> {
+    match live {
+        Live::NoFrames(_) => Some("This game does not tell its frame rate.".into()),
+        Live::Failed(_, why) => Some(format!("The frame rate cannot be read. {why}")),
+        _ => None,
     }
 }
 
@@ -87,8 +106,9 @@ fn when(from: i64, to: i64) -> String {
 
 impl Card {
     fn is_game(&self, app: u32) -> bool {
-        let seen = !self.past.is_empty() || about(&self.live, app);
-        self.marked.unwrap_or(seen)
+        let seen = !self.past.is_empty() || about(&self.live, app) || self.play.is_some();
+        let known = self.why.is_some_and(|w| w.sure());
+        self.marked.unwrap_or(seen || known)
     }
 }
 
@@ -96,19 +116,28 @@ impl super::Card for Card {
     fn tick(&mut self, d: &Seen) -> bool {
         let live = lock(&d.shared.frames).clone();
         let live = if about(&live, d.app) { live } else { Live::Off };
+        let play = lock(&d.shared.play).filter(|p| p.app == d.app);
         let marked = frames::marked(d.shared, &d.meta.path);
+        self.asked_why = self.asked_why || known::ask(d.shared, d.app, true);
+        let why = known::said(d.shared, d.app).flatten();
         let draws = self.draws || {
             let live = lock(&d.shared.live);
             let gpu = live.now.iter().find(|e| e.id == d.app);
             gpu.is_some_and(|e| e.v[A_GPU] >= DRAWS)
                 && apps::kind(d.meta, false) != AppKind::Windows
         };
-        let new = (&live, marked, draws) != (&self.live, self.marked, self.draws);
+        let new = (&live, play, marked, why, draws)
+            != (&self.live, self.play, self.marked, self.why, self.draws);
         // The minute in which the play ended is the last one that is still missing.
         if matches!((&self.live, &live), (Live::Now(_), Live::Off)) {
             self.next = Some(Instant::now() + EVERY);
         }
-        (self.live, self.marked, self.draws) = (live, marked, draws);
+        if play != self.play {
+            let name = |app| Some(lock(&d.shared.apps).meta(app)?.name.clone());
+            self.beside = play.and_then(|p| alerts::beside(&p.stutters, name));
+        }
+        (self.live, self.play, self.marked) = (live, play, marked);
+        (self.why, self.draws) = (why, draws);
 
         let due = !self.begun || self.next.is_some_and(|t| Instant::now() >= t);
         let never = apps::kind(d.meta, false) == AppKind::Windows;
@@ -145,25 +174,33 @@ impl super::Card for Card {
             Live::Now(s) => out.push(numbers("Now", now(s))),
             Live::Waiting(_) => {
                 out.push(numbers("Now", [DASH.into(), DASH.into()]));
-                out.push(note("Waiting for the next frames."));
+                out.push(note(WAITING));
             }
-            Live::NoFrames(_) => {
-                out.push(Part::Words(
-                    "This game does not tell its frame rate.".into(),
-                    false,
-                ));
-            }
-            Live::Failed(_, why) => {
-                let text = format!("The frame rate cannot be read. {why}");
-                out.push(Part::Words(text, false));
+            live @ (Live::NoFrames(_) | Live::Failed(..)) => {
+                out.extend(trouble(live).map(|text| Part::Words(text, false)));
             }
             Live::Off if !self.past.is_empty() => {
-                out.push(numbers("Average", mean(&self.past)));
+                out.push(numbers("Average", mean(&sum(&self.past))));
             }
-            Live::Off if self.marked == Some(true) => {
-                out.push(note("Measured from the next time this is in front."));
+            Live::Off => match &self.play {
+                Some(play) if game => out.push(numbers("Average", mean(&play.sum))),
+                _ if game => out.push(note("Measured from the next time this is in front.")),
+                _ => {}
+            },
+        }
+        let stutters = self.play.map(|p| p.stutters);
+        if let Some(play) = stutters.filter(|p| p.count > 0 && game) {
+            let mut text = format!(
+                "{} stutter{} in {}, the longest {} ms.",
+                play.count,
+                if play.count == 1 { "" } else { "s" },
+                span_text(play.secs.max(60).into()),
+                play.longest_ms
+            );
+            if let Some(beside) = &self.beside {
+                text = format!("{text} {beside}");
             }
-            Live::Off => {}
+            out.push(Part::Words(text, false));
         }
         if let (Some(first), Some(last), true) =
             (self.past.first(), self.past.last(), self.past.len() > 1)
@@ -175,7 +212,7 @@ impl super::Card for Card {
                 n: 60,
             });
             let time = when(first.t, last.t);
-            let [all, slow] = mean(&self.past);
+            let [all, slow] = mean(&sum(&self.past));
             let said = format!("Frame rate from {time}: {all}, slowest 1% {slow}");
             out.push(Part::Chart(pts.collect(), said));
             let most = self.past.iter().map(|p| p.fps).fold(0.0, f64::max);
@@ -184,6 +221,10 @@ impl super::Card for Card {
             )));
         }
         out.push(Part::Switch(MARK, "This is a game", game, true));
+        // The user needs no reason for what they have said themselves.
+        if let (Some(why), true, None) = (self.why, game, self.marked) {
+            out.push(note(why.text()));
+        }
         out
     }
 
@@ -242,6 +283,7 @@ mod tests {
     use super::*;
     use crate::apps::AppMeta;
     use crate::control::State;
+    use crate::hitch::{Blame, Summary, What};
     use crate::model::{Entry, ProcKey};
     use crate::recorder::Shared;
     use crate::ui::details::Card as _;
@@ -369,6 +411,120 @@ mod tests {
         let (said, on) = p.said();
         assert_eq!((said[1].contains("next time"), on), (true, Some(true)));
         assert!(!p.with(|c, d| c.action(MARK + 1, Rect::default(), d, &mut Vec::new())));
+    }
+
+    /// The user looks at this while the game goes on behind it.
+    #[test]
+    fn a_game_stays_one_while_the_user_is_here() {
+        let mut p = Panel::new();
+        let mut sum = Sum::default();
+        sum.add(120, 1e6, 12_500.0);
+        *lock(&p.shared.play) = Some(Play {
+            app: 1,
+            key: ProcKey { pid: 100, start: 1 },
+            since: Instant::now(),
+            left: Some(Instant::now()),
+            sum,
+            stutters: Default::default(),
+        });
+        assert!(p.live(Live::Off));
+        let (said, on) = p.said();
+        assert_eq!(said, ["Frame rate", "Average 120 FPS", "Slowest 1% 80 FPS"]);
+        assert_eq!(on, Some(true));
+        *lock(&p.shared.play) = None;
+        assert!(p.live(Live::Off));
+        assert_eq!(p.said(), (vec![], None));
+    }
+
+    #[test]
+    fn stutters_are_said_with_what_was_found() {
+        let mut p = Panel::new();
+        let drive = {
+            let mut apps = lock(&p.shared.apps);
+            apps.intern(PATH);
+            apps.intern(r"D:\nowhere\Cloud Drive.exe")
+        };
+        let blame = Some(Blame {
+            what: What::Disk(drive),
+            hits: 9,
+            of: 12,
+            calm: 400,
+        });
+        for (count, blame, lasting, want) in [
+            (0, None, Some(What::Vram), None),
+            (1, None, None, Some("1 stutter in 24 min, the longest 180 ms.")),
+            (
+                12,
+                blame,
+                None,
+                Some(
+                    "12 stutters in 24 min, the longest 180 ms. 9 of them came while Cloud Drive \
+                     used the disk.",
+                ),
+            ),
+            (
+                12,
+                None,
+                Some(What::Vram),
+                Some(
+                    "12 stutters in 24 min, the longest 180 ms. The graphics memory was full nearly \
+                     the whole time.",
+                ),
+            ),
+        ] {
+            let stutters = Summary {
+                secs: 24 * 60 + 5,
+                count,
+                longest_ms: 180,
+                worst: None,
+                blame,
+                lasting,
+            };
+            *lock(&p.shared.play) = Some(Play {
+                app: 1,
+                key: ProcKey { pid: 100, start: 1 },
+                since: Instant::now(),
+                left: None,
+                sum: Sum::default(),
+                stutters,
+            });
+            // While it is played, and while the user is here.
+            for live in [Live::Now(sec(1)), Live::Off] {
+                p.live(live);
+                let said = p.said().0.into_iter().find(|s| s.contains("stutter"));
+                assert_eq!(said.as_deref(), want);
+            }
+        }
+    }
+
+    #[test]
+    fn a_known_game_is_one_before_it_is_played() {
+        let mut p = Panel::new();
+        let (tx, jobs) = std::sync::mpsc::channel();
+        p.shared.control.set(tx).unwrap();
+        p.live(Live::Off);
+        p.live(Live::Off);
+        // Asked once.
+        assert_eq!(jobs.try_iter().count(), 1);
+        assert_eq!(p.said(), (vec![], None));
+        known::answer(&p.shared, 1, Some(known::Why::Windows));
+        assert!(p.live(Live::Off));
+        let (said, on) = p.said();
+        let next = "Measured from the next time this is in front.";
+        let why = "Windows knows this as a game.";
+        assert_eq!(said, ["Frame rate", next, why]);
+        assert_eq!(on, Some(true));
+        // Switched off it is a "no", and no reason is given for that.
+        assert!(p.with(|c, d| c.action(MARK, Rect::default(), d, &mut Vec::new())));
+        assert_eq!(frames::marked(&p.shared, PATH), Some(false));
+        assert_eq!(p.said(), (vec!["Frame rate".into()], Some(false)));
+        // Only a hint: it is one once it is played.
+        lock(&p.shared.settings).clear();
+        known::answer(&p.shared, 1, Some(known::Why::Steam));
+        p.live(Live::Off);
+        assert_eq!(p.said(), (vec![], None));
+        p.live(Live::Now(sec(1)));
+        assert_eq!(p.said().0.last().unwrap(), "Installed by Steam.");
     }
 
     #[test]

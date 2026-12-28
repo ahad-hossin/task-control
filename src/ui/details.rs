@@ -9,7 +9,7 @@
 //! What a file says of itself is marked as that. Only `Sign` tells who it is from.
 
 mod auto;
-mod frames;
+pub(super) mod frames;
 mod freeze;
 mod links;
 mod totals;
@@ -131,7 +131,7 @@ macro_rules! seen {
 
 /// The database is asked again this long after it gave no answer.
 const RETRY: Duration = Duration::from_secs(3);
-const DASH: &str = "\u{2013}";
+pub(super) const DASH: &str = "\u{2013}";
 const READING: &str = "Reading";
 
 /// What the database has of the file.
@@ -1733,6 +1733,8 @@ mod tests {
     fn with_control(shared: &Arc<Shared>) -> Receiver<Job> {
         let (tx, rx) = channel();
         shared.control.set(tx).unwrap();
+        // Whether it is a game is asked here, and not again while there is no answer.
+        assert!(crate::frames::known::ask(shared, 1, true) && rx.try_recv().is_ok());
         rx
     }
 
@@ -2352,6 +2354,26 @@ mod tests {
 
             // A game, now and an hour before.
             let shared = pc(r"D:\Games\Harbor Nights\harbor.exe", &[100]);
+            let drive = lock(&shared.apps).intern(r"D:\nowhere\Cloud Drive.exe");
+            *lock(&shared.play) = Some(crate::frames::Play {
+                app: 1,
+                key: ProcKey { pid: 100, start: 1 },
+                since: Instant::now(),
+                left: None,
+                sum: Default::default(),
+                stutters: crate::hitch::Summary {
+                    secs: 24 * 60,
+                    count: 12,
+                    longest_ms: 180,
+                    blame: Some(crate::hitch::Blame {
+                        what: crate::hitch::What::Disk(drive),
+                        hits: 9,
+                        of: 12,
+                        calm: 400,
+                    }),
+                    ..Default::default()
+                },
+            });
             let sec = crate::frames::Sec {
                 app: 1,
                 frames: 143,
@@ -2372,8 +2394,17 @@ mod tests {
                 draw(&mut d, t, 100, Some(&format!("{name}-game-{state}")));
                 if state == "now" {
                     draw(&mut d, t, 150, Some(&format!("{name}-game-150")));
+                    // As narrow as the panel of the smallest window.
+                    let small = format!("{name}-game-small");
+                    draw_wide(&mut d, t, 100, 400.0, Some(&small));
                 }
+                *lock(&shared.play) = None;
             }
+
+            crate::frames::known::answer(&shared, 1, Some(crate::frames::known::Why::Windows));
+            *lock(&shared.frames) = crate::frames::Live::Off;
+            let mut d = Details::new(&shared, 1);
+            draw(&mut d, t, 100, Some(&format!("{name}-game-known")));
 
             // Everything at once, unsigned.
             let shared = pc(PATH, &[100, 104]);

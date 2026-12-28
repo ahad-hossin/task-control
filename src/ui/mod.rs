@@ -16,6 +16,7 @@ pub mod events;
 pub mod fmt;
 #[cfg(test)]
 mod gallery;
+pub mod game;
 pub mod gfx;
 pub mod graph;
 pub mod icons;

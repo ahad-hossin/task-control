@@ -345,7 +345,7 @@ impl Notifications {
         let copied = self.copied.is_some_and(|c| c.0 == id);
         Button {
             id,
-            label: if copied { "Copied" } else { what.label() },
+            label: if copied { "Copied" } else { what.label() }.into(),
             name: match copied {
                 true => "Copied".into(),
                 false => name.into(),
@@ -643,7 +643,7 @@ impl Notifications {
         let id = |part| client_id(c.id, part);
         let button = |part, label: &'static str| Button {
             id: id(part),
-            label,
+            label: label.into(),
             name: format!("{label}: {}", clean(&c.name, 60)),
             enabled: self.allowing.is_none(),
             main: false,

@@ -191,6 +191,9 @@ pub struct Shared {
     pub ai_access: Mutex<ai::Access>,
     pub cpu_temp: Mutex<sensors::pawnio::State>,
     pub frames: Mutex<frames::Live>,
+    /// `None` while no game is measured.
+    pub play: Mutex<Option<frames::Play>>,
+    pub known: frames::known::State,
     pub stutter: Mutex<stutter::State>,
     /// All of the table `meta` once the file is open, kept current by `WriterMsg::Setting`.
     /// `WM_SETTINGS` is posted after each change. What the database keeps there for itself is as
@@ -262,6 +265,8 @@ impl Shared {
             ai_access: Mutex::default(),
             cpu_temp: Mutex::default(),
             frames: Mutex::default(),
+            play: Mutex::default(),
+            known: Default::default(),
             stutter: Mutex::default(),
             settings: Mutex::default(),
             history: OnceLock::new(),

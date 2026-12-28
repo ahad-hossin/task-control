@@ -13,6 +13,7 @@ pub mod events;
 pub mod facts;
 pub mod frames;
 pub mod freeze;
+pub mod hitch;
 pub mod launch;
 pub mod links;
 mod measure;

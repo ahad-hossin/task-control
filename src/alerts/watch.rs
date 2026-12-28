@@ -38,6 +38,16 @@ const LIMITS: [(&str, u64); 3] = [
     ("temp_max_disk", 800),
 ];
 
+/// As the user has set them, or else as in `LIMITS`.
+pub(crate) fn limits(shared: &Shared) -> [u64; 3] {
+    let all = lock(&shared.settings);
+    LIMITS.map(|(key, or)| {
+        let own = all.get(key).and_then(|v| v.parse::<u64>().ok());
+        own.filter(|l| (40..=120).contains(l))
+            .map_or(or, |l| l * 10)
+    })
+}
+
 #[derive(Default)]
 struct Hang {
     since: i64,
@@ -329,14 +339,7 @@ impl Watch {
     }
 
     fn temps(&self, shared: &Shared, now: &Now) -> Vec<Temp> {
-        let limits = {
-            let all = lock(&shared.settings);
-            LIMITS.map(|(key, or)| {
-                let own = all.get(key).and_then(|v| v.parse::<u64>().ok());
-                own.filter(|l| (40..=120).contains(l))
-                    .map_or(or, |l| l * 10)
-            })
-        };
+        let limits = limits(shared);
         let mut out = Vec::new();
         if let Some(value) = self.cpu_temp.0.checked_div(self.cpu_temp.1) {
             out.push(Temp {

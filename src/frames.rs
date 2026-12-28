@@ -4,10 +4,12 @@
 //! game is never opened, changed or injected into, so nothing here touches its protection either.
 //! The trace session runs only while a game is in front.
 
+pub mod known;
 pub mod probe;
 
-use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, Result};
 use windows::core::{w, GUID, PCWSTR};
@@ -26,13 +28,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongW, GetWindowRect, IsZoomed, GWL_STYLE, WS_CAPTION,
 };
 
-use crate::alerts::hang;
+use crate::alerts::{self, hang};
 use crate::apps::{self, fold, AppKind, AppMeta};
 use crate::etw::{self, Source, Trace};
-use crate::model::{Level, ProcKey, A_FRAMES, A_FRAME_US, A_GPU, A_SLOW_US};
+use crate::hitch::{Hitches, Marks, Signals, Summary};
+use crate::model::{Level, ProcKey, A_FRAMES, A_FRAME_US, A_GPU, A_SLOW_US, S_GPU};
 use crate::pack;
-use crate::recorder::{lock, Shared, WriterMsg};
+use crate::recorder::{lock, Live as Now, Shared, WriterMsg};
 use crate::setup::plain;
+use crate::stutter::QueryPerformanceFrequency;
+
+use known::Why;
+
+// The crate's function sits behind a feature that is not enabled, for this one call.
+windows::core::link!("kernel32.dll" "system" fn QueryPerformanceCounter(count: *mut i64) -> i32);
 
 /// The frames of one second of one app.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,6 +65,45 @@ pub enum Live {
     NoFrames(u32),
     /// The frames of this app cannot be read, and why.
     Failed(u32, String),
+}
+
+/// Frames of a longer time. The slowest 1% of it is the mean of the slowest 1% of each second (or
+/// minute), in which each counts for as long as it was played. That is also what the history has.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Sum {
+    frames: f64,
+    us: f64,
+    slow: f64,
+}
+
+impl Sum {
+    /// `frames` that took `us`, the slowest 1% of them `slow_us` each.
+    pub fn add(&mut self, frames: u32, us: f64, slow_us: f64) {
+        self.frames += f64::from(frames);
+        self.us += us;
+        self.slow += slow_us * us;
+    }
+
+    /// Mean time of a frame and of one of the slowest 1%, in us. Not a number without any.
+    pub fn means(&self) -> [f64; 2] {
+        [self.us / self.frames, self.slow / self.us]
+    }
+}
+
+/// The game that is played, from when it was taken for one until it has ended or another one is played.
+/// It stays while the user is elsewhere for longer than `AWAY`, as when they look at its figures here,
+/// and goes on when they are back. Seconds without a frame count for `since`, not for `sum`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Play {
+    pub app: u32,
+    pub key: ProcKey,
+    /// When its frames began to be measured, which is a little after the game was started. Later by the
+    /// time in which it was left.
+    pub since: Instant,
+    /// Since when it is not measured, because the user is elsewhere.
+    pub left: Option<Instant>,
+    pub sum: Sum,
+    pub stutters: Summary,
 }
 
 // ----- What the events say -----
@@ -163,7 +211,46 @@ fn enable(
 
 // ----- From events to frame times -----
 
-/// In 100 ns, as the time stamps of events. A longer gap is loading or a minimized window.
+/// End in 100 ns of the counter that stamps the events, and length in us.
+type Frame = (i64, u32);
+
+/// Turns the time of frames into that of the wall clock, for what is compared with other seconds.
+///
+/// Events are stamped by a counter that nobody sets. The wall clock runs a little faster or slower,
+/// so after hours of play the two are seconds apart, and the user can set it. So they are compared
+/// each second. But the step between them only changes once it is wrong by `DRIFT`: each change moves
+/// one frame away from the next, which `Hitches` takes for a gap, and seconds are all it compares.
+#[derive(Default)]
+struct Clock(Option<i64>);
+
+/// In ms.
+const DRIFT: i64 = 100;
+
+impl Clock {
+    /// Both of now, the counter in 100 ns and the wall clock in ms.
+    fn set(&mut self, [counter, wall]: [i64; 2]) {
+        let step = wall - counter.div_euclid(10_000);
+        if self.0.is_none_or(|old| (step - old).abs() > DRIFT) {
+            self.0 = Some(step);
+        }
+    }
+
+    /// In ms of Unix time.
+    fn wall(&self, counter: i64) -> i64 {
+        counter.div_euclid(10_000) + self.0.unwrap_or(0)
+    }
+}
+
+/// What `Clock::set` takes, but for the unit of the counter.
+fn now() -> [i64; 2] {
+    let mut counter = 0;
+    // SAFETY: the number outlives the call.
+    unsafe { QueryPerformanceCounter(&mut counter) };
+    let wall = SystemTime::now().duration_since(UNIX_EPOCH);
+    [counter, wall.map_or(0, |d| d.as_millis() as i64)]
+}
+
+/// In 100 ns, as `Frame` has them. A longer gap is loading or a minimized window.
 const LONGEST: i64 = 20_000_000;
 const MOST_CHAINS: usize = 64;
 /// Of one second. More than any program shows, so that a stop of the drain costs no memory.
@@ -173,8 +260,8 @@ const MOST_FRAMES: usize = 20_000;
 struct Chain {
     key: (u32, Api, u64),
     last: i64,
-    /// Frame times since the last drain, in us.
-    us: Vec<u32>,
+    /// Since the last drain.
+    frames: Vec<Frame>,
 }
 
 #[derive(Default)]
@@ -195,7 +282,7 @@ impl Chains {
                 self.0.push(Chain {
                     key,
                     last: t,
-                    us: Vec::new(),
+                    frames: Vec::new(),
                 });
             }
             return;
@@ -205,24 +292,24 @@ impl Chains {
             return;
         }
         c.last = t;
-        if gap <= LONGEST && c.us.len() < MOST_FRAMES {
-            c.us.push((gap / 10) as u32);
+        if gap <= LONGEST && c.frames.len() < MOST_FRAMES {
+            c.frames.push((t, (gap / 10) as u32));
         }
     }
 
-    /// The frame times of the busiest chain since the last call. With as many frames as another
+    /// The frames of the busiest chain since the last call. With as many frames as another
     /// one, that is the one from before (`busiest`), so that the figures do not jump.
-    fn drain(&mut self, busiest: &mut Option<(u32, Api, u64)>) -> Vec<u32> {
+    fn drain(&mut self, busiest: &mut Option<(u32, Api, u64)>) -> Vec<Frame> {
         let most = self.0.iter_mut();
-        let most = most.max_by_key(|c| (c.us.len(), Some(c.key) == *busiest));
-        let most = most.filter(|c| !c.us.is_empty());
+        let most = most.max_by_key(|c| (c.frames.len(), Some(c.key) == *busiest));
+        let most = most.filter(|c| !c.frames.is_empty());
         let out = most.map(|c| {
             *busiest = Some(c.key);
-            std::mem::take(&mut c.us)
+            std::mem::take(&mut c.frames)
         });
         let now = self.0.iter().map(|c| c.last).max().unwrap_or(0);
         self.0.retain(|c| now - c.last <= LONGEST);
-        self.0.iter_mut().for_each(|c| c.us.clear());
+        self.0.iter_mut().for_each(|c| c.frames.clear());
         out.unwrap_or_default()
     }
 }
@@ -243,10 +330,31 @@ fn sec(app: u32, mut us: Vec<u32>) -> Option<Sec> {
 /// The frames of a few processes.
 pub(crate) struct Frames;
 
-#[derive(Default)]
 pub(crate) struct Heard {
     pids: Vec<u32>,
     chains: Mutex<Chains>,
+    /// Steps of the counter in a second.
+    freq: i64,
+}
+
+impl Default for Heard {
+    fn default() -> Heard {
+        let mut freq = 0;
+        // SAFETY: the number outlives the call.
+        unsafe { QueryPerformanceFrequency(&mut freq) };
+        Heard {
+            pids: Vec::new(),
+            chains: Mutex::default(),
+            freq: freq.max(1),
+        }
+    }
+}
+
+impl Heard {
+    /// The counter in 100 ns, which is what it counts in on most PCs.
+    fn time(&self, counter: i64) -> i64 {
+        (i128::from(counter) * 10_000_000 / i128::from(self.freq)) as i64
+    }
 }
 
 impl Source for Frames {
@@ -257,6 +365,8 @@ impl Source for Frames {
     const FLAG: EVENT_TRACE_FLAG = EVENT_TRACE_FLAG(0);
     // Few events, which need no buffer of their own for each processor.
     const MODE: u32 = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_NO_PER_PROCESSOR_BUFFERING;
+    // For `Clock`.
+    const RAW_TIME: bool = true;
 
     fn set_up(session: CONTROLTRACE_HANDLE, extra: &Heard) -> windows::core::Result<()> {
         listen(session, &extra.pids)
@@ -268,20 +378,31 @@ impl Source for Frames {
             return;
         }
         if let Some((api, chain)) = parse(h, data) {
+            let t = heard.time(h.TimeStamp);
             let mut chains = heard.chains.lock().unwrap_or_else(PoisonError::into_inner);
-            chains.add((h.ProcessId, api, chain), h.TimeStamp);
+            chains.add((h.ProcessId, api, chain), t);
         }
     }
 }
 
 // ----- What a game is -----
 
-/// GPU use from which on a full screen is taken for a game, in 0.01%, and for how many seconds.
+/// GPU use from which on a full screen is taken for a game, in 0.01%, and for how many of the last
+/// seconds. Not in a row: a limited or light game is below it now and then.
 const BUSY: u64 = 1500;
-const WARM: u32 = 5;
-/// Seconds without the front after which a game is over, or without a frame until it is given up.
+const WARM: usize = 5;
+const SPAN: usize = 10;
+/// How often it is asked again about a program in front of which nothing sure is known: Windows
+/// adds a game to its list only after it has started.
+const ASK: Duration = Duration::from_secs(5);
+/// Pixels that a window may leave free at an edge. Some games do, to stay a window for Windows.
+const SLACK: i32 = 2;
+/// Seconds without the front after which a game is over, or without a frame until it is given up. A
+/// known game is listened to from its start, and can load for long before its first picture.
 const AWAY: u32 = 10;
-const SILENT: u32 = 10;
+const SILENT: u32 = 60;
+/// Seconds after `Play::left` at which its stutters are told: five minutes without the front.
+const LEFT: u32 = 300 - AWAY;
 /// Seconds after which the last figures are too old to be shown as those of now.
 const STALE: u32 = 3;
 
@@ -338,12 +459,13 @@ const NO_GAMES: [&str; 46] = [
     "zoom",
 ];
 
-/// Whether a full screen of it can be a game.
+/// Whether it can be a game when the user has not said so.
 fn may_be_game(meta: &AppMeta) -> bool {
     let file = meta.path.rsplit('\\').next().unwrap_or_default();
     let (stem, end) = file.rsplit_once('.').unwrap_or((file, ""));
     !end.eq_ignore_ascii_case("scr") // a screen saver
         && !NO_GAMES.iter().any(|n| n.eq_ignore_ascii_case(stem))
+        && !known::is_tool(&meta.path)
         && apps::kind(meta, false) != AppKind::Windows
 }
 
@@ -394,17 +516,19 @@ fn covers(hwnd: isize) -> bool {
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         GetWindowRect(hwnd, &mut r).is_ok()
             && GetMonitorInfoW(monitor, &mut m).as_bool()
-            && fills(r, m.rcMonitor, titled && IsZoomed(hwnd).as_bool())
+            && fills(r, m.rcMonitor, titled, IsZoomed(hwnd).as_bool())
     }
 }
 
-/// Where the taskbar hides itself, a maximized window covers the screen too, with its frame outside.
-fn fills(r: RECT, screen: RECT, maximized: bool) -> bool {
-    let over = r.left <= screen.left
-        && r.top <= screen.top
-        && r.right >= screen.right
-        && r.bottom >= screen.bottom;
-    r == screen || (over && !maximized)
+/// Where the taskbar hides itself, a maximized window covers the screen too, with its frame outside,
+/// or leaves it a pixel to come back.
+fn fills(r: RECT, screen: RECT, titled: bool, maximized: bool) -> bool {
+    let slack = if maximized { 0 } else { SLACK };
+    let over = r.left <= screen.left + slack
+        && r.top <= screen.top + slack
+        && r.right >= screen.right - slack
+        && r.bottom >= screen.bottom - slack;
+    r == screen || (over && !(titled && maximized))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -417,9 +541,34 @@ struct Game {
 #[derive(Clone, Copy, Debug)]
 struct Front {
     game: Game,
-    marked: Option<bool>,
-    /// It fills the screen, can be a game and keeps the graphics card busy.
-    likely: bool,
+    /// Whether it is a game, by the user or by `Why::sure`.
+    sure: Option<bool>,
+    /// It looks like one in this second. `None`: the use of the graphics card is not known.
+    likely: Option<bool>,
+}
+
+/// Whether what a program does looks like a game. `full`: it fills the screen. `gpu`: its use of the
+/// graphics card.
+fn likely(why: Option<Why>, full: bool, gpu: Option<u64>) -> Option<bool> {
+    let busy = gpu.map(|gpu| gpu >= BUSY);
+    match (why, full) {
+        (Some(_), true) => Some(true),
+        (Some(_), false) | (None, true) => busy,
+        (None, false) => Some(false),
+    }
+}
+
+/// Of a program whose use Windows does not tell us, as with some protected games, that of the whole
+/// graphics card.
+fn gpu_use(live: &Now, app: u32) -> Option<u64> {
+    if live.unknown.gpu {
+        return None;
+    }
+    if live.unknown.gpu_apps.contains(&app) {
+        return live.sys_now.v[S_GPU];
+    }
+    let e = live.now.iter().find(|e| e.id == app);
+    Some(e.map_or(0, |e| e.v[A_GPU]))
 }
 
 /// Decides which game is played now, and holds no system call.
@@ -427,9 +576,8 @@ struct Front {
 struct Rule {
     game: Option<Game>,
     away: u32,
-    /// The next one, and for how long it has looked like a game.
-    next: Option<ProcKey>,
-    warm: u32,
+    /// The app in front that looked like a game, for each of the last seconds in which that is known.
+    seen: VecDeque<Option<u32>>,
 }
 
 impl Rule {
@@ -443,17 +591,36 @@ impl Rule {
             }
             *self = Rule::default();
         }
-        let front = front.filter(|f| f.marked.unwrap_or(f.likely));
-        if self.next != front.map(|f| f.game.key) {
-            (self.next, self.warm) = (front.map(|f| f.game.key), 0);
+        let likely = front.map_or(Some(false), |f| f.sure.or(f.likely));
+        if let Some(likely) = likely {
+            self.seen
+                .push_back(front.filter(|_| likely).map(|f| f.game.app));
+            if self.seen.len() > SPAN {
+                self.seen.pop_front();
+            }
         }
-        let front = front?;
-        self.warm += 1;
-        if front.marked == Some(true) || self.warm >= WARM {
+        let front = front.filter(|_| likely == Some(true))?;
+        let app = Some(front.game.app);
+        let warm = self.seen.iter().filter(|s| **s == app).count() >= WARM;
+        if front.sure == Some(true) || warm {
             self.game = Some(front.game);
         }
         self.game
     }
+}
+
+/// The stutters of the play in `Shared::play`.
+///
+/// They are told once for each play: when it ends, or already when it has been left for five minutes,
+/// as many leave a game open. If the user comes back the same play goes on, and so do its figures on
+/// the screen. What was told is not told again then, however many more there are: only the next play
+/// can be. If there was too little to tell, everything counts on until the next of these moments.
+struct Stutters {
+    app: u32,
+    /// Since the first frame, which can come long after the start of the game: loading is over a while
+    /// after that, not after the start.
+    of: Hitches,
+    told: bool,
 }
 
 /// Looks for a game and reads its frames. Run by the sampler, once a second.
@@ -462,6 +629,8 @@ pub struct Watch {
     rule: Rule,
     /// Window and process in front.
     front: Option<(isize, u32)>,
+    /// When it was last asked about a program that has been in front: see `known::ask`.
+    asked: HashMap<ProcKey, Instant>,
     trace: Option<Trace<Frames>>,
     busiest: Option<(u32, Api, u64)>,
     /// A frame has come, and seconds since the last one.
@@ -471,23 +640,26 @@ pub struct Watch {
     ended: u32,
     /// Games that are not listened to until they start again, and what is said of them.
     given_up: Vec<(ProcKey, Live)>,
+    clock: Clock,
+    /// `None` until the play has a frame.
+    stutters: Option<Stutters>,
+    /// Seconds since `Play::left`, and whether the user has just come back.
+    left: u32,
+    back: bool,
 }
 
 impl Watch {
-    pub fn tick(&mut self, s: &Shared, procs: &HashMap<ProcKey, u32>) -> Option<Sec> {
+    pub fn tick(&mut self, s: &Arc<Shared>, procs: &HashMap<ProcKey, u32>) -> Option<Sec> {
         self.front = hang::front(self.front);
         let front = self.front.and_then(|f| look(s, procs, f));
-        let before = self.rule.game;
-        let over = before.is_some_and(|g| {
-            !procs.contains_key(&g.key)
-                || path(s, g.app).is_some_and(|p| marked(s, &p) == Some(false))
-        });
-        let game = self.rule.tick(front, over);
-        self.given_up.retain(|g| procs.contains_key(&g.0));
-        if game != before {
-            self.trace = None;
-            (self.heard, self.silent, self.ended) = (false, 0, 0);
+        self.asked.retain(|key, _| procs.contains_key(key));
+        if let Some(f) = front {
+            self.ask(s, &f);
         }
+        let game = self.choose(s, front, |key, app| {
+            !procs.contains_key(&key) || path(s, app).is_some_and(|p| marked(s, &p) == Some(false))
+        });
+        self.given_up.retain(|g| procs.contains_key(&g.0));
         let Some(game) = game else {
             // Still told while the user looks at us instead of the game.
             let last = self.given_up.last().map(|g| g.1.clone());
@@ -502,9 +674,13 @@ impl Watch {
             self.listen(s, procs, game);
             return None;
         };
-        let us = lock(&trace.extra().chains).drain(&mut self.busiest);
+        let before = self.busiest;
+        let heard = trace.extra();
+        let frames = lock(&heard.chains).drain(&mut self.busiest);
         // With events lost, the frames before and after look like one that took long.
-        let whole = trace.lost() == Some(0);
+        let lost = trace.lost() != Some(0);
+        let [counter, wall] = now();
+        let now = [heard.time(counter), wall];
         if !trace.is_running() {
             self.trace = None;
             self.ended += 1;
@@ -515,11 +691,42 @@ impl Watch {
             }
             return None;
         }
-        self.heard |= !us.is_empty();
-        let sec = sec(game.app, us).filter(|_| whole);
+        let other_chain = self.busiest != before;
+        self.measure(s, game, now, &frames, lost, other_chain)
+    }
+
+    /// The frames of this second. `now` is as `Clock::set` takes it.
+    fn measure(
+        &mut self,
+        s: &Shared,
+        game: Game,
+        now: [i64; 2],
+        frames: &[Frame],
+        lost: bool,
+        other_chain: bool,
+    ) -> Option<Sec> {
+        self.clock.set(now);
+        if self.stutters.is_none() && !frames.is_empty() {
+            self.stutters = Some(Stutters {
+                app: game.app,
+                of: Hitches::new(now[1]),
+                told: false,
+            });
+        }
+        if let Some(st) = &mut self.stutters {
+            let marks = Marks {
+                lost,
+                other_chain,
+                away: self.rule.away > 0 || std::mem::take(&mut self.back),
+            };
+            let all: Vec<_> = frames.iter().map(|f| (self.clock.wall(f.0), f.1)).collect();
+            st.of.frames(now[1], marks, &all);
+        }
+        self.heard |= !frames.is_empty();
+        let sec = sec(game.app, frames.iter().map(|f| f.1).collect()).filter(|_| !lost);
         self.silent = if sec.is_some() { 0 } else { self.silent + 1 };
         if let Some(sec) = sec {
-            tell(s, Live::Now(sec));
+            count(s, sec);
         } else if !self.heard && self.silent >= SILENT {
             self.trace = None;
             self.give_up(s, game, Live::NoFrames(game.app));
@@ -527,6 +734,105 @@ impl Watch {
             tell(s, Live::Waiting(game.app));
         }
         sec
+    }
+
+    /// What else was busy in the second of `tick`. `gpu`: what apps do with the graphics card is known.
+    pub(crate) fn second(&mut self, s: &Shared, now: &alerts::Now, gpu: bool) {
+        let measured = self.rule.game.is_some();
+        let Some(st) = self.stutters.as_mut().filter(|_| measured) else {
+            return;
+        };
+        let [cpu, card, _] = alerts::limits(s);
+        // A row has the name of its end.
+        let signals = Signals::of(now, st.app, gpu, [cpu, card]);
+        st.of.second(now.t - 1, signals);
+        let sum = st.of.summary();
+        if let Some(play) = lock(&s.play).as_mut() {
+            play.stutters = sum;
+        }
+    }
+
+    /// Tells the stutters of the play, if there are enough: see `Stutters`.
+    fn tell_stutters(&mut self, s: &Arc<Shared>) {
+        let Some(st) = self.stutters.as_mut().filter(|st| !st.told) else {
+            return;
+        };
+        let sum = st.of.summary();
+        // That may be why the play ends: the user has just said that it is no game.
+        let none = path(s, st.app).is_some_and(|p| marked(s, &p) == Some(false));
+        if sum.tells() && !none {
+            st.told = true;
+            alerts::stutter(s, st.app, &sum);
+        }
+    }
+
+    /// Asks what is known of the program in front, unless that is decided.
+    fn ask(&mut self, s: &Shared, front: &Front) {
+        let Game { key, app } = front.game;
+        let decided = front.sure.is_some() || self.rule.game.is_some_and(|g| g.app == app);
+        let last = self.asked.get(&key);
+        if decided || last.is_some_and(|t| t.elapsed() < ASK) {
+            return;
+        }
+        if known::ask(s, app, last.is_none()) {
+            self.asked.insert(key, Instant::now());
+        }
+    }
+
+    /// The game of this second, and what that means for the play. `over`: a game has ended or is none
+    /// any more.
+    fn choose(
+        &mut self,
+        s: &Arc<Shared>,
+        front: Option<Front>,
+        over: impl Fn(ProcKey, u32) -> bool,
+    ) -> Option<Game> {
+        let before = self.rule.game;
+        let ended = before.is_some_and(|g| over(g.key, g.app));
+        let game = self.rule.tick(front, ended);
+        if game != before {
+            self.trace = None;
+            (self.heard, self.silent, self.ended) = (false, 0, 0);
+        }
+        let now = Instant::now();
+        let play = *lock(&s.play);
+        let same = |p: &Play| !over(p.key, p.app) && game.is_none_or(|g| g.app == p.app);
+        let play = play.filter(same);
+        if play.is_none() {
+            self.tell_stutters(s);
+            (self.stutters, self.left, self.back) = (None, 0, false);
+        }
+        let play = match (play, game) {
+            (Some(p), None) => {
+                self.left += 1;
+                if self.left == LEFT {
+                    self.tell_stutters(s);
+                }
+                Some(Play {
+                    left: p.left.or(Some(now)),
+                    ..p
+                })
+            }
+            (Some(p), Some(_)) => {
+                self.left = 0;
+                self.back |= p.left.is_some();
+                Some(Play {
+                    since: p.since + p.left.map_or(Duration::ZERO, |left| now - left),
+                    left: None,
+                    ..p
+                })
+            }
+            (None, game) => game.map(|g| Play {
+                app: g.app,
+                key: g.key,
+                since: now,
+                left: None,
+                sum: Sum::default(),
+                stutters: Summary::default(),
+            }),
+        };
+        *lock(&s.play) = play;
+        game
     }
 
     fn listen(&mut self, s: &Shared, procs: &HashMap<ProcKey, u32>, game: Game) {
@@ -560,11 +866,25 @@ impl Watch {
         self.given_up.push((game.key, why));
     }
 
-    /// Ends the session, as for a pause.
-    pub fn stop(&mut self, s: &Shared) {
+    /// Ends the session and the play, as for a pause. `told`: what is certain of its stutters is told,
+    /// as nobody can later.
+    pub fn stop(&mut self, s: &Arc<Shared>, told: bool) {
+        if told {
+            self.tell_stutters(s);
+        }
         *self = Watch::default();
+        *lock(&s.play) = None;
         tell(s, Live::Off);
     }
+}
+
+/// Adds a second to the play, and tells it.
+fn count(s: &Shared, sec: Sec) {
+    if let Some(play) = lock(&s.play).as_mut() {
+        let slow = f64::from(sec.slow_us);
+        play.sum.add(sec.frames, f64::from(sec.us), slow);
+    }
+    tell(s, Live::Now(sec));
 }
 
 fn tell(s: &Shared, now: Live) {
@@ -583,21 +903,18 @@ fn look(s: &Shared, procs: &HashMap<ProcKey, u32>, (hwnd, pid): (isize, u32)) ->
         app: *app,
     };
     let marked = path(s, game.app).and_then(|p| marked(s, &p));
-    let gpu = |s: &Shared| {
-        let live = lock(&s.live);
-        let e = live.now.iter().find(|e| e.id == game.app);
-        e.map_or(0, |e| e.v[A_GPU])
+    let can = pid != std::process::id() && lock(&s.apps).meta(game.app).is_some_and(may_be_game);
+    let why = known::said(s, game.app).flatten();
+    let sure = match (marked, can) {
+        (Some(_), _) => marked,
+        (None, false) => Some(false),
+        (None, true) => why.filter(|w| w.sure()).map(|_| true),
     };
-    let likely = marked.is_none()
-        && pid != std::process::id()
-        && covers(hwnd)
-        && gpu(s) >= BUSY
-        && lock(&s.apps).meta(game.app).is_some_and(may_be_game);
-    Some(Front {
-        game,
-        marked,
-        likely,
-    })
+    let likely = match sure {
+        Some(_) => sure,
+        None => likely(why, covers(hwnd), gpu_use(&lock(&s.live), game.app)),
+    };
+    Some(Front { game, sure, likely })
 }
 
 // ----- What was recorded -----
