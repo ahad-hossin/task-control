@@ -14,6 +14,9 @@ mod freeze;
 mod links;
 mod totals;
 
+pub(super) use freeze::{ask_next, QUESTION};
+
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::take;
 use std::sync::atomic::Ordering::Acquire;
@@ -609,7 +612,7 @@ fn last_use(last: i64) -> Option<String> {
 /// A button in a card.
 struct Press {
     id: u32,
-    label: &'static str,
+    label: Cow<'static, str>,
     /// What it is for a screen reader.
     name: String,
     enabled: bool,
@@ -714,7 +717,7 @@ impl Part {
             Part::Head(text, press) => {
                 let w = press
                     .as_ref()
-                    .map_or(0.0, |p| kit::button_width(g, p.label));
+                    .map_or(0.0, |p| kit::button_width(g, &p.label));
                 let at = rect(r.x, r.y + if w > 0.0 { 4.0 } else { 0.0 }, r.w - w, 20.0);
                 kit::heading(g, ui, id, at, text, t);
                 if let Some(p) = press {
@@ -761,7 +764,7 @@ impl Part {
                         end -= w + 12.0;
                     }
                     Err(all) => {
-                        let widths = all.iter().map(|p| kit::button_width(g, p.label));
+                        let widths = all.iter().map(|p| kit::button_width(g, &p.label));
                         end -= widths.sum::<f32>() + 8.0 * all.len() as f32 + 4.0;
                     }
                 }
@@ -773,7 +776,7 @@ impl Part {
                         ui.add(Widget::new(id, Role::Text, room, text.clone()));
                         let mut x = end + 12.0;
                         for p in all {
-                            let w = kit::button_width(g, p.label);
+                            let w = kit::button_width(g, &p.label);
                             p.draw(g, ui, rect(x, r.y + 2.0, w, 28.0), Look::Plain, t);
                             x += w + 8.0;
                         }
@@ -805,7 +808,7 @@ impl Part {
                 let mut x = r.x;
                 for (i, p) in all.iter().enumerate() {
                     let look = if i == 0 { Look::Main } else { Look::Plain };
-                    let w = kit::button_width(g, p.label).max(80.0);
+                    let w = kit::button_width(g, &p.label).max(80.0);
                     p.draw(g, ui, rect(x, r.y + 4.0, w, 28.0), look, t);
                     x += w + 8.0;
                 }
@@ -913,17 +916,22 @@ fn proc_id(pid: u32) -> u32 {
 }
 
 impl Press {
-    fn new(id: u32, label: &'static str, name: impl Into<String>, enabled: bool) -> Press {
+    fn new(
+        id: u32,
+        label: impl Into<Cow<'static, str>>,
+        name: impl Into<String>,
+        enabled: bool,
+    ) -> Press {
         Press {
             id,
-            label,
+            label: label.into(),
             name: name.into(),
             enabled,
         }
     }
 
     fn draw(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, look: Look, t: &Theme) {
-        kit::button(g, ui, self.id, r, self.label, look, self.enabled, t);
+        kit::button(g, ui, self.id, r, &self.label, look, self.enabled, t);
         if let Some(w) = ui.widgets.last_mut() {
             w.name.clone_from(&self.name);
         }
@@ -2191,12 +2199,16 @@ mod tests {
 
     /// Draws the panel as the window does, as high as it is, and checks its widgets.
     fn draw(d: &mut Details, t: &Theme, zoom: u32, name: Option<&str>) -> Ui {
+        draw_wide(d, t, zoom, 468.0, name)
+    }
+
+    fn draw_wide(d: &mut Details, t: &Theme, zoom: u32, w: f32, name: Option<&str>) -> Ui {
         let s = zoom as f32 / 100.0;
         let mut ui = Ui::default();
-        let r = rect(16.0, 60.0, 468.0, 700.0);
+        let r = rect(16.0, 60.0, w, 700.0);
         let mut high = 800.0;
         for _ in 0..2 {
-            let size = ((500.0 * s) as u32, (high * s) as u32);
+            let size = (((w + 32.0) * s) as u32, (high * s) as u32);
             let mut g = Gfx::offscreen(size.0, size.1, 96.0 * s).expect("gfx");
             g.begin(t.panel);
             ui.begin();
@@ -2264,6 +2276,80 @@ mod tests {
             draw(&mut d, t, 100, Some(&format!("{name}-rules")));
             let mut d = Details::new(&pc("System", &[4]), 1);
             draw(&mut d, t, 100, Some(&format!("{name}-system")));
+        }
+    }
+
+    fn waiting(n: u8, answer: Option<crate::freeze::Answer>) -> Details {
+        let shared = pc(PATH, &[100]);
+        lock(&shared.apps).set_facts(1, &facts(Sign::Valid, "Harbor Labs LLC"));
+        lock(&shared.alerts.hung).push(100);
+        let mut d = Details::new(&shared, 1);
+        let mut card = freeze::Card::default();
+        freeze::tests::answered(&mut card, answer);
+        d.extra[0] = Box::new(card);
+        let mut card = links::Card::default();
+        links::tests::open(&mut card, n);
+        d.extra[3] = Box::new(card);
+        d
+    }
+
+    #[test]
+    fn the_new_cards_stand_where_they_belong() {
+        let text = said(&mut Details::new(&pc(PATH, &[100]), 1));
+        assert!(!text.contains("Not responding"), "{text}");
+        let shared = pc(PATH, &[100]);
+        lock(&shared.alerts.hung).push(100);
+        let mut d = Details::new(&shared, 1);
+        let text = said(&mut d);
+        assert!(
+            text.contains("Not responding\n[What is it waiting for?]\nUses now"),
+            "{text}"
+        );
+        // It asks, and shows nothing of the old time once the app responds.
+        assert!(d.on_event(&Event::Action(CARD_IDS + 10 * CARD_ID_STEP)));
+        assert!(said(&mut d).contains("Asking Windows"));
+        lock(&shared.alerts.hung).clear();
+        assert!(d.on_event(&Event::Tick));
+        assert!(!said(&mut d).contains("Asking"));
+
+        let bar = freeze::tests::waits(2, "Bar", false);
+        let mut d = waiting(20, Some(bar));
+        let text = said(&mut d);
+        for want in [
+            "Harbor Browser waits for Bar\n",
+            "[Details of Bar]\n[Ask again]",
+            "29 connections",
+            "[Hide: connections]",
+            "[Show all 26: connections]",
+            "203.0.113.7: web, internet, 6 times",
+        ] {
+            assert!(text.contains(want), "{want} in {text}");
+        }
+        assert!(d.on_event(&Event::Action(CARD_IDS + 10 * CARD_ID_STEP + 1)));
+        assert_eq!(d.commands(), [Cmd::Open(crate::ui::screens::Panel::App(2))]);
+        assert!(d.on_event(&Event::Action(CARD_IDS + 13 * CARD_ID_STEP + 1)));
+        assert!(said(&mut d).contains("198.51.100.19"));
+    }
+
+    #[test]
+    #[ignore = "writes pictures to the temp folder"]
+    fn freeze_and_links_visual() {
+        let themes = [
+            ("light", resolve(Mode::Light, Accent::Teal)),
+            ("dark", resolve(Mode::Dark, Accent::Teal)),
+            ("contrast", contrast()),
+        ];
+        for (name, t) in &themes {
+            let bar = freeze::tests::waits(2, "Harbor Sync Service", false);
+            let mut d = waiting(10, Some(bar));
+            draw(&mut d, t, 100, Some(&format!("new-{name}")));
+            draw(&mut d, t, 150, Some(&format!("new-{name}-150")));
+            // As narrow as the panel of the smallest window.
+            draw_wide(&mut d, t, 100, 400.0, Some(&format!("new-{name}-small")));
+            let mut d = waiting(0, None);
+            draw(&mut d, t, 100, Some(&format!("new-{name}-ask")));
+            let mut d = waiting(0, Some(crate::freeze::Answer::Unknown));
+            draw(&mut d, t, 100, Some(&format!("new-{name}-unknown")));
         }
     }
 
