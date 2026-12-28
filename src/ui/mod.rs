@@ -74,6 +74,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ai;
 use crate::alerts::Cause;
+use crate::lang::{self, Lang};
 use crate::place;
 use crate::recorder::{lock, NewAlert, Notice, Query, Shared, WriterMsg};
 use crate::sample::{self, SamplerCmd};
@@ -279,6 +280,8 @@ struct Controller {
     in_menu: Cell<bool>,
     suspended: Cell<bool>,
     paused: Cell<bool>,
+    /// The language of the window and the tray.
+    spoken: Cell<Lang>,
     /// `alerts_gen` as it was last looked at.
     alerts: Cell<u32>,
     slots: RefCell<[Slot; 2]>,
@@ -314,6 +317,7 @@ impl Controller {
             in_menu: Cell::default(),
             suspended: Cell::default(),
             paused: Cell::default(),
+            spoken: Cell::new(lang::chosen()),
             alerts: Cell::default(),
             slots: RefCell::default(),
             said_alive: Cell::default(),
@@ -382,6 +386,7 @@ impl Controller {
                 self.shortcuts();
                 ai::follow(&self.shared);
                 self.pass_on(msg, w, l);
+                self.follow_language();
             }
             WM_KEYS if w.0 != 0 => self.release_keys(),
             WM_KEYS => self.shortcuts(),
@@ -505,6 +510,24 @@ impl Controller {
             Err(_) => {}
         }
         self.opening.set(false);
+    }
+
+    /// After another language was chosen, the tray and the window begin again.
+    fn follow_language(&self) {
+        let now = lang::chosen();
+        if now == self.spoken.get() {
+            return;
+        }
+        // What cannot go now is tried again at the next change of the settings.
+        if let Some(main) = self.main() {
+            if !Window::remember(main) {
+                return;
+            }
+            Window::close(main);
+            self.show();
+        }
+        self.spoken.set(now);
+        self.add_icon(); // for its text
     }
 
     fn toggle(&self, from_tray: bool) {
@@ -1177,6 +1200,10 @@ mod tests {
                 shared.dev_gen.store(hwnd.0 as u32, Relaxed);
                 Ok(hwnd)
             }
+        }
+
+        pub(super) fn remember(_hwnd: HWND) -> bool {
+            true
         }
 
         pub(super) fn close(hwnd: HWND) {

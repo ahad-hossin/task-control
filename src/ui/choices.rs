@@ -329,22 +329,22 @@ pub fn draw_spans(
 ) -> f32 {
     let chosen = SPANS.iter().position(|s| s.0 == unit).unwrap_or(0);
     let names = SPANS.map(|(_, name)| (lang::get(name), lang::get(name)));
-    two(g, ui, first, (names, chosen, 66.0), end, t)
+    segments(g, ui, first, (names, chosen, 66.0), end, t)
 }
 
-/// Two choices side by side, `w` wide each, with the right end at `end`. Each is what it shows and
+/// Choices side by side, `w` wide each, with the right end at `end`. Each is what it shows and
 /// what it is called, with the IDs from `first` on. Returns where they begin.
-pub fn two(
+pub fn segments<const N: usize>(
     g: &mut Gfx,
     ui: &mut Ui,
     first: u32,
-    (names, chosen, w): ([(&str, &str); 2], usize, f32),
+    (names, chosen, w): ([(&str, &str); N], usize, f32),
     (end, y): (f32, f32),
     t: &Theme,
 ) -> f32 {
-    let all = rect(end - 2.0 * w, y, 2.0 * w, 28.0);
+    let all = rect(end - N as f32 * w, y, N as f32 * w, 28.0);
     g.rrect(all, 14.0, Some(t.period_button), edge(t));
-    let at = ui.eased(first + 3, chosen as f32);
+    let at = ui.eased(first + N as u32 + 1, chosen as f32);
     let mark = rect(all.x + 2.0 + at * w, y + 2.0, w - 4.0, 24.0);
     g.rrect(mark, 12.0, Some(t.accent), None);
     for (i, (text, name)) in names.into_iter().enumerate() {

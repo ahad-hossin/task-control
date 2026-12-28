@@ -50,7 +50,8 @@ use crate::ui::screens::{Cmd, Panel, Screen, Title, TitleIcon};
 use crate::ui::settings::find::Topic;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{high_contrast_theme, inside, Event, TextBox, Ui, Widget};
-use crate::ui::{ai_panel, cost, fmt, strip, WM_KEYS};
+use crate::ui::{ai_panel, cost, fmt, strip, WM_KEYS, WM_SETTINGS};
+use crate::uninstall::Step;
 use crate::update::{self as updates, Shown};
 
 /// Everything that can be set or done here. Its number is part of widget IDs.
@@ -84,6 +85,7 @@ pub enum Row {
     /// Shown only while there is a history, as the next.
     Keep,
     Clear,
+    Language,
 }
 
 /// "0" once the card with the first steps was put away.
@@ -193,6 +195,14 @@ pub const TAB_NAMES: [(&str, &str); 8] = [
 const UNITS: [(&str, &str, &str); 2] = [
     ("c", n!("Celsius"), "\u{b0}C"),
     ("f", n!("Fahrenheit"), "\u{b0}F"),
+];
+
+/// Setting and name. A language is called what it calls itself, so those are never translated.
+const LANGUAGES: [(&str, &str); 4] = [
+    ("", n!("Like Windows")),
+    ("en", "English"),      // lang: no
+    ("de", "Deutsch"),      // lang: no
+    ("es", "Espa\u{f1}ol"), // lang: no
 ];
 
 /// Of `Row::Keep`, plus the place in `SPANS`; and the button.
@@ -510,6 +520,11 @@ impl Settings {
             }
             Row::Theme => ("sun", t!("Theme"), ""),
             Row::Accent => ("sun", t!("Accent color"), ""),
+            Row::Language => (
+                "global",
+                t!("Language"),
+                t!("Changes at once. Windows' own error messages stay in the language of Windows, and some details in the history stay in English."),
+            ),
             Row::Tabs => (
                 "widget",
                 t!("Tabs on Monitor"),
@@ -758,6 +773,7 @@ impl Settings {
                 t!("Ctrl+Shift+Esc and every other way to Task Manager then open Task Control, while it is running.\n\nSome antivirus programs report this setting, because harmful programs use the same one. If yours does, switch this off again.\n\nYou do not need it: Win+Ctrl+A opens Task Control without it."),
                 (t!("Replace"), Look::Main),
             ),
+            (Row::Language, MORE..) => self.speak(LANGUAGES[(part - MORE) as usize % 4].0),
             (Row::TempUnit, MORE..) => {
                 self.store("temp_unit", UNITS[(part - MORE) as usize % 2].0.into());
             }
@@ -919,6 +935,54 @@ impl Settings {
                 self.note(Row::Clear, lang::get(NOT_CLEARED));
             }
         }
+    }
+
+    // --- Language ---
+
+    /// The place in `LANGUAGES` of what is stored.
+    fn language(&self) -> usize {
+        let stored = self.setting(lang::SETTING);
+        LANGUAGES.iter().position(|l| l.0 == stored).unwrap_or(0)
+    }
+
+    /// Stores the language and has it spoken, for which the window begins again.
+    fn speak(&mut self, setting: &str) {
+        if setting == LANGUAGES[self.language()].0 {
+            return;
+        }
+        if let Some(why) = self.in_the_way() {
+            return self.note(Row::Language, why);
+        }
+        self.store(lang::SETTING, setting.into());
+        // Not only once the writer has got to it.
+        lang::choose(setting);
+        self.shared.post(WM_SETTINGS);
+    }
+
+    /// Why the window cannot begin again now without losing something.
+    fn in_the_way(&self) -> Option<&'static str> {
+        let done = |s: &Step| matches!(s, Step::Done(_) | Step::Failed(_));
+        let uninstalling = lock(&self.shared.uninstall)
+            .as_ref()
+            .is_some_and(|flow| !done(&flow.step));
+        let installing = !self.installed && self.busy.iter().any(|b| b.1 == Row::Start);
+        Some(if uninstalling {
+            t!("An app is being uninstalled. Finish that first, then try again.")
+        } else if dump::now().is_some() {
+            t!("A memory dump is being saved. Try again when it is finished.")
+        } else if self.placing.is_some() || place::shown().is_some() {
+            lang::get(dump::MOVING)
+        } else if *lock(&self.shared.cpu_temp) == pawnio::State::Working {
+            t!("The driver is being set up. Try again when that is done.")
+        } else if installing || updates::installing(&self.shared) {
+            lang::get(updates::INSTALLING)
+        } else if self.clearing.is_some() || self.trimming.is_some() {
+            t!("History is being deleted. Try again when that is done.")
+        } else if self.keep_waits() {
+            t!("First apply how long history is kept, or put the old number back.")
+        } else {
+            return None;
+        })
     }
 
     // --- How long history is kept ---
@@ -1477,7 +1541,9 @@ impl Screen for Settings {
                 self.to_y = Some((y + h / 2.0 - r.h / 2.0).min(y - 8.0).max(0.0));
             }
             let mine = |w: &&Widget| (row.id(0)..row.id(0x10)).contains(&w.id) && w.focusable();
-            let first = ui.widgets[from..].iter().find(mine);
+            // What is chosen, where something is.
+            let mut all = ui.widgets[from..].iter().filter(mine);
+            let first = all.clone().find(|w| w.selected).or_else(|| all.next());
             self.focus = first.map(|w| w.id).or(self.focus);
         }
         ui.keyboard |= take(&mut self.typed);

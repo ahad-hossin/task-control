@@ -2,6 +2,7 @@
 
 use super::find::keys_of;
 use super::*;
+use crate::lang::Lang;
 use crate::model::{Row as Second, SysVals};
 use crate::ui::gfx::testutil::out_dir;
 use crate::ui::gfx::Align;
@@ -587,7 +588,7 @@ fn every_setting_is_there_and_found() {
     p.update = Some(Shown::Off);
     let t = light();
     let all: Vec<Row> = find::rows().collect();
-    assert_eq!(all.len(), 25);
+    assert_eq!(all.len(), 26);
     for (i, row) in all.iter().enumerate() {
         assert!(!all[i + 1..].contains(row), "{row:?} twice");
         let name = p.words(*row, &t).1;
@@ -618,6 +619,7 @@ fn every_setting_is_there_and_found() {
         "hotkey_pause",
         "hotkey_show",
         "keep_history",
+        "language",
         "pause_rules",
         "price_kwh",
         "psu_efficiency",
@@ -658,6 +660,9 @@ fn everyday_words_find_a_setting() {
         ("version", Row::About),
         ("move folder", Row::History),
         ("driver", Row::CpuTemp),
+        ("language", Row::Language),
+        ("deutsch", Row::Language),
+        ("Espa\u{f1}ol", Row::Language),
     ] {
         assert!(
             p.found(text, &t).contains(&row),
@@ -670,6 +675,84 @@ fn everyday_words_find_a_setting() {
     for text in ["", "  ", "+", "xyz", "dark euro"] {
         assert!(p.found(text, &t).is_empty(), "{text}");
     }
+}
+
+/// The words that the search shows as examples, in the language they are shown in.
+#[test]
+fn the_search_works_in_every_language() {
+    let (p, _rx) = lively(true);
+    let t = light();
+    for language in [Lang::English, Lang::German, Lang::Spanish, Lang::Long] {
+        lang::within(language, || {
+            let empty = lang::get("Search, for example \"dark\"");
+            let quoted = |c: char| "\"\u{201c}\u{201d}\u{201e}\u{ab}\u{bb}".contains(c);
+            let word = empty.split(quoted).nth(1).expect("a word in quotes");
+            assert!(!p.found(word, &t).is_empty(), "{language:?}: {word}");
+            // It names three things to look for.
+            let nothing = lang::get("Try another word, such as color, price or delete.");
+            let words = nothing.split(|c: char| !c.is_alphabetic());
+            let long = words.filter(|w| w.chars().count() >= 4);
+            let hits = long.filter(|w| !p.found(w, &t).is_empty()).count();
+            assert!(hits >= 3, "{language:?}: {nothing}");
+            // The English words and the name of a setting work too.
+            assert!(p.found("dark", &t).contains(&Row::Theme), "{language:?}");
+            assert!(p.found("Accent color", &t).contains(&Row::Accent));
+            let name = p.words(Row::Language, &t).1;
+            assert_eq!(p.found(name, &t).first(), Some(&Row::Language), "{name}");
+        });
+    }
+}
+
+#[test]
+fn the_language_is_stored_and_read() {
+    let (mut p, rx) = panel();
+    let t = light();
+    p.open_topic(Topic::Look, FIND);
+    let chosen = |p: &mut Settings| {
+        let ui = draw(p, &t);
+        let radios = (0..4).map(|i| ui.get(Row::Language.id(MORE + i)).unwrap().clone());
+        let on: Vec<_> = radios.filter(|w| w.selected).map(|w| w.name).collect();
+        on.join(", ")
+    };
+    assert_eq!(chosen(&mut p), "Language: Like Windows");
+    set(&p, lang::SETTING, "es");
+    assert_eq!(chosen(&mut p), "Language: Espa\u{f1}ol");
+    p.act(Row::Language.id(MORE + 2));
+    assert_eq!(stored(&rx), [("language".into(), "de".into())]);
+    assert_eq!(chosen(&mut p), "Language: Deutsch");
+    // What is chosen already is not stored again.
+    p.act(Row::Language.id(MORE + 2));
+    assert!(stored(&rx).is_empty());
+    p.act(Row::Language.id(MORE));
+    assert_eq!(stored(&rx), [("language".into(), String::new())]);
+}
+
+#[test]
+fn the_language_waits_for_what_is_under_way() {
+    let (mut p, rx) = panel();
+    let refused = |p: &mut Settings, why: &str| {
+        p.act(Row::Language.id(MORE + 2));
+        assert!(stored(&rx).is_empty(), "{why}");
+        assert_eq!(p.notes, [(Row::Language, why.to_string())]);
+    };
+    place::pretend(Some(place::Progress {
+        done: 1,
+        total: 2,
+        last: false,
+    }));
+    refused(&mut p, lang::get(dump::MOVING));
+    place::pretend(None);
+    *lock(&p.shared.cpu_temp) = pawnio::State::Working;
+    refused(
+        &mut p,
+        "The driver is being set up. Try again when that is done.",
+    );
+    *lock(&p.shared.cpu_temp) = pawnio::State::Off;
+    p.keep = Some(("30".into(), 'd'));
+    refused(
+        &mut p,
+        "First apply how long history is kept, or put the old number back.",
+    );
 }
 
 #[test]
@@ -987,6 +1070,20 @@ fn settings_visual() {
                 }
                 save(&format!("find-{text}"), &mut p, &mut ui);
             }
+        }
+    }
+}
+
+#[test]
+#[ignore = "writes pictures to the temp folder"]
+fn language_visual() {
+    let dark = resolve(Mode::Dark, Accent::Teal);
+    for (name, t) in [("dark", dark), ("light", light())] {
+        for (size, w, zoom) in [("", 500.0, 100), ("small-", 432.0, 150)] {
+            let (mut p, _rx) = lively(true);
+            p.open_topic(Topic::Look, FIND);
+            let name = format!("{name}-{size}language");
+            shot(&name, &mut p, w, None, zoom, &t, &mut Ui::default());
         }
     }
 }
