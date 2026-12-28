@@ -494,9 +494,11 @@ impl Controller {
             Err(_) if !self.open_failed.get() => {
                 self.open_failed.set(true);
                 self.shared.notify(Notice::Say {
-                    title: "The window could not be opened".into(),
-                    text: "Task Control keeps running in the tray. You can try to open it again."
-                        .into(),
+                    title: t!("The window could not be opened").into(), // lang: max 63
+                    text: t!(
+                        "Task Control keeps running in the tray. You can try to open it again."
+                    )
+                    .into(), // lang: max 255
                     warning: true,
                 });
             }
@@ -795,90 +797,105 @@ fn notice_text(notice: &Notice) -> (&str, String) {
         Notice::DbRecovered(kept) => {
             let name = kept.file_name().unwrap_or_default().to_string_lossy();
             return (
-                "History file was damaged",
-                format!("A new history was started. The old file was kept as {name}."),
+                t!("History file was damaged"), // lang: max 63
+                tf!("A new history was started. The old file was kept as {name}.", name = name), // lang: max 255
             );
         }
         Notice::FolderRefused(dir) => {
             return (
-                "History is off",
-                format!(
+                t!("History is off"), // lang: max 63
+                tf!(
                     "The data folder is not safe to use, so nothing is saved. Live values still \
-                     work. Folder: {}",
-                    dir.display()
-                ),
+                     work. Folder: {folder}",
+                    folder = dir.display()
+                ), // lang: max 255
             );
         }
         Notice::FolderMissing(dir) => {
             return (
-                "History is off",
-                format!(
-                    "Its folder cannot be found: {}. Is the drive connected? Open Settings to try \
-                     again.",
-                    dir.display()
-                ),
+                t!("History is off"), // lang: max 63
+                tf!(
+                    "Its folder cannot be found: {folder}. Is the drive connected? Open Settings to \
+                     try again.",
+                    folder = dir.display()
+                ), // lang: max 255
             );
         }
         Notice::FolderRights(_) => (
-            "History is off",
-            "Other programs were let into the data folder, so nothing is saved. Open Settings to \
-             repair it.",
+            t!("History is off"), // lang: max 63
+            t!(
+                "Other programs were let into the data folder, so nothing is saved. Open Settings to \
+                 repair it."
+            ), // lang: max 255
         ),
         Notice::DbTooNew(_) => (
-            "History is off",
-            "The history was made by a newer version of Task Control. Live values still work, \
-             but nothing is saved.",
+            t!("History is off"), // lang: max 63
+            t!(
+                "The history was made by a newer version of Task Control. Live values still work, \
+                 but nothing is saved."
+            ), // lang: max 255
         ),
         Notice::DbOff => (
-            "History is off",
-            "The history file could not be opened. Live values still work, but nothing is saved.",
+            t!("History is off"), // lang: max 63
+            t!("The history file could not be opened. Live values still work, but nothing is saved."), // lang: max 255
         ),
         Notice::RowsDropped => (
-            "Some history is lost",
-            "The history file could not be written for an hour. New values are lost until it can \
-             be written again.",
+            t!("Some history is lost"), // lang: max 63
+            t!(
+                "The history file could not be written for an hour. New values are lost until it can \
+                 be written again."
+            ), // lang: max 255
         ),
         Notice::DiskLow => (
-            "Disk almost full",
-            "History is paused until there is more space.",
+            t!("Disk almost full"), // lang: max 63
+            t!("History is paused until there is more space."), // lang: max 255
         ),
         Notice::DiskOk => (
-            "History is on again",
-            "There is enough disk space, so values are saved again.",
+            t!("History is on again"), // lang: max 63
+            t!("There is enough disk space, so values are saved again."), // lang: max 255
         ),
         Notice::SourceOff("net") => (
-            "Network use per app is missing",
-            "Windows does not give these values right now. Task Control keeps trying. Everything \
-             else works.",
+            t!("Network use per app is missing"), // lang: max 63
+            t!(
+                "Windows does not give these values right now. Task Control keeps trying. Everything \
+                 else works."
+            ), // lang: max 255
         ),
         Notice::SourceOff(_) => (
-            "Some values are missing",
-            "Windows does not give them right now. Everything else works.",
+            t!("Some values are missing"), // lang: max 63
+            t!("Windows does not give them right now. Everything else works."), // lang: max 255
         ),
         Notice::Flags(n) => {
-            let text = match n {
-                1 => "One flag is waiting in Alerts.".into(),
-                n => format!("{n} flags are waiting in Alerts."),
-            };
-            return ("Your AI flagged something", text);
+            let text = tn!(
+                n = *n,
+                "One flag is waiting in Alerts.", // lang: max 255
+                "{n} flags are waiting in Alerts."
+            ); // lang: max 255
+            return (t!("Your AI flagged something"), text); // lang: max 63
         }
         Notice::Alert(new) => {
-            let more = match new.more {
-                0 => String::new(),
-                1 => " One more waits in Alerts.".into(),
-                n => format!(" {n} more wait in Alerts."),
+            let text = match new.more {
+                0 => new.text.clone(),
+                more => {
+                    let more = tn!(
+                        n = more,
+                        "One more waits in Alerts.",
+                        "{n} more wait in Alerts."
+                    ); // lang: max 255
+                    format!("{} {more}", new.text)
+                }
             };
-            return (&new.title, format!("{}{more}", new.text));
+            return (&new.title, text);
         }
         Notice::AiAsks(name) => {
             return (
-                "An AI wants to look at this PC",
-                format!("{name} asks. Allow it or not in Alerts."),
+                t!("An AI wants to look at this PC"), // lang: max 63
+                tf!("{name} asks. Allow it or not in Alerts.", name = name), // lang: max 255
             );
         }
         Notice::HotkeyTaken => (
-            "A keyboard shortcut does not work",
-            "It is already in use. Click the tray icon to open Task Control.",
+            t!("A keyboard shortcut does not work"), // lang: max 63
+            t!("It is already in use. Click the tray icon to open Task Control."), // lang: max 255
         ),
     };
     (title, text.into())

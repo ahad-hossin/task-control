@@ -810,7 +810,13 @@ impl Apps {
             (CHIPS, ACTIVITY_BY, text)
         });
         let only = (0..ONLY.len()).filter(|i| self.only[*i]);
-        let only = only.map(|i| (CHIPS + 1 + i as u32, ONLY_IDS + i as u32, lang::get(ONLY[i])));
+        let only = only.map(|i| {
+            (
+                CHIPS + 1 + i as u32,
+                ONLY_IDS + i as u32,
+                lang::get(ONLY[i]),
+            )
+        });
         let mut x = r.x;
         for (id, action, text) in activity.into_iter().chain(only) {
             let at = (x, r.y, r.x + r.w);
@@ -895,7 +901,12 @@ impl Apps {
                             action: id,
                             expanded: Some(false),
                             tab: false,
-                            ..Widget::new(id, Role::Button, at, tf!("Menu of {name}", name = row.name))
+                            ..Widget::new(
+                                id,
+                                Role::Button,
+                                at,
+                                tf!("Menu of {name}", name = row.name),
+                            )
                         });
                     }
                 }

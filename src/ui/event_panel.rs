@@ -176,7 +176,12 @@ impl EventPanel {
             at += row.h + 4.0;
             let h = g.paragraph(path, (r.x, at), r.w, SMALL, Some(t.text_secondary));
             let file = rect(r.x, at, r.w, h);
-            ui.add(Widget::new(FILE, Role::Text, file, tf!("File: {path}", path = path)));
+            ui.add(Widget::new(
+                FILE,
+                Role::Text,
+                file,
+                tf!("File: {path}", path = path),
+            ));
             y = at + h + GAP;
         }
         if !s.ev.detail.is_empty() {
@@ -412,7 +417,10 @@ fn sentence(s: &Stored, what: &Subject) -> String {
         Kind::TempHigh => with(t!("A part of this PC got too hot")),
         Kind::TempOk => with(t!("A part of this PC is cool enough again")),
         Kind::Slow if what.name.is_empty() => t!("The PC was almost fully busy.").into(),
-        Kind::Slow => tf!("The PC was almost fully busy, most of all with {name}.", name = name),
+        Kind::Slow => tf!(
+            "The PC was almost fully busy, most of all with {name}.",
+            name = name
+        ),
         Kind::Crash => tf!("{name} ended because of an error.", name = name),
         Kind::Hang => tf!("{name} did not react any more and was closed.", name = name),
         Kind::Start => t!("Windows was started.").into(),

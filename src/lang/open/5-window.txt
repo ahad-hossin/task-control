@@ -1,9 +1,7 @@
-src/ui/mod.rs
 src/ui/pagefile.rs
 src/ui/screens.rs
 src/ui/system.rs
 src/ui/system/stutter.rs
-src/ui/tray.rs
 src/ui/window.rs
 src/ui/window/layers.rs
 src/ui/window/layers/setup.rs

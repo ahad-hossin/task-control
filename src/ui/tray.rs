@@ -183,7 +183,7 @@ impl Icon {
             data.uCallbackMessage = WM_TRAY;
             data.hIcon = *icon;
             let tip = match self.paused {
-                true => "Task Control - Paused",
+                true => t!("Task Control - Paused"), // lang: max 127
                 false => "Task Control",
             };
             put_text(&mut data.szTip, tip);
