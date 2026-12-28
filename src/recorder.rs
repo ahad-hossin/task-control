@@ -169,6 +169,9 @@ pub struct Shared {
     /// Flags of the AI that wait for the user, and a number that goes up whenever a flag changes.
     pub flags_waiting: AtomicU32,
     pub flags_gen: AtomicU32,
+    /// The same for the alerts of Task Control itself.
+    pub alerts_waiting: AtomicU32,
+    pub alerts_gen: AtomicU32,
     /// How AI access is doing. Set by `ai::follow` and its thread, which then raise `flags_gen`.
     pub ai_access: Mutex<ai::Access>,
     pub cpu_temp: Mutex<sensors::pawnio::State>,
@@ -219,6 +222,8 @@ impl Shared {
             events_gen: AtomicU32::new(0),
             flags_waiting: AtomicU32::new(0),
             flags_gen: AtomicU32::new(0),
+            alerts_waiting: AtomicU32::new(0),
+            alerts_gen: AtomicU32::new(0),
             ai_access: Mutex::default(),
             cpu_temp: Mutex::default(),
             settings: Mutex::default(),

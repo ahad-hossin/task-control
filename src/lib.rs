@@ -1,6 +1,7 @@
 //! Task Control: recorder and monitor. Module list only; see the phase 1 plan for what each file owns.
 
 pub mod ai;
+pub mod alerts;
 pub mod app;
 pub mod apps;
 pub mod block;
