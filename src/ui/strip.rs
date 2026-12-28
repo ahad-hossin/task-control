@@ -1,4 +1,4 @@
-//! The line of the temperature on the graph of the CPU, GPU, Disk and Power tabs. P5.
+//! The line of the temperature on the graph of the CPU, GPU and Disk tabs. P5.
 //!
 //! A part of the Monitor screen: how the parts work together is in `monitor.rs`. It follows the
 //! points of the graph: from the live ring where that is enough, and else it asks the database
@@ -159,15 +159,14 @@ fn parts_of(m: &Monitor) -> Vec<Option<u32>> {
     let kind = match m.view.measure {
         Measure::Cpu => return vec![None],
         Measure::Disk => DEV_DISK,
-        Measure::Gpu | Measure::Power => DEV_GPU,
+        Measure::Gpu => DEV_GPU,
         _ => return Vec::new(),
     };
     if m.view.device.is_some() {
         return vec![m.view.device];
     }
-    let cpu = (m.view.measure == Measure::Power).then_some(None);
     let devs = m.details.devices.iter().filter(|d| d.kind == kind);
-    cpu.into_iter().chain(devs.map(|d| Some(d.id))).collect()
+    devs.map(|d| Some(d.id)).collect()
 }
 
 fn source(m: &Monitor) -> Option<Source> {
@@ -181,10 +180,12 @@ fn source(m: &Monitor) -> Option<Source> {
     if old.is_some() && matches!(m.view.range, Range::Fixed(..)) {
         return old;
     }
-    let devs = power::temps(m).into_iter().map(|(id, v)| (Some(id), v));
-    let cpu = m.sys.v[S_CPU_TEMP].map(|v| (None, v));
-    let now: Vec<_> = cpu.into_iter().chain(devs).collect();
-    let mut now = now.iter().filter(|n| all.contains(&n.0));
+    let now: Vec<_> = power::temps(m)
+        .into_iter()
+        .map(|(id, v)| (Some(id), v))
+        .filter(|n| all.contains(&n.0))
+        .collect();
+    let mut now = now.iter();
     let mine = old.and_then(|of| now.clone().find(|n| n.0 == of.1));
     let best = now.by_ref().max_by_key(|n| n.1);
     match (mine, best) {
@@ -393,15 +394,9 @@ fn latest(m: &Monitor) -> Option<f64> {
     }
 }
 
-/// `latest` in words, with the part where the tab has more than one kind: `GPU 71 °C`.
+/// `latest` in words.
 pub fn text(m: &Monitor) -> Option<String> {
-    let of = m.strip.of.filter(|_| known(m))?;
-    let value = fmt::temp(latest(m)?.round() as u64);
-    Some(match of {
-        (Measure::Power, Some(_)) => format!("GPU {value}"),
-        (Measure::Power, None) => format!("CPU {value}"),
-        _ => value,
-    })
+    Some(fmt::temp(latest(m).filter(|_| known(m))?.round() as u64))
 }
 
 /// Where the line of a part gets red, in 0.1 °C. `None` is the CPU.
@@ -487,10 +482,7 @@ pub fn draw_fact(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
     let (on, now) = (on(m), text(m));
     let text = now.as_deref().unwrap_or("\u{2013}");
     let small = font(12, 500);
-    // Room for a long value, so that the facts after it stay in place.
-    let room = g.text_width("GPU 88 \u{b0}C", small);
-    let room = if of.0 == Measure::Power { room } else { 0.0 };
-    let w = g.text_width(text, small).max(room).ceil() + 1.0;
+    let w = g.text_width(text, small).ceil() + 1.0;
     let at = rect(r.x - 8.0, r.y, KEY + w + 16.0, r.h);
     let heat = ui.heat(LINE).min(1.0);
     if heat > 0.0 {
@@ -605,11 +597,6 @@ mod tests {
         for (measure, expect, says) in [
             (Measure::Disk, fmt::temp(510), "WDC WD80EFAX"),
             (Measure::Gpu, fmt::temp(640), "NVIDIA GeForce RTX 4090"),
-            (
-                Measure::Power,
-                format!("GPU {}", fmt::temp(640)),
-                "GPU temperature",
-            ),
         ] {
             open(&mut m, measure);
             assert_eq!(now(&m), (true, Some(expect)));
@@ -624,7 +611,13 @@ mod tests {
         assert_eq!(now(&m), (true, Some(fmt::temp(380))));
         assert_eq!(line(&m, T0 + 1).unwrap().0, "Disk temperature");
         // Nothing there has one. The Temp tab is its own line.
-        for measure in [Measure::Mem, Measure::Net, Measure::Procs, Measure::Temp] {
+        for measure in [
+            Measure::Mem,
+            Measure::Net,
+            Measure::Procs,
+            Measure::Temp,
+            Measure::Power,
+        ] {
             open(&mut m, measure);
             assert_eq!(now(&m), (false, None));
             assert_eq!(line(&m, T0 + 1), None);
@@ -634,20 +627,20 @@ mod tests {
 
     #[test]
     fn the_hottest_part_changes_only_when_it_is_clear() {
-        let mut m = Monitor::new(shared([heated(T0, Some(600), &[(3, 620)])]));
-        open(&mut m, Measure::Power);
-        assert_eq!(m.strip.of, Some((Measure::Power, Some(3))));
-        tick(&mut m, heated(T0 + 1, Some(670), &[(3, 620)]));
-        assert_eq!(m.strip.of, Some((Measure::Power, Some(3))));
-        tick(&mut m, heated(T0 + 2, Some(671), &[(3, 620)]));
-        assert_eq!(m.strip.of, Some((Measure::Power, None)));
+        let mut m = Monitor::new(shared([heated(T0, None, &[(3, 620), (4, 600)])]));
+        open(&mut m, Measure::Gpu);
+        assert_eq!(m.strip.of, Some((Measure::Gpu, Some(3))));
+        tick(&mut m, heated(T0 + 1, None, &[(3, 620), (4, 670)]));
+        assert_eq!(m.strip.of, Some((Measure::Gpu, Some(3))));
+        tick(&mut m, heated(T0 + 2, None, &[(3, 620), (4, 671)]));
+        assert_eq!(m.strip.of, Some((Measure::Gpu, Some(4))));
         assert_eq!(m.strip.track.pts[0].len(), 3, "its own past");
         assert_eq!(line(&m, T0).unwrap().1, fmt::temp(600));
         // Its sensor is gone for good.
         for i in 3..12 {
             tick(&mut m, heated(T0 + i, None, &[(3, 620)]));
         }
-        assert_eq!(m.strip.of, Some((Measure::Power, Some(3))));
+        assert_eq!(m.strip.of, Some((Measure::Gpu, Some(3))));
     }
 
     #[test]
@@ -923,7 +916,6 @@ mod tests {
             (Measure::Cpu, "cpu"),
             (Measure::Gpu, "gpu"),
             (Measure::Disk, "disk"),
-            (Measure::Power, "power"),
             (Measure::Temp, "temp"),
         ];
         for (measure, tab) in tabs {
