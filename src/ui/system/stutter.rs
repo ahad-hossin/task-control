@@ -18,31 +18,37 @@ const LINES: usize = 5;
 fn words(state: &State, now: i64) -> (String, Vec<String>, (u32, &'static str)) {
     match state {
         State::Idle => (
-            "Does the PC stutter? Find the driver.".into(),
+            t!("Does the PC stutter? Find the driver.").into(),
             Vec::new(),
-            (GO, "Watch for 30 seconds"),
+            (GO, t!("Watch for 30 seconds")),
         ),
         State::Running { since } => {
             let left = (i64::from(SECS) - (now - since)).clamp(0, SECS.into());
             let title = match left {
-                0 => "Adding up\u{2026}".into(),
-                1 => "Watching the drivers, 1 second left".into(),
-                n => format!("Watching the drivers, {n} seconds left"),
+                0 => t!("Adding up\u{2026}").into(),
+                n => tn!(
+                    n,
+                    "Watching the drivers, 1 second left",
+                    "Watching the drivers, {n} seconds left"
+                ),
             };
-            let text = "Do now what makes the PC stutter. You can leave this page.";
-            (title, vec![text.into()], (STOP, "Stop"))
+            let text = t!("Do now what makes the PC stutter. You can leave this page.");
+            (title, vec![text.into()], (STOP, t!("Stop")))
         }
         State::Done(found) => {
             let mut more = found.more();
             more.truncate(LINES - 1);
             let time = fmt::axis_time(found.t, DAY);
-            more.push(format!("Checked at {time}. The result is also in Events."));
-            (found.title(), more, (GO, "Check again"))
+            more.push(tf!(
+                "Checked at {time}. The result is also in Events.",
+                time = time
+            ));
+            (found.title(), more, (GO, t!("Check again")))
         }
         State::Failed(why) => (
-            "The check did not work".into(),
+            t!("The check did not work").into(),
             vec![why.clone()],
-            (GO, "Try again"),
+            (GO, t!("Try again")),
         ),
     }
 }
@@ -97,7 +103,7 @@ impl System {
         let mut end = x + w;
         if matches!(self.check, State::Done(_) | State::Failed(_)) {
             let at = rect(end - 28.0, y, 28.0, 28.0);
-            kit::icon_button(g, ui, HIDE, at, ("close", 14.0), "Hide the result", t);
+            kit::icon_button(g, ui, HIDE, at, ("close", 14.0), t!("Hide the result"), t);
             end -= 36.0;
         }
         let bw = kit::button_width(g, label);
@@ -122,7 +128,7 @@ impl System {
                 BAR,
                 Role::Image,
                 line,
-                format!("Progress: {said}"),
+                tf!("Progress: {said}", said = said),
             ));
             y += 14.0;
         }

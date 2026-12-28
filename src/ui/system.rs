@@ -22,6 +22,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use crate::ai::About;
+use crate::lang;
 use crate::model::{Measure, ProcKey};
 use crate::recorder::{lock, DbJob, Reply, Shared, DEV_DISK};
 use crate::setup::plain;
@@ -65,10 +66,10 @@ enum Tab {
 }
 
 const TABS: [(Tab, &str, bool); 4] = [
-    (Tab::Startup, "Startup", STARTUP),
-    (Tab::Services, "Services", SERVICES),
-    (Tab::Disks, "Disks", DISKS),
-    (Tab::Locks, "File locks", LOCKS),
+    (Tab::Startup, n!("Startup"), STARTUP),
+    (Tab::Services, n!("Services"), SERVICES),
+    (Tab::Disks, n!("Disks"), DISKS),
+    (Tab::Locks, n!("File locks"), LOCKS),
 ];
 
 const IDS: u32 = 0x2000_0000;
@@ -119,15 +120,15 @@ const DAY: i64 = 86_400;
 const POINTS: usize = 600;
 
 const SORTS: [&[&str]; 2] = [
-    &["On first", "Off first", "Name"],
-    &["Name", "Running first"],
+    &[n!("On first"), n!("Off first"), n!("Name")],
+    &[n!("Name"), n!("Running first")],
 ];
-const KINDS: [&str; 2] = ["Services", "Drivers"];
+const KINDS: [&str; 2] = [n!("Services"), n!("Drivers")];
 /// `None` is all there is.
 const PERIODS: [(&str, Option<i64>); 3] = [
-    ("30 days", Some(30 * DAY)),
-    ("1 year", Some(365 * DAY)),
-    ("All", None),
+    (n!("30 days"), Some(30 * DAY)),
+    (n!("1 year"), Some(365 * DAY)),
+    (n!("All"), None),
 ];
 
 /// Time, free and total bytes of a volume.
@@ -240,34 +241,34 @@ pub fn open(shared: &Arc<Shared>) -> Option<Box<dyn Screen>> {
 
 fn source_name(s: &Source) -> &'static str {
     match s {
-        Source::RunUser => "Registry, only you",
-        Source::RunMachine => "Registry, all users",
-        Source::RunMachine32 => "Registry, all users, 32-bit",
-        Source::FolderUser => "Startup folder, only you",
-        Source::FolderCommon => "Startup folder, all users",
-        Source::Task => "Scheduled task",
-        Source::Store => "Store app",
+        Source::RunUser => t!("Registry, only you"),
+        Source::RunMachine => t!("Registry, all users"),
+        Source::RunMachine32 => t!("Registry, all users, 32-bit"),
+        Source::FolderUser => t!("Startup folder, only you"),
+        Source::FolderCommon => t!("Startup folder, all users"),
+        Source::Task => t!("Scheduled task"),
+        Source::Store => t!("Store app"),
     }
 }
 
 fn run_name(run: Run) -> &'static str {
     match run {
-        Run::Stopped => "Stopped",
-        Run::Starting => "Starting",
-        Run::Running => "Running",
-        Run::Stopping => "Stopping",
-        Run::Paused => "Paused",
+        Run::Stopped => t!("Stopped"),
+        Run::Starting => t!("Starting"),
+        Run::Running => t!("Running"),
+        Run::Stopping => t!("Stopping"),
+        Run::Paused => t!("Paused"),
     }
 }
 
 fn start_name(start: u32) -> &'static str {
     match start {
-        0 => "Starts with the system core",
-        1 => "Starts with the system",
-        2 => "Automatic",
-        3 => "Manual",
-        DISABLED => "Disabled",
-        _ => "Start type unknown",
+        0 => t!("Starts with the system core"),
+        1 => t!("Starts with the system"),
+        2 => t!("Automatic"),
+        3 => t!("Manual"),
+        DISABLED => t!("Disabled"),
+        _ => t!("Start type unknown"),
     }
 }
 
@@ -280,28 +281,28 @@ fn service_button(s: &Service, run: Run) -> (Control, &'static str) {
     let yes = |text| (Control::Button(text, true), "");
     match (run, s.care) {
         (Run::Starting | Run::Stopping, _) => (Control::None, ""),
-        (Run::Stopped, Care::Never(why)) if s.driver => no("Start", why),
-        (Run::Stopped, _) if s.start == DISABLED => no("Start", ""),
-        (Run::Stopped, _) => yes("Start"),
-        (_, Care::Never(why)) => no("Stop", why),
-        _ if !s.can_stop => no("Stop", "It does not accept being stopped now"),
-        _ => yes("Stop"),
+        (Run::Stopped, Care::Never(why)) if s.driver => no(t!("Start"), why),
+        (Run::Stopped, _) if s.start == DISABLED => no(t!("Start"), ""),
+        (Run::Stopped, _) => yes(t!("Start")),
+        (_, Care::Never(why)) => no(t!("Stop"), why),
+        _ if !s.can_stop => no(t!("Stop"), t!("It does not accept being stopped now")),
+        _ => yes(t!("Stop")),
     }
 }
 
 /// The state in words, and whether it is bad news.
 fn health_words(h: &Health) -> (String, bool) {
     if !h.known {
-        return ("This drive does not report its health".into(), false);
+        return (t!("This drive does not report its health").into(), false);
     }
     let bits = [
-        (disks::FAIL_PREDICTED, "Expects to fail soon"),
-        (disks::SPARE_LOW, "Few spare blocks left"),
-        (disks::UNRELIABLE, "Unreliable because of errors"),
-        (disks::READ_ONLY, "Can only be read"),
+        (disks::FAIL_PREDICTED, t!("Expects to fail soon")),
+        (disks::SPARE_LOW, t!("Few spare blocks left")),
+        (disks::UNRELIABLE, t!("Unreliable because of errors")),
+        (disks::READ_ONLY, t!("Can only be read")),
         (
             disks::BACKUP_FAILED,
-            "Protection against power loss has failed",
+            t!("Protection against power loss has failed"),
         ),
     ];
     let bad: Vec<_> = bits
@@ -310,25 +311,25 @@ fn health_words(h: &Health) -> (String, bool) {
         .map(|b| b.1)
         .collect();
     match (bad.is_empty(), h.state) {
-        (true, 0) => ("Reports no problem".into(), false),
-        (true, _) => ("Reports a problem".into(), true),
+        (true, 0) => (t!("Reports no problem").into(), false),
+        (true, _) => (t!("Reports a problem").into(), true),
         _ => (bad.join(". "), true),
     }
 }
 
 /// Name and value of each fact about a drive. Unknown is never a number.
 fn health_facts(h: &Health) -> [(&'static str, String); 5] {
-    let or = |v: Option<String>| v.unwrap_or("Not reported".into());
+    let or = |v: Option<String>| v.unwrap_or(t!("Not reported").into());
     let temp = |c: i32| match u64::try_from(c) {
         Ok(c) => fmt::temp(c * 10),
         Err(_) => format!("{c} \u{b0}C"),
     };
     [
-        ("Temperature", or(h.temp_c.map(temp))),
-        ("Life used", or(h.wear.map(|w| format!("{w}%")))),
-        ("Hours on", or(h.hours.map(|h| h.to_string()))),
-        ("Written", or(h.written.map(fmt::bytes))),
-        ("Errors", or(h.errors.map(|e| e.to_string()))),
+        (t!("Temperature"), or(h.temp_c.map(temp))),
+        (t!("Life used"), or(h.wear.map(|w| format!("{w}%")))),
+        (t!("Hours on"), or(h.hours.map(|h| h.to_string()))),
+        (t!("Written"), or(h.written.map(fmt::bytes))),
+        (t!("Errors"), or(h.errors.map(|e| e.to_string()))),
     ]
 }
 
@@ -461,7 +462,7 @@ impl System {
                     Ok(Reply::System(Answer::Disks(all)))
                 });
                 if !self.ask_db(ask, job) {
-                    self.disks = Some(Err(NO_HISTORY.into()));
+                    self.disks = Some(Err(lang::get(NO_HISTORY).into()));
                 }
             }
             Tab::Locks => {
@@ -493,11 +494,11 @@ impl System {
 
     fn answer(&mut self, ask: Ask, reply: Reply) -> bool {
         let Reply::System(answer) = reply else {
-            let failed = "This did not work. Try again.";
+            let failed = t!("This did not work. Try again.");
             match ask {
                 Ask::List(Tab::Startup) => self.startup = Some(Err(failed.into())),
                 Ask::List(Tab::Services) => self.services = Some(Err(failed.into())),
-                Ask::List(Tab::Disks) => self.disks = Some(Err(NO_HISTORY.into())),
+                Ask::List(Tab::Disks) => self.disks = Some(Err(lang::get(NO_HISTORY).into())),
                 Ask::List(Tab::Locks) => self.found = Some(Err(failed.into())),
                 Ask::Space(_) => return false,
                 Ask::Switch(_) => self.messages[Tab::Startup as usize] = failed.into(),
@@ -693,7 +694,7 @@ impl System {
                 }
                 // What explains the button; the rest is one step deeper.
                 let word = match run {
-                    Run::Stopped if s.start == DISABLED => "Disabled",
+                    Run::Stopped if s.start == DISABLED => t!("Disabled"),
                     // Most are, and the ring says it.
                     Run::Stopped => "",
                     _ => run_name(run),
@@ -713,19 +714,23 @@ impl System {
                 let h = found.holders.get(line.at)?;
                 let mut text = Vec::new();
                 if let Some(service) = &h.service {
-                    text.push(format!("Service {service}."));
+                    text.push(tf!("Service {service}.", service = service));
                 }
                 if h.critical {
-                    text.push("Windows needs it to run.".into());
+                    text.push(t!("Windows needs it to run.").into());
                 }
                 Some(View {
                     name: &h.name,
-                    by: format!("Process {}", h.key.pid),
-                    word: if h.critical { "Needed by Windows" } else { "" },
+                    by: tf!("Process {pid}", pid = h.key.pid),
+                    word: if h.critical {
+                        t!("Needed by Windows")
+                    } else {
+                        ""
+                    },
                     text: text.join(" "),
                     control: match h.critical {
                         true => Control::None,
-                        false => Control::Button("End", true),
+                        false => Control::Button(t!("End", "verb"), true),
                     },
                     dim: h.critical,
                 })
@@ -768,7 +773,7 @@ impl System {
                     Answer::Done(startup::set(&source, &id, !on).map_err(plain))
                 });
             }
-            (Tab::Services, Control::Button("Start", true)) => {
+            (Tab::Services, Control::Button(text, true)) if text == t!("Start") => {
                 let Some(id) = self.service(n).map(|s| s.id.clone()) else {
                     return;
                 };
@@ -793,7 +798,7 @@ impl System {
                     Some(app) => self.out.push(Cmd::Act(app, Verb::KillOne(key))),
                     None => {
                         self.messages[Tab::Locks as usize] =
-                            "This program is not known or has ended. Search again.".into();
+                            t!("This program is not known or has ended. Search again.").into();
                     }
                 }
             }
@@ -817,16 +822,16 @@ impl System {
         }
         if !first.is_empty() {
             let names: Vec<_> = first.iter().map(|f| f.1.as_str()).collect();
-            text.push(format!(
-                "These need it and stop first: {}.",
-                names.join(", ")
+            text.push(tf!(
+                "These need it and stop first: {names}.",
+                names = names.join(", ")
             ));
         }
         if text.is_empty() {
             self.stop(n, false);
             return;
         }
-        let title = format!("Stop {}?", s.name);
+        let title = tf!("Stop {name}?", name = s.name);
         self.stopping = Some((n, !first.is_empty()));
         self.out.push(Cmd::Ask(Dialog {
             owner: Page::System.owner(),
@@ -835,8 +840,8 @@ impl System {
             text: text.join("\n\n"),
             check: None,
             buttons: vec![
-                ("Cancel".into(), Look::Plain),
-                ("Stop".into(), Look::Danger),
+                (t!("Cancel").into(), Look::Plain),
+                (t!("Stop").into(), Look::Danger),
             ],
         }));
     }
@@ -1039,7 +1044,7 @@ impl System {
 }
 
 const NO_HISTORY: &str =
-    "The history cannot be read now. It may still be opening: try again in a moment.";
+    n!("The history cannot be read now. It may still be opening: try again in a moment.");
 
 // --- Drawing ---
 
@@ -1068,9 +1073,9 @@ impl Screen for System {
             y = self.draw_check(g, ui, (x, y + 4.0, w), t) + 12.0;
         }
         let help = match self.tab {
-            Tab::Startup => "A change counts from your next sign-in. Policies and other hidden places to start from are not listed.",
+            Tab::Startup => t!("A change counts from your next sign-in. Policies and other hidden places to start from are not listed."),
             Tab::Services if self.has_check() => "",
-            Tab::Services => "Windows starts an automatic service again when the PC restarts.",
+            Tab::Services => t!("Windows starts an automatic service again when the PC restarts."),
             Tab::Disks => "",
             Tab::Locks => "",
         };
@@ -1178,58 +1183,57 @@ impl System {
     #[allow(clippy::type_complexity)]
     fn note(&self) -> Option<(String, String, Option<(u32, &'static str)>)> {
         let say = |title: &str, text: &str| Some((title.into(), text.into(), None));
-        let failed = |what: &str, why: &String| {
-            let title = format!("{what} cannot be read now");
-            Some((title, why.clone(), Some((RETRY, "Try again"))))
+        let failed = |title: &str, why: &String| {
+            Some((title.into(), why.clone(), Some((RETRY, t!("Try again")))))
         };
         match self.tab {
             Tab::Startup | Tab::Services => {
-                let (what, state) = match self.tab {
+                let (reading, state) = match self.tab {
                     Tab::Startup => (
-                        "startup apps",
+                        t!("Reading startup apps\u{2026}"),
                         self.startup.as_ref().map(|a| a.as_ref().map(Vec::len)),
                     ),
                     _ => (
-                        "services",
+                        t!("Reading services\u{2026}"),
                         self.services.as_ref().map(|a| a.as_ref().map(Vec::len)),
                     ),
                 };
                 match state {
-                    None => say(&format!("Reading {what}\u{2026}"), ""),
-                    Some(Err(why)) if self.tab == Tab::Startup => failed("Startup apps", why),
-                    Some(Err(why)) => failed("Services", why),
+                    None => say(reading, ""),
+                    Some(Err(why)) if self.tab == Tab::Startup => failed(t!("Startup apps cannot be read now"), why),
+                    Some(Err(why)) => failed(t!("Services cannot be read now"), why),
                     Some(Ok(0)) if self.tab == Tab::Startup => {
-                        say("Nothing starts when you sign in", "")
+                        say(t!("Nothing starts when you sign in"), "")
                     }
-                    Some(Ok(0)) => say("Windows lists no services", ""),
+                    Some(Ok(0)) => say(t!("Windows lists no services"), ""),
                     Some(Ok(_)) if self.lines.is_empty() => {
                         let query = self.search.text.trim();
                         Some((
-                            format!("Nothing matches \u{201C}{query}\u{201D}"),
+                            tf!("Nothing matches \u{201C}{query}\u{201D}", query = query),
                             String::new(),
-                            Some((RESET, "Clear search")),
+                            Some((RESET, t!("Clear search"))),
                         ))
                     }
                     _ => None,
                 }
             }
             Tab::Disks => match &self.disks {
-                None => say("Reading what is known about your disks\u{2026}", ""),
-                Some(Err(why)) => failed("Disks", why),
+                None => say(t!("Reading what is known about your disks\u{2026}"), ""),
+                Some(Err(why)) => failed(t!("Disks cannot be read now"), why),
                 Some(Ok(all)) if all.is_empty() => say(
-                    "Nothing is known yet",
-                    "Disks are read a minute after the start, then every hour.",
+                    t!("Nothing is known yet"),
+                    t!("Disks are read a minute after the start, then every hour."),
                 ),
                 _ => None,
             },
             Tab::Locks if self.asked.iter().any(|a| a.1 == Ask::List(Tab::Locks)) => say(
-                "Searching\u{2026}",
-                "This can take half a minute for a large folder.",
+                t!("Searching\u{2026}"),
+                t!("This can take half a minute for a large folder."),
             ),
             Tab::Locks => match &self.found {
                 None => say(
-                    "What keeps a file in use?",
-                    "Choose a file or folder that cannot be deleted, moved or changed. You see which programs have it open.",
+                    t!("What keeps a file in use?"),
+                    t!("Choose a file or folder that cannot be deleted, moved or changed. You see which programs have it open."),
                 ),
                 Some(Err(why)) => say(why, ""),
                 Some(Ok(_)) => None,
@@ -1241,11 +1245,11 @@ impl System {
         let mut x = r.x;
         for (tab, name, _) in TABS.iter().filter(|t| t.2) {
             let id = TAB + *tab as u32;
-            x = parts::tab(g, ui, id, (x, r.y), (name, *tab == self.tab), t);
+            x = parts::tab(g, ui, id, (x, r.y), (lang::get(name), *tab == self.tab), t);
         }
         if self.tab != Tab::Locks {
             let at = rect(r.x + r.w - 32.0, r.y, 32.0, 32.0);
-            kit::icon_button(g, ui, REFRESH, at, ("refresh", 18.0), "Read again", t);
+            kit::icon_button(g, ui, REFRESH, at, ("refresh", 18.0), t!("Read again"), t);
         }
     }
 
@@ -1261,15 +1265,15 @@ impl System {
         (all, chosen, first): (&[&'static str], usize, u32),
         t: &Theme,
     ) -> f32 {
-        let text = all[chosen];
+        let text = lang::get(all[chosen]);
         let w = kit::choice_width(g, text);
         let r = rect(end - w, y, w, 28.0);
         kit::choice(g, ui, id, r, text, format!("{name}, {text}"), t);
         if self.menu == Some(id) {
             self.menu = None;
             let items = all.iter().enumerate();
-            let items =
-                items.map(|(i, s)| MenuItem::new(*s, first + i as u32).checked(i == chosen));
+            let items = items
+                .map(|(i, s)| MenuItem::new(lang::get(s), first + i as u32).checked(i == chosen));
             ui.open_menu(Menu {
                 owner: id,
                 anchor: r,
@@ -1283,10 +1287,13 @@ impl System {
     fn draw_search(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
         let tab = self.tab as usize;
         // The services can be filtered too; the startup apps only have an order.
-        let order = SORTS[tab][self.sort[tab]];
+        let order = lang::get(SORTS[tab][self.sort[tab]]);
         let (label, name) = match self.tab {
-            Tab::Services => ("Filter".to_string(), "Filter and order".to_string()),
-            _ => (format!("Sort by: {order}"), format!("Sort by, {order}")),
+            Tab::Services => (t!("Filter").to_string(), t!("Filter and order").to_string()),
+            _ => (
+                tf!("Sort by: {order}", order = order),
+                tf!("Sort by, {order}", order = order),
+            ),
         };
         let w = kit::choice_width(g, &label);
         let view = rect(r.x + r.w - w, r.y + 2.0, w, 28.0);
@@ -1295,16 +1302,16 @@ impl System {
             self.menu = None;
             let choices = |all: &[&'static str], chosen: usize, first: u32| {
                 let all = all.iter().enumerate();
-                all.map(|(i, s)| MenuItem::new(*s, first + i as u32).checked(i == chosen))
+                all.map(|(i, s)| MenuItem::new(lang::get(s), first + i as u32).checked(i == chosen))
                     .collect::<Vec<_>>()
             };
             let mut items = Vec::new();
             if self.tab == Tab::Services {
-                items.push(MenuItem::note("Show"));
+                items.push(MenuItem::note(t!("Show")));
                 items.extend(choices(&KINDS, self.kind, KIND_IS));
                 items.push(MenuItem::separator());
             }
-            items.push(MenuItem::note("Sort by"));
+            items.push(MenuItem::note(t!("Sort by")));
             items.extend(choices(SORTS[tab], self.sort[tab], SORT_BY));
             ui.open_menu(Menu {
                 owner: VIEW,
@@ -1313,14 +1320,14 @@ impl System {
             });
         }
         let field = rect(r.x, r.y, (view.x - parts::GAP - r.x).max(0.0), r.h);
-        let words = ("magnifier", "Search", "Search");
+        let words = ("magnifier", t!("Search"), t!("Search"));
         parts::field(g, ui, SEARCH_ID, field, &self.search, words, CLEAR, t);
         if self.tab != Tab::Services || self.kind == 0 {
             return r.y + r.h;
         }
         // What is filtered says so, and one click ends it.
         let at = (r.x, r.y + r.h + 8.0, r.x + r.w);
-        parts::chip(g, ui, (CHIP, CHIP), at, KINDS[self.kind], t);
+        parts::chip(g, ui, (CHIP, CHIP), at, lang::get(KINDS[self.kind]), t);
         at.1 + 28.0
     }
 
@@ -1328,7 +1335,7 @@ impl System {
     fn draw_period(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
         let all = self.disks.as_ref().and_then(|d| d.as_ref().ok());
         let volume = |s: &Stored| s.kind != DEV_DISK && self.open.contains(&s.key);
-        let text = "Virtual memory";
+        let text = t!("Virtual memory");
         let w = kit::button_width(g, text);
         let at = rect(r.x, r.y, w, 28.0);
         kit::button(g, ui, PAGE_FILE, at, text, Look::Plain, true, t);
@@ -1339,9 +1346,9 @@ impl System {
         let names = PERIODS.map(|p| p.0);
         let of = (&names[..], self.period, PERIOD_IS);
         let end = (r.x + r.w, r.y);
-        let x = self.draw_choice(g, ui, PERIOD, end, "Period of the graphs", of, t);
+        let x = self.draw_choice(g, ui, PERIOD, end, t!("Period of the graphs"), of, t);
         let at = rect(r.x, r.y, x - 8.0 - r.x, r.h);
-        let text = "Graphs of used space";
+        let text = t!("Graphs of used space");
         g.text(text, at, font(13, 400), t.text_secondary, Align::Right);
         ui.add(Widget::new(HELP, Role::Text, at, text));
         r.y + r.h + 8.0
@@ -1349,16 +1356,19 @@ impl System {
 
     /// Path and the buttons that go with it. Returns the lower end.
     fn draw_path(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
-        let w = kit::button_width(g, "Find");
+        let w = kit::button_width(g, t!("Find"));
         let at = rect(r.x + r.w - w, r.y, w, r.h);
         let can = !self.path.text.trim().is_empty();
-        kit::button(g, ui, FIND, at, "Find", Look::Main, can, t);
+        kit::button(g, ui, FIND, at, t!("Find"), Look::Main, can, t);
         let field = rect(r.x, r.y, r.w - w - 8.0, r.h);
-        let words = ("file", "File or folder", "File or folder");
+        let words = ("file", t!("File or folder"), t!("File or folder"));
         parts::field(g, ui, PATH, field, &self.path, words, PATH_CLEAR, t);
         let picking = self.asked.iter().any(|a| a.1 == Ask::Pick);
         let mut x = r.x;
-        for (id, text) in [(PICK_FILE, "Choose file"), (PICK_FOLDER, "Choose folder")] {
+        for (id, text) in [
+            (PICK_FILE, t!("Choose file")),
+            (PICK_FOLDER, t!("Choose folder")),
+        ] {
             let w = kit::button_width(g, text);
             let at = rect(x, r.y + r.h + 8.0, w, 28.0);
             kit::button(g, ui, id, at, text, Look::Plain, !picking, t);
@@ -1438,9 +1448,9 @@ impl System {
         let under = if ui.hot == Some(button) { button } else { id };
         parts::ground(g, ui, under, r, selected, t);
         let state = match v.control {
-            Control::Switch(true, _) => "On, ",
-            Control::Switch(false, _) => "Off, ",
-            _ => "",
+            Control::Switch(true, _) => format!("{}, ", t!("On")),
+            Control::Switch(false, _) => format!("{}, ", t!("Off")),
+            _ => String::new(),
         };
         let by = if v.by.is_empty() { "" } else { ", " };
         ui.add(Widget {
@@ -1457,7 +1467,7 @@ impl System {
         let mut end = r.x + r.w;
         // All buttons as wide as the widest, and room for one where there is none: so the words
         // before them stand in one line.
-        let wide = kit::button_width(g, "Start").max(kit::button_width(g, "Stop"));
+        let wide = kit::button_width(g, t!("Start")).max(kit::button_width(g, t!("Stop")));
         match v.control {
             Control::None => {}
             Control::Switch(on, enabled) => {
@@ -1596,9 +1606,9 @@ impl System {
                 (
                     at,
                     if s.kind == DEV_DISK {
-                        "Drives"
+                        t!("Drives")
                     } else {
-                        "Volumes"
+                        t!("Volumes")
                     },
                 )
             });
@@ -1625,8 +1635,8 @@ impl System {
             let inner = rect(at.x, at.y + 8.0, at.w - 28.0, at.h - 16.0);
             let arrow = rect(at.x + at.w - 16.0, inner.y + 3.0, 16.0, 16.0);
             let (icon, name) = match unfolded {
-                true => ("alt_arrow_down", format!("Show less of {}", s.name)),
-                false => ("alt_arrow_right", format!("Show more of {}", s.name)),
+                true => ("alt_arrow_down", tf!("Show less of {name}", name = s.name)),
+                false => ("alt_arrow_right", tf!("Show more of {name}", name = s.name)),
             };
             // The whole of what is seen of a closed card opens it.
             let press = rect(
@@ -1689,7 +1699,7 @@ fn draw_drive(
 ) {
     let mut head = rect(r.x, r.y, r.w, 22.0);
     if unfolded {
-        let when = format!("Checked {}", fmt::axis_time(s.t, now - s.t));
+        let when = tf!("Checked {time}", time = fmt::axis_time(s.t, now - s.t));
         let w = g.text_width(&when, font(13, 400)).ceil() + 1.0;
         let at = rect(r.x + r.w - w, r.y, w, 22.0);
         g.text(&when, at, font(13, 400), t.text_secondary, Align::Left);
@@ -1717,13 +1727,22 @@ fn draw_drive(
         return;
     }
     let facts = health_facts(&s.health);
+    let h = &s.health;
+    // As `health_facts`.
+    let reported = [
+        h.temp_c.is_some(),
+        h.wear.is_some(),
+        h.hours.is_some(),
+        h.written.is_some(),
+        h.errors.is_some(),
+    ];
     let col = (r.w - 28.0) / facts.len() as f32;
     for (i, (name, value)) in facts.into_iter().enumerate() {
         let x = r.x + 28.0 + i as f32 * col;
         let at = rect(x, r.y + 52.0, col - 8.0, 18.0);
         g.text(name, at, font(12, 400), t.text_secondary, Align::Left);
         let below = rect(x, r.y + 70.0, col - 8.0, 20.0);
-        let known = value != "Not reported";
+        let known = reported[i];
         let (weight, ink) = if known {
             (500, t.text)
         } else {
@@ -1748,10 +1767,14 @@ fn draw_volume(
     let last = rows.and_then(|r| r.last()).filter(|l| l.2 > 0);
     let text = match (last, rows) {
         (Some((_, free, total)), _) => {
-            format!("{} free of {}", fmt::bytes(*free), fmt::bytes(*total))
+            tf!(
+                "{free} free of {total}",
+                free = fmt::bytes(*free),
+                total = fmt::bytes(*total)
+            )
         }
-        (None, None) => "Reading\u{2026}".into(),
-        (None, Some(_)) => "Size not known".into(),
+        (None, None) => t!("Reading\u{2026}").into(),
+        (None, Some(_)) => t!("Size not known").into(),
     };
     let w = g.text_width(&text, font(13, 500)).ceil() + 1.0;
     let at = rect(r.x + r.w - w, r.y, w, 22.0);
@@ -1775,9 +1798,9 @@ fn draw_volume(
 
     let Some(points) = points else { return };
     let area = rect(r.x + INDENT, r.y + 58.0, r.w - INDENT + 28.0, 118.0);
-    let period = PERIODS[period].0;
+    let period = lang::get(PERIODS[period].0);
     let Some((from, to)) = graph::time_range(points, 3600) else {
-        let text = "Nothing was recorded in this period";
+        let text = t!("Nothing was recorded in this period");
         g.text(text, area, font(13, 400), t.text_secondary, Align::Center);
         ui.add(Widget::new(id + 2, Role::Text, area, text));
         return;
@@ -1808,14 +1831,20 @@ fn draw_volume(
     }
     let first = points.iter().find(|p| p.n > 0).map_or(0.0, |p| p.avg);
     let now = points.last().map_or(0.0, |p| p.avg);
-    let mut name = format!(
-        "Used space of {}, {period}: from {:.0}% to {:.0}%",
-        s.name,
-        first / 100.0,
-        now / 100.0
+    let mut name = tf!(
+        "Used space of {name}, {period}: from {from}% to {to}%",
+        name = s.name,
+        period = period,
+        from = fmt::decimal(first / 100.0, 0),
+        to = fmt::decimal(now / 100.0, 0)
     );
     for (from, to) in axis.breaks() {
-        name = format!("{name}. Nothing recorded, {} to {}", label(from), label(to));
+        let gap = tf!(
+            "Nothing recorded, {from} to {to}",
+            from = label(from),
+            to = label(to)
+        );
+        name = format!("{name}. {gap}");
     }
     ui.add(Widget::new(id + 2, Role::Image, area, name));
 }
@@ -2504,7 +2533,7 @@ mod tests {
             match tab {
                 Tab::Startup => p.startup = Some(Err(why)),
                 Tab::Services => p.services = Some(Err(why)),
-                Tab::Disks => p.disks = Some(Err(NO_HISTORY.into())),
+                Tab::Disks => p.disks = Some(Err(lang::get(NO_HISTORY).into())),
                 Tab::Locks => {
                     p.asked.clear();
                     p.found = Some(Err("This file or folder was not found.".into()));

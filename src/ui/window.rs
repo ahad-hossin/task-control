@@ -149,17 +149,17 @@ const BARS_WAIT: Duration = Duration::from_millis(100);
 
 /// Setting, name for the user, mode.
 pub const MODES: [(&str, &str, Mode); 3] = [
-    ("light", "Light", Mode::Light),
-    ("dark", "Dark", Mode::Dark),
-    ("system", "System", Mode::System),
+    ("light", n!("Light"), Mode::Light),
+    ("dark", n!("Dark"), Mode::Dark),
+    ("system", n!("System"), Mode::System),
 ];
 pub const ACCENTS: [(&str, &str, Accent); 6] = [
-    ("teal", "Teal", Accent::Teal),
-    ("purple", "Purple", Accent::Purple),
-    ("blue", "Blue", Accent::Blue),
-    ("green", "Green", Accent::Green),
-    ("orange", "Orange", Accent::Orange),
-    ("pink", "Pink", Accent::Pink),
+    ("teal", n!("Teal"), Accent::Teal),
+    ("purple", n!("Purple"), Accent::Purple),
+    ("blue", n!("Blue"), Accent::Blue),
+    ("green", n!("Green"), Accent::Green),
+    ("orange", n!("Orange"), Accent::Orange),
+    ("pink", n!("Pink"), Accent::Pink),
 ];
 /// Setting keys. The accent of the light theme is at `ACCENT_KEYS[0]`, of the dark one at 1.
 const PLACE_KEY: &str = "window";
