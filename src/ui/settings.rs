@@ -76,7 +76,8 @@ pub enum Row {
     Ai,
     /// Shown only when there are dumps.
     Dumps,
-    /// Shown only while there is a history.
+    /// Shown only while there is a history, as the next.
+    Keep,
     Clear,
 }
 
@@ -159,7 +160,7 @@ struct Field {
 }
 
 #[rustfmt::skip]
-const FIELDS: [Field; 4] = [
+const FIELDS: [Field; 5] = [
     Field { row: Row::Price, part: 0, key: "price_kwh", name: "Price of one kWh",
         unit: "", hint: "None", takes: Takes::Decimal(1_000_000) },
     Field { row: Row::Price, part: MORE, key: "currency", name: "Currency",
@@ -168,6 +169,8 @@ const FIELDS: [Field; 4] = [
         unit: "%", hint: "90", takes: Takes::Whole(50, 100) },
     Field { row: Row::Wall, part: 0, key: "wall_watts", name: "Wall meter reading in watts",
         unit: "W", hint: "None", takes: Takes::Whole(1, 5000) },
+    Field { row: Row::Keep, part: 0, key: db::KEEP, name: "Days or months that are kept",
+        unit: "", hint: "All", takes: Takes::Whole(1, 999) },
 ];
 
 /// Setting and name of what `tabs_hidden` can have.
@@ -184,6 +187,11 @@ pub const TAB_NAMES: [(&str, &str); 8] = [
 
 const UNITS: [(&str, &str, &str); 2] =
     [("c", "Celsius", "\u{b0}C"), ("f", "Fahrenheit", "\u{b0}F")];
+
+/// Of `Row::Keep`. The letters are those of the setting.
+const SPANS: [(char, &str); 2] = [('d', "Days"), ('m', "Months")];
+/// Plus the place in `SPANS`, and the button.
+const APPLY: u32 = MORE + 2;
 
 const SHORTCUT: [(&str, &str, Option<Chord>); 2] = [
     (
@@ -241,6 +249,10 @@ struct Settings {
     /// Requests on their way.
     busy: Vec<(u64, Row)>,
     clearing: Option<u64>,
+    /// How long history shall be kept, before the user has said that it holds: number and unit.
+    keep: Option<(String, char)>,
+    /// Old history is being deleted.
+    trimming: Option<u64>,
     /// What is being done with the data folder, in a word.
     placing: Option<(u64, &'static str)>,
     /// What the open question is about.
@@ -355,6 +367,8 @@ impl Settings {
             dumps: (0, 0),
             busy: Vec::new(),
             clearing: None,
+            keep: None,
+            trimming: None,
             placing: None,
             plan: None,
             from,
@@ -540,6 +554,17 @@ impl Settings {
             ),
             Row::History => {
                 return ("database", "Where the history is", self.history_text());
+            }
+            Row::Keep => {
+                let (n, unit) = split_keep(&self.setting(db::KEEP));
+                let text = match n.as_str() {
+                    "" => "Nothing is deleted by itself. Enter how much shall be kept.".into(),
+                    n => format!(
+                        "What is older than {} is deleted, every day. To keep all of it, leave the number empty.",
+                        span(n, unit)
+                    ),
+                };
+                return ("calendar", "Delete old history", text);
             }
             Row::Clear => (
                 "history",
@@ -761,6 +786,11 @@ impl Settings {
             }
             (Row::History, _) if place::shown().is_some() => place::cancel(),
             (Row::History, _) => self.choose(),
+            (Row::Keep, MORE..APPLY) => {
+                let n = self.kept().0;
+                self.keep = Some((n, SPANS[(part - MORE) as usize].0));
+            }
+            (Row::Keep, APPLY) => self.apply_keep(),
             (Row::Clear, _) => self.ask(
                 row,
                 "Clear the history?",
@@ -837,6 +867,13 @@ impl Settings {
             self.do_place("Repairing\u{2026}", place::repair);
         } else if tag == ASK_STANDARD {
             self.do_place("Working\u{2026}", place::use_standard);
+        } else if tag == Row::Keep as u32 {
+            self.store_keep();
+            let job: crate::recorder::DbJob = Box::new(|db| {
+                db::delete_old(db.conn(), super::cost::unix_now())?;
+                Ok(Reply::Done)
+            });
+            self.trimming = self.shared.ask_db(Panel::Settings.owner(), job);
         } else if tag == Row::Clear as u32 {
             let shared = self.shared.clone();
             let job: crate::recorder::DbJob = Box::new(move |db| {
@@ -850,6 +887,44 @@ impl Settings {
                 self.note(Row::Clear, NOT_CLEARED);
             }
         }
+    }
+
+    // --- How long history is kept ---
+
+    /// What the row shows: what was entered, or else what holds.
+    fn kept(&self) -> (String, char) {
+        let stored = || split_keep(&self.setting(db::KEEP));
+        self.keep.clone().unwrap_or_else(stored)
+    }
+
+    /// Something was entered that does not hold yet.
+    fn keep_waits(&self) -> bool {
+        self.keep.is_some() && join_keep(&self.kept()) != self.setting(db::KEEP)
+    }
+
+    /// Asks before anything is lost. To keep more needs no question.
+    fn apply_keep(&mut self) {
+        let new = self.kept();
+        let seconds = |s: &str| db::keep_seconds(s).unwrap_or(i64::MAX);
+        if seconds(&join_keep(&new)) >= seconds(&self.setting(db::KEEP)) {
+            return self.store_keep();
+        }
+        let long = span(&new.0, new.1);
+        self.ask(
+            Row::Keep,
+            &format!("Delete what is older than {long}?"),
+            format!(
+                "All graphs, app times and totals and the free space history of your disks that are older than {long} are deleted now, and from then on every day. This cannot be undone.\n\nEvents, disk health, settings and app rules stay."
+            ),
+            ("Delete", Look::Danger),
+        );
+    }
+
+    fn store_keep(&mut self) {
+        let new = join_keep(&self.kept());
+        self.keep = None;
+        self.store(db::KEEP, new);
+        self.edit = None;
     }
 
     // --- The data folder ---
@@ -1134,7 +1209,7 @@ impl Settings {
     // --- Text boxes ---
 
     fn box_for(&self, f: &Field) -> TextBox {
-        let text = self.setting(f.key);
+        let text = self.value(f);
         match f.takes {
             Takes::Text(_) => {
                 let mut it = TextBox::default();
@@ -1146,6 +1221,14 @@ impl Settings {
         }
     }
 
+    /// What the box of `f` holds while nothing is typed.
+    fn value(&self, f: &Field) -> String {
+        match f.row {
+            Row::Keep => self.kept().0,
+            _ => self.setting(f.key),
+        }
+    }
+
     /// Stores what is in the box, or puts back what was there and says why.
     fn commit(&mut self) {
         let Some((f, text)) = self.edit.as_ref().map(|e| (e.0, e.1.text.clone())) else {
@@ -1153,10 +1236,13 @@ impl Settings {
         };
         match check(f.takes, &text) {
             Err(why) => self.note(f.row, why),
-            Ok(new) if new == self.setting(f.key) => {}
+            Ok(new) if new == self.value(f) => {}
             Ok(new) => {
                 self.notes.retain(|n| n.0 != f.row);
-                if f.row == Row::Wall {
+                if f.row == Row::Keep {
+                    // It holds once the user has said so.
+                    self.keep = Some((new, self.kept().1));
+                } else if f.row == Row::Wall {
                     self.run(Row::Wall, move |shared| {
                         let done = sensors::calibrate(shared, new.parse().ok());
                         let text =
@@ -1229,10 +1315,16 @@ impl Settings {
             };
         };
         match vk {
+            VK_RETURN if f.row == Row::Keep => {
+                self.commit();
+                if self.keep_waits() {
+                    self.apply_keep();
+                }
+            }
             VK_RETURN => self.commit(),
             VK_ESCAPE => {
                 let (f, text) = (*f, take(&mut text.text));
-                if text == self.setting(f.key) {
+                if text == self.value(f) {
                     self.edit = Some((f, self.box_for(f)));
                     return self.back();
                 }
@@ -1246,6 +1338,33 @@ impl Settings {
             }
         }
         true
+    }
+}
+
+/// The number and the unit of `db::KEEP`. No number: everything is kept.
+fn split_keep(setting: &str) -> (String, char) {
+    match db::keep_seconds(setting) {
+        Some(_) => {
+            let (n, unit) = setting.split_at(setting.len() - 1);
+            (n.into(), if unit == "m" { 'm' } else { 'd' })
+        }
+        None => (String::new(), 'd'),
+    }
+}
+
+fn join_keep((n, unit): &(String, char)) -> String {
+    match n.as_str() {
+        "" => String::new(),
+        n => format!("{n}{unit}"),
+    }
+}
+
+/// "30 days".
+fn span(n: &str, unit: char) -> String {
+    let one = if unit == 'm' { "month" } else { "day" };
+    match n {
+        "1" => format!("1 {one}"),
+        n => format!("{n} {one}s"),
     }
 }
 
@@ -1375,6 +1494,19 @@ impl Screen for Settings {
     }
 
     fn on_reply(&mut self, id: u64, reply: Reply) -> bool {
+        if self.trimming == Some(id) {
+            self.trimming = None;
+            if reply == Reply::Done {
+                self.note(Row::Keep, "What was older is deleted.");
+                self.run(Row::History, |s| vec![Got::Size(history_size(s))]);
+            } else {
+                self.note(
+                    Row::Keep,
+                    "Not everything could be deleted now. It is done bit by bit while recording.",
+                );
+            }
+            return true;
+        }
         if self.clearing == Some(id) {
             self.clearing = None;
             if reply == Reply::Done {

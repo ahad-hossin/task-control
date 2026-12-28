@@ -102,12 +102,16 @@ const CHECKPOINT_BYTES: u32 = 1 << 20;
 /// Seconds a level is kept: S1 for 3 days, M1 for 30 days.
 const KEEP_S1: i64 = 259_200;
 const KEEP_M1: i64 = 2_592_000;
+/// The setting that says how long history is kept: "30d", "6m", or empty for all of it.
+pub const KEEP: &str = "keep_history";
 /// Most buckets rolled per level in one call, so catching up after a long stop cannot stall the writer thread.
 const ROLL_MAX: usize = 120;
-/// Most of a level deleted in one call, counted in seconds from its oldest row: 6 hours of S1, 5 days of M1.
+/// Most of a level deleted in one call, counted in seconds from its oldest row: 6 hours of S1, 5 days of M1,
+/// and a day of M5 when the user has old history deleted.
 /// A clock that is wrong for a few minutes can therefore cost only the oldest part of a level, not all of it.
 const PRUNE_S1: i64 = 21_600;
 const PRUNE_M1: i64 = 432_000;
+const PRUNE_M5: i64 = 86_400;
 /// Most points or sampled rows one query returns.
 const MAX_BUCKETS: i128 = 4096;
 /// The longest S1 range `pick_level` asks for.
@@ -826,6 +830,42 @@ pub fn device_id(c: &Connection, kind: u8, key: &str, name: &str) -> Result<u32>
     )
 }
 
+/// The seconds that `KEEP` stands for. `None`, also for what is not understood: nothing is deleted.
+pub fn keep_seconds(setting: &str) -> Option<i64> {
+    let months = setting.ends_with('m');
+    let n: i64 = setting.strip_suffix(['d', 'm'])?.parse().ok()?;
+    // A month is a twelfth of a year.
+    let one = if months { 2_629_800 } else { 86_400 };
+    (1..=999).contains(&n).then(|| n * one)
+}
+
+/// Where the days begin that are kept: only whole days go, or a total would lose a part of its day.
+fn keep_from(c: &Connection, now: i64) -> Result<Option<i64>> {
+    let kept = c
+        .query_row("SELECT value FROM meta WHERE key=?1", [KEEP], |r| {
+            Ok(text(r.get_ref(0)?))
+        })
+        .optional()?;
+    let keep = kept.flatten().and_then(|s| keep_seconds(&s));
+    Ok(keep.map(|keep| floor(now.saturating_sub(keep), 86_400)))
+}
+
+/// Deletes at once what `KEEP` does not keep, of the same tables as `clear_history`, and the copies
+/// from before an upgrade, which hold it too. Not inside a transaction.
+pub fn delete_old(c: &Connection, now: i64) -> Result<()> {
+    let Some(from) = keep_from(c, now)? else {
+        return Ok(());
+    };
+    let tx = c.unchecked_transaction()?;
+    for table in ["s1", "m1", "m5", "s1_dev", "m1_dev", "m5_dev", "space"] {
+        tx.execute(&format!("DELETE FROM {table} WHERE t<?1"), [from])?;
+    }
+    tx.execute("DELETE FROM app_day WHERE day<?1", [from / 86_400])?;
+    tx.commit()?;
+    delete_backups(c)?;
+    c.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
+}
+
 /// Deletes the rows of every level and of `space`, and the copies from before an upgrade, and makes the file
 /// smaller. Apps, devices, events, disk health, rules and settings stay. Not inside a transaction.
 pub fn clear_history(c: &Connection) -> Result<()> {
@@ -836,6 +876,11 @@ pub fn clear_history(c: &Connection) -> Result<()> {
          DELETE FROM app_day; DELETE FROM meta WHERE key='days_done';",
     )?;
     tx.commit()?;
+    delete_backups(c)?;
+    c.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
+}
+
+fn delete_backups(c: &Connection) -> Result<()> {
     if let Some(path) = c.path().map(Path::new) {
         for version in 1..VERSION {
             for ext in ["tmp", "bak"] {
@@ -843,7 +888,7 @@ pub fn clear_history(c: &Connection) -> Result<()> {
             }
         }
     }
-    c.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
+    Ok(())
 }
 
 impl Db {
@@ -997,9 +1042,20 @@ impl Db {
                 PRUNE_M1,
                 meta_int(&self.conn, "m5_done")?,
             ),
+            (
+                Level::M5,
+                i64::MAX,
+                PRUNE_M5,
+                meta_int(&self.conn, "days_done")?,
+            ),
         ];
+        let from = keep_from(&self.conn, now)?;
         let tx = self.conn.transaction()?;
         for (level, keep, span, done) in marks {
+            // The coarsest level is kept for good, unless the user wants it otherwise.
+            if level == Level::M5 && from.is_none() {
+                continue;
+            }
             // No mark means nothing is known to be rolled up, so nothing may go.
             let Some(done) = done else { continue };
             let table = level.table();
@@ -1009,9 +1065,18 @@ impl Db {
             let Some(oldest) = oldest else { continue };
             let bound = now
                 .saturating_sub(keep)
+                .max(from.unwrap_or(i64::MIN))
                 .min(done)
                 .min(oldest.saturating_add(span));
-            tx.execute(&format!("DELETE FROM {table} WHERE t<?1"), [bound])?;
+            let bound = match level {
+                Level::M5 => floor(bound, 86_400),
+                _ => bound,
+            };
+            let gone = tx.execute(&format!("DELETE FROM {table} WHERE t<?1"), [bound])?;
+            if level == Level::M5 && gone > 0 {
+                tx.execute("DELETE FROM space WHERE t<?1", [bound])?;
+                tx.execute("DELETE FROM app_day WHERE day<?1", [bound / 86_400])?;
+            }
             tx.execute(&format!("DELETE FROM {table}_dev WHERE t<?1"), [bound])?;
         }
         tx.commit()
@@ -1653,6 +1718,83 @@ mod tests {
         db.conn.execute_batch("DROP TABLE m1").unwrap();
         assert!(db.roll_and_prune(T0).is_err());
         assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 10);
+    }
+
+    #[test]
+    fn how_long_is_kept_is_understood_or_nothing_goes() {
+        assert_eq!(keep_seconds("1d"), Some(DAY));
+        assert_eq!(keep_seconds("12m"), Some(31_557_600));
+        for text in ["", "d", "0d", "-3d", "30", "1000m", "3y", "3 d"] {
+            assert_eq!(keep_seconds(text), None, "{text}");
+        }
+    }
+
+    /// Ten days of all kinds of rows, and a bystander.
+    fn ten_days(tmp: &Temp) -> Db {
+        let (mut db, _) = tmp.open();
+        let today = T0.div_euclid(DAY);
+        for ago in 0..10 {
+            let t = (today - ago) * DAY + 600;
+            for level in [Level::S1, Level::M1, Level::M5] {
+                db.write_rows(level, &[s1(t, 5)]).unwrap();
+            }
+            let day = today - ago;
+            db.conn()
+                .execute_batch(&format!(
+                    "INSERT INTO space VALUES(1,{t},2,3);
+                     INSERT INTO app_day(app,day,secs,cpu,rx,tx,rd,wr,energy)
+                     VALUES(1,{day},1,1,1,1,1,1,1);
+                     INSERT INTO event(t,until,kind,key,subject,detail,n,read)
+                     VALUES({t},1,1,'','','',1,0);"
+                ))
+                .unwrap();
+        }
+        db
+    }
+
+    fn left(db: &Db, table: &str) -> i64 {
+        one(db, &format!("SELECT count(*) FROM {table}"))
+    }
+
+    #[test]
+    fn what_is_older_than_chosen_goes_at_once() {
+        let tmp = Temp::new("keep");
+        let mut db = ten_days(&tmp);
+        // Nothing is chosen, or nothing that is understood: all stays.
+        delete_old(db.conn(), T0).unwrap();
+        db.set_setting(KEEP, "soon").unwrap();
+        delete_old(db.conn(), T0).unwrap();
+        assert_eq!(left(&db, "m5"), 10);
+        // Three whole days, and the one that has begun.
+        db.set_setting(KEEP, "3d").unwrap();
+        delete_old(db.conn(), T0).unwrap();
+        for table in ["s1", "m1", "m5", "space", "app_day"] {
+            assert_eq!(left(&db, table), 4, "{table}");
+        }
+        assert_eq!(left(&db, "event"), 10);
+        assert_eq!(db.get_setting(KEEP).unwrap().as_deref(), Some("3d"));
+    }
+
+    #[test]
+    fn what_gets_older_than_chosen_goes_day_by_day() {
+        let tmp = Temp::new("keep-days");
+        let mut db = ten_days(&tmp);
+        // Without the choice the coarsest rows stay for good.
+        for _ in 0..20 {
+            db.roll_and_prune(T0).unwrap();
+        }
+        assert_eq!((left(&db, "m5"), left(&db, "space")), (10, 10));
+        db.set_setting(KEEP, "3d").unwrap();
+        // One day a call, so that a wrong clock cannot take all of it.
+        db.roll_and_prune(T0).unwrap();
+        assert_eq!((left(&db, "m5"), left(&db, "space")), (9, 9));
+        for _ in 0..20 {
+            db.roll_and_prune(T0).unwrap();
+        }
+        for table in ["m5", "space", "app_day"] {
+            assert_eq!(left(&db, table), 4, "{table}");
+        }
+        assert_eq!(left(&db, "event"), 10);
     }
 
     #[test]

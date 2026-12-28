@@ -60,7 +60,7 @@ impl Topic {
             Topic::Look => &[Row::Theme, Row::Accent, Row::Tabs],
             Topic::Heat => &[Row::CpuTemp, Row::Limits, Row::TempUnit],
             Topic::Power => &[Row::Price, Row::Supply, Row::Wall],
-            Topic::History => &[Row::History, Row::Pause, Row::Dumps, Row::Clear],
+            Topic::History => &[Row::History, Row::Pause, Row::Keep, Row::Dumps, Row::Clear],
             Topic::Start => &[Row::Start, Row::Shortcuts, Row::Taskmgr, Row::Original],
             Topic::Safety => &[Row::AskKill, Row::AskDisable, Row::PauseRules],
         }
@@ -118,6 +118,10 @@ impl Row {
             Row::Exit => "quit close stop end leave off",
             Row::Ai => "artificial intelligence claude chatgpt gpt assistant mcp connect",
             Row::Dumps => "delete remove crash files space",
+            Row::Keep => {
+                "automatic automatically auto clear remove erase limit days months old age keep \
+                 retention size privacy"
+            }
             Row::Clear => "delete erase remove reset empty wipe forget privacy",
         }
     }
