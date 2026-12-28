@@ -321,7 +321,10 @@ pub(super) fn part(what: &What) -> Done<String> {
             }
         }
         What::Service(id) => {
-            if let Some(node) = read(&Hive::Machine, &service_key(id)?)? {
+            let path = service_key(id)?;
+            // One that is going already is not removed by us, and put back it would go again.
+            let going = is_deleted(&Hive::Machine, &path)?;
+            if let Some(node) = read(&Hive::Machine, &path)?.filter(|_| !going) {
                 write_node(&mut out, &Hive::Machine, &node);
             }
         }

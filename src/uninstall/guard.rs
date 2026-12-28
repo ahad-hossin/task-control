@@ -663,7 +663,7 @@ impl World {
         let empty = || inside.is_empty();
         self.names_allow(&names, false, &empty)?;
         // A maker's key, whoever that is, with a key of another app.
-        let other = |n: &String| self.is_of_others(&[&names[..], &[n.clone()]].concat());
+        let other = |n: &String| self.is_of_others(&[&names[..], std::slice::from_ref(n)].concat());
         if inside.iter().any(other) {
             return Err(OTHER);
         }
