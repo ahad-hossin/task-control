@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_RETURN};
 
+use crate::lang;
 use crate::recorder::{lock, Reply, Shared};
 use crate::system::pagefile::{self, from_gb, gb, Drive, Kept, Set, Size, State, KEPT};
 use crate::ui::dialog::Dialog;
@@ -48,9 +49,10 @@ const TOLD: u32 = 4;
 /// The three choices of its menu.
 const PICK: u32 = 8;
 
-const WHAT: &str = "A page file is space on a drive that Windows uses as extra memory when the \
-                    real memory is full.";
-const SIZES: &str = "Enter both sizes in GB.";
+const WHAT: &str = n!(
+    "A page file is space on a drive that Windows uses as extra memory when the real memory is full."
+);
+const SIZES: &str = n!("Enter both sizes in GB.");
 
 /// In the order of the menu.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -61,9 +63,13 @@ enum Kind {
 }
 
 const KINDS: [(Kind, &str, &str); 3] = [
-    (Kind::None, "None", "No page file here"),
-    (Kind::Windows, "Windows chooses", "Windows chooses the size"),
-    (Kind::Own, "Own size", "Own size"),
+    (Kind::None, n!("None"), n!("No page file here")),
+    (
+        Kind::Windows,
+        n!("Windows chooses"),
+        n!("Windows chooses the size"),
+    ),
+    (Kind::Own, n!("Own size"), n!("Own size")),
 ];
 
 /// What is chosen for a drive.
@@ -187,7 +193,7 @@ impl PageFile {
     /// What is wrong with the choice for a drive.
     fn wrong(&self, p: &Pick) -> Option<String> {
         match p.size() {
-            Err(()) => Some(SIZES.into()),
+            Err(()) => Some(lang::get(SIZES).into()),
             Ok(None) => None,
             Ok(Some(size)) => self.known()?.check(p.letter, size).err(),
         }
@@ -208,12 +214,13 @@ impl PageFile {
             owner: OWNER,
             tag: 0,
             title: title.into(),
-            text: format!(
-                "Set now\n{old}\tAfter a restart\n{}",
-                set.words().join("\n")
+            text: tf!(
+                "Set now\n{old}\tAfter a restart\n{new}",
+                old = old,
+                new = set.words().join("\n")
             ),
             check: None,
-            buttons: vec![("Cancel".into(), Look::Plain), (yes.into(), Look::Main)],
+            buttons: vec![(t!("Cancel").into(), Look::Plain), (yes.into(), Look::Main)],
         };
         self.asked = Some(new);
         self.commands.push(Cmd::Ask(dialog));
@@ -222,7 +229,7 @@ impl PageFile {
     fn save(&mut self) {
         if let Some(new) = self.ready().and_then(|s| s.raw()) {
             self.note = None;
-            self.ask(new, "Change the virtual memory?", "Save");
+            self.ask(new, t!("Change the virtual memory?"), t!("Save"));
         }
     }
 
@@ -232,7 +239,11 @@ impl PageFile {
             .and_then(|s| self.kept().filter(|k| k.can_undo(s)));
         if let Some(kept) = kept.filter(|_| self.saving.is_none()) {
             self.note = None;
-            self.ask(kept.before, "Go back to the setting before?", "Go back");
+            self.ask(
+                kept.before,
+                t!("Go back to the setting before?"),
+                t!("Go back"),
+            );
         }
     }
 
@@ -257,7 +268,7 @@ impl PageFile {
         );
         match id {
             Some(id) => self.saving = Some((id, kept, rx)),
-            None => self.note = Some(NOT_KEPT.into()),
+            None => self.note = Some(lang::get(NOT_KEPT).into()),
         }
     }
 
@@ -310,8 +321,10 @@ impl PageFile {
     }
 }
 
-const NOT_KEPT: &str = "The old setting could not be kept, so nothing was changed. The history \
-                        file of Task Control cannot be written now.";
+const NOT_KEPT: &str = n!(
+    "The old setting could not be kept, so nothing was changed. The history file of Task Control \
+     cannot be written now."
+);
 
 /// The choices as they are set, for every drive that is there or set.
 fn picks(s: &State) -> Vec<Pick> {
@@ -356,13 +369,13 @@ fn picks(s: &State) -> Vec<Pick> {
 /// "SSD, 15 GB free", or why it cannot be used.
 fn about(d: Option<&Drive>) -> String {
     let Some(d) = d else {
-        return "This drive is not there now.".into();
+        return t!("This drive is not there now.").into();
     };
     if let Some(why) = &d.refused {
         return why.clone();
     }
-    let kind = d.ssd.map(|ssd| if ssd { "SSD" } else { "Hard disk" });
-    let free = d.free.map(|f| format!("{} free", fmt::bytes(f)));
+    let kind = d.ssd.map(|ssd| if ssd { "SSD" } else { t!("Hard disk") });
+    let free = d.free.map(|f| tf!("{size} free", size = fmt::bytes(f)));
     let all: Vec<String> = kind.map(String::from).into_iter().chain(free).collect();
     all.join(", ")
 }
@@ -427,16 +440,16 @@ impl PageFile {
         let ours = self.kept().is_some_and(|k| k.due(s));
         let (title, text) = match () {
             _ if ours => (
-                "Counts after a restart",
-                "Choose Restart in the Start menu. Shut down may not be enough.",
+                t!("Counts after a restart"),
+                t!("Choose Restart in the Start menu. Shut down may not be enough."),
             ),
             _ if s.temporary => (
-                "Windows uses a temporary page file",
-                "It could not make the one that is set. Choose another drive or size.",
+                t!("Windows uses a temporary page file"),
+                t!("It could not make the one that is set. Choose another drive or size."),
             ),
             _ if s.differs() => (
-                "What is set is not in use yet",
-                "It counts after a restart. If you see this after one, Windows could not make the page file.",
+                t!("What is set is not in use yet"),
+                t!("It counts after a restart. If you see this after one, Windows could not make the page file."),
             ),
             _ => return 0.0,
         };
@@ -458,7 +471,7 @@ impl PageFile {
         let at = rect(r.x, r.y, r.w, 32.0 + text_h);
         ui.add(Widget::new(DUE, Role::Text, at, format!("{title}. {text}")));
         if ours {
-            let text = "As it was before";
+            let text = t!("As it was before");
             let at = rect(
                 x,
                 r.y + 32.0 + text_h + 12.0,
@@ -473,11 +486,11 @@ impl PageFile {
 
     fn draw_now(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, s: &State, t: &Theme) -> f32 {
         let (x, w, mut y) = (r.x, r.w, r.y);
-        kit::heading(g, ui, NOW, rect(x, y, w, 20.0), "In use now", t);
+        kit::heading(g, ui, NOW, rect(x, y, w, 20.0), t!("In use now"), t);
         y += 28.0;
         let none = match &s.files {
-            None => "Windows does not say what is in use.",
-            Some(files) if files.is_empty() => "No page file.",
+            None => t!("Windows does not say what is in use."),
+            Some(files) if files.is_empty() => t!("No page file."),
             _ => "",
         };
         if !none.is_empty() {
@@ -488,7 +501,11 @@ impl PageFile {
                 Some(d) => name(d, s.drive(d)),
                 None => f.path.clone(),
             };
-            let value = format!("{} of {}", fmt::bytes(f.used), fmt::bytes(f.size));
+            let value = tf!(
+                "{used} of {size}",
+                used = fmt::bytes(f.used),
+                size = fmt::bytes(f.size)
+            );
             let value_w = g.text_width(&value, TEXT).ceil() + 1.0;
             let at = rect(x, y, w - value_w - 12.0, 20.0);
             g.text(&place, at, NAME, t.text, Align::Left);
@@ -501,7 +518,10 @@ impl PageFile {
                 let full = rect(bar.x, bar.y, (w * part.min(1.0)).max(4.0), 4.0);
                 g.rrect(full, 2.0, Some(t.accent), None);
             }
-            let peak = format!("At most {} since Windows started", fmt::bytes(f.peak));
+            let peak = tf!(
+                "At most {size} since Windows started",
+                size = fmt::bytes(f.peak)
+            );
             let at = rect(x, y + 34.0, w, 18.0);
             g.text(&peak, at, SMALL, t.text_secondary, Align::Left);
             let said = format!("{place}: {value}. {peak}");
@@ -520,7 +540,8 @@ impl PageFile {
         let set = matches!(&s.set, Set::Own(all) if all.iter().any(|a| a.0 == p.letter));
         let choice = usable || set;
         let id = p.id();
-        let most = kit::choice_width(g, KINDS[1].1);
+        let widths = KINDS.iter().map(|k| kit::choice_width(g, lang::get(k.1)));
+        let most = widths.fold(0.0, f32::max);
         let w = if choice { r.w - most - 12.0 } else { r.w };
         let ink = if choice { t.text } else { t.text_secondary };
         g.text(&title, rect(r.x, r.y, w, 20.0), NAME, ink, Align::Left);
@@ -530,15 +551,22 @@ impl PageFile {
         ui.add(Widget::new(id + TOLD, Role::Text, at, said));
         let mut y = r.y + 20.0 + more_h;
         if choice {
-            let label = KINDS[p.kind as usize].1;
+            let label = lang::get(KINDS[p.kind as usize].1);
             let at = rect(r.x + r.w - most, r.y + 4.0, most, 28.0);
-            let said = format!("Page file on {}: {label}", p.letter);
+            let said = tf!(
+                "Page file on {drive}: {label}",
+                drive = p.letter,
+                label = label
+            );
             kit::choice(g, ui, id + KIND, at, label, said, t);
         }
         if choice && p.kind == Kind::Own {
             y += 8.0;
             let mut x = r.x;
-            let parts = [("From", FROM, &p.from), ("to", TO, &p.to)];
+            let parts = [
+                (t!("From"), FROM, &p.from),
+                (t!("to", "size range"), TO, &p.to),
+            ];
             for (word, part, text) in parts {
                 let word_w = g.text_width(word, SMALL).ceil() + 9.0;
                 let at = rect(x, y, word_w, 32.0);
@@ -553,8 +581,10 @@ impl PageFile {
                 g.rrect(at, 8.0, Some(t.search), Some(line));
                 let inner = rect(at.x + 10.0, at.y, at.w - 18.0, at.h);
                 text.draw(g, inner, "GB", focused, t);
-                let what = if part == FROM { "Smallest" } else { "Largest" };
-                let said = format!("{what} size on {}: in GB", p.letter);
+                let said = match part == FROM {
+                    true => tf!("Smallest size on {drive}: in GB", drive = p.letter),
+                    false => tf!("Largest size on {drive}: in GB", drive = p.letter),
+                };
                 ui.add(Widget {
                     value: text.text.clone(),
                     ..Widget::new(id + part, Role::Edit, at, said)
@@ -584,16 +614,16 @@ impl Screen for PageFile {
     fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         let (x, w) = (r.x, r.w);
         let mut y = r.y + 16.0;
-        y += say(g, ui, ABOUT, rect(x, y, w, 0.0), WHAT, false, t) + 20.0;
+        y += say(g, ui, ABOUT, rect(x, y, w, 0.0), lang::get(WHAT), false, t) + 20.0;
         let s = match &self.state {
             Some(Ok(s)) => s,
             other => {
                 let (text, button) = match other {
                     Some(Err(why)) => (
-                        ("This cannot be read now", why.as_str()),
-                        Some((RETRY, "Try again")),
+                        (t!("This cannot be read now"), why.as_str()),
+                        Some((RETRY, t!("Try again"))),
                     ),
-                    _ => (("Reading\u{2026}", ""), None),
+                    _ => ((t!("Reading\u{2026}"), ""), None),
                 };
                 parts::say(g, ui, UNKNOWN, rect(x, y, w, 200.0), text, button, t);
                 self.height = y + 200.0 - r.y;
@@ -603,23 +633,27 @@ impl Screen for PageFile {
         y += self.draw_due(g, ui, rect(x, y, w, 0.0), s, t);
         y += self.draw_now(g, ui, rect(x, y, w, 0.0), s, t);
 
-        kit::heading(g, ui, HEAD, rect(x, y, w, 20.0), "Drive and size", t);
+        kit::heading(g, ui, HEAD, rect(x, y, w, 20.0), t!("Drive and size"), t);
         y += 28.0;
         if let Set::Other(_) = s.set {
-            let text = format!(
-                "Task Control does not know this setting and leaves it alone until you choose something else:\n{}",
-                s.set.words().join("\n")
+            let text = tf!(
+                "Task Control does not know this setting and leaves it alone until you choose something else:\n{words}",
+                words = s.set.words().join("\n")
             );
             y += say(g, ui, UNKNOWN, rect(x, y, w, 0.0), &text, true, t) + 12.0;
         }
         let (own, auto) = (self.automatic == Some(false), self.automatic == Some(true));
         let words = (
-            "Windows decides",
-            "Recommended",
-            "It chooses the drive and lets the page file grow when it has to.",
+            t!("Windows decides"),
+            t!("Recommended"),
+            t!("It chooses the drive and lets the page file grow when it has to."),
         );
         y += radio(g, ui, (AUTOMATIC, x, y, w), words, auto, t) + 4.0;
-        let words = ("By hand", "", "You choose the drives and the sizes.");
+        let words = (
+            t!("By hand"),
+            "",
+            t!("You choose the drives and the sizes."),
+        );
         y += radio(g, ui, (BY_HAND, x, y, w), words, own, t) + 12.0;
         if own {
             for p in &self.picks {
@@ -641,16 +675,16 @@ impl Screen for PageFile {
 
         y += 8.0;
         let text = if self.saving.is_some() {
-            "Saving\u{2026}"
+            t!("Saving\u{2026}")
         } else {
-            "Save"
+            t!("Save")
         };
         let save_w = kit::button_width(g, text).max(88.0);
         let ready = self.ready().is_some();
         let at = rect(x, y, save_w, 32.0);
         kit::button(g, ui, SAVE, at, text, Look::Main, ready, t);
         if self.kept().is_some_and(|k| k.can_undo(s) && !k.due(s)) {
-            let text = "As it was before";
+            let text = t!("As it was before");
             let at = rect(x + save_w + 8.0, y, kit::button_width(g, text), 32.0);
             let free = self.saving.is_none();
             kit::button(g, ui, UNDO, at, text, Look::Plain, free, t);
@@ -669,7 +703,7 @@ impl Screen for PageFile {
                 return;
             };
             let item = |(i, k): (usize, &(Kind, &str, &str))| {
-                MenuItem::new(k.2, pick.id() + PICK + i as u32).checked(k.0 == pick.kind)
+                MenuItem::new(lang::get(k.2), pick.id() + PICK + i as u32).checked(k.0 == pick.kind)
             };
             // A drive that is gone or refused can only be left out.
             let usable = s.drive(pick.letter).is_some_and(|d| d.refused.is_none());
@@ -726,7 +760,7 @@ impl Screen for PageFile {
     fn on_reply(&mut self, id: u64, _: Reply) -> bool {
         if let Some((_, rx)) = self.looking.take_if(|l| l.0 == id) {
             let state = rx.try_recv();
-            self.take_state(state.unwrap_or_else(|_| Err("Windows did not answer.".into())));
+            self.take_state(state.unwrap_or_else(|_| Err(t!("Windows did not answer.").into())));
             return true;
         }
         if let Some((_, kept, rx)) = self.saving.take_if(|s| s.0 == id) {
@@ -739,7 +773,7 @@ impl Screen for PageFile {
                     }
                 }
                 Ok(Err(why)) => self.note = Some(why),
-                Err(_) => self.note = Some(NOT_KEPT.into()),
+                Err(_) => self.note = Some(lang::get(NOT_KEPT).into()),
             }
             self.look();
             return true;
@@ -754,7 +788,7 @@ impl Screen for PageFile {
     fn title(&self) -> Title {
         Title {
             icon: TitleIcon::Icon("ssd_round"),
-            text: "Virtual memory".into(),
+            text: t!("Virtual memory").into(),
         }
     }
 
