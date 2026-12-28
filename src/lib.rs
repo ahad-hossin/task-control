@@ -14,6 +14,7 @@ pub mod launch;
 mod measure;
 pub mod model;
 pub mod pack;
+pub mod place;
 pub mod recorder;
 pub mod reg;
 pub mod rollup;

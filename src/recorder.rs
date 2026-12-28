@@ -27,6 +27,7 @@ use crate::db::{self, AppRow, Db, OpenOutcome};
 use crate::events;
 use crate::facts::{self, Facts};
 use crate::model::{Entry, Level, Measure, ProcKey, ProcNow, Row, SysVals};
+use crate::place::Place;
 use crate::sample::{self, SamplerCmd};
 use crate::sensors;
 use crate::system::{self, pagefile};
@@ -124,6 +125,8 @@ pub struct Live {
 pub struct Shared {
     /// `None` when the data folder was refused: live view only, nothing is stored.
     pub data_dir: Option<PathBuf>,
+    /// Where the data should be, and why it is not used if it is not. Set once, at the start.
+    pub place: OnceLock<Place>,
     pub live: Mutex<Live>,
     pub apps: Mutex<Registry>,
     pub notices: Mutex<Vec<Notice>>,
@@ -181,6 +184,7 @@ impl Shared {
         Arc::new(Shared {
             recording: AtomicBool::new(data_dir.is_some()),
             data_dir,
+            place: OnceLock::new(),
             live: Mutex::default(),
             apps: Mutex::default(),
             notices: Mutex::default(),
@@ -422,6 +426,10 @@ pub enum Notice {
     DbTooNew(u32),
     /// The data folder is not under our control, so it is not used.
     FolderRefused(PathBuf),
+    /// The chosen data folder cannot be reached, as when its drive is missing.
+    FolderMissing(PathBuf),
+    /// Others were given rights to the data folder. `place::repair` takes them away.
+    FolderRights(PathBuf),
     /// The history file could not be opened or replaced. Nothing is stored; the live view works.
     DbOff,
     /// Rows could not be written for an hour and the newest ones are being dropped.

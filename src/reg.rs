@@ -9,12 +9,12 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Security::Authorization::SE_REGISTRY_KEY;
 use windows::Win32::System::Registry::{
-    RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegGetValueW,
-    RegOpenKeyExW, RegRenameKey, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
-    KEY_READ, KEY_WOW64_64KEY, KEY_WRITE, REG_BINARY, REG_CREATED_NEW_KEY, REG_DWORD, REG_MULTI_SZ,
-    REG_OPTION_NON_VOLATILE, REG_OPTION_VOLATILE, REG_ROUTINE_FLAGS, REG_SAM_FLAGS, REG_SZ,
-    REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
-    RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
+    RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegFlushKey,
+    RegGetValueW, RegOpenKeyExW, RegRenameKey, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+    HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, KEY_WRITE, REG_BINARY, REG_CREATED_NEW_KEY,
+    REG_DWORD, REG_MULTI_SZ, REG_OPTION_NON_VOLATILE, REG_OPTION_VOLATILE, REG_ROUTINE_FLAGS,
+    REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD,
+    RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
 };
 
 use crate::single::{describe_handle, wide, Sd};
@@ -200,6 +200,13 @@ fn set(r: Root, key: &str, name: &str, kind: REG_VALUE_TYPE, v: &[u8]) -> Result
     let name = wide(name);
     // SAFETY: `name` ends with NUL.
     unsafe { RegSetValueExW(*key, PCWSTR(name.as_ptr()), None, kind, Some(v)).ok() }
+}
+
+/// Returns when what was written to the key is on the disk and outlasts a power cut.
+pub fn flush(r: Root, key: &str) -> Result<()> {
+    let key = open(r, key, KEY_READ)?.ok_or(ERROR_FILE_NOT_FOUND)?;
+    // SAFETY: the key is open.
+    unsafe { RegFlushKey(*key) }.ok()
 }
 
 /// Names of the values.

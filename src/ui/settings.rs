@@ -25,10 +25,13 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::db;
 use crate::dump;
-use crate::recorder::{lock, Reply, Shared, WriterMsg};
+use crate::place::{self, Place, Plan, Trouble};
+use crate::recorder::{lock, Notice, Reply, Shared, WriterMsg};
 use crate::sensors::{self, pawnio};
 use crate::setup::taskmgr::{self, Redirect};
 use crate::setup::{self, task};
+use crate::single;
+use crate::system::locks;
 use crate::ui::dialog::{Dialog, Look};
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::keys::{self, Chord};
@@ -93,10 +96,12 @@ enum Row {
     Exit,
     /// Shown only when there are dumps.
     Dumps,
+    /// Shown only while there is a history.
+    Clear,
 }
 
 /// From top to bottom, and whether it is shown. What most people look for comes first.
-const ROWS: [(Row, bool); 21] = [
+const ROWS: [(Row, bool); 22] = [
     (Row::Start, true),
     (Row::Taskmgr, TASKMGR),
     (Row::Theme, true),
@@ -109,6 +114,7 @@ const ROWS: [(Row, bool); 21] = [
     (Row::Pause, PAUSE),
     (Row::History, true),
     (Row::Dumps, true),
+    (Row::Clear, true),
     (Row::CpuTemp, CPU_TEMP),
     (Row::Limits, LIMITS),
     (Row::Price, PRICE),
@@ -134,6 +140,17 @@ const HEADING: u32 = 0xF;
 /// Opens and closes `RARE`.
 const UNFOLD: u32 = IDS + 0x1000;
 
+// The buttons below the text of `Row::History`, and the questions about it: from `MORE`.
+const AGAIN: u32 = MORE;
+const REPAIR: u32 = MORE + 1;
+const STANDARD: u32 = MORE + 2;
+/// The bar of a move.
+const BAR: u32 = MORE + 3;
+/// Tags of the questions, apart from those that are a `Row`.
+const MOVE: u32 = 0x100;
+const ASK_REPAIR: u32 = 0x101;
+const ASK_STANDARD: u32 = 0x102;
+
 impl Row {
     fn id(self, part: u32) -> u32 {
         IDS + self as u32 * 0x10 + part
@@ -150,7 +167,7 @@ impl Row {
             | Row::Tabs
             | Row::Shortcuts => "General",
             Row::AskKill | Row::AskDisable => "Apps",
-            Row::Pause | Row::History | Row::Dumps => "Recording",
+            Row::Pause | Row::History | Row::Dumps | Row::Clear => "Recording",
             Row::CpuTemp | Row::Limits | Row::Price => "Temperature and power",
             Row::PauseRules | Row::Supply | Row::Wall | Row::Original => RARE,
             Row::About | Row::Exit => "Task Control",
@@ -244,6 +261,8 @@ enum Got {
     /// Files and bytes.
     Dumps(u32, u64),
     Note(Row, String),
+    /// The folder that was chosen. `None`: the user has closed the window.
+    Plan(Option<Plan>),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -279,6 +298,10 @@ struct Settings {
     /// Requests on their way.
     busy: Vec<(u64, Row)>,
     clearing: Option<u64>,
+    /// What is being done with the data folder, in a word.
+    placing: Option<(u64, &'static str)>,
+    /// What the open question is about.
+    plan: Option<Plan>,
     from: Receiver<Got>,
     to: Sender<Got>,
     /// The box with the focus.
@@ -299,6 +322,9 @@ struct Settings {
 pub fn open(shared: &Arc<Shared>) -> Option<Box<dyn Screen>> {
     let mut panel = Settings::new(shared, setup::installed());
     panel.read();
+    if let Some(news) = place::take_news().filter(|n| !n.is_empty()) {
+        panel.note(Row::History, news);
+    }
     Some(Box::new(panel))
 }
 
@@ -385,6 +411,8 @@ impl Settings {
             dumps: (0, 0),
             busy: Vec::new(),
             clearing: None,
+            placing: None,
+            plan: None,
             from,
             to,
             edit: None,
@@ -530,16 +558,9 @@ impl Settings {
                 "Closes the window. Opening it again ends the pause.",
             ),
             Row::History => {
-                let text = match self.size {
-                    _ if self.shared.data_dir.is_none() => {
-                        "Off, because its folder cannot be used. Nothing is stored.".into()
-                    }
-                    None => "Reading its size\u{2026}".into(),
-                    Some(None) => "Its size could not be read.".into(),
-                    Some(Some(bytes)) => format!("{} on this PC", fmt::bytes(bytes)),
-                };
-                return ("database", "History", text);
+                return ("database", "History", self.history_text());
             }
+            Row::Clear => ("history", "Clear the history", ""),
             Row::Dumps => {
                 let (files, bytes) = self.dumps;
                 let s = if files == 1 { "file" } else { "files" };
@@ -607,9 +628,20 @@ impl Settings {
                 Control::Choice(UNITS[usize::from(self.setting("temp_unit") == "f")].1)
             }
             Row::Pause => button("Pause", "Pause recording"),
-            Row::History if self.shared.data_dir.is_none() => Control::None,
-            Row::History if self.clearing.is_some() => Control::Word("Clearing\u{2026}"),
-            Row::History => Control::Button {
+            Row::History => {
+                let moving = place::shown();
+                let place = self.place();
+                match self.placing {
+                    _ if moving.is_some_and(|m| m.last) => Control::Word("Almost done\u{2026}"),
+                    _ if moving.is_some() => button("Cancel", "Cancel the move"),
+                    Some((_, word)) => Control::Word(word),
+                    None if place.trouble.is_some() || place.given => Control::None,
+                    None if self.shared.data_dir.is_none() => Control::None,
+                    None => button("Change\u{2026}", "Change the folder of the history"),
+                }
+            }
+            Row::Clear if self.clearing.is_some() => Control::Word("Clearing\u{2026}"),
+            Row::Clear => Control::Button {
                 text: "Clear",
                 name: "Clear the history",
                 // The question before it is the warning.
@@ -716,7 +748,37 @@ impl Settings {
                 ("Turn on", Look::Main),
             ),
             (Row::Pause, _) => self.shared.paused.store(true, Relaxed),
-            (Row::History, _) => self.ask(
+            (Row::History, AGAIN) => self.do_place("Trying\u{2026}", |shared, place| {
+                place::try_again(shared, place)
+            }),
+            (Row::History, REPAIR) => {
+                let dir = self.place().dir;
+                self.ask_tag(
+                    ASK_REPAIR,
+                    "Repair the data folder?",
+                    format!(
+                        "{}\n\nOther programs were given rights to this folder, for example by \"Continue\" in Explorer. Since then they could have read or changed the history, and Task Control cannot tell whether they did.\n\nRepairing lets only administrators in again. Recording goes on with the history that is there.",
+                        dir.display()
+                    ),
+                    ("Repair", Look::Main),
+                );
+            }
+            (Row::History, STANDARD) => {
+                let dir = self.place().dir;
+                self.ask_tag(
+                    ASK_STANDARD,
+                    "Use the standard folder?",
+                    format!(
+                        "From now on the history is in {}. If there is none, a new one begins.\n\nThe history in {} stays there. To use it again, choose that place with \"Change\".",
+                        single::DATA_DIR,
+                        dir.display()
+                    ),
+                    ("Use it", Look::Main),
+                );
+            }
+            (Row::History, _) if place::shown().is_some() => place::cancel(),
+            (Row::History, _) => self.choose(),
+            (Row::Clear, _) => self.ask(
                 row,
                 "Clear the history?",
                 "All graphs and app times recorded until now are deleted, and the free space history of your disks. This cannot be undone.\n\nEvents, disk health, settings and app rules stay. Recording goes on.",
@@ -737,9 +799,13 @@ impl Settings {
     }
 
     fn ask(&mut self, row: Row, title: &str, text: impl Into<String>, yes: (&str, Look)) {
+        self.ask_tag(row as u32, title, text, yes);
+    }
+
+    fn ask_tag(&mut self, tag: u32, title: &str, text: impl Into<String>, yes: (&str, Look)) {
         self.out.push(Cmd::Ask(Dialog {
             owner: Panel::Settings.owner(),
-            tag: row as u32,
+            tag,
             title: title.into(),
             text: text.into(),
             check: None,
@@ -768,7 +834,27 @@ impl Settings {
                 got.extend(said.map(|said| Got::Note(Row::Dumps, said)));
                 got
             });
-        } else if tag == Row::History as u32 {
+        } else if tag == MOVE {
+            let Some(plan) = self.plan.take() else { return };
+            let to = self.to.clone();
+            self.placing("Starting\u{2026}", move |shared| {
+                if let Err(why) = place::go(shared, &plan) {
+                    // The panel may be closed by now.
+                    if to.send(Got::Note(Row::History, why.clone())).is_err() {
+                        shared.notify(Notice::Say {
+                            title: "The data was not moved".into(),
+                            text: why,
+                            warning: true,
+                        });
+                    }
+                }
+                Vec::new()
+            });
+        } else if tag == ASK_REPAIR {
+            self.do_place("Repairing\u{2026}", place::repair);
+        } else if tag == ASK_STANDARD {
+            self.do_place("Working\u{2026}", |shared, _| place::use_standard(shared));
+        } else if tag == Row::Clear as u32 {
             let shared = self.shared.clone();
             let job: crate::recorder::DbJob = Box::new(move |db| {
                 db::clear_history(db.conn())?;
@@ -778,9 +864,142 @@ impl Settings {
             });
             self.clearing = self.shared.ask_db(Panel::Settings.owner(), job);
             if self.clearing.is_none() {
-                self.note(Row::History, NOT_CLEARED);
+                self.note(Row::Clear, NOT_CLEARED);
             }
         }
+    }
+
+    // --- The data folder ---
+
+    fn place(&self) -> Place {
+        self.shared.place.get().cloned().unwrap_or_else(|| Place {
+            dir: self.shared.data_dir.clone().unwrap_or_default(),
+            given: false,
+            standard: true,
+            trouble: None,
+        })
+    }
+
+    fn history_text(&self) -> String {
+        let place = self.place();
+        let dir = place.dir.display();
+        if let Some(m) = place::shown() {
+            return format!(
+                "Copying to the new folder: {} of {}.",
+                fmt::bytes(m.done),
+                fmt::bytes(m.total)
+            );
+        }
+        let off = match place.trouble {
+            Some(Trouble::Missing) => "This folder cannot be found, so nothing is recorded. Connect its drive and try again.",
+            Some(Trouble::Rights) => "Other programs were let into this folder, so nothing is recorded until it is repaired.",
+            _ if self.shared.data_dir.is_none() => "This folder is a link, belongs to somebody else or cannot be opened, so nothing is recorded.",
+            _ => "",
+        };
+        if !off.is_empty() {
+            return format!("{dir}\n{off}");
+        }
+        let size = match self.size {
+            None => "Reading its size\u{2026}".into(),
+            Some(None) => "Its size could not be read.".into(),
+            Some(Some(bytes)) => fmt::bytes(bytes),
+        };
+        let given = if place.given {
+            "\nThis folder was given with --data at the start, so it cannot be changed here."
+        } else {
+            ""
+        };
+        format!("{dir}\n{size}{given}")
+    }
+
+    /// Runs `job` for the data folder and shows `word` meanwhile.
+    fn placing(
+        &mut self,
+        word: &'static str,
+        job: impl FnOnce(&Arc<Shared>) -> Vec<Got> + Send + 'static,
+    ) {
+        self.run(Row::History, job);
+        self.placing = self.busy.last().map(|b| (b.0, word));
+    }
+
+    fn do_place(&mut self, word: &'static str, job: fn(&Shared, &Place) -> Result<(), String>) {
+        let place = self.place();
+        self.placing(word, move |shared| {
+            let failed = job(shared, &place).err();
+            let note = failed.map(|why| Got::Note(Row::History, why));
+            note.into_iter().collect()
+        });
+    }
+
+    /// Lets the user choose a folder and looks at it.
+    fn choose(&mut self) {
+        let from = self.place().dir;
+        self.placing("Choosing\u{2026}", move |_| {
+            let plan = locks::pick(true).map(|dir| place::plan(&dir, &from));
+            vec![match plan.transpose() {
+                Ok(plan) => Got::Plan(plan),
+                Err(why) => Got::Note(Row::History, why),
+            }]
+        });
+    }
+
+    fn ask_move(&mut self, plan: Plan) {
+        let (from, to) = (plan.from.display(), plan.to.display());
+        if plan.there {
+            let text = format!("{to} has a history of Task Control already.\n\nThe history in {from} stays there and is not shown any more. The window closes for a moment.");
+            self.ask_tag(
+                MOVE,
+                "Use the history that is there?",
+                text,
+                ("Use it", Look::Main),
+            );
+        } else {
+            let dumps = if plan.dumps {
+                ", with the memory dumps"
+            } else {
+                ""
+            };
+            let size = fmt::bytes(plan.bytes);
+            let text = format!("From: {from}\nTo: {to}\nSize: {size}{dumps}\n\nRecording pauses while the history is copied. Then the window closes for a moment, and the old files are deleted. Until then you can cancel.");
+            self.ask_tag(MOVE, "Move the history?", text, ("Move", Look::Main));
+        }
+        self.plan = Some(plan);
+    }
+
+    /// What `Row::History` has below its text. Returns where it ends.
+    fn draw_place(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
+        let id = |part| Row::History.id(part);
+        if let Some(m) = place::shown() {
+            let part = m.done as f32 / m.total.max(1) as f32;
+            let bar = rect(r.x, r.y + 4.0, r.w, 4.0);
+            g.rrect(bar, 2.0, Some(t.nav_pill), edge(t));
+            let done = rect(bar.x, bar.y, (bar.w * part.min(1.0)).max(4.0), bar.h);
+            g.rrect(done, 2.0, Some(t.accent), None);
+            ui.add(Widget {
+                value: format!("{:.0} %", part * 100.0),
+                ..Widget::new(id(BAR), Role::Text, bar, "Copied")
+            });
+            return bar.y + bar.h + 8.0;
+        }
+        let place = self.place();
+        let first = match place.trouble {
+            None => return r.y,
+            Some(Trouble::Rights) => (REPAIR, "Repair\u{2026}"),
+            Some(_) => (AGAIN, "Try again"),
+        };
+        let mut x = r.x;
+        let other = (STANDARD, "Use the standard folder\u{2026}");
+        for (part, text) in [Some(first), (!place.may_make()).then_some(other)]
+            .into_iter()
+            .flatten()
+        {
+            let look = if x == r.x { Look::Main } else { Look::Plain };
+            let w = kit::button_width(g, text);
+            let at = rect(x, r.y + 4.0, w, 28.0);
+            kit::button(g, ui, id(part), at, text, look, self.placing.is_none(), t);
+            x += w + 8.0;
+        }
+        r.y + 40.0
     }
 
     /// Lets Task Control stand in for Task Manager or ends that, and reads what is then.
@@ -1019,6 +1238,9 @@ impl Settings {
             ));
             y += h + 4.0;
         }
+        if row == Row::History {
+            y = self.draw_place(g, ui, rect(x, y, w, 0.0), t);
+        }
         y + 6.0
     }
 
@@ -1199,6 +1421,9 @@ impl Screen for Settings {
             if row == Row::Dumps && self.dumps.0 == 0 && !self.notes.iter().any(|n| n.0 == row) {
                 continue;
             }
+            if row == Row::Clear && (self.shared.data_dir.is_none() || place::shown().is_some()) {
+                continue;
+            }
             if row.group() != group {
                 group = row.group();
                 y += if y > r.y { 16.0 } else { 8.0 };
@@ -1224,6 +1449,8 @@ impl Screen for Settings {
             Event::Tick if self.waits.is_some() && unsafe { GetActiveWindow() }.is_invalid() => {
                 self.wait(None);
             }
+            // The progress of a move.
+            Event::Tick if place::shown().is_some() => {}
             Event::Action(id) => self.act(id),
             Event::Answer { tag, button: 1, .. } => self.agreed(tag),
             Event::Focus(id) => {
@@ -1249,10 +1476,10 @@ impl Screen for Settings {
         if self.clearing == Some(id) {
             self.clearing = None;
             if reply == Reply::Done {
-                self.note(Row::History, "The history is cleared.");
+                self.note(Row::Clear, "The history is cleared.");
                 self.run(Row::History, |s| vec![Got::Size(history_size(s))]);
             } else {
-                self.note(Row::History, NOT_CLEARED);
+                self.note(Row::Clear, NOT_CLEARED);
             }
             return true;
         }
@@ -1260,6 +1487,7 @@ impl Screen for Settings {
             return false;
         };
         let (_, row) = self.busy.swap_remove(at);
+        self.placing = self.placing.filter(|p| p.0 != id);
         for got in self.from.try_iter().collect::<Vec<_>>() {
             match got {
                 Got::Logon(state) => self.logon = Some(state),
@@ -1267,6 +1495,8 @@ impl Screen for Settings {
                 Got::Size(size) => self.size = Some(size),
                 Got::Dumps(files, bytes) => self.dumps = (files, bytes),
                 Got::Note(row, text) => self.note(row, text),
+                Got::Plan(Some(plan)) => self.ask_move(plan),
+                Got::Plan(None) => {}
             }
         }
         if reply == Reply::Failed {
@@ -1445,7 +1675,7 @@ mod tests {
             (Row::Start, "Install Task Control?"),
             (Row::Taskmgr, "Replace Task Manager?"),
             (Row::CpuTemp, "Turn on CPU temperature?"),
-            (Row::History, "Clear the history?"),
+            (Row::Clear, "Clear the history?"),
             (Row::Dumps, "Delete all memory dumps?"),
         ] {
             p.on_event(&Event::Action(row.id(0)));
@@ -1515,12 +1745,12 @@ mod tests {
             apps: Vec::new(),
         });
         p.on_event(&Event::Answer {
-            tag: Row::History as u32,
+            tag: Row::Clear as u32,
             button: 1,
             checked: false,
         });
         assert_eq!(
-            p.control(Row::History, &light()),
+            p.control(Row::Clear, &light()),
             Control::Word("Clearing\u{2026}")
         );
         let Ok(WriterMsg::Db(job, id)) = rx.try_recv() else {
@@ -1657,6 +1887,7 @@ mod tests {
             Row::Pause,
             Row::History,
             Row::Dumps,
+            Row::Clear,
             Row::CpuTemp,
             Row::Limits,
             Row::Price,
@@ -1754,6 +1985,196 @@ mod tests {
             let (_, ui) = draw(&mut p, None, 100, &light());
             assert_eq!(ui.active().len(), items);
             assert_eq!(ui.active().iter().filter(|w| w.selected).count(), 1);
+        }
+    }
+
+    /// The panel with the data folder `dir` in this state.
+    fn placed(dir: &str, given: bool, trouble: Option<Trouble>) -> Settings {
+        let shared = Shared::new(trouble.is_none().then(|| dir.into()));
+        let standard = !given && dir == single::DATA_DIR;
+        let place = Place {
+            dir: dir.into(),
+            given,
+            standard,
+            trouble,
+        };
+        shared.place.set(place).unwrap();
+        let mut p = Settings::new(&shared, true);
+        p.rows = vec![Row::Pause, Row::History, Row::Dumps, Row::Clear];
+        p.size = Some(Some(1_288_490_188));
+        p
+    }
+
+    fn a_plan(there: bool) -> Plan {
+        Plan {
+            from: single::DATA_DIR.into(),
+            to: r"D:\Data\Task Control".into(),
+            bytes: 3_328_599_654,
+            dumps: true,
+            there,
+        }
+    }
+
+    #[test]
+    fn the_data_folder_is_shown_and_changed() {
+        let t = light();
+        let buttons = |p: &mut Settings| {
+            let (_, ui) = draw(p, None, 100, &light());
+            let mine = ui.widgets.iter().filter(|w| {
+                (Row::History.id(0)..Row::History.id(0x10)).contains(&w.id) && w.focusable()
+            });
+            mine.map(|w| w.id - Row::History.id(0)).collect::<Vec<_>>()
+        };
+        let mut p = placed(r"D:\Data\Task Control", false, None);
+        assert_eq!(p.history_text(), "D:\\Data\\Task Control\n1.2 GB");
+        assert_eq!(buttons(&mut p), [0]);
+        // Given at the start: no button, and the reason.
+        let mut p = placed(r"D:\x", true, None);
+        assert!(p.history_text().contains("--data") && buttons(&mut p).is_empty());
+        // What helps depends on what is wrong and on whether there is another place.
+        let e = r"E:\Task Control";
+        let mut p = placed(e, false, Some(Trouble::Missing));
+        assert_eq!(buttons(&mut p), [AGAIN, STANDARD]);
+        let mut p = placed(single::DATA_DIR, false, Some(Trouble::Rights));
+        assert_eq!(buttons(&mut p), [REPAIR]);
+        let mut p = placed(single::DATA_DIR, false, Some(Trouble::Unsafe));
+        assert_eq!(buttons(&mut p), [AGAIN]);
+
+        // Choosing, a refusal, and the question. Nothing happens before its answer.
+        let mut p = placed(single::DATA_DIR, false, None);
+        let answer = |p: &mut Settings, got: Got| {
+            p.on_event(&Event::Action(Row::History.id(0)));
+            assert_eq!(
+                p.control(Row::History, &t),
+                Control::Word("Choosing\u{2026}")
+            );
+            let id = p.busy.last().unwrap().0;
+            p.to.send(got).unwrap();
+            assert!(p.on_reply(id, Reply::Done) && p.placing.is_none());
+        };
+        answer(&mut p, Got::Plan(None));
+        assert!(p.commands().is_empty() && p.notes.is_empty());
+        answer(&mut p, Got::Note(Row::History, "No.".into()));
+        assert_eq!(p.notes, [(Row::History, "No.".into())]);
+        for (there, title) in [
+            (false, "Move the history?"),
+            (true, "Use the history that is there?"),
+        ] {
+            answer(&mut p, Got::Plan(Some(a_plan(there))));
+            let Some(Cmd::Ask(d)) = p.commands().pop() else {
+                panic!("no question");
+            };
+            assert_eq!(d.title, title);
+            assert!(d.text.contains(single::DATA_DIR) && d.text.contains(r"D:\Data"));
+            assert_eq!(there, !d.text.contains("3.1 GB"));
+            assert!(there || d.text.contains("Recording pauses"));
+            assert!(p.busy.is_empty());
+            p.on_event(&Event::Answer {
+                tag: d.tag,
+                button: 1,
+                checked: false,
+            });
+            assert_eq!(p.busy.drain(..).count(), 1);
+            p.placing = None;
+        }
+
+        // The repair tells what may have happened.
+        let mut p = placed(single::DATA_DIR, false, Some(Trouble::Rights));
+        p.on_event(&Event::Action(Row::History.id(REPAIR)));
+        let Some(Cmd::Ask(d)) = p.commands().pop() else {
+            panic!("no question");
+        };
+        assert!(d.text.contains("could have read or changed the history"));
+        assert!(p.busy.is_empty());
+
+        // While it moves: how far, a way back, and no clearing.
+        let mut p = placed(single::DATA_DIR, false, None);
+        let mut far = place::Progress {
+            done: 1 << 30,
+            total: 4 << 30,
+            last: false,
+        };
+        place::pretend(Some(far));
+        let (_, ui) = draw(&mut p, None, 100, &t);
+        assert_eq!(ui.get(Row::History.id(BAR)).unwrap().value, "25 %");
+        assert_eq!(ui.get(Row::History.id(0)).unwrap().name, "Cancel the move");
+        assert!(ui.get(Row::Clear.id(0)).is_none());
+        far.last = true;
+        place::pretend(Some(far));
+        assert!(buttons(&mut p).is_empty());
+        place::pretend(None);
+        assert_eq!(buttons(&mut p), [0]);
+    }
+
+    #[test]
+    #[ignore = "writes pictures to the temp folder"]
+    fn place_visual() {
+        let dark = resolve(Mode::Dark, Accent::Teal);
+        let long = r"D:\Games and other large things\Data of programs that do not belong on C\2026\Task Control";
+        for (name, t) in [("light", light()), ("dark", dark)] {
+            let save = |what: &str, p: &mut Settings, zoom| {
+                let path = out_dir().join(format!("place-{name}-{what}.bmp"));
+                draw(p, None, zoom, &t).0.save_bmp(&path);
+                println!("{}", path.display());
+            };
+            save("good", &mut placed(single::DATA_DIR, false, None), 100);
+            let mut p = placed(long, false, None);
+            p.note(
+                Row::History,
+                "The history has moved, and recording goes on.",
+            );
+            save("moved", &mut p, 100);
+            let mut p = placed(single::DATA_DIR, false, None);
+            p.placing = Some((1, "Choosing\u{2026}"));
+            p.size = None;
+            save("choosing", &mut p, 100);
+            let mut p = placed(single::DATA_DIR, false, None);
+            p.note(Row::History, "This drive can be taken out, and the history with it. Choose a drive that stays in the PC.");
+            save("refused", &mut p, 100);
+            let far = |last| place::Progress {
+                done: 1_288_490_188,
+                total: 3_328_599_654,
+                last,
+            };
+            let mut p = placed(single::DATA_DIR, false, None);
+            place::pretend(Some(far(false)));
+            save("moving", &mut p, 100);
+            place::pretend(Some(far(true)));
+            save("last", &mut p, 100);
+            place::pretend(None);
+            save("given", &mut placed(r"D:\test", true, None), 100);
+            let e = r"E:\Task Control";
+            for (what, dir, trouble) in [
+                ("missing", e, Trouble::Missing),
+                ("rights", single::DATA_DIR, Trouble::Rights),
+                ("rights-chosen", e, Trouble::Rights),
+                ("unsafe", single::DATA_DIR, Trouble::Unsafe),
+            ] {
+                save(what, &mut placed(dir, false, Some(trouble)), 100);
+            }
+            save(
+                "missing-150",
+                &mut placed(e, false, Some(Trouble::Missing)),
+                150,
+            );
+
+            let mut p = placed(single::DATA_DIR, false, Some(Trouble::Rights));
+            p.ask_move(a_plan(false));
+            p.ask_move(a_plan(true));
+            p.act(Row::History.id(REPAIR));
+            p.act(Row::History.id(STANDARD));
+            for (i, cmd) in p.commands().into_iter().enumerate() {
+                let Cmd::Ask(d) = cmd else { continue };
+                let mut g = Gfx::offscreen(700, 420, 96.0).expect("gfx");
+                let mut ui = Ui::default();
+                g.begin(t.panel);
+                ui.begin();
+                d.draw(&mut g, &mut ui, (700.0, 420.0), false, &t);
+                assert!(!g.end());
+                let path = out_dir().join(format!("place-{name}-ask{i}.bmp"));
+                g.save_bmp(&path);
+                println!("{}", path.display());
+            }
         }
     }
 

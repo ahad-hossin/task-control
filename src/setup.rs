@@ -4,7 +4,7 @@
 //! The program runs as administrator from now on, so its folder and its task may be changed by
 //! administrators only, and every step of the installation can be undone.
 
-mod leftovers;
+pub(crate) mod leftovers;
 pub mod task;
 pub mod taskmgr;
 
@@ -62,10 +62,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::block;
 use crate::etw::{DiskTrace, NetTrace};
+use crate::place;
 use crate::recorder::Shared;
 use crate::reg::{self, Root};
 use crate::sensors::driver::{self, Removal};
-use crate::single::{self, wide, Sd, Why, DATA_DIR, SHOW_EVENT};
+use crate::single::{self, wide, Sd, Why, SHOW_EVENT};
 use crate::ui::fmt;
 use taskmgr::Redirect;
 
@@ -280,7 +281,8 @@ fn report(out: &Outcome, everything: bool) -> String {
         return text + "\n\nThe program is still there. You can run the uninstall again.";
     }
     if !everything {
-        text += &format!("\n\nYour history is still in {DATA_DIR}.");
+        let dir = place::current();
+        text += &format!("\n\nYour history is still in {}.", dir.display());
     }
     text + "\n\nStartup apps that you switched off stay off. You can switch them on in the \
             Settings of Windows."
@@ -839,7 +841,7 @@ fn take_out(
     let own = copies().iter().any(|c| c.installed);
     let mut waiting = Vec::new();
     let mut out = run_steps(everything, &mut |step| {
-        let note = do_step(step, &mut waiting).and_then(|note| at(step).map(|()| note));
+        let note = do_step(step, everything, &mut waiting).and_then(|note| at(step).map(|()| note));
         // Nothing was removed yet, so the user gets the program back.
         if step == Step::Close && own && note.is_err() && task::run().is_err() {
             return note.map_err(|e| format!("{e} Start Task Control again."));
@@ -871,7 +873,7 @@ fn take_out(
     Ok((one, out))
 }
 
-fn do_step(step: Step, waiting: &mut Vec<String>) -> Done<Option<String>> {
+fn do_step(step: Step, everything: bool, waiting: &mut Vec<String>) -> Done<Option<String>> {
     match step {
         Step::Redirect => redirect_off()?,
         Step::Close => {
@@ -899,17 +901,18 @@ fn do_step(step: Step, waiting: &mut Vec<String>) -> Done<Option<String>> {
             all_done([task, link].into_iter().filter_map(Result::err))?;
         }
         Step::History => {
-            let data = leftovers::delete_data(Path::new(DATA_DIR), waiting);
-            let reports = leftovers::delete_reports();
-            let note = data.as_ref().ok().cloned().flatten();
-            all_done(
-                [data.map(drop), reports]
-                    .into_iter()
-                    .filter_map(Result::err),
-            )?;
-            return Ok(note);
+            let mut left: Vec<_> = leftovers::delete_reports().err().into_iter().collect();
+            let mut notes = Vec::new();
+            for dir in place::all() {
+                match leftovers::delete_data(&dir, waiting) {
+                    Ok(note) => notes.extend(note),
+                    Err(e) => left.push(e),
+                }
+            }
+            all_done(left.into_iter())?;
+            return Ok((!notes.is_empty()).then(|| notes.join("\n\n")));
         }
-        Step::Program => return remove_program(),
+        Step::Program => return remove_program(everything),
     }
     Ok(None)
 }
@@ -950,8 +953,9 @@ fn driver_is_marked() -> bool {
     matches!(mark, Ok(Some(1)))
 }
 
-/// The files, our key and, last, the entry in Installed apps, by which this can be run again.
-fn remove_program() -> Done<Option<String>> {
+/// The files, our key and, last, the entry in Installed apps, by which this can be run again. Where
+/// the data is stays noted, unless everything goes: a later installation goes on with it.
+fn remove_program(everything: bool) -> Done<Option<String>> {
     // Held open, so that the names below mean our files in our folder.
     let folder = match fs::symlink_metadata(DIR) {
         Ok(_) => Some(open_dir()?.0),
@@ -962,11 +966,23 @@ fn remove_program() -> Done<Option<String>> {
     }
     // A driver that waits for a restart may keep its mark: by it, a new installation or another
     // uninstall knows that the rest is ours.
+    let failed = |e: String| {
+        format!("The registry key HKEY_LOCAL_MACHINE\\{STATE_KEY} could not be deleted. {e}")
+    };
+    if everything {
+        place::forget().map_err(failed)?;
+    }
     if !driver_is_marked() {
-        reg::delete_key(Root::Machine, STATE_KEY).map_err(|e| {
-            let e = plain(e);
-            format!("The registry key HKEY_LOCAL_MACHINE\\{STATE_KEY} could not be deleted. {e}")
-        })?;
+        if place::is_noted() {
+            for name in reg::values(Root::Machine, STATE_KEY).map_err(|e| failed(plain(e)))? {
+                if !place::VALUES.contains(&name.as_str()) {
+                    let gone = reg::delete_value(Root::Machine, STATE_KEY, &name);
+                    gone.map_err(|e| failed(plain(e)))?;
+                }
+            }
+        } else {
+            reg::delete_key(Root::Machine, STATE_KEY).map_err(|e| failed(plain(e)))?;
+        }
     }
     if !installed() {
         for_5_s(|| remove(EXE))?;

@@ -6,7 +6,7 @@ use std::io::{Cursor, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags};
@@ -25,9 +25,10 @@ use windows::Win32::UI::HiDpi::{
 
 use crate::dump;
 use crate::model::Level;
-use crate::recorder::{self, Notice, Shared};
+use crate::place::{self, Place};
+use crate::recorder::{self, lock, Shared};
 use crate::setup;
-use crate::single::{self, Guard, Start, DATA_DIR};
+use crate::single::{self, Guard, Start};
 use crate::system::locks;
 use crate::ui;
 
@@ -166,48 +167,57 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
     }
     if let Some(pid) = crashed {
         wait_for_end(pid);
-        let log = std::fs::read_to_string(Path::new(DATA_DIR).join("crash.log"));
+        let log = std::fs::read_to_string(place::current().join("crash.log"));
         if !may_start_again(&log.unwrap_or_default(), unix_now()) {
             return 1;
         }
     }
-    let fallback = || PathBuf::from(DATA_DIR);
     if mode == Mode::DbInfo {
         // Read only, and beside a running copy, which holds the lock: so without the guard.
-        return dbinfo(&data.unwrap_or_else(fallback));
+        return dbinfo(&Place::find(data.as_deref()).dir);
     }
 
     if std::env::args_os().len() == 1 && setup::start_apart() {
         return 0;
     }
 
-    // `single::start` alone decides which folder is written to.
-    let own_folder = data.is_some();
-    let guard = match single::start(data.as_deref()) {
-        Start::Run(guard) => guard,
-        Start::Signalled | Start::Relaunched => return 0,
-    };
-    let dir = guard.data_dir().map(Path::to_path_buf);
-    if let Some(dir) = &dir {
-        log_crashes(dir);
-        dump::remove_old_parts(dir);
-        // Only from the folder nobody else can write to: the new copy gets our rights.
-        if mode == Mode::Tray && !own_folder && setup::installed() {
-            start_again_after_crash();
+    loop {
+        let mut place = Place::find(data.as_deref());
+        // `single::start` alone decides whether that folder is written to.
+        let guard = match single::start(&place.dir, place.may_make()) {
+            Start::Run(guard) => guard,
+            Start::Signalled | Start::Relaunched => return 0,
+        };
+        let dir = guard.data_dir().map(Path::to_path_buf);
+        if let Some(dir) = &dir {
+            log_crashes(dir);
+            dump::remove_old_parts(dir);
+            // Only from the folder nobody else can write to: the new copy gets our rights.
+            if mode == Mode::Tray && data.is_none() && setup::installed() {
+                start_again_after_crash();
+            }
+        }
+        let shared = Shared::new(dir);
+        if let Some(why) = guard.refused() {
+            place.refused(why);
+            place::spoil_news();
+        }
+        lock(&shared.notices).extend(place.notice());
+        let _ = shared.place.set(place);
+        setup::started(&shared);
+        let code = main(Copy {
+            guard,
+            shared,
+            headless: mode == Mode::Headless,
+            dpi,
+            measure,
+        });
+        // The folder is not held any more.
+        *lock(&CRASH_LOG) = None;
+        if !place::again() {
+            return code;
         }
     }
-    let shared = Shared::new(dir.clone());
-    if dir.is_none() {
-        shared.notify(Notice::FolderRefused(data.unwrap_or_else(fallback)));
-    }
-    setup::started(&shared);
-    main(Copy {
-        guard,
-        shared,
-        headless: mode == Mode::Headless,
-        dpi,
-        measure,
-    })
 }
 
 /// The running copy: records until Exit or the end of the session.
@@ -215,11 +225,14 @@ fn record(copy: Copy) -> i32 {
     // Without it, processes of other users cannot be opened and are named by their image name.
     let _ = single::enable_debug_privilege();
     let threads = recorder::start(copy.shared.clone());
+    place::tidy(&copy.shared);
     let stop = move || {
         setup::ended();
         dump::cancel();
+        place::cancel();
         threads.stop();
         dump::stop();
+        place::stop();
     };
     if let (true, Some(dir)) = (copy.measure, copy.guard.data_dir()) {
         crate::measure::log(dir.join("measure.log"));
@@ -247,22 +260,25 @@ pub(crate) fn trust_only_windows() {
 /// How often the program starts again within `CRASH_SPAN` seconds.
 const CRASH_STARTS: usize = 3;
 const CRASH_SPAN: i64 = 600;
-/// Path and command line of the copy that follows a crash, ready before anything is broken.
-static AGAIN: OnceLock<(PathBuf, Vec<u16>)> = OnceLock::new();
+/// Command line of the copy that follows a crash, ready before anything is broken.
+static AGAIN: OnceLock<Vec<u16>> = OnceLock::new();
+/// `crash.log` in the data folder, as long as that is held.
+static CRASH_LOG: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// Windows' scheduled task starts a program again only if it could not be started, not after a
 /// crash. So a crashing copy starts its successor, which waits for it to be gone.
 fn start_again_after_crash() {
     let line = format!("\"{}\" --after-crash {}", setup::EXE, std::process::id());
-    let log = Path::new(DATA_DIR).join("crash.log");
-    let _ = AGAIN.set((log, single::wide(line)));
+    let _ = AGAIN.set(single::wide(line));
     // SAFETY: the filter is a function that lives as long as the program.
     unsafe { SetUnhandledExceptionFilter(Some(on_exception)) };
 }
 
 /// Any crash that is not a panic, such as a bad pointer.
 unsafe extern "system" fn on_exception(info: *const EXCEPTION_POINTERS) -> i32 {
-    if let Some((log, _)) = AGAIN.get() {
+    // Not waited for: this thread may have it.
+    let log = CRASH_LOG.try_lock();
+    if let Some(log) = log.as_deref().ok().and_then(Option::as_ref) {
         // SAFETY: Windows passes valid pointers.
         let (code, at) = unsafe {
             let record = &*(*info).ExceptionRecord;
@@ -277,6 +293,7 @@ unsafe extern "system" fn on_exception(info: *const EXCEPTION_POINTERS) -> i32 {
         let msg = std::str::from_utf8(&msg[..len]).unwrap_or("?");
         crash_line(log, "?", msg, ("offset", at.wrapping_sub(base) as u32));
     }
+    drop(log);
     start_again();
     1 // EXCEPTION_EXECUTE_HANDLER: end now, without a window from Windows
 }
@@ -290,7 +307,7 @@ extern "C" {
 /// Runs inside a crash, so it allocates nothing.
 fn start_again() {
     static ONCE: AtomicBool = AtomicBool::new(false);
-    let Some((_, line)) = AGAIN.get() else {
+    let Some(line) = AGAIN.get() else {
         return;
     };
     let mut buf = [0u16; 128];
@@ -406,7 +423,12 @@ fn wait_for_ctrl_c() {
 /// process is elevated and writes nowhere else. Nothing is sent anywhere. The hook runs before
 /// the abort that a panic ends in, in a release build.
 fn log_crashes(dir: &Path) {
-    let path = dir.join("crash.log");
+    static ONCE: Once = Once::new();
+    *lock(&CRASH_LOG) = Some(dir.join("crash.log"));
+    ONCE.call_once(hook_panics);
+}
+
+fn hook_panics() {
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let payload = info.payload();
@@ -416,7 +438,11 @@ fn log_crashes(dir: &Path) {
             .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
         let thread = std::thread::current();
         let at = info.location().map_or(("?", 0), |l| (l.file(), l.line()));
-        crash_line(&path, thread.name().unwrap_or("?"), msg.unwrap_or("?"), at);
+        let log = CRASH_LOG.try_lock();
+        if let Some(path) = log.as_deref().ok().and_then(Option::as_ref) {
+            crash_line(path, thread.name().unwrap_or("?"), msg.unwrap_or("?"), at);
+        }
+        drop(log);
         before(info);
         // Otherwise a panic ends its thread, not the program.
         if cfg!(panic = "abort") {

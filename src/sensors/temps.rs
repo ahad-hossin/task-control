@@ -49,7 +49,7 @@ pub struct Disks {
 
 /// Asks the driver for one property. It answers from what it knows or asks the drive's
 /// electronics; the medium is not touched.
-fn property(file: &File, id: STORAGE_PROPERTY_ID) -> Option<Vec<u8>> {
+pub(crate) fn property(file: &File, id: STORAGE_PROPERTY_ID) -> Option<Vec<u8>> {
     let query = STORAGE_PROPERTY_QUERY {
         PropertyId: id,
         QueryType: PropertyStandardQuery,

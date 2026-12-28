@@ -1,0 +1,900 @@
+//! Where the data lies, how it gets to another folder, and what is done when it cannot be used.
+//!
+//! The chosen folder is named in `STATE_KEY`, which only administrators change and which is known
+//! before the history is opened. That one value decides which history is used, so a move has one
+//! moment at which it happens. Before it, the old folder is complete and in use; after it, the new
+//! one is. The folder that is not in use is noted beside it (`NEW`, `OLD`) before anything is
+//! written there or left there, and is emptied at the next start that has opened a good history.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::mem::offset_of;
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use rusqlite::{ffi, Connection};
+use windows::core::{Owned, PCWSTR};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
+use windows::Win32::Storage::FileSystem::{
+    BusType1394, BusTypeSd, BusTypeUsb, GetDriveTypeW, GetVolumeInformationByHandleW,
+};
+use windows::Win32::System::Ioctl::{StorageDeviceProperty, STORAGE_DEVICE_DESCRIPTOR};
+use windows::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOTE};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+
+use crate::apps::windows_dir;
+use crate::db::{self, Db, OpenOutcome};
+use crate::dump;
+use crate::recorder::{lock, Notice, Reply, Shared, WriterMsg};
+use crate::reg::{self, Root};
+use crate::sensors::temps::property;
+use crate::setup::leftovers;
+use crate::setup::{self, name, STATE_KEY};
+use crate::single::{self, wide, Folder, Why, DATA_DIR};
+use crate::ui::fmt;
+
+/// The folder that is made in the one that the user chooses.
+const FOLDER: &str = name!("Task Control", "");
+
+// Values in `STATE_KEY`.
+/// The chosen folder. Not there: `DATA_DIR`.
+const DATA: &str = "Data";
+/// Folders that a move writes or wrote to, and those that a move has left.
+const NEW: &str = "DataNew";
+const OLD: &str = "DataOld";
+pub(crate) const VALUES: [&str; 3] = [DATA, NEW, OLD];
+
+/// Free space that is left beside the copy: above what stops the recording, see `db::disk_ok`.
+const SPARE: u64 = 1200 << 20;
+const COPY_STEP: usize = 1 << 20;
+const PAGES_STEP: i32 = 128;
+
+type Done<T = ()> = Result<T, String>;
+
+// ----- What is noted -----
+
+/// Where the values are. Tests have a key of their own.
+#[derive(Clone)]
+struct Book {
+    root: Root,
+    key: String,
+    standard: PathBuf,
+}
+
+impl Book {
+    fn real() -> Book {
+        Book {
+            root: Root::Machine,
+            key: STATE_KEY.into(),
+            standard: DATA_DIR.into(),
+        }
+    }
+
+    /// What cannot be read is no folder, and is refused as one: a new history somewhere else must
+    /// not begin without a word.
+    fn chosen(&self) -> Option<PathBuf> {
+        match reg::text(self.root, &self.key, DATA) {
+            Ok(dir) => dir.map(PathBuf::from),
+            Err(e) => Some(format!("? ({})", setup::plain(e)).into()),
+        }
+    }
+
+    fn current(&self) -> PathBuf {
+        self.chosen().unwrap_or_else(|| self.standard.clone())
+    }
+
+    fn list(&self, name: &str) -> Vec<PathBuf> {
+        let all = reg::texts(self.root, &self.key, name).unwrap_or_default();
+        let all = all.into_iter().filter(|p| !p.is_empty());
+        all.map(PathBuf::from).collect()
+    }
+
+    fn set_list(&self, name: &str, all: &[PathBuf]) -> Done {
+        if all.is_empty() {
+            return reg::delete_value(self.root, &self.key, name).map_err(setup::plain);
+        }
+        let texts: Vec<_> = all.iter().map(|p| p.display().to_string()).collect();
+        let units: Vec<u16> = texts.join("\0").encode_utf16().collect();
+        reg::create(self.root, &self.key, false)
+            .and_then(|_| reg::set_list(self.root, &self.key, name, &units))
+            .map_err(setup::plain)
+    }
+
+    fn add(&self, name: &str, dir: &Path) -> Done {
+        let mut all = self.list(name);
+        if !all.iter().any(|p| same(p, dir)) {
+            all.push(dir.into());
+        }
+        self.set_list(name, &all)?;
+        self.flush()
+    }
+
+    fn remove(&self, name: &str, dir: &Path) -> Done {
+        let mut all = self.list(name);
+        all.retain(|p| !same(p, dir));
+        self.set_list(name, &all)
+    }
+
+    fn flush(&self) -> Done {
+        reg::flush(self.root, &self.key).map_err(setup::plain)
+    }
+
+    /// From now on this folder is used. One write, so it is done or not.
+    fn choose(&self, dir: &Path) -> Done {
+        if same(dir, &self.standard) {
+            reg::delete_value(self.root, &self.key, DATA)
+        } else {
+            let text = dir.display().to_string();
+            reg::create(self.root, &self.key, false)
+                .and_then(|_| reg::set_text(self.root, &self.key, DATA, &text))
+        }
+        .map_err(|e| {
+            let e = setup::plain(e);
+            format!("The new place could not be stored. {e}")
+        })
+    }
+
+    /// The moment of a move: `to` is complete.
+    fn switch(&self, from: &Path, to: &Path) -> Done {
+        self.add(OLD, from)?;
+        self.choose(to)?;
+        // If these fail, the next start does it: neither folder is emptied before.
+        let _ = self.flush();
+        let _ = self.remove(NEW, to);
+        Ok(())
+    }
+
+    /// Empties the noted folders that are not in use. Call it only with a good history open in
+    /// `here`; `moved` says that this history was copied there and checked. What could not be
+    /// emptied stays noted and is returned.
+    fn tidy(&self, here: &Path, moved: bool, empty: &dyn Fn(&Path) -> Done) -> Vec<String> {
+        let mut failed = Vec::new();
+        for (name, may) in [(NEW, true), (OLD, moved)] {
+            let all = self.list(name);
+            // Nothing goes before it is certain on the disk that `here` is the one in use.
+            if all.is_empty() || self.flush().is_err() {
+                continue;
+            }
+            let mut stay = all.clone();
+            stay.retain(|dir| {
+                if same(dir, here) {
+                    return false;
+                }
+                if !may || !drive_there(dir) {
+                    return true;
+                }
+                match empty(dir) {
+                    Ok(()) => false,
+                    Err(e) => {
+                        failed.push(e);
+                        true
+                    }
+                }
+            });
+            if stay != all {
+                let _ = self.set_list(name, &stay);
+            }
+        }
+        failed
+    }
+}
+
+pub(crate) fn drive_there(dir: &Path) -> bool {
+    dir.ancestors().last().is_some_and(Path::exists)
+}
+
+fn lower(p: &Path) -> PathBuf {
+    let p = p.to_string_lossy().to_lowercase();
+    PathBuf::from(p.strip_prefix(r"\\?\").unwrap_or(&p))
+}
+
+fn same(a: &Path, b: &Path) -> bool {
+    lower(a) == lower(b)
+}
+
+fn inside(path: &Path, dir: &Path) -> bool {
+    lower(path).starts_with(lower(dir))
+}
+
+/// The folder in use, or that should be, without looking whether it is there.
+pub(crate) fn current() -> PathBuf {
+    Book::real().current()
+}
+
+/// Every folder that can hold our data, for the uninstallation.
+pub(crate) fn all() -> Vec<PathBuf> {
+    let book = Book::real();
+    let mut all = vec![book.standard.clone(), book.current()];
+    all.extend(book.list(NEW));
+    all.extend(book.list(OLD));
+    let mut once: Vec<PathBuf> = Vec::new();
+    for dir in all {
+        if !once.iter().any(|d| same(d, &dir)) {
+            once.push(dir);
+        }
+    }
+    once
+}
+
+/// A place is noted that a later installation has to know.
+pub(crate) fn is_noted() -> bool {
+    let values = reg::values(Root::Machine, STATE_KEY).unwrap_or_default();
+    values.iter().any(|v| VALUES.contains(&v.as_str()))
+}
+
+/// For the uninstallation that deletes the data.
+pub(crate) fn forget() -> Done {
+    for name in VALUES {
+        reg::delete_value(Root::Machine, STATE_KEY, name).map_err(setup::plain)?;
+    }
+    Ok(())
+}
+
+// ----- The start -----
+
+/// Why the folder is not used.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Trouble {
+    /// A chosen folder that cannot be reached.
+    Missing,
+    /// Others have rights to it: `repair` helps.
+    Rights,
+    /// Anything else that makes it unsafe.
+    Unsafe,
+}
+
+/// Where the data should be.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Place {
+    pub dir: PathBuf,
+    /// From `--data`: it is not changed here.
+    pub given: bool,
+    /// `DATA_DIR`, which is made if it is not there.
+    pub standard: bool,
+    pub trouble: Option<Trouble>,
+}
+
+impl Place {
+    pub(crate) fn find(given: Option<&Path>) -> Place {
+        let chosen = Book::real().chosen().filter(|_| given.is_none());
+        Place {
+            given: given.is_some(),
+            standard: given.is_none() && chosen.is_none(),
+            dir: given
+                .map(PathBuf::from)
+                .or(chosen)
+                .unwrap_or_else(|| DATA_DIR.into()),
+            trouble: None,
+        }
+    }
+
+    /// Whether the folder may be created at the start. A chosen one was made by the move: if it is
+    /// not there, the history is somewhere else.
+    pub(crate) fn may_make(&self) -> bool {
+        self.given || self.standard
+    }
+
+    pub(crate) fn refused(&mut self, why: Why) {
+        self.trouble = Some(match why {
+            Why::Open if !self.may_make() => Trouble::Missing,
+            Why::Rule | Why::Inherits => Trouble::Rights,
+            _ => Trouble::Unsafe,
+        });
+    }
+
+    pub(crate) fn notice(&self) -> Option<Notice> {
+        let dir = self.dir.clone();
+        Some(match self.trouble? {
+            Trouble::Missing => Notice::FolderMissing(dir),
+            Trouble::Rights => Notice::FolderRights(dir),
+            Trouble::Unsafe => Notice::FolderRefused(dir),
+        })
+    }
+}
+
+/// Once the recorder runs: empties the folders that a move left behind.
+pub(crate) fn tidy(shared: &Arc<Shared>) {
+    if shared.place.get().is_none_or(|p| p.given) {
+        return;
+    }
+    let Some(dir) = shared.data_dir.clone() else {
+        return;
+    };
+    let told = shared.clone();
+    // Dropped without running when the history cannot be opened: then nothing is deleted.
+    shared.write_db(Box::new(move |db| {
+        let mark = db.get_setting(db::MOVED_TO)?;
+        let moved = mark.is_some_and(|m| same(Path::new(&m), &dir));
+        let run = move || {
+            let left = Book::real().tidy(&dir, moved, &leftovers::delete_left);
+            if !left.is_empty() {
+                told.notify(Notice::Say {
+                    title: "Old data is left".into(),
+                    text: left.join(" "),
+                    warning: true,
+                });
+            }
+        };
+        // Files in use are waited for, and the rows shall not wait.
+        let _ = std::thread::Builder::new().name("tidy".into()).spawn(run);
+        Ok(Reply::Done)
+    }));
+}
+
+// ----- To begin again in the same process -----
+
+static AGAIN: AtomicBool = AtomicBool::new(false);
+static WINDOW: AtomicBool = AtomicBool::new(false);
+static NEWS: Mutex<Option<String>> = Mutex::new(None);
+
+/// Ends the running copy in good order and starts it once more, without a new process: that would
+/// need its own rights. `news` is said in Settings afterwards.
+fn begin_again(shared: &Shared, news: &str) {
+    // The user has ended it, or Windows or the uninstallation: then it ends.
+    if shared.wait_stop(Duration::ZERO) {
+        return;
+    }
+    *lock(&NEWS) = Some(news.into());
+    AGAIN.store(true, SeqCst);
+    let hwnd = shared.ui_hwnd.load(SeqCst);
+    if hwnd != 0 {
+        // SAFETY: posting to a window that is gone fails and does nothing else.
+        let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// Whether to start once more. True only once for each `begin_again`.
+pub(crate) fn again() -> bool {
+    AGAIN.swap(false, SeqCst)
+}
+
+/// The controller ends while the main window is open (true) or not.
+pub(crate) fn note_window(open: bool) {
+    WINDOW.store(open, SeqCst);
+}
+
+/// Whether the window was open before, and is to come back.
+pub(crate) fn window_was_open() -> bool {
+    WINDOW.swap(false, SeqCst)
+}
+
+/// There is something to say, so the window opens with Settings.
+pub(crate) fn has_news() -> bool {
+    lock(&NEWS).is_some()
+}
+
+/// It did not come out as was hoped: Settings opens, and what it shows is enough.
+pub(crate) fn spoil_news() {
+    if let Some(news) = &mut *lock(&NEWS) {
+        news.clear();
+    }
+}
+
+pub(crate) fn take_news() -> Option<String> {
+    lock(&NEWS).take()
+}
+
+// ----- The move -----
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Progress {
+    pub done: u64,
+    pub total: u64,
+    /// It cannot be cancelled any more.
+    pub last: bool,
+}
+
+static NOW: Mutex<Option<Progress>> = Mutex::new(None);
+static CANCEL: AtomicBool = AtomicBool::new(false);
+const CANCELLED: &str = "Cancelled. The data is where it was.";
+
+pub(crate) fn now() -> Option<Progress> {
+    *lock(&NOW)
+}
+
+/// The same for the screen. In a test, only what the test itself `pretend`s.
+pub(crate) fn shown() -> Option<Progress> {
+    #[cfg(test)]
+    return PRETEND.get();
+    #[cfg(not(test))]
+    now()
+}
+
+#[cfg(test)]
+thread_local! {
+    static PRETEND: std::cell::Cell<Option<Progress>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn pretend(progress: Option<Progress>) {
+    PRETEND.set(progress);
+}
+
+pub(crate) fn cancel() {
+    CANCEL.store(true, SeqCst);
+}
+
+/// For the end of the program: cancels, and waits a moment for the new folder to be empty again.
+pub(crate) fn stop() {
+    cancel();
+    let begun = Instant::now();
+    while now().is_some() && begun.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Holds the one place for a move until it is dropped.
+struct Claim;
+
+impl Claim {
+    fn take(total: u64) -> Done<Claim> {
+        let mut now = lock(&NOW);
+        if now.is_some() {
+            return Err("The data is being moved already.".into());
+        }
+        CANCEL.store(false, SeqCst);
+        *now = Some(Progress {
+            done: 0,
+            total,
+            last: false,
+        });
+        Ok(Claim)
+    }
+}
+
+/// So many bytes more are copied. An error when the user has cancelled.
+fn step(bytes: u64) -> Done {
+    if let Some(p) = &mut *lock(&NOW) {
+        p.done = (p.done + bytes).min(p.total);
+    }
+    if CANCEL.load(SeqCst) {
+        return Err(CANCELLED.into());
+    }
+    Ok(())
+}
+
+/// The last moment to cancel.
+fn last() -> Done {
+    if let Some(p) = &mut *lock(&NOW) {
+        p.last = true;
+    }
+    step(0)
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        *lock(&NOW) = None;
+    }
+}
+
+/// What the user is asked about.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Plan {
+    pub from: PathBuf,
+    pub to: PathBuf,
+    pub bytes: u64,
+    /// Memory dumps are among it.
+    pub dumps: bool,
+    /// A history is there already, as after `use_standard`: it is used, and nothing is copied.
+    pub there: bool,
+}
+
+/// Whether the data in `from` can go into a folder in `chosen`, and how.
+pub(crate) fn plan(chosen: &Path, from: &Path) -> Done<Plan> {
+    let (_held, chosen) = parent(chosen)?;
+    if inside(&chosen, from) {
+        return Err("This folder belongs to Task Control. Choose another one.".into());
+    }
+    let to = chosen.join(FOLDER);
+    if same(&to, from) {
+        return Err("The data is in this folder already.".into());
+    }
+    if to.to_str().is_none() {
+        return Err("The name of this folder cannot be used. Choose another one.".into());
+    }
+    if leftovers::waits(&to).unwrap_or(true) {
+        return Err(
+            "Windows still deletes old data in this folder at the next restart. Restart the PC first."
+                .into(),
+        );
+    }
+    let unfinished = Book::real().list(NEW).iter().any(|p| same(p, &to));
+    let there = there(&to, unfinished, &|dir| single::ours(dir).is_ok())?;
+    let files = leftovers::data_files(from)?;
+    let bytes = files.iter().map(|f| f.bytes).sum();
+    if !there {
+        room(bytes, db::free_bytes(&chosen))?;
+    }
+    Ok(Plan {
+        from: from.into(),
+        to,
+        bytes,
+        dumps: files.iter().any(|f| f.kind == leftovers::DUMPS),
+        there,
+    })
+}
+
+/// What `to` is: not there or empty (false), or a history to use (true).
+fn there(to: &Path, unfinished: bool, ours: &dyn Fn(&Path) -> bool) -> Done<bool> {
+    match fs::symlink_metadata(to) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        _ if ours(to) => {}
+        _ => {
+            return Err(format!(
+                "There is already a folder \"{FOLDER}\" here that other programs can change. Choose another place."
+            ))
+        }
+    }
+    if unfinished {
+        return Ok(false);
+    }
+    if to.join("history.db").exists() {
+        return Ok(true);
+    }
+    let mut entries = fs::read_dir(to).map_err(|e| e.to_string())?;
+    if entries.any(|e| e.is_ok_and(|e| e.file_name() != "lock")) {
+        return Err(format!(
+            "There is already a folder \"{FOLDER}\" with other files here. Choose another place."
+        ));
+    }
+    Ok(false)
+}
+
+fn room(bytes: u64, free: Option<u64>) -> Done {
+    let free = free.ok_or("Windows does not say how much space is free on this drive.")?;
+    let need = bytes.saturating_add(SPARE);
+    if free < need {
+        return Err(format!(
+            "There is not enough space on this drive: {} are needed and {} are free.",
+            fmt::bytes(need),
+            fmt::bytes(free)
+        ));
+    }
+    Ok(())
+}
+
+/// Opens the folder that the user chose, if the data may go there, and returns where it really is.
+/// While the handle is open, nobody can put another folder in its place.
+fn parent(chosen: &Path) -> Done<(Owned<HANDLE>, PathBuf)> {
+    const NETWORK: &str = "This is a folder in the network. Choose a folder on a drive of this PC.";
+    const LINK: &str = "This folder is a link to another place. Choose the other place itself.";
+    const TAKEN_OUT: &str =
+        "This drive can be taken out, and the history with it. Choose a drive that stays in the PC.";
+    if chosen.as_os_str().to_string_lossy().starts_with(r"\\") {
+        return Err(NETWORK.into());
+    }
+    if !single::local_path(chosen) {
+        return Err("Choose a folder on a drive of this PC.".into());
+    }
+    let root = chosen.ancestors().last().map(wide).unwrap_or_default();
+    // SAFETY: the name ends with NUL.
+    match unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) } {
+        DRIVE_FIXED => {}
+        DRIVE_REMOTE => return Err(NETWORK.into()),
+        _ => return Err(TAKEN_OUT.into()),
+    }
+    // Before the links: a synchronised folder is one too.
+    if in_cloud(chosen) {
+        return Err(
+            "This folder is synchronised with a cloud. Choose one that stays on this PC only."
+                .into(),
+        );
+    }
+    let held = single::hold(chosen).map_err(|why| match why {
+        Why::Link => LINK.to_string(),
+        Why::Path => NETWORK.into(),
+        _ => "This folder could not be opened. Choose another one.".into(),
+    })?;
+    // It has no links on the way, so what is judged by name below is this folder.
+    let real = single::real_path(*held).ok_or("This folder could not be opened.")?;
+    if !same(&real, chosen) {
+        return Err(LINK.into());
+    }
+    if can_be_taken_out(chosen) {
+        return Err(TAKEN_OUT.into());
+    }
+    let system = file_system(*held).unwrap_or_default();
+    if !["NTFS", "ReFS"].contains(&system.as_str()) {
+        return Err(
+            "Task Control cannot protect files on this drive. Choose one that is formatted with NTFS or ReFS."
+                .into(),
+        );
+    }
+    if inside(chosen, Path::new(windows_dir())) {
+        return Err("This folder belongs to Windows. Choose another one.".into());
+    }
+    Ok((held, chosen.into()))
+}
+
+fn file_system(h: HANDLE) -> Option<String> {
+    let mut name = [0u16; 32];
+    // SAFETY: the handle is open.
+    unsafe { GetVolumeInformationByHandleW(h, None, None, None, None, Some(&mut name)) }.ok()?;
+    let len = name.iter().position(|&u| u == 0)?;
+    Some(String::from_utf16_lossy(&name[..len]))
+}
+
+/// USB drives with a fixed disk in them count as fixed for `GetDriveTypeW`. False if the drive does
+/// not say.
+fn can_be_taken_out(path: &Path) -> bool {
+    let root = path.to_string_lossy();
+    let volume = format!(r"\\.\{}", &root[..2]);
+    // Access 0: asks, and neither reads nor wakes the drive.
+    let about = OpenOptions::new().access_mode(0).open(volume).ok();
+    let about = about.and_then(|file| property(&file, StorageDeviceProperty));
+    let at = offset_of!(STORAGE_DEVICE_DESCRIPTOR, BusType);
+    let bus = about.and_then(|a| Some(i32::from_le_bytes(a.get(at..at + 4)?.try_into().ok()?)));
+    bus.is_some_and(|bus| [BusTypeUsb.0, BusType1394.0, BusTypeSd.0].contains(&bus))
+}
+
+/// Inside a folder of OneDrive or any other program that has told Windows that it synchronises.
+///
+/// shortcut: one that does not tell Windows is not known; name such programs here if that is seen.
+fn in_cloud(path: &Path) -> bool {
+    const ROOTS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager";
+    let programs = reg::subkeys(Root::Machine, ROOTS).unwrap_or_default();
+    programs.iter().any(|program| {
+        let key = format!(r"{ROOTS}\{program}\UserSyncRoots");
+        let users = reg::values(Root::Machine, &key).unwrap_or_default();
+        users.iter().any(|user| {
+            let root = reg::text(Root::Machine, &key, user).ok().flatten();
+            root.is_some_and(|root| !root.is_empty() && inside(path, Path::new(&root)))
+        })
+    })
+}
+
+/// Where a move can fail or be cut off. Tests do both at each.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum At {
+    Noted,
+    Made,
+    File,
+    Pages,
+    Copied,
+    Checked,
+    Switched,
+}
+
+/// What `carry` needs of the rest.
+#[derive(Clone)]
+struct Way {
+    book: Book,
+    /// Makes the new folder and keeps it from being replaced as long as it holds the result.
+    make: fn(&Path) -> Done<Held>,
+    empty: fn(&Path) -> Done,
+    at: Arc<dyn Fn(At) -> Done + Send + Sync>,
+}
+
+type Held = Option<(Owned<HANDLE>, Owned<HANDLE>)>;
+
+/// Does what the user agreed to. It may take minutes. If all goes well the program begins again and
+/// uses the new folder; an error means that everything is as before.
+pub(crate) fn go(shared: &Arc<Shared>, agreed: &Plan) -> Done {
+    let claim = Claim::take(agreed.bytes)?;
+    // The other way round `dump` looks here, so only one of the two goes on.
+    if dump::now().is_some() {
+        return Err("A memory dump is being saved. Try again when it is finished.".into());
+    }
+    let chosen = agreed.to.parent().ok_or("There is no such folder.")?;
+    // Held to the end, and all of it looked at again: the question may have been open for long.
+    let (_parent, _) = parent(chosen)?;
+    let now = plan(chosen, &agreed.from)?;
+    if now.there != agreed.there {
+        return Err("The folder has changed. Choose it again.".into());
+    }
+    let book = Book::real();
+    if agreed.there {
+        book.choose(&agreed.to)?;
+        let _ = book.flush();
+        let _ = book.remove(OLD, &agreed.to);
+    } else {
+        let way = Way {
+            book,
+            make: |dir| match single::claim(dir, true) {
+                Folder::Held(folder, lock) => Ok(Some((folder, lock))),
+                Folder::Busy => Err("Another program is using the new folder.".into()),
+                Folder::Refused(why) => Err(format!("The new folder could not be made ({why:?}).")),
+            },
+            empty: leftovers::delete_left,
+            at: Arc::new(|_| Ok(())),
+        };
+        carry(&way, shared, &now)?;
+    }
+    drop(claim);
+    let news = match agreed.there {
+        true => "This history is used now, and recording goes on.",
+        false => "The history has moved, and recording goes on.",
+    };
+    begin_again(shared, news);
+    Ok(())
+}
+
+fn carry(way: &Way, shared: &Shared, plan: &Plan) -> Done {
+    let Plan { from, to, .. } = plan;
+    // What an earlier try has left.
+    if way.book.list(NEW).iter().any(|p| same(p, to)) {
+        (way.empty)(to)?;
+    }
+    way.book.add(NEW, to)?;
+    let done = (way.at)(At::Noted).and_then(|()| {
+        let _held = (way.make)(to)?;
+        (way.at)(At::Made)?;
+        copy_files(way, from, to)?;
+        copy_history(way, shared, from, to)
+    });
+    if done.is_err() && !same(&way.book.current(), to) && (way.empty)(to).is_ok() {
+        let _ = way.book.remove(NEW, to);
+    }
+    done
+}
+
+/// Everything but the history itself, while the recording goes on.
+fn copy_files(way: &Way, from: &Path, to: &Path) -> Done {
+    for file in leftovers::data_files(from)? {
+        let name = file.path.strip_prefix(from).map_err(|e| e.to_string())?;
+        let main = name.to_string_lossy();
+        if file.kind == leftovers::TEMPORARY || main == "lock" || main.starts_with("history.db") {
+            continue;
+        }
+        let failed = |e| format!("{} could not be copied. {e}", file.path.display());
+        let target = to.join(name);
+        fs::create_dir_all(target.parent().unwrap_or(to)).map_err(failed)?;
+        let mut source = File::open(&file.path).map_err(failed)?;
+        let mut copy = OpenOptions::new();
+        let mut copy = copy
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .map_err(failed)?;
+        let mut buf = vec![0; COPY_STEP];
+        loop {
+            let n = source.read(&mut buf).map_err(failed)?;
+            if n == 0 {
+                break;
+            }
+            copy.write_all(&buf[..n]).map_err(failed)?;
+            step(n as u64)?;
+        }
+        // The age of a copy from before an upgrade is told by it.
+        let times = source.metadata().and_then(|m| m.modified());
+        times.and_then(|t| copy.set_modified(t)).map_err(failed)?;
+        copy.sync_all().map_err(failed)?;
+        (way.at)(At::File)?;
+    }
+    Ok(())
+}
+
+/// The history and the switch, on the thread that writes it: until that is through nothing else is
+/// written, and what comes meanwhile goes into the new file.
+fn copy_history(way: &Way, shared: &Shared, from: &Path, to: &Path) -> Done {
+    let failed = "The history is not open, so it cannot be moved.";
+    let writer = shared.writer.get().ok_or(failed)?;
+    writer.send(WriterMsg::Flush).map_err(|_| failed)?;
+    let (say, said) = channel();
+    let (way, from, to) = (way.clone(), from.to_path_buf(), to.to_path_buf());
+    shared.write_db(Box::new(move |db| {
+        let _ = say.send(move_history(&way, db, &from, &to));
+        Ok(Reply::Done)
+    }));
+    // Without an answer the history is off, and the job was dropped.
+    said.recv().map_err(|_| failed)?
+}
+
+fn move_history(way: &Way, db: &mut Db, from: &Path, to: &Path) -> Done {
+    let file = to.join("history.db");
+    copy_pages(way, db.conn(), &file)?;
+    (way.at)(At::Copied)?;
+    // Reads the whole file: the copy says that it was not closed.
+    let unusable = |why: String| format!("The copy of the history is not usable. {why}");
+    let mut new = match db::open(to) {
+        Ok((Some(new), OpenOutcome::Opened)) => new,
+        Ok(_) => return Err(unusable(String::new())),
+        Err(e) => return Err(unusable(e.to_string())),
+    };
+    let mark = to.to_str().ok_or("The name of the folder is not usable.")?;
+    new.conn()
+        .execute(
+            "INSERT OR REPLACE INTO meta(key,value) VALUES(?1,?2)",
+            [db::MOVED_TO, mark],
+        )
+        .and_then(|_| {
+            new.conn()
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        })
+        .map_err(|e| unusable(e.to_string()))?;
+    let written = OpenOptions::new().write(true).open(&file);
+    written
+        .and_then(|f| f.sync_all())
+        .map_err(|e| unusable(e.to_string()))?;
+    last()?;
+    (way.at)(At::Checked)?;
+    way.book.switch(from, to)?;
+    let _ = (way.at)(At::Switched);
+    std::mem::replace(db, new).close_clean();
+    Ok(())
+}
+
+/// SQLite's own copy of an open database, with what is still in its log.
+fn copy_pages(way: &Way, from: &Connection, to: &Path) -> Done {
+    let failed = |why: &dyn std::fmt::Display| format!("The history could not be copied. {why}");
+    let dest = Connection::open(to).map_err(|e| failed(&e))?;
+    // SAFETY: both connections outlive the copy, which is finished exactly once.
+    unsafe {
+        let main = c"main".as_ptr();
+        let copy = ffi::sqlite3_backup_init(dest.handle(), main, from.handle(), main);
+        if copy.is_null() {
+            return Err(failed(&"It did not start."));
+        }
+        let page: i64 = from
+            .query_row("PRAGMA page_size", [], |r| r.get(0))
+            .unwrap_or(0);
+        let give_up = Instant::now() + Duration::from_secs(20);
+        let mut left = None;
+        let stopped = loop {
+            let code = ffi::sqlite3_backup_step(copy, PAGES_STEP);
+            let now = ffi::sqlite3_backup_remaining(copy);
+            let pages = left.replace(now).map_or(PAGES_STEP, |was: i32| was - now);
+            let go_on = step(pages.max(0) as u64 * page as u64);
+            match code {
+                ffi::SQLITE_DONE => break go_on.err(),
+                ffi::SQLITE_OK => {}
+                ffi::SQLITE_BUSY | ffi::SQLITE_LOCKED if Instant::now() < give_up => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                code => break Some(failed(&ffi::Error::new(code))),
+            }
+            if let Err(why) = go_on.and_then(|()| (way.at)(At::Pages)) {
+                break Some(why);
+            }
+        };
+        let end = ffi::sqlite3_backup_finish(copy);
+        match stopped {
+            Some(why) => Err(why),
+            None if end != ffi::SQLITE_OK => Err(failed(&ffi::Error::new(end))),
+            None => Ok(()),
+        }
+    }
+}
+
+// ----- When it cannot be used -----
+
+/// "Try again": begins again if the folder is there now.
+pub(crate) fn try_again(shared: &Shared, place: &Place) -> Done {
+    if place.trouble == Some(Trouble::Missing) {
+        single::hold(&place.dir).map_err(|_| "It is still not there.".to_string())?;
+    }
+    begin_again(shared, "Recording goes on.");
+    Ok(())
+}
+
+/// Begins again with the standard folder. The chosen one is left as it is, wherever it is.
+pub(crate) fn use_standard(shared: &Shared) -> Done {
+    let book = Book::real();
+    if leftovers::waits(&book.standard).unwrap_or(true) {
+        return Err("Restart the PC first: Windows still deletes old data in that folder.".into());
+    }
+    book.choose(&book.standard)?;
+    let _ = book.flush();
+    begin_again(
+        shared,
+        "The standard folder is used now, and recording goes on.",
+    );
+    Ok(())
+}
+
+/// Sets the rights of the folder again and begins again.
+pub(crate) fn repair(shared: &Shared, place: &Place) -> Done {
+    single::repair(&place.dir)?;
+    begin_again(
+        shared,
+        "Repaired. Only administrators can open the folder, and recording goes on.",
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
