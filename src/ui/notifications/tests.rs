@@ -181,6 +181,11 @@ fn told(shared: &Arc<Shared>, alerts: Vec<Alert>) -> Notifications {
     p
 }
 
+/// For the film: the page with these alerts.
+pub(in crate::ui) fn played(shared: &Arc<Shared>, alerts: Vec<Alert>) -> Box<dyn Screen> {
+    Box::new(told(shared, alerts))
+}
+
 /// The engine has something new.
 fn news(p: &mut Notifications, alerts: Vec<Alert>) {
     ENGINE.set(alerts);

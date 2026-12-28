@@ -53,6 +53,22 @@ thread_local! {
     static MOVING: Cell<bool> = const { Cell::new(false) };
     #[cfg(test)]
     static STILL: Cell<bool> = const { Cell::new(false) };
+    #[cfg(test)]
+    static CLOCK: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+fn now() -> Instant {
+    #[cfg(test)]
+    if let Some(t) = CLOCK.get() {
+        return t;
+    }
+    Instant::now()
+}
+
+/// From here on it is `t` for all springs of this thread: a film takes longer to draw than to watch.
+#[cfg(test)]
+pub fn set_clock(t: Instant) {
+    CLOCK.set(Some(t));
 }
 
 /// For a test that opens and closes things hundreds of times.
@@ -106,7 +122,7 @@ impl Animated {
             from: value,
             velocity: 0.0,
             target: value,
-            start: Instant::now(),
+            start: now(),
             instant: true,
         }
     }
@@ -133,7 +149,7 @@ impl Animated {
 
     /// Where it is now, for a frame that shows it.
     pub fn value(&mut self) -> f32 {
-        let x = self.at(Instant::now()).0;
+        let x = self.at(now()).0;
         if x == self.target {
             self.instant = true;
         } else {
@@ -151,7 +167,7 @@ impl Animated {
         if !on() {
             return self.set(target);
         }
-        let now = Instant::now();
+        let now = now();
         let (x, v) = self.at(now);
         *self = Self {
             spring,

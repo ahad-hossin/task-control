@@ -118,6 +118,16 @@ fn page(n: usize) -> Page {
     p
 }
 
+/// For the film: the page with these apps. Like every page in a test it only notes its orders.
+pub(in crate::ui) fn played(shared: &Arc<Shared>, apps: Vec<App>) -> Box<dyn Screen> {
+    let mut p = Page::new(shared, apps::open(shared).unwrap());
+    p.on = true;
+    p.installed.registry = Some(Ok(apps));
+    p.installed.store = Some(Ok(vec![]));
+    p.installed.merge();
+    Box::new(p)
+}
+
 fn number(p: &Page, name: &str) -> u32 {
     let i = &p.installed;
     i.num(i.all.iter().position(|a| a.name == name).expect(name))

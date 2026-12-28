@@ -6,6 +6,7 @@ use crate::ui::dialog::Look;
 use crate::ui::gfx::testutil::{self, out_dir};
 use crate::ui::widgets::TextBox;
 
+mod film;
 mod news;
 mod setup;
 
