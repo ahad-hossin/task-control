@@ -203,7 +203,7 @@ pub struct Monitor {
     cores_on: bool,
     cores: VecDeque<(i64, Vec<u16>)>,
     /// More than what `draw_over` draws may have changed since `draw`.
-    stale: bool,
+    pub(super) stale: bool,
     /// A frame was drawn since the last tick; none is while the window is minimized.
     drawn: bool,
     /// An arrow key was just pressed on a tab: the tab it moves to is opened.
@@ -724,7 +724,9 @@ impl Monitor {
     }
 
     fn all(&mut self, ev: &Event) -> bool {
-        let used = timebar::on_event(self, ev) | list::on_event(self, ev);
+        let listed = list::on_event(self, ev);
+        self.stale |= listed; // a move of the mouse can let the rows go
+        let used = timebar::on_event(self, ev) | listed;
         // What these show is part of `draw`.
         let more =
             badges::on_event(self, ev) | strip::on_event(self, ev) | power::on_event(self, ev);
