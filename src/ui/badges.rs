@@ -241,10 +241,10 @@ fn menu(m: &Monitor, badge: &Badge, all: &[Stored]) -> Menu {
     let mut items: Vec<_> = all.iter().zip(PICK..).map(item).collect();
     let more = badge.mark.n as usize - all.len();
     if more > 0 {
-        items.push(MenuItem::note(format!("And {more} more")));
+        items.push(MenuItem::note(tf!("And {more} more", more = more)));
     }
     items.push(MenuItem::separator());
-    items.push(MenuItem::new("All events", ALL));
+    items.push(MenuItem::new(t!("All events"), ALL));
     // Where it is by now.
     let now = m.badges.seen.iter().find(|b| b.id == badge.id);
     Menu {
@@ -308,7 +308,7 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         g.rrect(dot, d / 2.0, Some(color), None);
         let what = match n {
             1 => b.mark.kind.title().to_string(),
-            n => format!("{n} events"),
+            n => tf!("{n} events", n = n),
         };
         let name = format!("{what}, {}", time_text(b.mark.t, span));
         if ui.hot == Some(b.id) {

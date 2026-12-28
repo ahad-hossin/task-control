@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use crate::frames::Live;
+use crate::lang;
 use crate::model::Measure;
 use crate::recorder::{lock, Shared};
 use crate::ui::details::frames::{mean, now, trouble, WAITING};
@@ -28,17 +29,16 @@ const NUMBER: Font = font(15, 500);
 const NAME_MIN: f32 = 140.0;
 /// "Average" is that of all frames of this play, "Slowest 1%" that of `frames::Sum`. Only "Now" is of
 /// the last second.
-const LABELS: [&str; 3] = ["Now", "Average", "Slowest 1%"];
+const LABELS: [&str; 3] = [n!("Now"), n!("Average"), n!("Slowest 1%")];
 
 /// Below the name while the game runs and is not in front, so that nothing is measured.
-const BEHIND: &str = "In the background";
+const BEHIND: &str = n!("In the background");
 
 /// After either of them: "12 stutters". Nothing without any.
 fn stutters(n: u32) -> String {
     match n {
         0 => String::new(),
-        1 => ", 1 stutter".into(),
-        n => format!(", {n} stutters"),
+        n => tn!(n, ", {n} stutter", ", {n} stutters"),
     }
 }
 
@@ -63,8 +63,8 @@ pub struct State(Option<Card>);
 
 fn playing(time: Duration) -> String {
     match time.as_secs() {
-        0..60 => "Just started".into(),
-        s => format!("Playing for {}", span_text(s)),
+        0..60 => t!("Just started").into(),
+        s => tf!("Playing for {time}", time = span_text(s)),
     }
 }
 
@@ -88,17 +88,31 @@ fn read(shared: &Shared) -> Option<Card> {
         Live::Now(sec) => {
             let [now, _] = now(sec);
             let [all, slow] = play.map_or([DASH.into(), DASH.into()], |p| mean(&p.sum));
-            let said = format!("Now {now}, average {all}, slowest 1% {slow}. {since}{more}");
+            let said = tf!(
+                "Now {now}, average {all}, slowest 1% {slow}. {since}{more}",
+                now = now,
+                all = all,
+                slow = slow,
+                since = since,
+                more = more
+            );
             (since, Some([now, all, slow]), said)
         }
         Live::Waiting(_) => {
-            let said = format!("{WAITING} {since}{more}");
+            let said = format!("{} {since}{more}", lang::get(WAITING));
             (since, Some([DASH; 3].map(String::from)), said)
         }
         Live::Off => {
             let [all, slow] = mean(&play?.sum);
-            let said = format!("{BEHIND}{more}. Average {all}, slowest 1% {slow}.");
-            (BEHIND.into(), Some([DASH.into(), all, slow]), said)
+            let behind = lang::get(BEHIND);
+            let said = tf!(
+                "{behind}{more}. Average {all}, slowest 1% {slow}.",
+                behind = behind,
+                more = more,
+                all = all,
+                slow = slow
+            );
+            (behind.into(), Some([DASH.into(), all, slow]), said)
         }
         _ => {
             let why = trouble(&live)?;
@@ -151,9 +165,9 @@ pub fn draw(m: &Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     let x = left + parts::INDENT + 4.0;
     if let Some(numbers) = &card.numbers {
         let mut all = Vec::new();
-        for (label, number) in LABELS.into_iter().zip(numbers) {
+        for (label, number) in LABELS.into_iter().map(lang::get).zip(numbers) {
             // Kept free for a long one, so that nothing moves with the numbers.
-            let texts = [(label, LABEL), ("8888 FPS", NUMBER), (number, NUMBER)];
+            let texts = [(label, LABEL), ("8888 FPS", NUMBER), (number, NUMBER)]; // lang: no
             let wide = texts.map(|(text, font)| g.text_width(text, font).ceil() + 1.0);
             all.push((label, number, wide.into_iter().fold(0.0, f32::max)));
         }
@@ -212,7 +226,7 @@ pub fn draw(m: &Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
             OPEN,
             Role::Button,
             r,
-            format!("{}, open details", card.name),
+            tf!("{name}, open details", name = card.name),
         )
     });
 }

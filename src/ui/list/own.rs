@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::lang;
 use crate::model::*;
 use crate::pack;
 use crate::recorder::lock;
@@ -152,23 +153,26 @@ pub(super) fn nothing(own: &Own, view: &View) -> (&'static str, &'static str) {
     let disk = view.measure == Measure::Disk;
     let past = view.pinned.is_some() || matches!(view.range, Range::Fixed(..));
     match (own.known, disk) {
-        (true, true) => ("No app used this disk in this time", ""),
-        (true, false) => ("No app used this graphics card in this time", ""),
-        _ if own.busy && !past => (BUSY, "This is tried again every minute."),
-        (_, true) if past => ("Which app used this disk is not known for this time", ""),
-        (_, true) => (
-            "Which app uses this disk is not known now",
-            "Windows has not said it yet. This is tried again by itself.",
-        ),
-        (_, false) if past => (
-            "Which app used this graphics card is not known for this time",
+        (true, true) => (t!("No app used this disk in this time"), ""),
+        (true, false) => (t!("No app used this graphics card in this time"), ""),
+        _ if own.busy && !past => (lang::get(BUSY), t!("This is tried again every minute.")),
+        (_, true) if past => (
+            t!("Which app used this disk is not known for this time"),
             "",
         ),
-        (_, false) => ("Which app uses this graphics card is not known now", ""),
+        (_, true) => (
+            t!("Which app uses this disk is not known now"),
+            t!("Windows has not said it yet. This is tried again by itself."),
+        ),
+        (_, false) if past => (
+            t!("Which app used this graphics card is not known for this time"),
+            "",
+        ),
+        (_, false) => (t!("Which app uses this graphics card is not known now"), ""),
     }
 }
 
-const BUSY: &str = "Too much disk activity to tell the apps apart";
+const BUSY: &str = n!("Too much disk activity to tell the apps apart");
 
 /// The line above the list: what it is about, and the way back.
 pub(super) fn draw_head(m: &Monitor, g: &mut Gfx, ui: &mut Ui, list: Rect, t: &Theme) {
@@ -177,27 +181,29 @@ pub(super) fn draw_head(m: &Monitor, g: &mut Gfx, ui: &mut Ui, list: Rect, t: &T
     };
     let line = rect(list.x, list.y - ROOM, list.w, 28.0);
     let past = view.pinned.is_some() || matches!(view.range, Range::Fixed(..));
-    let verb = if past { "used" } else { "use" };
-    let name = m.device_name().unwrap_or("this device");
-    let what = format!("Apps that {verb} {name}");
+    let name = m.device_name().unwrap_or(t!("this device"));
+    let what = match past {
+        true => tf!("Apps that used {name}", name = name),
+        false => tf!("Apps that use {name}", name = name),
+    };
     let mut more = match (view.pinned, view.range) {
-        (Some(t), _) => format!("at {}", fmt::axis_time(t, 600)),
-        (None, Range::Live(secs)) if secs <= RING_SECS => "now or in the last 5 minutes".into(),
-        _ if own.sums => "in all of the time shown".into(),
-        _ => "on average in the time shown".into(),
+        (Some(t), _) => tf!("at {time}", time = fmt::axis_time(t, 600)),
+        (None, Range::Live(secs)) if secs <= RING_SECS => t!("now or in the last 5 minutes").into(),
+        _ if own.sums => t!("in all of the time shown").into(),
+        _ => t!("on average in the time shown").into(),
     };
     if own.busy && !past {
-        more = BUSY.into();
+        more = lang::get(BUSY).into();
     }
     let whole = m.list.whole.filter(|_| view.measure == Measure::Disk);
     let part = whole.map_or(0, |w| own.lost.saturating_mul(100) / w);
     if part > 0 {
-        more = format!("{more}, {part}% not assigned");
+        more = tf!("{more}, {part}% not assigned", more = more, part = part);
     }
 
     let text = match view.measure {
-        Measure::Disk => "Show all disks",
-        _ => "Show all GPUs",
+        Measure::Disk => t!("Show all disks"),
+        _ => t!("Show all GPUs"),
     };
     let w = parts::plain_width(g, text);
     // Its text ends where the values do.
