@@ -9,7 +9,9 @@
 //! **Order.** Nothing moves while Ctrl is held. For `HOLD` after the pointer, the wheel or an
 //! arrow key was used in the list, values go on changing but every row keeps its place: rows
 //! neither come nor go. So a click hits what the user aimed at, and from then on the selection is
-//! the app, wherever its row goes. The same holds while a menu or a dialog is open.
+//! the app, wherever its row goes. The same holds while a menu or a dialog is open. When the
+//! pointer leaves the list, or the menu closes and the pointer is elsewhere, the rows are put in
+//! order at once; when the pointer only rests, with the next second.
 //!
 //! **Actions.** A row and its menu button have the ID of the app in their own, so what is clicked
 //! is the app that was drawn there. What happens then is up to `actions.rs`.
@@ -95,7 +97,11 @@ const SORTS: [SortBy; 4] = [
 ];
 
 /// How long rows keep their place after the list was used.
-const HOLD: Duration = Duration::from_secs(3);
+///
+/// The next second puts them in order, so they are held for 2 seconds on average.
+const HOLD: Duration = Duration::from_millis(1500);
+/// A pointer that moves less than this is at rest: a mouse nobody touches can tremble.
+const TREMBLE: f32 = 3.0;
 /// Columns of a mini graph.
 const COLUMNS: i64 = 60;
 /// What the live ring has.
@@ -198,6 +204,12 @@ pub struct State {
     paused: bool,
     /// When the pointer or a key was last used in the list.
     used: Option<Instant>,
+    /// Where the pointer was when it last moved over the list. `None`: it is elsewhere.
+    pointer: Option<(f32, f32)>,
+    /// A menu or a dialog is open.
+    asking: bool,
+    /// The rows were not put in order when they were last made.
+    held: bool,
 
     scroll: Scroll,
     /// The app whose row had the focus last, and its line.
@@ -780,8 +792,9 @@ impl State {
 
     fn build(&mut self, shared: &Shared, measure: Measure) {
         let resort = take(&mut self.resort);
-        let used = self.used.is_some_and(|t| t.elapsed() < HOLD);
+        let used = self.asking || self.used.is_some_and(|t| t.elapsed() < HOLD);
         let hold = used && !resort && !self.rows.is_empty();
+        self.held = hold;
         let snap = &self.snap;
         let known = self.own.as_ref().is_none_or(|o| !o.no_now);
         let all_run = snap.at.is_none() && self.own.is_none();
@@ -875,12 +888,12 @@ impl State {
     fn weigh(&mut self, shared: &Shared, measure: Measure, hold: bool) {
         let known = self.rows.iter().filter_map(|r| r.value);
         let whole = match measure {
-            Measure::Cpu | Measure::Gpu => Some(10_000),
+            // On the Temp tab the values are those of the CPU: see `app_value`.
+            Measure::Cpu | Measure::Gpu | Measure::Temp => Some(10_000),
             Measure::Mem => {
                 let live = lock(&shared.live);
                 live.ring.back().and_then(|r| r.sys.v[S_MEM_TOTAL])
             }
-            Measure::Temp => None,
             Measure::Disk | Measure::Net | Measure::Procs | Measure::Power => {
                 let lost = self.own.as_ref().map_or(0, |o| o.lost);
                 Some(known.sum::<u64>() + lost)
@@ -888,10 +901,10 @@ impl State {
         };
         self.whole = whole.filter(|w| *w > 0);
         self.quiet_below = match measure {
-            Measure::Cpu | Measure::Gpu => 10,
+            Measure::Cpu | Measure::Gpu | Measure::Temp => 10,
             Measure::Mem => self.whole.map_or(0, |w| w / 100),
             Measure::Disk | Measure::Net | Measure::Power => 1,
-            Measure::Procs | Measure::Temp => 0,
+            Measure::Procs => 0,
         };
         if self.own.is_some() {
             self.quiet_below = 0; // each of them has used it
@@ -1033,6 +1046,28 @@ impl State {
         let before = self.search.text.clone();
         self.search.clear();
         self.searched(&before)
+    }
+
+    /// The pointer is at a place of the list, `Some`, or elsewhere. True when the rows were held
+    /// for it and are let go now.
+    fn point(&mut self, at: Option<(f32, f32)>) -> bool {
+        let Some((x, y)) = at else {
+            return self.pointer.take().is_some() && self.let_go();
+        };
+        let far = |old: (f32, f32)| (x - old.0).abs().max((y - old.1).abs()) >= TREMBLE;
+        if self.pointer.is_none_or(far) {
+            (self.pointer, self.used) = (at, Some(Instant::now()));
+        }
+        false
+    }
+
+    /// Puts the rows in order with the next frame, if they were held. True when there is one.
+    fn let_go(&mut self) -> bool {
+        self.used = None;
+        // Ctrl goes on holding them.
+        let go = self.held && !self.asking && !self.paused;
+        self.changed |= go;
+        go
     }
 
     /// Height of all lines.
@@ -1281,20 +1316,19 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             // The row under the pointer has just got the focus. It must not move away from it.
             s.reveal = false;
             s.follow = false;
-            if inside(list, x, y) {
-                s.used = Some(Instant::now());
+            if inside(parts::row(list), x, y) {
+                (s.pointer, s.used) = (Some((x, y)), Some(Instant::now()));
             }
             s.scroll.on_event(ev)
         }
         Event::MouseMove { x, y } => {
-            if inside(list, x, y) {
-                s.used = Some(Instant::now());
-            }
             let dragged = s.scroll.on_event(ev);
             s.follow &= !dragged;
-            dragged
+            let over = dragged || inside(parts::row(list), x, y);
+            s.point(over.then_some((x, y))) | dragged
         }
-        Event::MouseUp { .. } | Event::MouseLeave => s.scroll.on_event(ev),
+        Event::MouseLeave => s.scroll.on_event(ev) | s.point(None),
+        Event::MouseUp { .. } => s.scroll.on_event(ev),
         _ => false,
     }
 }
@@ -1474,8 +1508,13 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         m.list.look_for_windows(&m.shared);
     }
     let asks = dialog::CHECK..dialog::BUTTON + 0x10;
-    if ui.menu.is_some() || ui.focus.is_some_and(|id| asks.contains(&id)) {
-        m.list.used = Some(Instant::now());
+    let asking = ui.menu.is_some() || ui.focus.is_some_and(|id| asks.contains(&id));
+    if std::mem::replace(&mut m.list.asking, asking) && !asking {
+        // Over the list, the next click may follow at once.
+        match m.list.pointer {
+            Some(_) => m.list.used = Some(Instant::now()),
+            None => _ = m.list.let_go(),
+        }
     }
     update(m);
     let search = m.layout.search;
@@ -2765,6 +2804,99 @@ mod tests {
         // A pointer elsewhere holds nothing.
         m.on_event(&Event::MouseMove { x: 100.0, y: 100.0 });
         assert!(m.list.used.is_none());
+    }
+
+    #[test]
+    fn rows_are_let_go_at_once() {
+        let shared = shared(3);
+        second(&shared, T0, true, &cpu(&[10, 20, 30]));
+        let mut m = screen(&shared);
+        let over = Event::MouseMove { x: 100.0, y: 510.0 };
+        let beside = Event::MouseMove { x: 100.0, y: 100.0 };
+        // The pointer leaves for another place of the page, or the window.
+        for (i, leave) in [beside, Event::MouseLeave].into_iter().enumerate() {
+            let t = T0 + 10 * i as i64;
+            tick(&mut m, t + 1, &cpu(&[10, 20, 30]));
+            assert!(!m.on_event(&over));
+            tick(&mut m, t + 2, &cpu(&[99, 20, 30]));
+            assert_eq!(order(&m), [3, 2, 1]);
+            m.stale = false;
+            assert!(m.on_event(&leave));
+            assert!(
+                m.stale,
+                "all is drawn again, not only what follows the mouse"
+            );
+            update(&mut m);
+            assert_eq!(order(&m), [1, 3, 2], "without waiting for the next second");
+            assert!(!m.on_event(&leave), "only once");
+        }
+
+        // At rest, with the next second. A mouse that trembles is at rest.
+        m.on_event(&over);
+        settle(&mut m);
+        let near = Event::MouseMove { x: 101.0, y: 509.0 };
+        m.on_event(&near);
+        assert!(m.list.used.is_none());
+        tick(&mut m, T0 + 20, &cpu(&[10, 20, 30]));
+        assert_eq!(order(&m), [3, 2, 1]);
+        m.on_event(&Event::MouseMove { x: 104.0, y: 510.0 });
+        assert!(m.list.used.is_some());
+
+        // Ctrl goes on holding them.
+        tick(&mut m, T0 + 21, &cpu(&[99, 20, 30]));
+        key(&mut m, VK_CONTROL);
+        m.on_event(&beside);
+        update(&mut m);
+        assert_eq!(order(&m), [3, 2, 1]);
+        m.on_event(&Event::KeyUp { vk: VK_CONTROL.0 });
+        update(&mut m);
+        assert_eq!(order(&m), [1, 3, 2]);
+    }
+
+    #[test]
+    fn a_menu_holds_the_rows_until_it_closes() {
+        let shared = shared(3);
+        second(&shared, T0, true, &cpu(&[10, 20, 30]));
+        let mut m = screen(&shared);
+        let mut g = Gfx::offscreen(853, 959, 96.0).unwrap();
+        let mut ui = Ui::default();
+        ui.open_menu(Menu::default());
+        drawn(&mut m, &mut g, &mut ui);
+        second(&shared, T0 + 1, true, &cpu(&[99, 20, 30]));
+        m.on_event(&Event::Tick);
+        settle(&mut m); // as long as it is open
+        drawn(&mut m, &mut g, &mut ui);
+        assert_eq!(order(&m), [3, 2, 1]);
+        ui.close_menu();
+        drawn(&mut m, &mut g, &mut ui);
+        assert_eq!(order(&m), [1, 3, 2]);
+
+        // With the pointer over the list the next click may follow at once.
+        let over = Event::MouseMove { x: 100.0, y: 700.0 };
+        m.on_event(&over);
+        ui.open_menu(Menu::default());
+        drawn(&mut m, &mut g, &mut ui);
+        second(&shared, T0 + 2, true, &cpu(&[10, 20, 30]));
+        m.on_event(&Event::Tick);
+        ui.close_menu();
+        drawn(&mut m, &mut g, &mut ui);
+        assert_eq!(order(&m), [1, 3, 2]);
+        settle(&mut m);
+        m.on_event(&Event::Tick);
+        drawn(&mut m, &mut g, &mut ui);
+        assert_eq!(order(&m), [3, 2, 1]);
+    }
+
+    #[test]
+    fn the_temp_tab_has_the_list_of_the_cpu_tab() {
+        let shared = shared(3);
+        second(&shared, T0, true, &cpu(&[5, 2000, 30]));
+        let mut m = screen(&shared);
+        let list = |m: &Monitor| (order(m), values(m), m.list.whole, m.list.lines.len());
+        let of_cpu = list(&m);
+        assert_eq!(of_cpu.2, Some(10_000));
+        show(&mut m, |v| v.measure = Measure::Temp);
+        assert_eq!(list(&m), of_cpu);
     }
 
     #[test]

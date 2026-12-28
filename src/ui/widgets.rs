@@ -433,6 +433,8 @@ pub struct MenuItem {
     checked: bool,
     swatch: Option<Color>,
     icon: Option<&'static str>,
+    /// At the right end.
+    value: String,
     /// Why it cannot be chosen now.
     why: Option<String>,
 }
@@ -445,6 +447,7 @@ impl MenuItem {
             checked: false,
             swatch: None,
             icon: None,
+            value: String::new(),
             why: None,
         }
     }
@@ -461,6 +464,12 @@ impl MenuItem {
     /// Shows a check mark when `on`.
     pub fn checked(mut self, on: bool) -> MenuItem {
         self.checked = on;
+        self
+    }
+
+    /// Gray text at the right end, such as what a device does now.
+    pub fn value(mut self, value: impl Into<String>) -> MenuItem {
+        self.value = value.into();
         self
     }
 
@@ -503,6 +512,8 @@ pub struct Menu {
 
 const MENU_PAD: f32 = 6.0;
 const MENU_MARGIN: f32 = 8.0;
+/// Between a label and its value.
+const VALUE_GAP: f32 = 24.0;
 const MENU_FONT: Font = Font {
     size: 14,
     weight: 400,
@@ -553,7 +564,11 @@ impl Menu {
             } else {
                 MENU_FONT
             };
-            w = w.max(g.text_width(&item.label, font));
+            let value = match item.value.as_str() {
+                "" => 0.0,
+                value => g.text_width(value, MENU_FONT) + VALUE_GAP,
+            };
+            w = w.max(g.text_width(&item.label, font) + value);
         }
         let (r, squeeze) = self.place(w.ceil() + 88.0, win);
         ui.begin_modal(r);
@@ -613,11 +628,25 @@ impl Menu {
                 };
                 g.icon(name, at, color);
             }
-            let label = Rect {
+            let mut label = Rect {
                 x: r.x + indent,
                 w: r.w - indent - 40.0,
                 ..row
             };
+            if !item.value.is_empty() {
+                // Nothing else is at the right end of such a line.
+                let at = Rect {
+                    w: r.w - indent - 20.0,
+                    ..label
+                };
+                let ink = if color == t.text {
+                    t.text_secondary
+                } else {
+                    color
+                };
+                g.text(&item.value, at, MENU_FONT, ink, Align::Right);
+                label.w = at.w - g.text_width(&item.value, MENU_FONT).ceil() - VALUE_GAP;
+            }
             g.text(&item.label, label, font, color, Align::Left);
             if let Some(c) = item.swatch {
                 let dot = Rect {
@@ -637,7 +666,7 @@ impl Menu {
                 action: item.action,
                 selected: item.checked,
                 enabled: item.why.is_none(),
-                value: item.why.clone().unwrap_or_default(),
+                value: item.why.clone().unwrap_or_else(|| item.value.clone()),
                 ..Widget::new(id, role, row, item.label.clone())
             });
         }

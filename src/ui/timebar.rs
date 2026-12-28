@@ -42,7 +42,9 @@ use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::graph::{self, Pt};
 use crate::ui::kit::{self, edge, faded, font, rect, Look};
 use crate::ui::list::own;
-use crate::ui::monitor::{value, value_text, Monitor, Part, View, GRAPH, LIVE, TIMEBAR_IDS};
+use crate::ui::monitor::{
+    value, value_text, Monitor, Part, View, CONTROL_H, GRAPH, LIVE, TIMEBAR_IDS,
+};
 use crate::ui::parts;
 use crate::ui::theme::{Color, Theme};
 use crate::ui::widgets::{
@@ -1466,9 +1468,6 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f3
         ui.focus = Some(id);
     }
 
-    if past {
-        draw_return(g, ui, m.layout.headline, t);
-    }
     let left = draw_ranges(m, g, ui, r, zoomed, t);
     m.timebar.slider = Rect::default();
     if m.timebar.form.is_some() {
@@ -1533,15 +1532,14 @@ fn draw_ranges(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, zoomed: bool,
 
 const BACK: &str = "Return to live";
 
-/// Width of the button that `draw` puts at the right end of the headline.
+/// Width of the button that `draw_return` draws.
 pub fn return_width(g: &mut Gfx) -> f32 {
     kit::button_width(g, BACK)
 }
 
-/// At the right end of the headline, which says what time is shown.
-fn draw_return(g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
-    let w = return_width(g);
-    let at = rect(r.x + r.w - w, r.y + (r.h - 28.0) / 2.0, w, 28.0);
+/// In `r`, beside the headline, which says what time is shown.
+pub fn draw_return(g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
+    let at = rect(r.x, r.y + (r.h - CONTROL_H) / 2.0, r.w, CONTROL_H);
     kit::button(g, ui, RETURN, at, BACK, Look::Main, true, t);
 }
 

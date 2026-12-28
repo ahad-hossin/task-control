@@ -534,3 +534,55 @@ fn gallery_apps_visual() {
         shot("settings-small", Some(&mut panel), SMALLEST, 150);
     }
 }
+
+/// The main control of each tab, at the right end of the headline.
+#[test]
+#[ignore = "writes pictures to the temp folder"]
+fn gallery_control_visual() {
+    use crate::ui::monitor::tests::{open, warm_disks};
+    use crate::ui::monitor::{Monitor, View, DEVICE};
+    use crate::ui::timebar::Range;
+    const ALL: [Measure; 8] = [
+        Measure::Cpu,
+        Measure::Mem,
+        Measure::Disk,
+        Measure::Gpu,
+        Measure::Net,
+        Measure::Procs,
+        Measure::Temp,
+        Measure::Power,
+    ];
+    let shared = desk(true);
+    warm_disks(&shared);
+    for (theme, t) in themes() {
+        for (size, zoom, how) in [(DEFAULT, 100, "normal"), (SMALLEST, 150, "small")] {
+            let mut m = Monitor::new(shared.clone());
+            let shot = |m: &mut Monitor, what: &str, hot| {
+                let name = format!("control-{what}-{how}-{theme}");
+                let front = Front {
+                    hot,
+                    ..Front::default()
+                };
+                frame_with(&name, Page::Monitor, m, None, size, zoom, &t, front);
+            };
+            m.on_event(&Event::Tick);
+            for (i, measure) in ALL.into_iter().enumerate() {
+                open(&mut m, measure);
+                shot(&mut m, &i.to_string(), None);
+            }
+            for (measure, device) in [(Measure::Disk, 1), (Measure::Gpu, 3), (Measure::Temp, 1)] {
+                open(&mut m, measure);
+                let device = Some(device);
+                m.set_view(View { device, ..m.view });
+                shot(&mut m, &format!("one-{measure:?}"), Some(DEVICE));
+                m.on_event(&Event::Action(DEVICE));
+                shot(&mut m, &format!("menu-{measure:?}"), None);
+            }
+            m.set_view(View {
+                range: Range::Fixed(T0 + 60, T0 + 200),
+                ..m.view
+            });
+            shot(&mut m, "past", None);
+        }
+    }
+}
