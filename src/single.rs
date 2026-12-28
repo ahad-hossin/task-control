@@ -415,16 +415,24 @@ fn show_event(name: &str) -> Option<Owned<HANDLE>> {
 /// event gives false: the elevated side cannot be steered into setting some other program's event,
 /// and a squatter cannot make a normal start exit as if a copy were running.
 pub(crate) fn signal(name: &str) -> bool {
+    // SAFETY: the handle is open.
+    our_event(name, EVENT_MODIFY_STATE).is_some_and(|h| unsafe { SetEvent(*h) }.is_ok())
+}
+
+/// A copy with this show event is running: asked as in `signal`, without showing its window.
+pub fn running(name: &str) -> bool {
+    our_event(name, SYNCHRONIZATION_ACCESS_RIGHTS(0)).is_some()
+}
+
+/// The event with this name, opened with `access`, if it is exactly ours.
+fn our_event(name: &str, access: SYNCHRONIZATION_ACCESS_RIGHTS) -> Option<Owned<HANDLE>> {
     let name = wide(name);
-    let access = EVENT_MODIFY_STATE | SYNCHRONIZATION_ACCESS_RIGHTS(READ_CONTROL.0);
-    unsafe {
-        let Ok(h) = OpenEventW(access, false, PCWSTR(name.as_ptr())) else {
-            return false;
-        };
-        let h = Owned::new(h);
-        describe_handle(*h, SE_KERNEL_OBJECT).is_some_and(|d| event_is_ours(&d))
-            && SetEvent(*h).is_ok()
-    }
+    let access = access | SYNCHRONIZATION_ACCESS_RIGHTS(READ_CONTROL.0);
+    // SAFETY: `name` ends in a NUL; the handle is closed once.
+    let h = unsafe { Owned::new(OpenEventW(access, false, PCWSTR(name.as_ptr())).ok()?) };
+    describe_handle(*h, SE_KERNEL_OBJECT)
+        .is_some_and(|d| event_is_ours(&d))
+        .then_some(h)
 }
 
 /// Asks Windows to start us elevated with the same arguments, and returns that process. `None`
@@ -936,7 +944,8 @@ pub(crate) mod tests {
         // Manual reset and signalled: waiting on it would spin forever.
         let theirs =
             unsafe { Owned::new(CreateEventW(None, true, true, PCWSTR(wname.as_ptr())).unwrap()) };
-        assert!(!signal(&name));
+        assert!(!signal(&name) && !running(&name));
+        assert!(!running(&event_name("missing")));
         let Start::Run(guard) = start_in(&dir, &name) else {
             panic!("expected Run");
         };
@@ -1022,7 +1031,8 @@ pub(crate) mod tests {
         match mode {
             "ping" => {}
             "signal" => assert!(signal(name)),
-            "foreign" => assert!(!signal(name)),
+            "running" => assert!(running(name)),
+            "foreign" => assert!(!signal(name) && !running(name)),
             "wait" => {
                 let wname = wide(name);
                 let opened = unsafe {
@@ -1044,7 +1054,9 @@ pub(crate) mod tests {
         assert_eq!(guard.data_dir(), Some(dir.as_path()));
         assert!(dir.join("lock").exists());
         assert!(!signalled(guard.show_event(), 0));
-        // A start without admin rights signals us.
+        // Asking whether we run does not show the window; a start without admin rights does.
+        assert_eq!(run_unelevated("running", &name), 0);
+        assert!(!signalled(guard.show_event(), 0));
         assert_eq!(run_unelevated("signal", &name), 0);
         assert!(signalled(guard.show_event(), 1000));
         // Auto reset: the wait above cleared it. A second elevated start finds the lock held.
