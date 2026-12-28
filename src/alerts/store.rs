@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use rusqlite::{params, Connection, OptionalExtension, Result, Row};
 
+use super::text::BESIDE;
 use super::{refresh, Act, Alert, Cause, Quiet, DAY};
 use crate::ai::{FlagState, Level};
 use crate::apps::{clean, MAX_NAME};
@@ -19,7 +20,8 @@ const PER_DAY: i64 = 5;
 const ALL_PER_DAY: i64 = 25;
 /// Days an alert is listed after it was decided.
 const LISTED: i64 = 30 * DAY;
-/// What went away by itself and comes back within this time is the same alert.
+/// What went away by itself and comes back within this time is the same alert. A game that stutters
+/// is not told again for as long after an "OK".
 const SAME: i64 = 7 * DAY;
 /// A window that hung for less than this and answers again leaves no trace.
 const SHORT_HANG: i64 = 60;
@@ -78,6 +80,11 @@ impl Found {
     pub(super) fn fact(&mut self, name: &str, text: impl Into<String>) {
         self.facts.push((name.into(), text.into()));
     }
+
+    /// Of a game that stuttered: something was busy at the same time.
+    fn named(&self) -> bool {
+        self.facts.iter().any(|(name, _)| name == BESIDE)
+    }
 }
 
 impl Cause {
@@ -128,6 +135,7 @@ struct Known {
     first: i64,
     last: i64,
     count: i64,
+    decided: Option<i64>,
     done: Option<i64>,
 }
 
@@ -147,7 +155,7 @@ pub(super) fn put_one(db: &Connection, f: &Found, now: i64) -> Result<Option<i64
     }
     let known: Option<Known> = db
         .prepare_cached(
-            "SELECT id,state,level,live,first,last,count,done FROM alert WHERE cause=?1 AND key=?2
+            "SELECT id,state,level,live,first,last,count,decided,done FROM alert WHERE cause=?1 AND key=?2
              ORDER BY id DESC LIMIT 1",
         )?
         .query_row((cause, &f.key), |r| {
@@ -159,10 +167,17 @@ pub(super) fn put_one(db: &Connection, f: &Found, now: i64) -> Result<Option<i64
                 first: r.get(4)?,
                 last: r.get(5)?,
                 count: r.get(6)?,
-                done: r.get(7)?,
+                decided: r.get(7)?,
+                done: r.get(8)?,
             })
         })
         .optional()?;
+    let recent = known.as_ref().filter(|k| k.state == ACTED);
+    let recent = recent.and_then(|k| k.decided);
+    let recent = recent.is_some_and(|t| (now - t).abs() < SAME);
+    if f.cause == Cause::Stutter && recent && !names_first(db, f)? {
+        return Ok(None);
+    }
     let level = f.level as i64;
     if f.n == 0 {
         let Some(k) = known.filter(|k| k.live) else {
@@ -199,6 +214,17 @@ pub(super) fn put_one(db: &Connection, f: &Found, now: i64) -> Result<Option<i64
         open || left
     });
     if let Some(k) = again {
+        if f.cause == Cause::Stutter && !f.named() {
+            // It says what was busy in a play before, which is worth more than that nothing was now.
+            let kept = db.execute(
+                "UPDATE alert SET last=max(first,?2), count=min(count+?3,4294967295)
+                 WHERE id=?1 AND instr(facts,?4)>0",
+                params![k.id, f.last, f.n, format!("{BESIDE}: ")],
+            )?;
+            if kept > 0 {
+                return Ok(None);
+            }
+        }
         let state = if k.state == LATER { LATER } else { WAITING };
         db.prepare_cached(
             "UPDATE alert SET last=max(first,?2), count=min(count+?3,4294967295), live=?4, value=?5,
@@ -262,6 +288,19 @@ fn normal(db: &Connection, f: &Found) -> Result<bool> {
          AND (NOT ?4 OR sha256=?5))",
     )?
     .query_row(params![f.cause as i64, f.key, KEPT, file, f.sha256], |r| {
+        r.get(0)
+    })
+}
+
+/// What was busy at the same time is known now, and it never was for this one.
+fn names_first(db: &Connection, f: &Found) -> Result<bool> {
+    if !f.named() {
+        return Ok(false);
+    }
+    db.prepare_cached(
+        "SELECT NOT EXISTS(SELECT 1 FROM alert WHERE cause=?1 AND key=?2 AND instr(facts,?3)>0)",
+    )?
+    .query_row((f.cause as i64, &f.key, format!("{BESIDE}: ")), |r| {
         r.get(0)
     })
 }

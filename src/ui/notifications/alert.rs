@@ -182,6 +182,7 @@ pub(super) fn icon(cause: Cause) -> &'static str {
         Cause::Hot => "temperature",
         Cause::Restarted => "power",
         Cause::Unsafe => "shield",
+        Cause::Stutter => "speedometer_middle",
     }
 }
 

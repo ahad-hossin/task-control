@@ -6,7 +6,8 @@
 //!
 //! - `watch` is the sampler's part: it adds up a minute, keeps who works in what, and finds windows
 //!   that hang. It asks `rules`, which decide on numbers alone.
-//! - `news` turns events, new startup items and the free space of the drives into alerts.
+//! - `news` turns events, new startup items, the free space of the drives and a play that stuttered
+//!   into alerts.
 //! - `store` has the table, with everything about "again", "remembered" and "not too many".
 //! - `text` is what the user reads.
 
@@ -28,6 +29,8 @@ use crate::ai::FlagState;
 use crate::ai::Level;
 use crate::recorder::{Reply, Shared};
 
+#[allow(unused_imports)] // Until the recorder calls it when a play has ended.
+pub(crate) use news::stutter;
 pub(crate) use news::{on_events, space};
 pub(crate) use store::adopt;
 pub(crate) use watch::{Now, Watch};
@@ -65,11 +68,13 @@ pub enum Cause {
     Restarted = 10,
     /// New, unsigned, and at a place or with a right that asks for a look.
     Unsafe = 11,
+    /// A game stood still again and again. Told once it is closed or left.
+    Stutter = 12,
 }
 
 impl Cause {
     /// In the order of their numbers, which begin at 1 and have no gaps.
-    pub const ALL: [Cause; 11] = [
+    pub const ALL: [Cause; 12] = [
         Cause::Crash,
         Cause::NotResponding,
         Cause::Cpu,
@@ -81,6 +86,7 @@ impl Cause {
         Cause::DiskHealth,
         Cause::Restarted,
         Cause::Unsafe,
+        Cause::Stutter,
     ];
 
     /// `None` for a number of a later version.
@@ -149,7 +155,8 @@ pub struct Alert {
     /// What was measured, for the sentence: now, and what is usual for it. In the unit of the
     /// cause: 0.01% of the PC, KB, KB/s, 0.1 °C. `usual` is the most there was in 14 days, but:
     /// memory: before it began to grow, `None` when the PC is out of memory; a disk that is full:
-    /// its size; heat: the limit.
+    /// its size; heat: the limit. A game that stuttered: how often it did in the last play, and the ID
+    /// of the app that was busy then, `None` if it was no app or nothing fits.
     pub value: Option<u64>,
     pub usual: Option<u64>,
     /// Further facts, name and text, cleaned and ready to be shown.

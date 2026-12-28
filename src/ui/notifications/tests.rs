@@ -621,7 +621,7 @@ fn every_number_of_entries_and_every_size() {
             })
             .collect();
         let long = |i| {
-            let mut a = alert(&shared, i, DRIVE, Cause::ALL[i as usize % 11], i * 900);
+            let mut a = alert(&shared, i, DRIVE, Cause::ALL[i as usize % 12], i * 900);
             a.name = "A very long name of an app that does not fit into any row ".repeat(3);
             (a.live, a.level) = (i % 2 == 0, Level::ALL[i as usize % 3]);
             a
