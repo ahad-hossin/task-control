@@ -1,4 +1,10 @@
+use super::fetch::{get, Failure};
 use super::*;
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Security::Cryptography::{
     BCryptExportKey, BCryptFinalizeKeyPair, BCryptGenerateKeyPair, BCryptSignHash,
@@ -255,4 +261,200 @@ fn only_github_is_asked() {
 #[test]
 fn a_key_needs_a_real_place() {
     assert!(KEYS.is_empty() || !BASE.contains('<'));
+}
+
+// ---- the request
+
+/// The rule of the tests: this PC, without HTTPS.
+fn local(url: &str) -> Option<Address> {
+    let address = split(url.strip_prefix("http://")?, false)?;
+    (address.host == "127.0.0.1").then_some(address)
+}
+
+/// A server on this PC. It answers one connection after the other, each with one of `answers`, in
+/// which `{base}` is its own address, and returns that address and what it was asked.
+fn serve(answers: &[&str]) -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!(
+        "http://127.0.0.1:{}/",
+        listener.local_addr().unwrap().port()
+    );
+    let answers: Vec<_> = answers.iter().map(|a| a.replace("{base}", &base)).collect();
+    let run = move || {
+        let answer = |answer: String| {
+            let (mut stream, _) = listener.accept().unwrap();
+            let asked = head(&mut stream);
+            stream.write_all(answer.as_bytes()).unwrap();
+            asked
+        };
+        answers.into_iter().map(answer).collect()
+    };
+    (base, std::thread::spawn(run))
+}
+
+/// Reads one request, which has no body.
+fn head(stream: &mut TcpStream) -> String {
+    let (mut head, mut byte) = (Vec::new(), [0]);
+    while !head.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).unwrap();
+        head.push(byte[0]);
+    }
+    String::from_utf8(head).unwrap()
+}
+
+/// An answer with these lines in its head.
+fn answer(status: &str, lines: &str, body: &str) -> String {
+    format!("HTTP/1.1 {status}\r\nConnection: close\r\n{lines}\r\n{body}")
+}
+
+fn found(location: &str) -> String {
+    let lines = format!("Location: {location}\r\nSet-Cookie: a=b\r\nContent-Length: 0\r\n");
+    answer("302 Found", &lines, "")
+}
+
+fn file(body: &str) -> String {
+    let lines = format!("Content-Length: {}\r\n", body.len());
+    answer("200 OK", &lines, body)
+}
+
+/// Asks such a server for `path`: the result, what was written, and what the server was asked.
+fn asked(path: &str, max: u64, answers: &[&str]) -> (Result<(), Failure>, String, Vec<String>) {
+    let (base, server) = serve(answers);
+    let mut out = Vec::new();
+    let result = get(&(base + path), local, max, &mut out);
+    (
+        result,
+        String::from_utf8(out).unwrap(),
+        server.join().unwrap(),
+    )
+}
+
+#[test]
+fn the_request_says_nothing_about_us() {
+    let (result, out, asked) = asked("a%20b?c=%2B%3D&d=/", 5, &[&file("hello")]);
+    assert_eq!((result, out.as_str()), (Ok(()), "hello"));
+    let (first, host) = asked[0].split_once("Host: ").unwrap();
+    assert_eq!(
+        first,
+        "GET /a%20b?c=%2B%3D&d=/ HTTP/1.1\r\nConnection: Keep-Alive\r\nUser-Agent: TaskControl\r\n"
+    );
+    assert!(host.starts_with("127.0.0.1:") && host.matches("\r\n").count() == 2);
+}
+
+#[test]
+fn a_redirect_is_followed_without_cookies() {
+    let answers = [
+        found("{base}b?c=d%2F"),
+        found("/c"),
+        answer("301 Moved", "Location: {base}d\r\n", ""),
+        answer("307 Moved", "Location: {base}e\r\n", ""),
+        answer("308 Moved", "Location: {base}f\r\n", ""),
+        file("here"),
+    ];
+    let (result, out, asked) = asked("a", 100, &answers.each_ref().map(String::as_str));
+    assert_eq!((result, out.as_str()), (Ok(()), "here"));
+    let lines: Vec<_> = asked.iter().map(|a| a.lines().next().unwrap()).collect();
+    let paths = ["a", "b?c=d%2F", "c", "d", "e", "f"];
+    assert_eq!(lines, paths.map(|p| format!("GET /{p} HTTP/1.1")));
+    assert!(asked.iter().all(|a| !a.to_lowercase().contains("cookie")));
+}
+
+#[test]
+fn redirects_come_to_an_end() {
+    let again = found("{base}again");
+    // The server answers six times; a seventh request would find nobody.
+    let (result, out, asked) = asked("", 100, &[again.as_str(); 6]);
+    assert_eq!((result, out.as_str()), (Err(Failure::BadAnswer), ""));
+    assert_eq!(asked.len(), 6);
+}
+
+#[test]
+fn another_place_is_not_asked() {
+    for place in [
+        "http://localhost:1/a",
+        "https://127.0.0.1/a",
+        "//127.0.0.1/a",
+        "b",
+        "",
+    ] {
+        let (result, out, _) = asked("a", 100, &[&found(place)]);
+        assert_eq!(
+            (result, out.as_str()),
+            (Err(Failure::NewPlace), ""),
+            "{place}"
+        );
+    }
+    // Not even the first.
+    let (mut out, listener) = (Vec::new(), TcpListener::bind("127.0.0.1:0").unwrap());
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let result = get(&url, allowed, 100, &mut out);
+    assert_eq!(result, Err(Failure::NewPlace));
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_err());
+}
+
+#[test]
+fn anything_but_the_file_is_refused() {
+    let login = "WWW-Authenticate: NTLM\r\nWWW-Authenticate: Negotiate\r\nContent-Length: 2\r\n";
+    for bad in [
+        answer("404 Not Found", "Content-Length: 2\r\n", "no"),
+        answer("204 No Content", "", ""),
+        answer("206 Partial Content", "Content-Length: 2\r\n", "no"),
+        answer("500 Broken", "Content-Length: 2\r\n", "no"),
+        answer("302 Found", "Content-Length: 0\r\n", ""),
+        // Nobody signs in: one request, and no more.
+        answer("401 Unauthorized", login, "no"),
+        answer("407 Proxy", &login.replace("WWW", "Proxy"), "no"),
+    ] {
+        let (result, out, asked) = asked("a", 100, &[&bad]);
+        assert_eq!(
+            (result, out.as_str()),
+            (Err(Failure::BadAnswer), ""),
+            "{bad}"
+        );
+        assert!(!asked[0].contains("Authorization"));
+    }
+}
+
+#[test]
+fn a_file_that_is_too_long_ends() {
+    // Told before, or only seen.
+    let (result, out, _) = asked("a", 4, &[&file("12345")]);
+    assert_eq!((result, out.as_str()), (Err(Failure::TooLong), ""));
+    let (result, out, _) = asked("a", 4, &[&answer("200 OK", "", "12345")]);
+    assert_eq!(result, Err(Failure::TooLong));
+    assert!(out.len() <= 4);
+    let (result, out, _) = asked("a", 5, &[&answer("200 OK", "", "12345")]);
+    assert_eq!((result, out.as_str()), (Ok(()), "12345"));
+}
+
+#[test]
+fn a_file_that_breaks_off_is_no_file() {
+    let (result, _, _) = asked(
+        "a",
+        100,
+        &[&answer("200 OK", "Content-Length: 9\r\n", "12345")],
+    );
+    assert_eq!(result, Err(Failure::NoConnection));
+    let chunked = answer("200 OK", "Transfer-Encoding: chunked\r\n", "5\r\n12345\r\n");
+    let (result, _, _) = asked("a", 100, &[&chunked]);
+    assert_eq!(result, Err(Failure::NoConnection));
+    let (result, _, _) = asked("a", 100, &[""]);
+    assert_eq!(result, Err(Failure::NoConnection));
+}
+
+#[test]
+fn a_silent_server_is_given_up() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let begun = Instant::now();
+    let result = get(&url, local, 100, &mut Vec::new());
+    assert_eq!(result, Err(Failure::NoConnection));
+    assert!(begun.elapsed() < Duration::from_secs(20));
+    // Nobody there at all.
+    drop(listener);
+    assert_eq!(
+        get(&url, local, 100, &mut Vec::new()),
+        Err(Failure::NoConnection)
+    );
 }

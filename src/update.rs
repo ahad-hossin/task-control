@@ -12,6 +12,7 @@ use windows::Win32::Security::Cryptography::{
     BCRYPT_FLAGS, BCRYPT_KEY_HANDLE, BCRYPT_SHA256_ALG_HANDLE,
 };
 
+pub mod fetch;
 #[cfg(test)]
 mod tests;
 
