@@ -83,7 +83,7 @@ const TAKEN: u32 = 2;
 /// Held while the real Task Manager is being opened.
 const ORIGINAL: &str = name!(r"Local\TaskControl.Original", "");
 /// shortcut: the class of the main window, as in `ui/window.rs`, which has no name for it.
-const MAIN: &str = "TaskControl.Main";
+pub(super) const MAIN: &str = "TaskControl.Main";
 
 /// This process made the key, so it takes it away at its end.
 static MADE: AtomicBool = AtomicBool::new(false);

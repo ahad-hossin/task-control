@@ -58,7 +58,7 @@ use windows::Win32::UI::Shell::{
     FOLDERID_CommonPrograms, IShellLinkW, SHGetKnownFolderPath, ShellLink, KF_FLAG_DEFAULT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetWindowThreadProcessId, MessageBoxW, PostMessageW, MB_ICONERROR,
+    FindWindowExW, FindWindowW, GetWindowThreadProcessId, MessageBoxW, PostMessageW, MB_ICONERROR,
     MB_ICONINFORMATION, MB_SETFOREGROUND, WM_CLOSE,
 };
 
@@ -133,7 +133,7 @@ pub fn install(quiet: bool) -> i32 {
     if !single::is_elevated() {
         return with_rights();
     }
-    match put_in(|_| Ok(())) {
+    match put_in_with(|_| Ok(()), !quiet || shows_window()) {
         Ok(()) => {
             tell(
                 quiet,
@@ -573,12 +573,27 @@ impl Undo {
     }
 }
 
-/// `at` is asked after each step, by its letter in the plan. Tests let it fail.
+/// Before an update: whether the new copy opens its window. It does unless the user has closed that
+/// of the old one, which goes on in the tray.
+fn shows_window() -> bool {
+    let class = wide(taskmgr::MAIN);
+    // SAFETY: `class` ends with NUL.
+    let window = unsafe { FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) };
+    window.is_ok() || copies().is_empty()
+}
+
+#[cfg(test)]
 fn put_in(at: impl Fn(char) -> Done) -> Result<(), (i32, String)> {
+    put_in_with(at, true)
+}
+
+/// `at` is asked after each step, by its letter in the plan. Tests let it fail. `show`: the new copy
+/// opens its window.
+fn put_in_with(at: impl Fn(char) -> Done, show: bool) -> Result<(), (i32, String)> {
     let _com = Com::new();
     let _one = only_one().map_err(|text| (2, text))?;
     let mut undo = Undo::default();
-    let Err(text) = steps(&mut undo, &at) else {
+    let Err(text) = steps(&mut undo, &at, show) else {
         return Ok(());
     };
     if undo.steps.is_empty() {
@@ -630,7 +645,7 @@ fn old_version(
 ///   stays at `WAITS` or `OPENING` and the next start answers it, which nobody reads.
 ///
 /// So after a power cut from g on, nothing goes back to the old version by itself.
-fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
+fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done, show: bool) -> Done {
     // a. May we, and is this a good idea?
     if installed() {
         return Err(
@@ -811,7 +826,11 @@ fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
         .and_then(|_| reg::set_number(Root::Machine, STATE_KEY, ALIVE, WAITS))
         .map_err(|e| format!("{} {}", t!("The registry could not be written."), plain(e)))?;
     task::run().map_err(|e| format!("{} {}", t!("The installed copy did not start."), plain(e)))?;
-    if !show_window(15) {
+    let answers = match show {
+        true => show_window(15),
+        false => within(15, single::running),
+    };
+    if !answers {
         return Err(t!("The installed copy started but did not answer.").into());
     }
     let said = || reg::number(Root::Machine, STATE_KEY, ALIVE).ok().flatten();
@@ -1500,15 +1519,20 @@ fn close(copies: Vec<Running>) -> Done {
     Ok(())
 }
 
-/// Waits for a running copy and asks it for its window. Rounds are counted, as in `wait_alive`.
+/// Waits for a running copy and asks it for its window.
 fn show_window(seconds: u64) -> bool {
+    within(seconds, single::signal)
+}
+
+/// Waits until a running copy is found by `asks`. Rounds are counted, as in `wait_alive`.
+fn within(seconds: u64, asks: fn(&str) -> bool) -> bool {
     for _ in 0..seconds * 10 {
-        if single::signal(SHOW_EVENT) {
+        if asks(SHOW_EVENT) {
             return true;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    single::signal(SHOW_EVENT)
+    asks(SHOW_EVENT)
 }
 
 // ----- Helpers -----
