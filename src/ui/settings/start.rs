@@ -44,12 +44,20 @@ impl Settings {
         y = self.draw_offer(g, ui, (rect(r.x, y, r.w, 0.0), r.x), false, t);
         y = self.draw_steps(g, ui, rect(r.x, y, r.w, 0.0), t);
         let w = (r.w - GAP) / 2.0;
+        // All are as high as the one with the longest text.
+        let mut high = TILE_H;
+        for topic in Topic::ALL {
+            let (text, alarm) = self.summary(topic, t);
+            let room = w - 28.0 - if alarm { 20.0 } else { 0.0 };
+            let text_h = g.paragraph(&text, (0.0, 0.0), room, font(12, 400), None);
+            high = high.max(73.0 + text_h + 9.0);
+        }
         for (i, topic) in Topic::ALL.into_iter().enumerate() {
             let (col, line) = ((i % 2) as f32, (i / 2) as f32);
-            let at = rect(r.x + col * (w + GAP), y + line * (TILE_H + GAP), w, TILE_H);
+            let at = rect(r.x + col * (w + GAP), y + line * (high + GAP), w, high);
             self.draw_tile(g, ui, at, topic, t);
         }
-        y += 3.0 * (TILE_H + GAP) + 8.0;
+        y += 3.0 * (high + GAP) + 8.0;
 
         // A side topic, and what is no setting.
         let (icon, title, text) = self.words(Row::Ai, t);
@@ -78,7 +86,7 @@ impl Settings {
         }
         let (x, w) = (r.x + 14.0, r.w - 28.0);
         let at = rect(x, r.y + 52.0, w, 20.0);
-        g.text(topic.name(), at, font(15, 600), t.text, Align::Left);
+        parts::lines(g, topic.name(), at, font(15, 600), t.text);
         let mut at = (x, r.y + 73.0);
         let mut room = w;
         if alarm {

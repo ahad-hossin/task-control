@@ -373,7 +373,7 @@ impl Screen for Cost {
                 let w = kit::button_width(g, label);
                 let at = rect(r.x + r.w - w, y, w, 28.0);
                 let line = rect(r.x, y, r.w - w - GAP, 28.0);
-                g.text(text, line, SMALL, t.text_secondary, Align::Left);
+                parts::lines(g, text, line, SMALL, t.text_secondary);
                 ui.add(Widget::new(NOTE, Role::Text, line, text));
                 kit::button(g, ui, SET_PRICE, at, label, Look::Plain, true, t);
                 y += 36.0;
