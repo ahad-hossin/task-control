@@ -702,7 +702,7 @@ impl Screen for PageFile {
             let Some(anchor) = ui.get(owner).map(|w| w.rect) else {
                 return;
             };
-            let item = |(i, k): (usize, &(Kind, &str, &str))| {
+            let item = |(i, k): (usize, &(Kind, &'static str, &'static str))| {
                 MenuItem::new(lang::get(k.2), pick.id() + PICK + i as u32).checked(k.0 == pick.kind)
             };
             // A drive that is gone or refused can only be left out.
