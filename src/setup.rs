@@ -492,6 +492,21 @@ pub(crate) fn offer_update() -> Option<i32> {
     (said == IDYES).then(|| install(false))
 }
 
+/// Opened for the first time on this PC: installs it at once, and the installed copy opens with the
+/// setup. False: this copy has to do, because it is installed, or cannot be, which was said then.
+pub(crate) fn first_install() -> bool {
+    // Without the rights, this is called again in the copy that has them.
+    if installed() || Path::new(EXE).exists() || !single::is_elevated() {
+        return false;
+    }
+    let done = put_in_with(|_| Ok(()), true);
+    if let Err((_, why)) = &done {
+        let what = t!("Task Control was not installed.");
+        tell(false, false, &format!("{what}\n\n{why}"));
+    }
+    done.is_ok()
+}
+
 /// Marks the copy that `start_apart` starts.
 pub(crate) const APART: &str = "--apart";
 

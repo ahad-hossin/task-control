@@ -106,6 +106,8 @@ const KEEP_S1: i64 = 259_200;
 const KEEP_M1: i64 = 2_592_000;
 /// The setting that says how long history is kept: "30d", "6m", or empty for all of it.
 pub const KEEP: &str = "keep_history";
+/// What it is for somebody new.
+pub const KEEP_NEW: &str = "1m";
 /// Most buckets rolled per level in one call, so catching up after a long stop cannot stall the writer thread.
 const ROLL_MAX: usize = 120;
 /// Most of a level deleted in one call, counted in seconds from its oldest row: 6 hours of S1, 5 days of M1,

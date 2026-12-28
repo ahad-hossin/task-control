@@ -440,7 +440,7 @@ fields without rewriting old history.
 Until the first release is published, GitHub answers 404, and the program says "No new version is published."
 
 **What is asked.** Updates are off until the user turns them on, and only the installed copy takes them. The
-first setup recommends them together with the installation; nothing is asked before its last step, and
+first setup recommends them; nothing is asked before its last step, and
 skipping it leaves them off. It looks once a day; only "no connection" is tried again after an hour. "Check
 now", in Settings and in About, looks once, also while updates are off, and leaves them off. While a new
 version is offered, Settings has a dot in the rail, and a strip above every page has "Update now" and "Later"

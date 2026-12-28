@@ -8245,12 +8245,6 @@ es: Task Control - En pausa
 
 [src/ui/welcome/draw.rs]
 
-en: Count with {price} per kWh
-es: Calcular con {price} por kWh
-
-en: Show no cost, only kWh
-es: No mostrar el coste, solo kWh
-
 en: Show alerts as Windows notifications
 es: Mostrar las alertas como notificaciones de Windows
 
@@ -8272,29 +8266,8 @@ es: Pregunta a GitHub cada día. GitHub solo ve tu dirección de internet.
 en: Do not look for new versions
 es: No buscar versiones nuevas
 
-en: Use the history that is there
-es: Usar el historial que hay allí
-
-en: In {to}. The one of now stays where it is.
-es: En {to}. El actual se queda donde está.
-
-en: Begin a history in another folder
-es: Empezar un historial en otra carpeta
-
-en: In {to}.
-es: En {to}.
-
-en: To {to}, {size}, with the memory dumps.
-es: A {to}, {size}, con los volcados de memoria.
-
-en: To {to}, {size}.
-es: A {to}, {size}.
-
-en: Move the history
-es: Mover el historial
-
-en: Installs the driver PawnIO.
-es: Instala el controlador PawnIO.
+en: Installs a small driver, PawnIO by namazso, signed by Microsoft.
+es: Instala un pequeño controlador: PawnIO, de namazso, firmado por Microsoft.
 
 en: Stop reading the CPU temperature
 es: Dejar de leer la temperatura de la CPU
@@ -8305,8 +8278,8 @@ es: Quita el controlador PawnIO, salvo que otro programa lo haya instalado.
 en: Replace Windows Task Manager
 es: Reemplazar el Administrador de tareas de Windows
 
-en: Also from the taskbar and with Ctrl+Shift+Esc.
-es: También desde la barra de tareas y con Ctrl+Mayús+Esc.
+en: Also from the taskbar and with Ctrl+Shift+Esc. Some antivirus programs report this.
+es: También desde la barra de tareas y con Ctrl+Mayús+Esc. Algunos antivirus avisan sobre esto.
 
 en: Use Windows Task Manager again
 es: Volver a usar el Administrador de tareas de Windows
@@ -8316,9 +8289,6 @@ es: Entonces Ctrl+Mayús+Esc lo abre, como antes.
 
 en: Starts with Windows from then on. This window closes and opens again.
 es: Desde entonces se inicia con Windows. Esta ventana se cierra y vuelve a abrirse.
-
-en: Later: Settings, Power and cost.
-es: Más tarde: Configuración, Consumo y coste.
 
 en: Later: at the end of the page Alerts.
 es: Más tarde: al final de la página Alertas.
@@ -8341,41 +8311,20 @@ es: Configurar Task Control
 en: Welcome to Task Control
 es: Te damos la bienvenida a Task Control
 
+en: It is installed and starts when you sign in. First, choose how it looks.
+es: Está instalado y se inicia cuando inicias sesión. Primero, elige su aspecto.
+
 en: It shows which apps use your PC, now and earlier. First, choose how it looks.
 es: Muestra qué aplicaciones usan tu PC, ahora y antes. Primero, elige su aspecto.
-
-en: How do you want to use it?
-es: ¿Cómo quieres usarlo?
-
-en: Nothing is changed on this PC until you click Start on the last step.
-es: No se cambia nada en este PC hasta que hagas clic en Empezar en el último paso.
-
-en: What should it watch?
-es: ¿Qué debe vigilar?
-
-en: Processor, memory, disks, network and graphics card are always recorded.
-es: El procesador, la memoria, los discos, la red y la tarjeta gráfica se registran siempre.
-
-en: What does your electricity cost?
-es: ¿Cuánto cuesta tu electricidad?
-
-en: Then you see what your PC costs. Leave it empty if you do not know it.
-es: Así ves cuánto cuesta tu PC. Déjalo vacío si no lo sabes.
 
 en: Everything stays as it is.
 es: Todo se queda como está.
 
-en: Nothing is installed or changed on this PC. Recording has begun.
-es: No se instala ni se cambia nada en este PC. El registro ha empezado.
-
-en: None of this happens until you click Start.
-es: Nada de esto ocurre hasta que hagas clic en Empezar.
+en: Nothing is installed or replaced until you click Start. Switch off what you do not want.
+es: No se instala ni se sustituye nada hasta que hagas clic en Empezar. Desactiva lo que no quieras.
 
 en: Ready
 es: Listo
-
-en: Moving a large history can take some minutes.
-es: Mover un historial grande puede tardar unos minutos.
 
 en: This takes a few seconds.
 es: Tarda unos segundos.
@@ -8416,83 +8365,8 @@ es: Atrás
 en: You can change all of this later in Settings.
 es: Puedes cambiar todo esto más tarde en Configuración.
 
-en: Task Control is installed
-es: Task Control está instalado
-
-en: To remove it, open Installed apps in the Settings of Windows.
-es: Para quitarlo, abre Aplicaciones instaladas en la Configuración de Windows.
-
-en: Install it
-es: Instalarlo
-
-en: Records from the start
-es: Registra desde el inicio
-
-en: Is in the Start menu
-es: Está en el menú Inicio
-
-en: Just try it
-es: Solo probarlo
-
-en: Installs nothing
-es: No instala nada
-
-en: Records until you exit it
-es: Registra hasta que salgas
-
-en: Can be installed later
-es: Se puede instalar más tarde
-
 en: Another program does this already. Switch it off there first.
 es: Otro programa ya hace esto. Desactívalo allí primero.
-
-en: Choose "Install it" above to use this.
-es: Elige "Instalarlo" arriba para usar esto.
-
-en: In the taskbar menu too. Some antivirus programs report this.
-es: También en el menú de la barra de tareas. Algunos antivirus avisan sobre esto.
-
-en: Delete history older than
-es: Eliminar el historial de más de
-
-en: Empty: all of it is kept.
-es: Vacío: se conserva todo.
-
-en: There is a history here already. It is used then.
-es: Aquí ya hay un historial. En ese caso se usa.
-
-en: Your history will be kept in
-es: Tu historial se guardará en
-
-en: Your history is not recorded now
-es: Ahora no se registra tu historial
-
-en: Your history is kept in
-es: Tu historial se guarda en
-
-en: Windows does not tell programs this, so it needs a small driver: PawnIO by namazso, signed by Microsoft. It comes with Task Control, and switching this off removes it.
-es: Windows no da este dato a los programas, así que necesita un pequeño controlador: PawnIO, de namazso, firmado por Microsoft. Viene con Task Control y se quita al desactivar esto.
-
-en: Recommended for temperatures. The rest works without it.
-es: Recomendado para las temperaturas. El resto funciona sin él.
-
-en: Task Control cannot read the temperature of this processor yet. Those of disks and graphics card are shown.
-es: Task Control todavía no puede leer la temperatura de este procesador. Las de los discos y la tarjeta gráfica sí se muestran.
-
-en: Windows notifications for alerts
-es: Notificaciones de Windows para las alertas
-
-en: When an app crashes, hangs or uses far more than usual. At most one in 10 minutes.
-es: Cuando una aplicación se cierra por un error, se cuelga o usa mucho más de lo habitual. Como máximo una cada 10 minutos.
-
-en: Without them, alerts still wait for you in Task Control.
-es: Sin ellas, las alertas te esperan igualmente en Task Control.
-
-en: Price for one kWh
-es: Precio de un kWh
-
-en: It is on your electricity bill.
-es: Está en tu factura de la luz.
 
 en: Your own AI can look at this PC too, if you want: Settings, Your AI.
 es: Tu propia IA también puede ver este PC, si quieres: Configuración, Tu IA.
@@ -8509,9 +8383,6 @@ es: En espera
 en: Working on it. {text}
 es: Trabajando en ello. {text}
 
-en: Cancel the move of the history
-es: Cancelar el traslado del historial
-
 en: Try again: {name}
 es: Reintentar: {name}
 
@@ -8525,9 +8396,6 @@ es: Luego en Configuración: {name}
 
 en: This could not be stored, so it holds only until Task Control ends.
 es: No se pudo guardar, así que solo vale hasta que se cierre Task Control.
-
-en: The history that is there did not take this over.
-es: No se pudo guardar este ajuste en el historial que hay allí.
 
 en: This needs Task Control to be installed.
 es: Para esto, Task Control tiene que estar instalado.

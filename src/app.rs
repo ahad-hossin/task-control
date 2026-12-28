@@ -224,6 +224,9 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
         if let Some(code) = setup::offer_update() {
             return code;
         }
+        if setup::first_install() {
+            return 0;
+        }
     }
 
     open = opens(open, tray, setup::installed());
@@ -268,7 +271,7 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
 }
 
 /// Whether the window opens at once. Windows starts only the installed copy by itself, at sign-in. Any
-/// other was started by hand, and at the first start shows the setup.
+/// other was started by hand.
 fn opens(asked: bool, tray: bool, installed: bool) -> bool {
     asked || !tray && !installed
 }

@@ -160,9 +160,11 @@ a tuning tool: it shows and explains, and it changes something only when you say
 - **In the tray.** One click opens or closes the window. Recording goes on without it, and can be paused.
 - **When the PC is overloaded,** a line above everything names the cause, with a button to end it. New names and
   icons wait so that the program stays usable, unless you switch on "Keep full details". Recording goes on.
-- **Your history.** Seconds are kept for 3 days, minutes for 30 days, and 5-minute steps for as long as you like.
-  Move it to another drive, limit it to a number of days or months, or clear it.
-- **A first setup** of five short steps. Nothing is installed until the last one. "Just try it" installs nothing.
+- **Your history.** Seconds are kept for 3 days, and the rest for 1 month. Choose another number of days or
+  months, or keep all of it. Move it to another drive, or clear it.
+- **One click to install.** Opening the file for the first time installs Task Control. Then come two short steps:
+  how it looks, and a list of what else will be done. Everything on the list has a switch. Task Manager is not
+  replaced and no driver is installed until you click Start.
 - **Light and dark,** or like Windows, with six accent colors. Contrast themes of Windows are respected, and
   nothing moves when animations are off in Windows.
 - **Keyboard and Narrator.** Everything can be reached with the keyboard, and has a name for a screen reader.
@@ -216,8 +218,12 @@ You need Windows 11, 64-bit.
 1. Download `taskcontrol.exe` from the [latest release](https://github.com/ahad-hossin/task-control/releases/latest).
 2. Start it. The file has no certificate, so Windows may warn about an unknown publisher. Continue only if you got
    it from the address above.
-3. Windows asks for administrator rights. Without them Task Control does not open.
-4. The setup asks what you want: install or just try, replace Task Manager or not, updates, CPU temperature, price.
+3. Windows asks for administrator rights. If you allow them, Task Control installs itself and opens. Without them
+   it does not open.
+4. The setup shows what it will do next: replace Task Manager, look for updates, read the CPU temperature with a
+   driver, and delete history older than 1 month. Switch off what you do not want, and click Start.
+
+To try it without installing, start it with a folder for its history: `taskcontrol.exe --data D:\Try`.
 
 To remove it, open Installed apps in the Settings of Windows.
 
@@ -273,8 +279,8 @@ Task Control makes no other connection to the internet.
   [issue](https://github.com/ahad-hossin/task-control/issues) if you see that.
 - **Updates.** The first update from inside the program, from 0.2.0 to 0.2.1, worked. It was tried on one PC.
 - **CPU temperature** needs a driver, because Windows does not tell programs. PawnIO by namazso, signed by
-  Microsoft, comes with Task Control and is installed only if you say yes. It works with AMD Ryzen, Threadripper
-  and EPYC, and not yet with Intel.
+  Microsoft, comes with Task Control. The setup installs it when you click Start, unless you switch it off there.
+  It works with AMD Ryzen, Threadripper and EPYC, and not yet with Intel.
 - **Watts of graphics cards** are known for NVIDIA only. The watts of the CPU need an energy meter that Windows
   can read.
 - **FPS.** Some games do not tell their frame rate. Generated frames are counted too.

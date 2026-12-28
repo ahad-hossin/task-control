@@ -3,10 +3,9 @@
 use std::sync::mpsc::Receiver;
 
 use super::*;
-use crate::place::Progress;
 use crate::recorder::{SETUP as MARK, SETUP_NEW};
 use crate::setup::taskmgr::Redirect;
-use crate::ui::welcome::tests::{fake, plan, restart};
+use crate::ui::welcome::tests::{fake, restart};
 use crate::ui::welcome::OWNER;
 
 /// Only a name.
@@ -22,6 +21,8 @@ fn first(size: (f32, f32)) -> (Bench, Receiver<WriterMsg>) {
     let (tx, rx) = std::sync::mpsc::channel();
     b.win.shared.writer.set(tx).ok().unwrap();
     lock(&b.win.shared.settings).insert(MARK.into(), SETUP_NEW.into());
+    let new = crate::db::KEEP_NEW.into();
+    lock(&b.win.shared.settings).insert(crate::db::KEEP.into(), new);
     b.win.handle(WM_SETTINGS, WPARAM(0), LPARAM(0));
     b.win.setup.as_mut().expect("it came").pretend(true, false);
     b.win
@@ -83,36 +84,26 @@ impl Bench {
 /// Every choice there is on every step, and the way back. Then the window is closed.
 #[test]
 fn nothing_is_changed_before_start() {
-    for end in 0..5 {
+    for end in 0..2 {
         let (mut b, rx) = first(MINIMUM);
         for step in 0..=end {
             let names: &[&str] = match step {
                 0 => &["Theme: Light", "Theme: Dark", "Accent color: Purple"],
-                1 => &[
-                    "Just try it",
-                    "Install it",
+                _ => &[
+                    "Install Task Control",
+                    "Install Task Control",
+                    "Replace Windows",
                     "Replace Windows",
                     "Tell me about new versions",
                     "Tell me about new versions",
-                    "Change the folder",
+                    "Read the CPU temperature",
+                    "Read the CPU temperature",
+                    "Delete history",
+                    "Show alerts",
                 ],
-                2 => &["CPU temperature", "Windows notifications"],
-                3 => &["Price for one kWh", "Currency"],
-                _ => &[],
             };
             for name in names {
                 b.tap(name);
-                match *name {
-                    "Change the folder" => {
-                        let setup = b.win.setup.as_mut().unwrap();
-                        setup.answer_folder(Ok(Some(plan(false))));
-                        b.win.dirty = true;
-                        b.draw();
-                    }
-                    "Price for one kWh" => b.typed("0,3"),
-                    "Currency" => b.typed("EUR"),
-                    _ => {}
-                }
             }
             if step > 0 {
                 b.tap("Back");
@@ -122,18 +113,17 @@ fn nothing_is_changed_before_start() {
                 b.tap("Next");
             }
         }
-        if end == 4 {
+        if end == 1 {
             let says = b.says();
             for what in [
-                "0.3",
                 "PawnIO",
                 "Replace Windows Task Manager",
                 "Tell me about new versions",
+                "Delete history older than 1 month",
                 "Install Task Control",
             ] {
                 assert!(says.contains(what), "{what}: {says}");
             }
-            assert!(says.contains(r"D:\Data\Task Control"), "{says}");
             assert!(b.find("Start").is_some());
         }
         drop(b);
@@ -155,25 +145,12 @@ fn nothing_is_changed_before_start() {
 fn start_does_it_in_order_and_says_what_did_not_work() {
     let (mut b, rx) = first(DEFAULT);
     b.tap("Next");
-    b.tap("Replace Windows");
-    b.tap("Next");
-    b.tap("CPU temperature");
-    b.tap("Next");
-    b.typed("0.3");
-    b.key(VK_RETURN);
     *lock(&fake().fails) = vec![("Temp", "The driver was refused.")];
     b.tap("Start");
     assert!(stored(&rx).contains(&"setup=done".into()), "first of all");
     b.finish_work();
     let log = fake().done();
-    let begins = [
-        "Price",
-        "Notify(true)",
-        "Updates(true)",
-        "Temp(true)",
-        "Replace(true)",
-        "Install",
-    ];
+    let begins = ["Updates(true)", "Temp(true)", "Replace(true)", "Install"];
     assert_eq!(log.len(), begins.len(), "{log:?}");
     assert!(
         log.iter().zip(begins).all(|(l, b)| l.starts_with(b)),
@@ -201,15 +178,15 @@ fn start_does_it_in_order_and_says_what_did_not_work() {
 fn only_settings_need_no_more_clicks() {
     let (mut b, _rx) = first(DEFAULT);
     b.tap("Next");
-    b.tap("Just try it");
-    assert!(b.find("Replace Windows").is_some_and(|w| !w.enabled));
-    assert!(b.find("Tell me about new versions").is_none());
-    for _ in 0..3 {
-        b.tap("Next");
+    b.tap("Install Task Control");
+    for name in ["Replace Windows", "Tell me about new versions"] {
+        assert!(b.find(name).is_some_and(|w| !w.enabled), "{name}");
     }
+    b.tap("Read the CPU temperature");
+    b.tap("Show alerts");
     b.tap("Start");
     b.finish_work();
-    assert_eq!(fake().done(), ["Notify(true)"]);
+    assert_eq!(fake().done(), ["Notify(false)"]);
     assert!(b.win.setup.is_none());
     restart();
 }
@@ -218,8 +195,8 @@ fn only_settings_need_no_more_clicks() {
 #[test]
 fn the_setup_can_be_used_by_keyboard_alone() {
     let (mut b, _rx) = first(MINIMUM);
-    for step in 1..=5 {
-        assert!(b.win.ui.dialog.starts_with(&format!("Step {step} of 5.")));
+    for step in 1..=2 {
+        assert!(b.win.ui.dialog.starts_with(&format!("Step {step} of 2.")));
         let start = b.win.ui.focus;
         let all = b.win.ui.widgets.iter();
         let mut left: Vec<Widget> = all.filter(|w| w.focusable()).cloned().collect();
@@ -239,43 +216,17 @@ fn the_setup_can_be_used_by_keyboard_alone() {
         }
         left.retain(|l| l.role != Role::Radio);
         assert!(left.is_empty(), "{step}: {left:?}");
-        assert_eq!(
-            radios,
-            [2, 2, 0, 0, 0][step - 1],
-            "one stop for each question"
-        );
+        assert_eq!(radios, [2, 0][step - 1], "one stop for each question");
         b.focus(start.unwrap());
-        if step < 5 {
+        if step < 2 {
             b.key(VK_RETURN);
         }
     }
     assert!(b.find("Start").is_some());
-    for step in (1..5).rev() {
-        b.key(VK_ESCAPE);
-        assert!(b.win.ui.dialog.starts_with(&format!("Step {step} of 5.")));
-    }
+    b.key(VK_ESCAPE);
+    assert!(b.win.ui.dialog.starts_with("Step 1 of 2."));
     b.key(VK_ESCAPE);
     assert!(b.win.setup.is_none(), "closed for now");
-    restart();
-}
-
-#[test]
-fn a_wrong_price_stays_and_says_why() {
-    let (mut b, _rx) = first(DEFAULT);
-    for _ in 0..3 {
-        b.tap("Next");
-    }
-    b.typed("abc,");
-    b.tap("Next");
-    if b.win.ui.dialog.starts_with("Step 4") {
-        assert!(b.says().contains("Enter a number"), "{}", b.says());
-    }
-    b.tap("Back");
-    b.tap("Next");
-    assert_eq!(b.find("Price for one kWh").unwrap().value, "");
-    b.typed("0.3");
-    b.tap("Next");
-    assert!(b.says().contains("0.3"));
     restart();
 }
 
@@ -284,7 +235,7 @@ fn a_wrong_price_stays_and_says_why() {
 fn nothing_overlaps_in_the_setup() {
     for size in [DEFAULT, MINIMUM, (640.0, 420.0)] {
         let (mut b, _rx) = first(size);
-        for step in 1..=5 {
+        for step in 1..=2 {
             let all = b.win.ui.widgets.iter();
             let mine = all.filter(|w| owner(w.id) == Some(OWNER) && w.rect.h > 0.0);
             let mine: Vec<Widget> = mine.cloned().collect();
@@ -301,17 +252,7 @@ fn nothing_overlaps_in_the_setup() {
                     assert!(apart, "{size:?} {step}: {a:?} {b:?}");
                 }
             }
-            if step == 2 {
-                // Also where it is scrolled out of sight.
-                b.focus(b.find("Change the folder").unwrap().id);
-                b.key(VK_RETURN);
-                let setup = b.win.setup.as_mut().unwrap();
-                setup.answer_folder(Err("This folder is on a drive that can be removed.".into()));
-                b.win.dirty = true;
-                b.draw();
-                assert!(b.says().contains("can be removed"));
-            }
-            if step < 5 {
+            if step < 2 {
                 b.tap("Next");
             }
         }
@@ -319,7 +260,7 @@ fn nothing_overlaps_in_the_setup() {
     restart();
 }
 
-/// One sheet for each look: the five steps, at work, and after a failure.
+/// One sheet for each look: both steps, at work, and after a failure.
 #[test]
 #[ignore = "saves pictures"]
 fn setup_visual() {
@@ -337,6 +278,7 @@ fn setup_visual() {
     for (look, mode, size, scale) in looks {
         restart();
         lock(&shared.settings).insert(MARK.into(), SETUP_NEW.into());
+        lock(&shared.settings).insert(crate::db::KEEP.into(), crate::db::KEEP_NEW.into());
         let make = Make {
             ready: Page::ALL.to_vec(),
             panel: Box::new(screens::panel),
@@ -379,45 +321,26 @@ fn setup_visual() {
         let setup = win.setup.as_mut().expect("it came");
         setup.pretend(true, false);
         setup.answer_redirect(Redirect::NotInstalled);
+        save(&mut win, "1-file");
+        act(&mut win, t!("Next"));
+        save(&mut win, "2-file");
+        act(&mut win, t!("Install Task Control"));
+        save(&mut win, "2-try");
+        act(&mut win, t!("Install Task Control"));
+        act(&mut win, t!("Back"));
+        win.setup.as_mut().unwrap().pretend(true, true);
         save(&mut win, "1");
         act(&mut win, t!("Next"));
         save(&mut win, "2");
-        act(&mut win, t!("Replace Windows Task Manager"));
-        let mut all = win.ui.widgets.iter();
-        let field = all.find(|w| w.name.starts_with(t!("Days or months that are kept")));
-        win.ui.focus = field.map(|w| w.id);
-        win.tell_focus();
-        for c in "30".chars() {
-            win.char(c as u16);
-        }
-        save(&mut win, "2-keep");
-        act(&mut win, t!("Next"));
-        save(&mut win, "3");
-        act(&mut win, t!("CPU temperature"));
-        act(&mut win, t!("Next"));
-        save(&mut win, "4a");
-        for c in "0.30".chars() {
-            win.char(c as u16);
-        }
-        save(&mut win, "4");
-        act(&mut win, t!("Next"));
-        win.setup.as_mut().unwrap().choose_folder(Some(plan(false)));
-        save(&mut win, "5");
         let fake = fake();
-        *lock(&fake.holds) = Some("Folder");
+        *lock(&fake.holds) = Some("Temp");
         *lock(&fake.fails) = vec![(
             "Temp",
             "Windows did not accept the driver PawnIO. Restart the PC and try again.",
         )];
-        crate::place::pretend(Some(Progress {
-            done: 310 << 20,
-            total: 1 << 30,
-            last: false,
-        }));
         act(&mut win, t!("Start", "verb"));
         std::thread::sleep(Duration::from_millis(100));
         save(&mut win, "6-work");
-        crate::place::pretend(None);
         *lock(&fake.holds) = None;
         while win.setup.as_ref().unwrap().is_working() {
             std::thread::sleep(Duration::from_millis(5));

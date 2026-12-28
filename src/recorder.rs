@@ -917,6 +917,10 @@ impl Writer {
                 if outcome == OpenOutcome::Created {
                     let mut all = lock(&self.shared.settings);
                     all.entry(SETUP.into()).or_insert(SETUP_NEW.into());
+                    // Not for who begins another history: they may have kept all of the last one.
+                    if !crate::place::is_noted() {
+                        all.entry(db::KEEP.into()).or_insert(db::KEEP_NEW.into());
+                    }
                 }
                 if !self.adopt(from) {
                     return self.off(Notice::DbOff);
