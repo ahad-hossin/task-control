@@ -555,11 +555,11 @@ impl Listed {
 
 pub fn listed(desk: &Desk, app: &App) -> Result<Listed, String> {
     let Some((hive, key)) = app.entry(&desk.sid) else {
-        let there = is_listed(desk, app)?;
-        return Ok(Listed {
-            entry: there.then(|| app.id.clone()).unwrap_or_default(),
-            gone: false,
-        });
+        let entry = match is_listed(desk, app)? {
+            true => app.id.clone(),
+            false => String::new(),
+        };
+        return Ok(Listed { entry, gone: false });
     };
     let entry = keys::part(&What::Key(hive.clone(), key.clone()))?;
     if entry.is_empty() {
