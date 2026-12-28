@@ -8,7 +8,7 @@ pub mod probe;
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, Result};
 use windows::core::{w, GUID, PCWSTR};
@@ -82,12 +82,18 @@ impl Sum {
     }
 }
 
-/// The game that is played now, from when it was taken for one until it has ended or was away for
-/// longer than `AWAY`. Seconds without a frame count for `since`, not for `sum`.
+/// The game that is played, from when it was taken for one until it has ended or another one is played.
+/// It stays while the user is elsewhere for longer than `AWAY`, as when they look at its figures here,
+/// and goes on when they are back. Seconds without a frame count for `since`, not for `sum`.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Play {
-    /// When its frames began to be measured, which is a little after the game was started.
+    pub app: u32,
+    pub key: ProcKey,
+    /// When its frames began to be measured, which is a little after the game was started. Later by the
+    /// time in which it was left.
     pub since: Instant,
+    /// Since when it is not measured, because the user is elsewhere.
+    pub left: Option<Instant>,
     pub sum: Sum,
 }
 
@@ -510,12 +516,9 @@ impl Watch {
     pub fn tick(&mut self, s: &Shared, procs: &HashMap<ProcKey, u32>) -> Option<Sec> {
         self.front = hang::front(self.front);
         let front = self.front.and_then(|f| look(s, procs, f));
-        let before = self.rule.game;
-        let over = before.is_some_and(|g| {
-            !procs.contains_key(&g.key)
-                || path(s, g.app).is_some_and(|p| marked(s, &p) == Some(false))
+        let game = self.choose(s, front, |key, app| {
+            !procs.contains_key(&key) || path(s, app).is_some_and(|p| marked(s, &p) == Some(false))
         });
-        let game = self.choose(s, front, over);
         self.given_up.retain(|g| procs.contains_key(&g.0));
         let Some(game) = game else {
             // Still told while the user looks at us instead of the game.
@@ -558,18 +561,42 @@ impl Watch {
         sec
     }
 
-    /// The game of this second. Another one, or none, begins or ends a play.
-    fn choose(&mut self, s: &Shared, front: Option<Front>, over: bool) -> Option<Game> {
+    /// The game of this second, and what that means for the play. `over`: a game has ended or is none
+    /// any more.
+    fn choose(
+        &mut self,
+        s: &Shared,
+        front: Option<Front>,
+        over: impl Fn(ProcKey, u32) -> bool,
+    ) -> Option<Game> {
         let before = self.rule.game;
-        let game = self.rule.tick(front, over);
+        let ended = before.is_some_and(|g| over(g.key, g.app));
+        let game = self.rule.tick(front, ended);
         if game != before {
             self.trace = None;
             (self.heard, self.silent, self.ended) = (false, 0, 0);
-            *lock(&s.play) = game.map(|_| Play {
-                since: Instant::now(),
-                sum: Sum::default(),
-            });
         }
+        let now = Instant::now();
+        let play = *lock(&s.play);
+        let play = match (play.filter(|p| !over(p.key, p.app)), game) {
+            (Some(p), None) => Some(Play {
+                left: p.left.or(Some(now)),
+                ..p
+            }),
+            (Some(p), Some(g)) if p.app == g.app => Some(Play {
+                since: p.since + p.left.map_or(Duration::ZERO, |left| now - left),
+                left: None,
+                ..p
+            }),
+            (_, game) => game.map(|g| Play {
+                app: g.app,
+                key: g.key,
+                since: now,
+                left: None,
+                sum: Sum::default(),
+            }),
+        };
+        *lock(&s.play) = play;
         game
     }
 

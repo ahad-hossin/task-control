@@ -603,7 +603,7 @@ fn a_play_has_its_own_average() {
     count(&s, one(1_000_000, 60, 25_000));
     assert_eq!(*lock(&s.play), None);
 
-    w.choose(&s, front(1, Some(true), false), false);
+    w.choose(&s, front(1, Some(true), false), |_, _| false);
     let play = || lock(&s.play).unwrap();
     assert!(play().sum.means().iter().all(|v| v.is_nan()));
     count(&s, one(1_000_000, 60, 25_000));
@@ -611,23 +611,37 @@ fn a_play_has_its_own_average() {
     assert_eq!(play().sum.means(), [12_500.0, 20_000.0]);
     assert_eq!(*lock(&s.frames), Live::Now(one(500_000, 60, 10_000)));
 
-    // A look at something else goes on with it, and a longer one ends it.
+    // A look at something else goes on with it.
     let before = play();
     for _ in 0..AWAY {
-        w.choose(&s, front(2, None, false), false);
+        w.choose(&s, front(2, None, false), |_, _| false);
     }
-    w.choose(&s, front(1, Some(true), false), false);
+    w.choose(&s, front(1, Some(true), false), |_, _| false);
     assert_eq!(play(), before);
-    for _ in 0..=AWAY {
-        w.choose(&s, front(2, None, false), false);
+    // After a longer one it is not measured, but it stays, and goes on without the time between.
+    for _ in 0..=AWAY + 5 {
+        w.choose(&s, front(2, None, false), |_, _| false);
     }
+    let left = play().left.unwrap();
+    assert_eq!((play().since, play().sum), (before.since, before.sum));
+    std::thread::sleep(Duration::from_millis(5));
+    w.choose(&s, None, |_, _| false);
+    assert_eq!(play().left, Some(left));
+    w.choose(&s, front(1, Some(true), false), |_, _| false);
+    assert_eq!((play().left, play().sum), (None, before.sum));
+    assert!(play().since >= before.since + Duration::from_millis(5));
+    // It ends with the game, also while the user is elsewhere.
+    for _ in 0..=AWAY {
+        w.choose(&s, None, |_, _| false);
+    }
+    assert!(play().left.is_some());
+    w.choose(&s, None, |_, _| true);
     assert_eq!(*lock(&s.play), None);
-    w.choose(&s, front(1, Some(true), false), false);
+    w.choose(&s, front(1, Some(true), false), |_, _| false);
     assert_eq!(play().sum, Sum::default());
-    assert!(play().since >= before.since);
     // Another game takes over at once, and a pause ends everything.
     count(&s, one(1_000_000, 60, 25_000));
-    w.choose(&s, front(2, Some(true), false), true);
+    w.choose(&s, front(2, Some(true), false), |_, _| true);
     assert_eq!(play().sum, Sum::default());
     w.stop(&s);
     assert_eq!(*lock(&s.play), None);

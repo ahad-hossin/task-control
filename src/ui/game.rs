@@ -30,6 +30,9 @@ const NAME_MIN: f32 = 140.0;
 /// the last second.
 const LABELS: [&str; 3] = ["Now", "Average", "Slowest 1%"];
 
+/// Below the name while the game runs and is not in front, so that nothing is measured.
+const BEHIND: &str = "In the background";
+
 #[derive(Clone, PartialEq, Debug)]
 struct Card {
     app: u32,
@@ -56,8 +59,10 @@ fn playing(time: Duration) -> String {
 
 fn read(shared: &Shared) -> Option<Card> {
     let live = lock(&shared.frames).clone();
+    let play = *lock(&shared.play);
     let app = match &live {
-        Live::Off => return None,
+        // It still runs, and the user is elsewhere: here, for example.
+        Live::Off => play?.app,
         Live::Waiting(app) | Live::NoFrames(app) | Live::Failed(app, _) => *app,
         Live::Now(sec) => sec.app,
     };
@@ -66,7 +71,6 @@ fn read(shared: &Shared) -> Option<Card> {
         let meta = apps.meta(app)?;
         (meta.name.clone(), meta.path.clone())
     };
-    let play = *lock(&shared.play);
     let since = play.map_or(String::new(), |p| playing(p.since.elapsed()));
     let (note, numbers, said) = match &live {
         Live::Now(sec) => {
@@ -78,6 +82,11 @@ fn read(shared: &Shared) -> Option<Card> {
         Live::Waiting(_) => {
             let said = format!("{WAITING} {since}");
             (since, Some([DASH; 3].map(String::from)), said)
+        }
+        Live::Off => {
+            let [all, slow] = mean(&play?.sum);
+            let said = format!("{BEHIND}. Average {all}, slowest 1% {slow}.");
+            (BEHIND.into(), Some([DASH.into(), all, slow]), said)
         }
         _ => {
             let why = trouble(&live)?;
@@ -195,6 +204,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::frames::{Play, Sec, Sum};
+    use crate::model::ProcKey;
     use crate::ui::gallery::{desk, APPS};
     use crate::ui::monitor::tests::{open, row, tick, T0};
     use crate::ui::monitor::{View, GRAPH, LIVE};
@@ -209,7 +219,13 @@ pub(crate) mod tests {
         let mut sum = Sum::default();
         sum.add(138, 1e6, 1e6 / 92.0);
         let since = Instant::now().checked_sub(Duration::from_secs(mins * 60));
-        *lock(&shared.play) = since.map(|since| Play { since, sum });
+        *lock(&shared.play) = since.map(|since| Play {
+            app,
+            key: ProcKey { pid: 8, start: 1 },
+            since,
+            left: None,
+            sum,
+        });
         *lock(&shared.frames) = Live::Now(Sec {
             app,
             frames: 144,
@@ -282,7 +298,15 @@ pub(crate) mod tests {
         }
         assert_eq!(m.view.range, LIVE);
 
+        // The user looks at us and not at the game: the figures of the play stay until it is closed.
         *lock(&shared.frames) = Live::Off;
+        assert!(super::tick(&mut m));
+        let text = said(&mut m).unwrap();
+        assert_eq!(
+            text,
+            "In the background. Average 138 FPS, slowest 1% 92 FPS."
+        );
+        *lock(&shared.play) = None;
         assert!(super::tick(&mut m));
         assert_eq!(said(&mut m), None);
         assert_eq!(m.layout.list, list);
@@ -371,6 +395,7 @@ pub(crate) mod tests {
             let why = "Task Control has to run as administrator for this.";
             for (name, live) in [
                 ("waiting", Live::Waiting(GAME)),
+                ("behind", Live::Off),
                 ("silent", Live::NoFrames(GAME)),
                 ("failed", Live::Failed(GAME, why.into())),
             ] {
