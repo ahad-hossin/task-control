@@ -23,7 +23,12 @@ const TITLE: Font = font(20, 600);
 const HEAD_H: f32 = 84.0;
 const FOOT_H: f32 = 60.0;
 
-const STEPS_NAMES: [&str; 4] = ["Uninstall", "Look for leftovers", "You choose", "Remove"];
+const STEPS_NAMES: [&str; 4] = [
+    n!("Uninstall"),
+    n!("Look for leftovers"),
+    n!("You choose"),
+    n!("Remove"),
+];
 
 /// The steps that there are for this app: from which, and how many. Without an uninstaller the first
 /// is left out, and where nothing was found there is nothing to choose.
@@ -113,7 +118,7 @@ impl Installed {
             (REMOVE, Step::Finds(all, _)) => {
                 if all.iter().any(|f| f.ticked) {
                     let (title, text) = words::question(&flow.app, &all);
-                    self.ask(ASK_REMOVE, title, text, &[("Remove", Look::Main)]);
+                    self.ask(ASK_REMOVE, title, text, &[(t!("Remove"), Look::Main)]);
                 }
             }
             (KEPT_AGAIN, Step::Done(o)) => {
@@ -184,90 +189,99 @@ impl Installed {
         let store = matches!(flow.app.how, How::Package(_));
         let status = |icon, title: String, text: &str| Item::Status(icon, title, text.into());
         let buttons = |all: Vec<Vec<Button>>| Part::Buttons(all, Line::Full);
-        let back = |main| button(BACK, "Back to the list", main);
+        let back = |main| button(BACK, t!("Back to the list"), main);
         let mut stop = match flow.step {
-            Step::Removing { .. } => button(STOP, "Stop after this one", false),
-            _ => button(STOP, "Stop waiting", false),
+            Step::Removing { .. } => button(STOP, t!("Stop after this one"), false),
+            _ => button(STOP, t!("Stop waiting"), false),
         };
         stop.enabled = !self.stopping;
         match &flow.step {
             Step::Preparing => vec![(
                 status(
                     "magnifier",
-                    "Getting ready".into(),
-                    &format!("Task Control notes what belongs to {name}, to find it again later."),
+                    t!("Getting ready").into(),
+                    &tf!("Task Control notes what belongs to {app}, to find it again later.", app = name),
                 ),
                 vec![],
             )],
             Step::Running { .. } if store => vec![(
                 status(
                     "restart",
-                    format!("Windows is removing {name}"),
-                    "This takes a moment.",
+                    tf!("Windows is removing {app}", app = name),
+                    t!("This takes a moment."),
                 ),
                 vec![buttons(vec![vec![stop]])],
             )],
             Step::Running { since } => {
                 let minutes = (unix_now() - since).max(0) / 60;
                 let open = match minutes {
-                    0 => "Its window is open next to this one.".into(),
-                    n => format!("Its window has been open for {n} min."),
+                    0 => t!("Its window is open next to this one.").into(),
+                    n => tf!("Its window has been open for {n} min.", n = n),
                 };
                 vec![(
                     status(
                         "monitor",
-                        "Follow the steps of the uninstaller".into(),
+                        t!("Follow the steps of the uninstaller").into(),
                         &format!(
-                            "{open} If Windows asks for permission, that is part of it. This page \
-                             goes on by itself when it is through."
+                            "{open} {}",
+                            t!(
+                                "If Windows asks for permission, that is part of it. This page \
+                                 goes on by itself when it is through."
+                            )
                         ),
                     ),
                     vec![
                         buttons(vec![vec![stop]]),
                         Part::Hint(
-                            "Use it only if that window has closed and nothing happens here. Task \
-                             Control then checks whether the app is gone."
+                            t!(
+                                "Use it only if that window has closed and nothing happens here. Task \
+                                 Control then checks whether the app is gone."
+                            )
                                 .into(),
                         ),
                     ],
                 )]
             }
             Step::StillInstalled(why) => {
-                let mut all = vec![vec![button(AGAIN, "Try again", true), back(false)]];
+                let mut all = vec![vec![button(AGAIN, t!("Try again"), true), back(false)]];
                 let mut parts = Vec::new();
                 let force = uninstall::may_force(&self.shared);
                 if force {
-                    all.push(vec![button(FORCE, "Remove without uninstaller", false)]);
+                    all.push(vec![button(FORCE, t!("Remove without uninstaller"), false)]);
                 }
                 parts.push(buttons(all));
                 if force {
                     parts.push(Part::Hint(
-                        "Without the uninstaller, Task Control looks for its files and settings \
-                         and shows them to you. Nothing is removed before you have said yes."
+                        t!(
+                            "Without the uninstaller, Task Control looks for its files and settings \
+                             and shows them to you. Nothing is removed before you have said yes."
+                        )
                             .into(),
                     ));
                 }
-                let title = format!("{name} is still installed");
+                let title = tf!("{app} is still installed", app = name);
                 vec![(status("info_circle", title, why), parts)]
             }
             Step::Failed(why) => {
-                let all = vec![vec![button(AGAIN, "Try again", true), back(false)]];
-                let title = "This did not work".to_string();
+                let all = vec![vec![button(AGAIN, t!("Try again"), true), back(false)]];
+                let title = t!("This did not work").to_string();
                 vec![(status("danger_triangle", title, why), vec![buttons(all)])]
             }
             Step::Searching => vec![(
                 status(
                     "magnifier",
-                    format!("Looking for what {name} left behind"),
-                    "Files, settings and shortcuts, in the places where apps keep them. This only \
-                     looks. Then you see what was found, and choose.",
+                    tf!("Looking for what {app} left behind", app = name),
+                    t!(
+                        "Files, settings and shortcuts, in the places where apps keep them. This only \
+                         looks. Then you see what was found, and choose."
+                    ),
                 ),
                 vec![],
             )],
             Step::Finds(all, notes) => self.found_items(flow, all, notes),
             Step::Removing { done, of } => {
-                let text = "Files go to the Recycle Bin. Registry entries were saved before.";
-                let title = format!("Removing what {name} left");
+                let text = t!("Files go to the Recycle Bin. Registry entries were saved before.");
+                let title = tf!("Removing what {app} left", app = name);
                 vec![
                     (status("restart", title, text), vec![]),
                     (Item::Progress(*done, *of), vec![buttons(vec![vec![stop]])]),
@@ -277,11 +291,11 @@ impl Installed {
                 let (title, text) = words::outcome(o);
                 let mut first = vec![back(true)];
                 if !o.kept.is_empty() {
-                    first.push(button(KEPT_AGAIN, "Try the rest again", false));
+                    first.push(button(KEPT_AGAIN, t!("Try the rest again"), false));
                 }
                 let mut all = vec![first];
                 if o.backup.is_some() && !self.restored {
-                    let mut put = button(PUT_BACK, "Put registry entries back", false);
+                    let mut put = button(PUT_BACK, t!("Put registry entries back"), false);
                     put.enabled = !self.puts_back();
                     all.push(vec![put]);
                 }
@@ -292,9 +306,13 @@ impl Installed {
                 };
                 let mut parts = vec![buttons(all)];
                 if !o.kept.is_empty() {
-                    let n = words::count(o.kept.len(), "thing is", "things are");
+                    let text = tn!(
+                        n = o.kept.len(),
+                        "{n} thing is still there",
+                        "{n} things are still there"
+                    );
                     parts.push(Part::Space(12.0));
-                    parts.push(Part::Verdict(format!("{n} still there"), false));
+                    parts.push(Part::Verdict(text, false));
                 }
                 let mut out = vec![(status(icon, title, &text), parts)];
                 out.extend((0..o.kept.len()).map(|i| (Item::Kept(i), vec![])));
@@ -308,32 +326,36 @@ impl Installed {
         let forced = words::forced(&flow.app, all);
         let mut parts = Vec::new();
         if notes.restart {
-            let text = "Restart the PC to finish. What goes with the restart is not listed here.";
+            let text =
+                t!("Restart the PC to finish. What goes with the restart is not listed here.");
             parts.push(Part::Verdict(text.into(), false));
         }
         if !notes.not_searched.is_empty() {
             let places = notes.not_searched.join(", ");
-            parts.push(Part::Hint(format!(
-                "Not everything was searched: {places}."
+            parts.push(Part::Hint(tf!(
+                "Not everything was searched: {places}.",
+                places = places
             )));
         }
         if all.is_empty() {
             let title = match forced {
-                true => format!("Nothing of {name} was found"),
-                false => format!("{name} is gone and left nothing behind"),
+                true => tf!("Nothing of {app} was found", app = name),
+                false => tf!("{app} is gone and left nothing behind", app = name),
             };
-            let back = vec![vec![button(BACK, "Back to the list", true)]];
+            let back = vec![vec![button(BACK, t!("Back to the list"), true)]];
             parts.push(Part::Buttons(back, Line::Full));
-            let text = "There is nothing more to do.";
+            let text = t!("There is nothing more to do.");
             return vec![(Item::Status("check", title, text.into()), parts)];
         }
         let sum = Sum::of(all.iter()).words();
         let title = match forced {
-            true => format!("{name}: {sum} found"),
-            false => format!("{name} is gone. It left {sum}."),
+            true => tf!("{app}: {things} found", app = name, things = sum),
+            false => tf!("{app} is gone. It left {things}.", app = name, things = sum),
         };
-        let text = "They do no harm if they stay. What you remove can be brought back: files from \
-                    the Recycle Bin, registry entries from here.";
+        let text = t!(
+            "They do no harm if they stay. What you remove can be brought back: files from \
+             the Recycle Bin, registry entries from here."
+        );
         let mut out = vec![(Item::Status("check", title, text.into()), parts)];
         for class in [Class::Sure, Class::Probably] {
             if self.group(class).next().is_none() {
@@ -351,7 +373,7 @@ impl Installed {
                         parts.push(Part::Hint(named.full));
                     }
                     if named.path.is_some() {
-                        let show = button(SHOW, "Show in Explorer", false);
+                        let show = button(SHOW, t!("Show in Explorer"), false);
                         parts.push(Part::Buttons(vec![vec![show]], Line::Quiet));
                     }
                 }
@@ -389,13 +411,13 @@ impl Installed {
         ui.add(Widget::new(HEAD, Role::Text, line, a.name.clone()));
 
         let (now, over) = step_of(&flow.step);
-        let widths = STEPS_NAMES.map(|s| 28.0 + g.text_width(s, LABEL).ceil() + 1.0);
+        let widths = STEPS_NAMES.map(|s| 28.0 + g.text_width(lang::get(s), LABEL).ceil() + 1.0);
         let gap = (r.w - widths.iter().sum::<f32>()) / 3.0 - 16.0;
         let gap = gap.clamp(4.0, 40.0);
         let (mut x, y) = (r.x, r.y + 36.0);
         let all = steps(flow);
         for i in all.clone() {
-            let name = STEPS_NAMES[i];
+            let name = lang::get(STEPS_NAMES[i]);
             let done = i < now || i == now && over;
             let current = i == now && !over;
             let disc = rect(x, y + 4.0, 20.0, 20.0);
@@ -426,9 +448,17 @@ impl Installed {
             }
             x += gap + 8.0;
         }
-        let state = if over { "done" } else { "now" };
         let n = (now + 1).saturating_sub(all.start).max(1);
-        let text = format!("Step {n} of {}: {}, {state}", all.len(), STEPS_NAMES[now]);
+        let (of, step) = (all.len(), lang::get(STEPS_NAMES[now]));
+        let text = match over {
+            true => tf!(
+                "Step {n} of {of}: {step}, done",
+                n = n,
+                of = of,
+                step = step
+            ),
+            false => tf!("Step {n} of {of}: {step}, now", n = n, of = of, step = step),
+        };
         ui.add(Widget::new(
             STEPS,
             Role::Text,
@@ -444,20 +474,21 @@ impl Installed {
         let (y, h) = (r.y + 14.0, 32.0);
         let n = sum.n();
         let label = if n == 0 {
-            "Remove".to_string()
+            t!("Remove").to_string()
         } else {
-            format!("Remove {n}")
+            tf!("Remove {n}", n = n)
         };
         let w = kit::button_width(g, &label);
         let at = rect(r.x + r.w - w, y, w, h);
-        let leave = "Leave everything";
+        let leave = t!("Leave everything");
         let leave_w = kit::button_width(g, leave);
         let left = rect(at.x - 8.0 - leave_w, y, leave_w, h);
         let line = rect(r.x, y, (left.x - 12.0 - r.x).max(0.0), h);
+        let of = self.order.len();
         let text = match (n, sum.size()) {
-            (0, _) => "Nothing is ticked".into(),
-            (n, s) if s.is_empty() => format!("{n} of {} ticked", self.order.len()),
-            (n, s) => format!("{n} of {} ticked, {s}", self.order.len()),
+            (0, _) => t!("Nothing is ticked").into(),
+            (n, s) if s.is_empty() => tf!("{n} of {of} ticked", n = n, of = of),
+            (n, s) => tf!("{n} of {of} ticked, {size}", n = n, of = of, size = s),
         };
         g.text(&text, line, NAME, t.text, Align::Left);
         ui.add(Widget::new(TICKED, Role::Text, line, text));
@@ -503,7 +534,7 @@ impl Installed {
             }
             Item::Progress(done, of) => {
                 let (x, w) = (r.x + STATUS_X, r.w - STATUS_X);
-                let text = format!("{done} of {of}");
+                let text = tf!("{done} of {of}", done = done, of = of);
                 let text_w = g.text_width(&text, SMALL).ceil() + 1.0;
                 let at = rect(x + w - text_w, r.y + 8.0, text_w, 20.0);
                 g.text(&text, at, SMALL, t.text, Align::Right);
@@ -517,7 +548,7 @@ impl Installed {
                     PROGRESS,
                     Role::Image,
                     at,
-                    format!("{text} removed"),
+                    tf!("{done} of {of} removed", done = done, of = of),
                 ));
             }
             Item::Group(class) => self.draw_group(g, ui, r, *class, t),
@@ -553,12 +584,12 @@ impl Installed {
         let ticked = self.group(class).filter(|i| all[*i].ticked).count();
         let (name, text) = match class {
             Class::Sure => (
-                "Surely its own",
-                "They were in its folder or have exactly its name.",
+                t!("Surely its own"),
+                t!("They were in its folder or have exactly its name."),
             ),
             Class::Probably => (
-                "Maybe not its own",
-                "The name is only similar. Look at each one before you tick it.",
+                t!("Maybe not its own"),
+                t!("The name is only similar. Look at each one before you tick it."),
             ),
         };
         let id = GROUPS + class as u32;
@@ -586,13 +617,14 @@ impl Installed {
             line.h,
         );
         let many = match (shown, ticked) {
-            (false, 0) => format!("{}, not ticked", sum.words()),
+            (false, 0) => tf!("{things}, not ticked", things = sum.words()),
             _ => sum.words(),
         };
         g.text(&many, count, SMALL, t.text_secondary, Align::Left);
         let below = rect(line.x, r.y + 25.0, line.w, 20.0);
         g.text(text, below, SMALL, t.text_secondary, Align::Left);
-        let value = format!("{}, {ticked} ticked. {text}", sum.words());
+        let value = tf!("{things}, {n} ticked.", things = sum.words(), n = ticked);
+        let value = format!("{value} {text}");
         ui.add(Widget {
             action: if folds { id } else { 0 },
             value,
@@ -613,12 +645,12 @@ impl Installed {
             ui.add(Widget {
                 action: tick,
                 selected: on == Some(true),
-                value: format!("{ticked} of {}", sum.n()),
+                value: tf!("{done} of {of}", done = ticked, of = sum.n()),
                 ..Widget::new(
                     tick,
                     Role::Switch,
                     rect(r.x - 5.0, r.y + 1.0, 28.0, 28.0),
-                    format!("Tick all: {name}"),
+                    tf!("Tick all: {name}", name = name),
                 )
             });
         }
@@ -650,7 +682,11 @@ impl Installed {
         g.icon(named.icon, at, t.text_secondary);
         let end = r.x + r.w - w - 12.0;
         draw_lines(g, (&f.why, &named.place), (r.x + NAME_X, r.y, end), t);
-        let ticked = if f.ticked { "Ticked" } else { "Not ticked" };
+        let ticked = if f.ticked {
+            t!("Ticked")
+        } else {
+            t!("Not ticked")
+        };
         ui.add(Widget {
             action: id,
             selected: f.ticked,
@@ -670,7 +706,7 @@ impl Installed {
                 tick,
                 Role::Switch,
                 rect(r.x - 5.0, r.y + 1.0, 28.0, 28.0),
-                format!("Remove {}", named.place),
+                tf!("Remove {what}", what = named.place),
             )
         });
     }

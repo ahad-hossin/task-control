@@ -22,6 +22,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_SPACE, VK_UP,
 };
 
+use crate::lang;
 use crate::recorder::{lock, Reply, Shared};
 use crate::system::Answer;
 use crate::ui::apps;
@@ -146,8 +147,8 @@ impl Screen for Page {
             (ui.focus, ui.keyboard) = (Some(id), true);
         }
         let y = r.y + 8.0;
-        let next = parts::tab(g, ui, TAB, (r.x + MARGIN, y), ("Recent", !self.on), t);
-        let end = parts::tab(g, ui, TAB + 1, (next, y), ("Installed", self.on), t);
+        let next = parts::tab(g, ui, TAB, (r.x + MARGIN, y), (t!("Recent"), !self.on), t);
+        let end = parts::tab(g, ui, TAB + 1, (next, y), (t!("Installed"), self.on), t);
         if let Some(flow) = self.installed.flow.as_ref().filter(|_| !self.on) {
             // It waits for the user, or will.
             g.rrect(
@@ -157,7 +158,7 @@ impl Screen for Page {
                 None,
             );
             if let Some(w) = ui.widgets.last_mut() {
-                w.value = format!("Uninstalling {}", flow.app.name);
+                w.value = tf!("Uninstalling {app}", app = flow.app.name);
             }
         }
         // Its own space at the top is what the tabs leave.
@@ -460,14 +461,14 @@ impl Installed {
     }
 
     fn answer(&mut self, ask: Ask, reply: Reply) -> bool {
-        const FAILED: &str = "This did not work. Try again.";
+        let failed = t!("This did not work. Try again.");
         match (ask, reply) {
             (Ask::Registry, Reply::System(Answer::Installed(all))) => {
                 self.registry = Some(all);
                 self.merge();
             }
             (Ask::Registry, _) => {
-                self.registry = Some(Err(FAILED.into()));
+                self.registry = Some(Err(failed.into()));
                 self.merge();
             }
             (Ask::Store, Reply::System(Answer::InstalledStore(all))) => {
@@ -475,7 +476,7 @@ impl Installed {
                 self.merge();
             }
             (Ask::Store, _) => {
-                self.store = Some(Err(FAILED.into()));
+                self.store = Some(Err(failed.into()));
                 self.merge();
             }
             (Ask::Backups, Reply::System(Answer::Backups(all))) => self.backups = all,
@@ -483,17 +484,17 @@ impl Installed {
             (Ask::PutBack(app), reply) => {
                 let done = match reply {
                     Reply::System(Answer::Done(done)) => done,
-                    _ => Err(FAILED.into()),
+                    _ => Err(failed.into()),
                 };
                 self.restored = done.is_ok();
                 self.message = match done {
-                    Ok(()) => format!("The registry entries of {app} are back."),
+                    Ok(()) => tf!("The registry entries of {app} are back.", app = app),
                     Err(why) => why,
                 };
             }
             (Ask::Reveal, Reply::System(Answer::Done(Err(why)))) => self.message = why,
             (Ask::Reveal, Reply::System(_)) => return false,
-            (Ask::Reveal, _) => self.message = FAILED.into(),
+            (Ask::Reveal, _) => self.message = failed.into(),
             (Ask::End(name), reply) => self.ended(&name, reply),
         }
         true
