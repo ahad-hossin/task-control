@@ -28,7 +28,12 @@ static PLAY: extern "C" fn() = {
     extern "C" fn play() {
         let exe = std::env::current_exe().unwrap_or_default();
         let name = exe.file_name().unwrap_or_default().to_string_lossy();
-        if ["taskcontrol.exe", "taskcontrol.new.exe"].contains(&&*name) {
+        let ours = [
+            "taskcontrol.exe",
+            "taskcontrol.new.exe",
+            "taskcontrol.update.exe",
+        ];
+        if ours.contains(&&*name) {
             std::process::exit(app::start(running_copy));
         }
     }
@@ -37,6 +42,10 @@ static PLAY: extern "C" fn() = {
 
 /// Shows no window: writes its process ID into the file `shown` instead. The file `hang` makes it
 /// ignore `WM_CLOSE`, and `WM_APP` makes it crash.
+///
+/// These files are only for a new version, not for the one of `install_old`: `mute`, it never says
+/// that it works; `off`, it says that the history is off; `crash`, it ends when it shall show its
+/// window; `upgrade`, it opens the history, which changes an old one.
 fn running_copy(copy: app::Copy) -> i32 {
     unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         if m != WM_CLOSE {
@@ -47,6 +56,13 @@ fn running_copy(copy: app::Copy) -> i32 {
         }
         LRESULT(0)
     }
+    let new = !fs::read(std::env::current_exe().unwrap())
+        .unwrap()
+        .ends_with(b"old");
+    let told = |name: &str| new && data(name).exists();
+    let dir = copy.shared.data_dir.as_deref();
+    let dir = dir.filter(|_| told("upgrade"));
+    let mut history = dir.and_then(|dir| db::open(dir).unwrap().0);
     let class = wide(CLASS);
     let class = PCWSTR(class.as_ptr());
     unsafe {
@@ -71,12 +87,18 @@ fn running_copy(copy: app::Copy) -> i32 {
             None,
         )
         .unwrap();
+        if !told("mute") {
+            alive(!told("off"));
+        }
         loop {
             let show = [copy.guard.show_event()];
             let flags = MWMO_INPUTAVAILABLE;
             if MsgWaitForMultipleObjectsEx(Some(&show), INFINITE, QS_ALLINPUT, flags)
                 == WAIT_OBJECT_0
             {
+                if told("crash") {
+                    return 1;
+                }
                 fs::write(data("shown"), std::process::id().to_string()).unwrap();
             }
             let mut msg = MSG::default();
@@ -84,6 +106,9 @@ fn running_copy(copy: app::Copy) -> i32 {
                 match msg.message {
                     WM_APP => std::ptr::without_provenance_mut::<u64>(8).write_volatile(1),
                     WM_QUIT => {
+                        if let Some(history) = history.take() {
+                            history.close_clean();
+                        }
                         ended();
                         return 0;
                     }
@@ -136,6 +161,7 @@ fn names_are_the_test_ones() {
         EXE,
         NEW,
         OLD,
+        UPDATE,
         RESTORE,
         STATE_KEY,
         LINK,
@@ -148,13 +174,40 @@ fn names_are_the_test_ones() {
     ] {
         assert!(name.contains(" Test"), "{name}");
     }
-    assert!([EXE, NEW, OLD, RESTORE].iter().all(|f| f.starts_with(DIR)));
+    assert!([EXE, NEW, OLD, UPDATE, RESTORE]
+        .iter()
+        .all(|f| f.starts_with(DIR)));
 }
 
 #[test]
 fn versions_compare_by_number() {
     assert!(newer("0.10.0", "0.9.9") && newer("1.0", "0.9.9") && newer("0.1.1", "0.1"));
     assert!(!newer("0.1.0", "0.1.0") && !newer("0.1.0", "0.2.0") && !newer("junk", "0.1.0"));
+}
+
+#[test]
+fn a_start_counts_once_the_copy_says_so() {
+    let (long, short) = (Duration::from_secs(60), Duration::from_millis(500));
+    let wait = |said, runs, limit, alone| wait_alive(|| said, || runs, limit, alone);
+    assert_eq!(wait(Some(OPEN), true, long, long), Ok(true));
+    // It has said so, and is replaced or closed already.
+    assert_eq!(wait(Some(OFF), false, long, long), Ok(false));
+    // It crashed, or never gets ready.
+    for said in [Some(WAITS), Some(77), None] {
+        let begun = Instant::now();
+        let ended = wait(said, false, long, short).unwrap_err();
+        let slow = wait(said, true, short, long).unwrap_err();
+        assert!(ended.contains("ended again") && slow.contains("in time"));
+        assert!((short * 2..long).contains(&begun.elapsed()));
+    }
+    // One crash that another copy follows is not the end.
+    let begun = Instant::now();
+    let said = || (begun.elapsed() > short * 4).then_some(OPEN);
+    let runs = || (begun.elapsed().as_millis() / 400).is_multiple_of(2);
+    assert_eq!(wait_alive(said, runs, long, short * 2), Ok(true));
+    // Nobody waits, and this is not the installed copy.
+    alive(true);
+    assert_eq!(reg::number(Root::Machine, STATE_KEY, ALIVE), Ok(None));
 }
 
 #[test]
@@ -824,6 +877,106 @@ fn admin_install_fails_at() {
     }
 }
 
+/// The new version starts and answers, and still does not work.
+#[test]
+#[ignore = "needs admin"]
+fn admin_a_new_version_that_does_not_work_is_taken_back() {
+    let Some(_clean) = Clean::start() else { return };
+    let _com = Com::new();
+    install_old();
+    let before = seen();
+    let waits = || {
+        let values = reg::values(Root::Machine, STATE_KEY).unwrap();
+        values.iter().any(|name| name == ALIVE)
+    };
+    for (files, why) in [
+        (&["mute"][..], "not ready in time"),
+        (&["crash", "mute"], "ended again"),
+        (&["mute", "hang"], "not ready in time"),
+    ] {
+        for file in files {
+            fs::write(data(file), "").unwrap();
+        }
+        let (code, text) = put_in(|_| Ok(())).unwrap_err();
+        println!("{files:?}: {code} {text:?}");
+        for file in files {
+            fs::remove_file(data(file)).unwrap();
+        }
+        assert!(code == 1 && text.contains(why) && !text.contains("Still to do"));
+        until("the old copy runs", || !copies().is_empty());
+        assert!(show_window(15));
+        assert_eq!(seen(), before, "{files:?}");
+        assert!(!waits());
+    }
+    put_in(|_| Ok(())).unwrap();
+    assert!(!waits());
+}
+
+/// The new version changes the history, and the old one gets it back as it was.
+#[test]
+#[ignore = "needs admin"]
+fn admin_the_history_goes_back_with_the_program() {
+    use crate::db::tests::{contents, make_version_1, version_of};
+    let Some(_clean) = Clean::start() else { return };
+    let _com = Com::new();
+    install_old();
+    let before = seen();
+    let file = data("history.db");
+    make_version_1(&file, true);
+    let history = contents(&file);
+    fs::write(data("upgrade"), "").unwrap();
+    // It is closed by a message, then by force, and once it has opened nothing.
+    for (tries, files) in [&["mute"][..], &["mute", "hang"], &["off"]]
+        .iter()
+        .enumerate()
+    {
+        for name in *files {
+            fs::write(data(name), "").unwrap();
+        }
+        let (code, text) = put_in(|_| Ok(())).unwrap_err();
+        println!("{files:?}: {code} {text:?}");
+        for name in *files {
+            fs::remove_file(data(name)).unwrap();
+        }
+        assert!(code == 1 && !text.contains("Still to do"));
+        until("the old copy runs", || !copies().is_empty());
+        assert!(show_window(15));
+        assert_eq!(seen(), before, "{files:?}");
+        assert_eq!(version_of(&file), 1);
+        assert!(
+            contents(&file) == history,
+            "{files:?}: the history has changed"
+        );
+        let kept = fs::read_dir(DATA_DIR).unwrap().filter(|f| {
+            let name = f.as_ref().unwrap().file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("history.damaged-") && name.ends_with(".db")
+        });
+        assert_eq!(kept.count(), tries + 1);
+    }
+    put_in(|_| Ok(())).unwrap();
+    assert_eq!(version_of(&file), db::VERSION);
+    assert!(contents(&file) == history && data("history.v1.bak").exists());
+}
+
+/// Written by the program or left by a power cut, and in no way a user can change.
+#[test]
+#[ignore = "needs admin"]
+fn admin_user_cannot_change_an_update() {
+    let Some(_clean) = Clean::start() else { return };
+    let _com = Com::new();
+    put_in(|_| Ok(())).unwrap();
+    fs::copy(std::env::current_exe().unwrap(), UPDATE).unwrap();
+    let before = seen();
+    let job = "change the update";
+    assert_eq!(run_child_unelevated("setup::tests::child", job), 0);
+    assert_eq!(seen(), before);
+    // It goes with the program.
+    let out = take_out(false, &|_| Ok(())).unwrap().1;
+    assert!(out.removed && out.failed.is_empty(), "{out:?}");
+    assert!(!Path::new(DIR).exists());
+}
+
 #[test]
 #[ignore = "needs admin"]
 fn admin_folder_refused() {
@@ -970,6 +1123,14 @@ fn child() {
             no_file(fs::write(data("lock"), "x"));
             assert!(reg::set_text(Root::Machine, ENTRY, "UninstallString", "x").is_err());
             task::tests::try_to_change(denied);
+        }
+        "change the update" => {
+            assert!(!single::is_elevated());
+            assert!(fs::read(UPDATE).is_ok());
+            no_file(OpenOptions::new().append(true).open(UPDATE).map(drop));
+            no_file(fs::remove_file(UPDATE));
+            no_file(fs::rename(UPDATE, format!("{UPDATE} moved")));
+            assert!(reg::create(Root::Machine, STATE_KEY, false).is_err());
         }
         "run" => {
             task::run().unwrap();

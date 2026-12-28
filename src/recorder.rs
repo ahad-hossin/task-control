@@ -195,6 +195,8 @@ pub struct Shared {
     /// `WM_SETTINGS` is posted after each change. What the database keeps there for itself is as
     /// it was when the file was opened: do not use it.
     pub settings: Mutex<HashMap<String, String>>,
+    /// Whether the history could be opened. Set once, when that is known.
+    pub history: OnceLock<bool>,
     /// The user has paused recording: detectors and sensors stand still.
     pub paused: AtomicBool,
     /// The app that is being uninstalled. Changed by the thread "uninstall".
@@ -252,6 +254,7 @@ impl Shared {
             frames: Mutex::default(),
             stutter: Mutex::default(),
             settings: Mutex::default(),
+            history: OnceLock::new(),
             paused: AtomicBool::new(false),
             uninstall: Mutex::default(),
             uninstall_ctl: Default::default(),
@@ -699,6 +702,7 @@ impl Writer {
     /// checked first, and neither rows nor a stop may wait for that.
     fn open(&mut self) {
         let Some(dir) = self.shared.data_dir.clone() else {
+            let _ = self.shared.history.set(false);
             return; // refused folder: live view only, and the caller has said why
         };
         let tx = self.tx.clone();
@@ -715,6 +719,8 @@ impl Writer {
     }
 
     fn off(&mut self, why: Notice) {
+        // Not after it was open once.
+        let _ = self.shared.history.set(false);
         self.store = Store::Off;
         self.rows = Vec::new();
         self.waiting = Vec::new();
@@ -879,6 +885,7 @@ impl Writer {
                 if !self.adopt(from) {
                     return self.off(Notice::DbOff);
                 }
+                let _ = self.shared.history.set(true);
                 if let OpenOutcome::Recovered { kept } = outcome {
                     self.shared.notify(Notice::DbRecovered(kept));
                 }
@@ -1812,6 +1819,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// An installation waits for this.
+    #[test]
+    fn it_is_known_whether_the_history_is_open() {
+        let dir = test_dir("known");
+        let (shared, tx, thread) = ready(&dir);
+        assert_eq!(shared.history.get(), Some(&true));
+        tx.send(WriterMsg::Stop).unwrap();
+        thread.join().unwrap();
+        // A refused folder.
+        let shared = Shared::new(None);
+        let (tx, thread) = spawn_writer(shared.clone());
+        sync(&shared, &tx);
+        assert_eq!(shared.history.get(), Some(&false));
+        tx.send(WriterMsg::Stop).unwrap();
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn wait_stop_ends_early_only_at_the_end() {
         let shared = Shared::new(None);
@@ -1940,6 +1965,7 @@ mod tests {
         while notices(&shared, &Notice::DbTooNew(99)) == 0 {
             sleep(Duration::from_millis(5));
         }
+        assert_eq!(shared.history.get(), Some(&false));
         tx.send(WriterMsg::Row(row(1))).unwrap();
         tx.send(WriterMsg::Stop).unwrap();
         thread.join().unwrap();

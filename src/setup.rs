@@ -61,12 +61,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::block;
+use crate::db;
 use crate::etw;
 use crate::place;
 use crate::recorder::Shared;
 use crate::reg::{self, Root};
 use crate::sensors::driver::{self, Removal};
-use crate::single::{self, wide, Sd, Why, SHOW_EVENT};
+use crate::single::{self, wide, Folder, Sd, Why, SHOW_EVENT};
 use crate::ui::fmt;
 use taskmgr::Redirect;
 
@@ -91,6 +92,8 @@ pub const STATE_KEY: &str = name!(r"SOFTWARE\Task Control", "");
 pub(crate) const CLASS: &str = name!("TaskControl.Controller", "");
 const NEW: &str = name!(r"C:\Program Files\Task Control", r"\taskcontrol.new.exe");
 const OLD: &str = name!(r"C:\Program Files\Task Control", r"\taskcontrol.old.exe");
+/// A new version that was downloaded. It installs itself: see `update::load`.
+pub(crate) const UPDATE: &str = name!(r"C:\Program Files\Task Control", r"\taskcontrol.update.exe");
 const RESTORE: &str = name!(
     r"C:\Program Files\Task Control",
     r"\restore-task-manager.reg"
@@ -147,20 +150,25 @@ pub fn install(quiet: bool) -> i32 {
 }
 
 const NOT_INSTALLED: &str = "Task Control was not installed.";
+const NOT_STARTED: &str = "The installation did not start.";
 
-/// Installs from the running copy: runs the installer and waits for it. If all goes well, that ends
-/// this copy. The error is what the installer says.
+/// Installs from the running copy: see `install_from`.
 pub(crate) fn install_here() -> Done {
-    let started = std::env::current_exe().and_then(|exe| {
-        Command::new(exe)
-            .args(["--install", "--quiet"])
-            .creation_flags(CREATE_NO_WINDOW.0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-    });
-    let out = started.map_err(|e| format!("The installation did not start. {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| format!("{NOT_STARTED} {e}"))?;
+    install_from(&exe)
+}
+
+/// Has this file install itself and waits for it. If all goes well, that ends the running copy. The
+/// error is what the installer says.
+pub(crate) fn install_from(exe: &Path) -> Done {
+    let started = Command::new(exe)
+        .args(["--install", "--quiet"])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output();
+    let out = started.map_err(|e| format!("{NOT_STARTED} {e}"))?;
     if out.status.success() {
         return Ok(());
     }
@@ -367,6 +375,25 @@ pub fn take_restored() -> bool {
         && reg::delete_value(Root::Machine, STATE_KEY, RESTORED).is_ok()
 }
 
+/// In `STATE_KEY`, only while an installation waits for the copy it has started.
+const ALIVE: &str = "Alive";
+const WAITS: u32 = 0;
+const OPEN: u32 = 1;
+const OFF: u32 = 2;
+/// A large history is copied first.
+const ALIVE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 20 } else { 5 * 60 });
+/// How long no copy may run meanwhile. One that has crashed starts another one at once.
+const ALONE: Duration = Duration::from_secs(5);
+
+/// The running copy works: its window loop runs, and it knows whether the history is `open`. Tells
+/// the installation that waits for this, if there is one.
+pub(crate) fn alive(open: bool) {
+    let m = Root::Machine;
+    if installed() && matches!(reg::number(m, STATE_KEY, ALIVE), Ok(Some(WAITS))) {
+        let _ = reg::set_number(m, STATE_KEY, ALIVE, if open { OPEN } else { OFF });
+    }
+}
+
 /// The running copy has the show event.
 pub fn started(shared: &Arc<Shared>) {
     taskmgr::started(shared);
@@ -509,6 +536,17 @@ fn put_in(at: impl Fn(char) -> Done) -> Result<(), (i32, String)> {
     ))
 }
 
+/// A failure is undone. A power cut or a kill is not, and leaves this, in which nothing is half:
+/// - a to e: the old version, installed as before. The new files beside it go at the next
+///   installation (c) or removal; `UPDATE` already when `update` looks at it the next time.
+/// - f: the same, but it was closed. It starts at the next sign-in, or when the user starts it.
+/// - g to i: the new version, by one rename of a whole file that has run once (d). It starts in the
+///   same way: the task names the same file. The old one is kept beside it as `OLD`, and the entry in
+///   Installed apps may show the old number, both until the next installation.
+/// - j: the same. The history is whole, as it was or changed, and `db::go_back` keeps it so. `ALIVE`
+///   stays at `WAITS` and the next start answers it, which nobody reads.
+///
+/// So after a power cut from g on, nothing goes back to the old version by itself.
 fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
     // a. May we, and is this a good idea?
     if installed() {
@@ -631,14 +669,95 @@ fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
     at('i')?;
 
     // j. Start it the way it will always start.
-    undo.add(|| close(copies().into_iter().filter(|c| c.installed).collect()));
+    let before = look_at_history()?;
+    undo.add(move || {
+        // In this order: the history is not given back while a copy uses it.
+        // Again, as a copy that crashes at its end has started another one.
+        for _ in 0..3 {
+            close(copies().into_iter().filter(|c| c.installed).collect())?;
+        }
+        let _ = reg::delete_value(Root::Machine, STATE_KEY, ALIVE);
+        if reg::values(Root::Machine, STATE_KEY).is_ok_and(|v| v.is_empty()) {
+            let _ = reg::delete_key(Root::Machine, STATE_KEY);
+        }
+        give_history_back(before)
+    });
+    reg::create(Root::Machine, STATE_KEY, false)
+        .and_then(|_| reg::set_number(Root::Machine, STATE_KEY, ALIVE, WAITS))
+        .map_err(|e| format!("The registry could not be written. {}", plain(e)))?;
     task::run().map_err(|e| format!("The installed copy did not start. {}", plain(e)))?;
     if !show_window(15) {
         return Err("The installed copy started but did not answer.".into());
     }
+    let said = || reg::number(Root::Machine, STATE_KEY, ALIVE).ok().flatten();
+    let runs = || copies().iter().any(|c| c.installed);
+    let open = wait_alive(said, runs, ALIVE_WAIT, ALONE)?;
+    // A history that is off for another reason was so before.
+    if !open && before.goes_up() {
+        return Err("The installed copy could not take over the history.".into());
+    }
     at('j')?;
+    let _ = reg::delete_value(Root::Machine, STATE_KEY, ALIVE);
     let _ = remove(OLD); // otherwise the next installation does it
     Ok(())
+}
+
+/// Waits for `alive`. True: the history is open.
+fn wait_alive(
+    said: impl Fn() -> Option<u32>,
+    runs: impl Fn() -> bool,
+    limit: Duration,
+    alone: Duration,
+) -> Done<bool> {
+    let begun = Instant::now();
+    let mut seen = begun;
+    while begun.elapsed() < limit {
+        match said() {
+            Some(OPEN) => return Ok(true),
+            Some(OFF) => return Ok(false),
+            _ => {}
+        }
+        if runs() {
+            seen = Instant::now();
+        } else if seen.elapsed() >= alone {
+            return Err("The installed copy ended again right after its start.".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Err("The installed copy started but was not ready in time.".into())
+}
+
+/// The data folder with its handles, between two copies: no other can start in it. `None`: there is
+/// none that a copy would use.
+fn hold_history() -> Done<Option<(PathBuf, [Owned<HANDLE>; 2])>> {
+    let mut held = None;
+    for_5_s(|| match single::claim(&place::current(), false) {
+        Folder::Held(dir, folder, lock) => {
+            held = Some((dir, [folder, lock]));
+            Ok(())
+        }
+        Folder::Busy => Err("Another program is using the data folder of Task Control.".into()),
+        Folder::Refused(_) => Ok(()),
+    })?;
+    Ok(held)
+}
+
+fn look_at_history() -> Done<db::Before> {
+    let held = hold_history()?;
+    Ok(held.map_or_else(db::Before::default, |(dir, _held)| db::Before::look(&dir)))
+}
+
+fn give_history_back(before: db::Before) -> Done {
+    let failed = |e: String| {
+        format!(
+            "The history is complete, but the old version cannot open it. Install the new version \
+             again to use it. {e}"
+        )
+    };
+    match hold_history().map_err(failed)? {
+        Some((dir, _held)) => db::go_back(&dir, before).map_err(|e| failed(e.to_string())),
+        None => Ok(()),
+    }
 }
 
 /// Creates the folder or opens the one that is there. Someone else's folder is refused: whoever
@@ -986,7 +1105,7 @@ fn remove_program(everything: bool) -> Done<Option<String>> {
         Ok(_) => Some(open_dir()?.0),
         Err(_) => None,
     };
-    for file in [NEW, OLD, RESTORE] {
+    for file in [NEW, OLD, UPDATE, RESTORE] {
         for_5_s(|| remove(file))?;
     }
     // A driver that waits for a restart may keep its mark: by it, a new installation or another

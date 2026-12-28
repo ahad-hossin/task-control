@@ -76,7 +76,7 @@ use crate::alerts::Cause;
 use crate::place;
 use crate::recorder::{lock, NewAlert, Notice, Query, Shared, WriterMsg};
 use crate::sample::{self, SamplerCmd};
-use crate::setup::CLASS;
+use crate::setup::{self, CLASS};
 use crate::single::{wide, Guard};
 use crate::steady;
 use icons::Seg;
@@ -281,6 +281,8 @@ struct Controller {
     /// `alerts_gen` as it was last looked at.
     alerts: Cell<u32>,
     slots: RefCell<[Slot; 2]>,
+    /// An installation that waits for it has been told that all this works.
+    said_alive: Cell<bool>,
     /// The settings file has been read, so a changed shortcut is the user's doing.
     loaded: Cell<bool>,
 }
@@ -313,6 +315,7 @@ impl Controller {
             paused: Cell::default(),
             alerts: Cell::default(),
             slots: RefCell::default(),
+            said_alive: Cell::default(),
             loaded: Cell::default(),
         }
     }
@@ -350,6 +353,17 @@ impl Controller {
             // Settings only sets the flag, from a window on this thread.
             if !self.over.get() {
                 self.set_paused(self.shared.paused.load(Relaxed));
+                self.say_alive();
+            }
+        }
+    }
+
+    /// Once, as soon as something was handled here and the writer knows how it is about the history.
+    /// If that comes last, the next `WM_TICK` leads here.
+    fn say_alive(&self) {
+        if let Some(open) = self.shared.history.get() {
+            if !self.said_alive.replace(true) {
+                setup::alive(*open);
             }
         }
     }
@@ -1207,6 +1221,30 @@ mod tests {
     }
 
     // ----- Without a desktop -----
+
+    /// The loop itself, without a window: messages of the thread are enough.
+    #[test]
+    fn an_installation_hears_of_it_once_the_loop_runs() {
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        let shared = Shared::new(None);
+        let none = HWND::default();
+        let ctl = Controller::new(shared.clone(), None, none, Box::new(|| ()));
+        let show = unsafe { Owned::new(CreateEventW(None, false, false, None).unwrap()) };
+        let pump = || {
+            let thread = unsafe { GetCurrentThreadId() };
+            for msg in [WM_NULL, WM_QUIT] {
+                unsafe { PostThreadMessageW(thread, msg, WPARAM(0), LPARAM(0)) }.unwrap();
+            }
+            ctl.pump(*show);
+        };
+        pump();
+        assert!(!ctl.said_alive.get(), "the history is still being opened");
+        shared.history.set(true).unwrap();
+        assert!(!ctl.said_alive.get());
+        pump();
+        assert!(ctl.said_alive.get());
+        ctl.tray.stop();
+    }
 
     #[test]
     fn toggle_closes_only_a_window_that_is_in_front() {

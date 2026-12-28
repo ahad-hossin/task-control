@@ -14,7 +14,7 @@ use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_ProgramData};
 use super::taskmgr::{self, Redirect};
 use super::{
     all_done, driver_is_marked, for_5_s, installed, known_folder, plain, programs_dir, task, Done,
-    Step, DIR_SDDL, ENTRY, EXE, LINK, NEW, OLD, RESTORE, STATE_KEY,
+    Step, DIR_SDDL, ENTRY, EXE, LINK, NEW, OLD, RESTORE, STATE_KEY, UPDATE,
 };
 use crate::block;
 use crate::place;
@@ -170,7 +170,7 @@ pub(super) const TRACES: &[Trace] = &[
         step: Step::Program,
         writers: &["setup.rs"],
         look: || {
-            let mut found = present(&[NEW, OLD, RESTORE]);
+            let mut found = present(&[NEW, OLD, UPDATE, RESTORE]);
             if !installed() {
                 found.extend(present(&[EXE])); // otherwise see `delete_after_us`
             }

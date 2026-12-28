@@ -8,6 +8,7 @@
 //! - A damaged file is renamed and kept. It is never deleted, overwritten or written to.
 //! - A file of an older version is copied to `history.v<N>.bak` before it is changed, and changed in one
 //!   transaction: whenever the program ends, the file is of the old version or of the new one.
+//! - An installation that failed puts that copy back, see `go_back`, and sets the newer file aside.
 
 use std::collections::HashMap;
 use std::fs;
@@ -16,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::config::DbConfig;
 use rusqlite::types::ValueRef;
-use rusqlite::{ffi, Connection, ErrorCode, OptionalExtension, Result};
+use rusqlite::{ffi, Connection, ErrorCode, OpenFlags, OptionalExtension, Result};
 use windows::core::HSTRING;
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
@@ -466,18 +467,21 @@ fn version_2() -> String {
     sql
 }
 
-/// Moves a damaged database and its `-wal` and `-shm` files to a name that is not in use and returns the new
-/// path of the main file. On an error every file is back under its old name.
-fn set_aside(path: &Path, stamp: &str) -> Result<PathBuf> {
-    let with = |p: &Path, suffix: &str| {
-        let mut s = p.as_os_str().to_owned();
-        s.push(suffix);
-        PathBuf::from(s)
-    };
-    // `rename` replaces an existing file on Windows, so a free name is looked for first. An existence check
-    // that fails counts as "in use".
-    let taken = |p: &Path| p.try_exists().unwrap_or(true);
-    let kept = (1..1000)
+fn with(p: &Path, suffix: &str) -> PathBuf {
+    let mut s = p.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+/// An existence check that fails counts as "in use".
+fn taken(p: &Path) -> bool {
+    p.try_exists().unwrap_or(true)
+}
+
+/// A name for the history at `path` when another takes its place. `rename` replaces an existing file on
+/// Windows, so one is looked for that is not in use, also not by a log.
+fn free_name(path: &Path, stamp: &str) -> Result<PathBuf> {
+    (1..1000)
         .map(|k| {
             let tail = if k == 1 {
                 String::new()
@@ -487,7 +491,13 @@ fn set_aside(path: &Path, stamp: &str) -> Result<PathBuf> {
             path.with_file_name(format!("history.damaged-{stamp}{tail}.db"))
         })
         .find(|kept| !["", "-wal", "-shm"].iter().any(|s| taken(&with(kept, s))))
-        .ok_or_else(|| io_err("no free name for the damaged history file"))?;
+        .ok_or_else(|| io_err("no free name for the old history file"))
+}
+
+/// Moves a damaged database and its `-wal` and `-shm` files to a name that is not in use and returns the new
+/// path of the main file. On an error every file is back under its old name.
+fn set_aside(path: &Path, stamp: &str) -> Result<PathBuf> {
+    let kept = free_name(path, stamp)?;
     // The main file goes last: if a step fails, the database is still where it was.
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     for suffix in ["-wal", "-shm", ""] {
@@ -504,6 +514,99 @@ fn set_aside(path: &Path, stamp: &str) -> Result<PathBuf> {
         moved.push((src, dst));
     }
     Ok(kept)
+}
+
+/// The history as it was before another version of the program was started.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Before {
+    /// `None`: there was none. 0: it could not be read, or is not ours.
+    version: Option<i64>,
+    /// When its copy was made, if there is one from an earlier time.
+    copied: Option<SystemTime>,
+}
+
+impl Before {
+    /// `dir` is held, and no copy of the program runs.
+    pub fn look(dir: &Path) -> Before {
+        let path = dir.join(FILE);
+        if !taken(&path) {
+            return Before::default();
+        }
+        let version = version_of(&path).unwrap_or(0);
+        Before {
+            version: Some(version),
+            copied: modified(&backup_path(&path, version, "bak")),
+        }
+    }
+
+    /// This program can use it only after changing it.
+    pub fn goes_up(&self) -> bool {
+        self.version.is_some_and(|v| (1..VERSION).contains(&v))
+    }
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Of a file that is not changed by it. 0: not ours.
+fn version_of(path: &Path) -> Result<i64> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(Duration::from_secs(2))?;
+    let number = |name: &str| conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0));
+    let id: i64 = number("application_id")?;
+    if id != APP_ID {
+        return Ok(0);
+    }
+    number("user_version")
+}
+
+/// Gives an older program back the history it can read, after this one has changed it: the copy from before
+/// the change. The newer file is set aside and never deleted; what was recorded since the change is only in
+/// there. `dir` is held, and no copy of the program runs.
+///
+/// There is a whole `history.db` at every moment, since a program that starts and finds none begins a new
+/// one. Ended in the middle, by a kill or a power cut, it is
+/// - up to the last step the newer file, with the copy still beside it, and perhaps a second name for it;
+/// - after that the older one, which a newer program just changes again.
+///
+/// So nobody has to clean up anything. An error means that `history.db` is still the newer file.
+pub fn go_back(dir: &Path, before: Before) -> Result<()> {
+    let path = dir.join(FILE);
+    let Some(was) = before.version.filter(|_| taken(&path)) else {
+        return Ok(());
+    };
+    match version_of(&path) {
+        Ok(now) if now > was => {}
+        Err(e) if was > 0 => return Err(e),
+        _ => return Ok(()),
+    }
+    // First, as a log belongs to the name and would be read into the older file.
+    let conn = Connection::open(&path)?;
+    conn.busy_timeout(Duration::from_secs(2))?;
+    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    conn.close().map_err(|(_, e)| e)?;
+    if busy != 0 || fs::metadata(with(&path, "-wal")).is_ok_and(|m| m.len() > 0) {
+        return Err(io_err("another program is using the history"));
+    }
+    let copy = backup_path(&path, was, "bak");
+    let made = modified(&copy).filter(|made| Some(*made) != before.copied);
+    if made.is_none() || version_of(&copy)? != was {
+        // It was not changed but began anew, because it was damaged. That one is kept already.
+        return set_aside(&path, &stamp(unix_now())).map(drop);
+    }
+    let kept = free_name(&path, &stamp(unix_now()))?;
+    // A second name for the same file. ReFS may not have that.
+    fs::hard_link(&path, &kept)
+        .or_else(|_| {
+            fs::copy(&path, &kept)?;
+            fs::OpenOptions::new().write(true).open(&kept)?.sync_all()
+        })
+        .and_then(|()| fs::rename(&copy, &path))
+        .map_err(|e| {
+            let _ = remove_if_there(&kept);
+            io_err(e)
+        })
 }
 
 /// `YYYYMMDD-HHMMSS` in UTC.
@@ -1496,7 +1599,7 @@ pub fn disk_ok(free_bytes: u64, was_ok: bool) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::Cell;
     use std::collections::BTreeSet;
     use std::io::{Seek, SeekFrom, Write};
@@ -2718,7 +2821,11 @@ mod tests {
     /// Writes a version 1 file with rows of every level, apps, a device and a setting into `tmp`. With `clean`
     /// off it looks as after a crash: the rows are only in the log.
     fn version_1(tmp: &Temp, clean: bool) {
-        let conn = Connection::open(tmp.file()).unwrap();
+        make_version_1(&tmp.file(), clean);
+    }
+
+    pub(crate) fn make_version_1(file: &Path, clean: bool) {
+        let conn = Connection::open(file).unwrap();
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
             .unwrap();
         conn.execute_batch("PRAGMA page_size=8192; PRAGMA journal_mode=WAL")
@@ -2766,14 +2873,12 @@ mod tests {
         }
     }
 
-    fn version_of(path: &Path) -> i64 {
-        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        let v = conn.query_row("PRAGMA user_version", [], |r| r.get(0));
-        v.unwrap()
+    pub(crate) fn version_of(path: &Path) -> i64 {
+        super::version_of(path).unwrap()
     }
 
     /// Everything a version 1 file holds, one text per row, read from a file of any version.
-    fn contents(path: &Path) -> Vec<String> {
+    pub(crate) fn contents(path: &Path) -> Vec<String> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let id: i64 = conn
             .query_row("PRAGMA application_id", [], |r| r.get(0))
@@ -2993,6 +3098,154 @@ mod tests {
         drop(db);
         assert_eq!(version_of(&d.file()), VERSION);
         assert!(contents(&d.file()) == before);
+    }
+
+    /// The new program has changed the history, and then the old one has to go on with it.
+    #[test]
+    fn the_old_program_gets_its_history_back() {
+        for clean in [true, false] {
+            let tmp = Temp::new(&format!("back-{clean}"));
+            version_1(&tmp, true);
+            let old = contents(&tmp.file());
+            // From an earlier time, and not of this history.
+            fs::write(tmp.bak(), b"an older copy").unwrap();
+            let before = Before::look(&tmp.0);
+            assert!(before.goes_up());
+            // Not changed yet: all stays.
+            go_back(&tmp.0, before).unwrap();
+            assert!(version_of(&tmp.file()) == 1 && tmp.damaged().is_empty());
+
+            let (mut db, _) = tmp.open();
+            db.write_rows(Level::S1, &[s1(END + 5, 1)]).unwrap();
+            match clean {
+                true => db.close_clean(),
+                // Ended by force: what is new is only in the log.
+                false => drop(db),
+            }
+            let new = contents(&tmp.file());
+            assert_eq!(new.len(), old.len() + 1);
+            go_back(&tmp.0, before).unwrap();
+            assert_eq!(version_of(&tmp.file()), 1);
+            assert!(contents(&tmp.file()) == old, "the history has changed");
+            let [kept] = &tmp.damaged()[..] else {
+                panic!("{:?}", tmp.damaged());
+            };
+            assert_eq!(version_of(kept), VERSION);
+            assert!(contents(kept) == new, "what was new is lost");
+            assert!(!tmp.bak().exists() && !with(&tmp.file(), "-wal").exists());
+            // A second time there is nothing to do, and the next try is as the first.
+            go_back(&tmp.0, before).unwrap();
+            assert!(contents(&tmp.file()) == old);
+            let before = Before::look(&tmp.0);
+            assert!(before.goes_up());
+            tmp.open().0.close_clean();
+            go_back(&tmp.0, before).unwrap();
+            assert!(contents(&tmp.file()) == old && tmp.damaged().len() == 2);
+        }
+    }
+
+    #[test]
+    fn a_history_that_was_not_changed_stays() {
+        let tmp = Temp::new("back-same");
+        // None before: the one that began stays.
+        let before = Before::look(&tmp.0);
+        assert!(!before.goes_up());
+        tmp.open().0.close_clean();
+        let file = fs::read(tmp.file()).unwrap();
+        go_back(&tmp.0, before).unwrap();
+        // The same version.
+        let before = Before::look(&tmp.0);
+        assert!(!before.goes_up());
+        go_back(&tmp.0, before).unwrap();
+        assert!(fs::read(tmp.file()).unwrap() == file && tmp.damaged().is_empty());
+        // Not readable, before and after.
+        fs::write(tmp.file(), b"no history").unwrap();
+        let before = Before::look(&tmp.0);
+        assert!(!before.goes_up());
+        go_back(&tmp.0, before).unwrap();
+        assert_eq!(fs::read(tmp.file()).unwrap(), b"no history");
+    }
+
+    /// The new program found it damaged, kept it and began anew. So does the old one: an old copy is not
+    /// taken for the history.
+    #[test]
+    fn a_history_that_began_anew_is_set_aside() {
+        let tmp = Temp::new("back-damaged");
+        version_1(&tmp, true);
+        fs::copy(tmp.file(), tmp.bak()).unwrap();
+        let before = Before::look(&tmp.0);
+        fs::write(tmp.file(), [0xA5; 9000]).unwrap();
+        let (db, outcome) = tmp.open();
+        assert!(matches!(outcome, OpenOutcome::Recovered { .. }));
+        db.close_clean();
+        go_back(&tmp.0, before).unwrap();
+        assert!(!tmp.file().exists() && tmp.bak().exists());
+        assert_eq!(tmp.damaged().len(), 2);
+    }
+
+    #[test]
+    fn a_history_that_cannot_go_back_stays_whole() {
+        let tmp = Temp::new("back-held");
+        version_1(&tmp, true);
+        let before = Before::look(&tmp.0);
+        tmp.open().0.close_clean();
+        let new = contents(&tmp.file());
+        let hold = |path: PathBuf| {
+            let mut file = fs::OpenOptions::new();
+            file.read(true).share_mode(3).open(path).unwrap()
+        };
+        // Each cannot be renamed or replaced.
+        for held in [tmp.file(), tmp.bak()] {
+            let held = hold(held);
+            assert!(go_back(&tmp.0, before).is_err());
+            drop(held);
+            assert!(contents(&tmp.file()) == new && version_of(&tmp.bak()) == 1);
+            assert!(tmp.damaged().is_empty());
+        }
+        // Another program reads it: the log cannot be emptied.
+        let other = Connection::open(tmp.file()).unwrap();
+        other
+            .execute_batch("INSERT INTO meta VALUES('x',1); BEGIN; SELECT * FROM meta")
+            .unwrap();
+        assert!(go_back(&tmp.0, before).is_err());
+        assert_eq!(version_of(&tmp.file()), VERSION);
+        drop(other);
+        go_back(&tmp.0, before).unwrap();
+        assert_eq!(version_of(&tmp.file()), 1);
+    }
+
+    /// What a power cut leaves at each step of `go_back`: the new program, which is still the installed one
+    /// then, opens it with everything in it.
+    #[test]
+    fn killed_at_any_step_of_the_way_back() {
+        let tmp = Temp::new("back-killed");
+        version_1(&tmp, true);
+        let old = contents(&tmp.file());
+        let before = Before::look(&tmp.0);
+        drop(tmp.open());
+        let opens = |tmp: &Temp| {
+            let (db, outcome) = tmp.open();
+            assert_eq!(outcome, OpenOutcome::Opened);
+            drop(db);
+            assert!(contents(&tmp.file()) == old && version_of(&tmp.file()) == VERSION);
+        };
+        // The log is in the file.
+        let conn = Connection::open(tmp.file()).unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        drop(conn);
+        opens(&tmp);
+        // It has a second name, by which it goes on to be the same.
+        let kept = free_name(&tmp.file(), "20261228-000000").unwrap();
+        fs::hard_link(tmp.file(), &kept).unwrap();
+        opens(&tmp);
+        // Tried again from there.
+        go_back(&tmp.0, before).unwrap();
+        assert!(contents(&tmp.file()) == old && version_of(&tmp.file()) == 1);
+        assert_eq!(version_of(&kept), VERSION);
+        // The older file has its place, and the new program is still the installed one.
+        opens(&tmp);
+        assert_eq!(version_of(&tmp.bak()), 1);
     }
 
     type Uses = Vec<(u32, u64, u64)>;

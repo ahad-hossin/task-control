@@ -75,7 +75,7 @@ fn every_place_that_is_written_is_in_the_table() {
     const KNOWN: &[(&str, usize)] = &[
         ("app.rs", 1),
         ("block.rs", 14),
-        ("db.rs", 7),
+        ("db.rs", 11),
         ("dump.rs", 4),
         ("etw.rs", 2),
         ("frames/probe.rs", 1),
@@ -83,7 +83,7 @@ fn every_place_that_is_written_is_in_the_table() {
         ("place.rs", 12),
         ("reg.rs", 3),
         ("sensors/driver.rs", 6),
-        ("setup.rs", 11),
+        ("setup.rs", 14),
         ("setup/leftovers.rs", 1),
         ("setup/task.rs", 1),
         ("setup/taskmgr.rs", 4),
