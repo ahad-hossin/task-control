@@ -151,7 +151,7 @@ impl Screen for Page {
         if let Some(flow) = self.installed.flow.as_ref().filter(|_| !self.on) {
             // It waits for the user, or will.
             g.rrect(
-                rect(end - 12.0, y + 9.0, 6.0, 6.0),
+                rect(end - parts::TAB_GAP - 11.0, y + 7.0, 6.0, 6.0),
                 3.0,
                 Some(t.accent),
                 None,
