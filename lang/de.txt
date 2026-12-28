@@ -2291,6 +2291,9 @@ de: Nicht alles wurde wiederhergestellt.
 en: There was nothing to restore.
 de: Es gab nichts wiederherzustellen.
 
+en: Task Control {old} is installed. Update it to {new}?\n\nYour history and settings stay.
+de: Task Control {old} ist installiert. Auf {new} aktualisieren?\n\nIhr Verlauf und Ihre Einstellungen bleiben erhalten.
+
 en: Everything is as it was before.
 de: Alles ist wie vorher.
 

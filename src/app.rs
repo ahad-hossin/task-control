@@ -217,8 +217,13 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
         return dbinfo(&Place::find(data.as_deref()).dir);
     }
 
-    if std::env::args_os().len() == 1 && setup::start_apart() {
-        return 0;
+    if std::env::args_os().len() == 1 {
+        if setup::start_apart() {
+            return 0;
+        }
+        if let Some(code) = setup::offer_update() {
+            return code;
+        }
     }
 
     open = opens(open, tray, setup::installed());
