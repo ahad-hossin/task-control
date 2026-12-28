@@ -235,9 +235,7 @@ impl Names {
             others.extend(products(&a.name, &a.publisher));
             other_makers.extend(self::makers(&a.publisher));
         }
-        let own = fold(&app.name);
-        let named = world.names.iter().filter(|n| fold(n) != own);
-        others.extend(named.flat_map(|n| self::products(n, "")));
+        others.extend(world.names.iter().flat_map(|n| self::products(n, "")));
         Names {
             products: all,
             claimed,
@@ -539,7 +537,7 @@ fn search_with(
         notes: Notes::default(),
         until: Instant::now() + ALL,
     };
-    for missed in traces.missed.iter().chain(&pc.missed) {
+    for missed in traces.missed.iter().chain(&pc.missed).chain(&world.unread) {
         s.miss(missed.clone());
     }
     // Without the other apps nothing tells whose a name is.
@@ -881,22 +879,26 @@ impl Pc {
         let mut missed = Vec::new();
         let mut apps = Vec::new();
         let mut blind = false;
-        let desk = Desk::read();
-        match &desk {
-            Ok(desk) => {
-                for read in [list::registry(desk), list::store(desk)] {
+        // The user the world was read for. Empty: it was not read at all.
+        let sid = Some(world.sid.clone()).filter(|s| !s.is_empty());
+        match &sid {
+            Some(sid) => {
+                let desk = Desk {
+                    sid: sid.clone(),
+                    donors: Vec::new(),
+                };
+                for read in [list::registry(&desk), list::store(&desk)] {
                     match read {
                         Ok(found) => apps.extend(found),
                         Err(_) => blind = true,
                     }
                 }
             }
-            Err(_) => blind = true,
+            None => blind = true,
         }
         if blind {
             missed.push("The list of installed apps could not be read".into());
         }
-        let sid = desk.ok().map(|d| d.sid);
         Pc {
             starts: starts(world, sid.as_deref(), &mut missed),
             sid,
@@ -1044,6 +1046,7 @@ mod tests {
                 world: World {
                     places: places.into(),
                     names: Vec::new(),
+                    ..World::default()
                 },
                 root,
                 keys: HashMap::new(),
@@ -1359,5 +1362,39 @@ mod tests {
         pc.blind = true;
         assert!(t.finds(&note_with(&a, &pc), &pc).is_empty());
         let _ = fs::remove_dir(&junction);
+    }
+
+    /// The finds through the real guard, over made-up places.
+    #[test]
+    fn what_the_guard_lets_through() {
+        let dir = crate::uninstall::remove::tests::Dir::new("find-guard");
+        let folder = dir.folder(r"PF\Foobar");
+        let a = proven(app("Foobar", "Acme", Some(folder.clone())));
+        let mut world = World::test(&dir.0, &a);
+        world.add_other("Widget", "Acme", Some(dir.folder(r"Local\Acme\Widget")));
+        for at in [
+            r"Local\Acme\Foobar",
+            r"Roaming\Foobar",
+            r"Local\Temp\Foobar",
+        ] {
+            dir.folder(at);
+        }
+        dir.file(r"Local\CrashDumps\foobar.exe.1.dmp");
+        dir.file(r"PF\Foobar\foobar.exe");
+        let t = Tree::new("guard-pc");
+        let pc = t.pc(Vec::new(), Vec::new());
+        let traces = note_with(&a, &pc);
+        let may = |w: &What| world.may_remove(w).is_ok();
+        let (finds, _) = search_with(&traces, &world, &pc, &may);
+        let sure = finds.iter().filter(|f| f.class == Class::Sure).count();
+        assert_eq!((finds.len(), sure), (5, 5), "{finds:?}");
+
+        // A portable app inside Documents is the user's own.
+        let folder = dir.folder(r"Documents\Portable");
+        let inside = app("Portable", "", Some(folder));
+        let world = World::test(&dir.0, &inside);
+        let may = |w: &What| world.may_remove(w).is_ok();
+        let (finds, _) = search_with(&note_with(&inside, &pc), &world, &pc, &may);
+        assert!(finds.is_empty(), "{finds:?}");
     }
 }
