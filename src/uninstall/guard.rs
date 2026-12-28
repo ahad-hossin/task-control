@@ -6,6 +6,7 @@ use std::io::ErrorKind;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 
 use windows::core::{GUID, HSTRING, PWSTR};
 use windows::Management::Deployment::PackageManager;
@@ -14,7 +15,7 @@ use windows::Win32::Foundation::{HANDLE, UNICODE_STRING};
 use windows::Win32::Storage::FileSystem::{
     GetDriveTypeW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
 };
-use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Com::{CoIncrementMTAUsage, CoTaskMemFree};
 use windows::Win32::UI::Shell::{
     FOLDERID_CommonStartMenu, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads,
     FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_Music, FOLDERID_Pictures,
@@ -106,6 +107,12 @@ pub struct World {
     pub(super) machine: bool,
     pub(super) folder: Option<PathBuf>,
     pub(super) entry: Option<(Hive, String)>,
+    /// Its icon or its uninstaller is in that folder: it is more than a claim.
+    pub(super) proven: bool,
+    /// Windows Installer keeps a list of its own, which its entry has to match.
+    pub(super) msi: bool,
+    /// The folder of the desktop user, `C:\Users\name`.
+    pub(super) profile: Option<PathBuf>,
     pub(super) product: String,
     pub(super) maker: Vec<String>,
     /// Of a removed Store app that no other package of it needs.
@@ -192,7 +199,12 @@ fn is_plain(path: &Path) -> bool {
             let device = DEVICES.contains(&stem.as_str())
                 || port
                     .is_some_and(|n| n.chars().count() == 1 && !n.starts_with(char::is_alphabetic));
-            !name.is_empty() && !name.ends_with(['.', ' ']) && !name.contains(odd) && !device
+            // `Name.{ID}` is something else than a folder for the shell.
+            !name.is_empty()
+                && !name.contains(".{")
+                && !name.ends_with(['.', ' '])
+                && !name.contains(odd)
+                && !device
         })
 }
 
@@ -390,7 +402,17 @@ impl World {
 
     fn of(app: &App, sid: &str) -> World {
         let maker = makers(&app.publisher);
+        let uninstaller = match &app.how {
+            How::Command(command) => program_in(command),
+            _ => None,
+        };
+        let mut files = app.icon.iter().chain(&uninstaller);
         World {
+            proven: app
+                .folder
+                .as_ref()
+                .is_some_and(|folder| files.any(|f| inside(f, folder))),
+            msi: matches!(app.how, How::Msi(_)),
             sid: sid.into(),
             machine: matches!(app.origin, Origin::Machine | Origin::Machine32),
             folder: app.folder.clone(),
@@ -641,7 +663,7 @@ impl World {
         self.may_change(hive)?;
         keys::read(hive, key).map_err(|_| LINK)?.ok_or(GONE)?;
         if entry {
-            return Ok(());
+            return if self.msi { Err(WINDOWS) } else { Ok(()) };
         }
         let value = keys::read_value(hive, key, "").map_err(|_| NOT_SAFE)?;
         self.starts_ours(value.ok_or(NOT_SAFE)?)
@@ -723,7 +745,8 @@ impl World {
             Desktop,
         ];
         let theirs = |(p, root): &(Place, PathBuf)| user.contains(p) && inside(path, root);
-        self.machine && !self.places.iter().any(theirs)
+        let profile = self.profile.as_ref().is_some_and(|p| inside(path, p));
+        self.machine && !profile && !self.places.iter().any(theirs)
     }
 
     // ---- Reading this PC ----
@@ -782,6 +805,7 @@ impl World {
         let profile = folder(&FOLDERID_Profile)?;
         self.yours
             .extend(["OneDrive", "Dropbox"].map(|n| profile.join(n)));
+        self.profile = Some(followed(&profile));
         Ok(())
     }
 
@@ -882,8 +906,7 @@ impl World {
 
     fn read_packages(&mut self, desk: &Desk, app: &App) -> Done {
         let failed = |e: windows::core::Error| e.message();
-        let _com = startup::Com::start();
-        let manager = PackageManager::new().map_err(failed)?;
+        let manager = packages().map_err(failed)?;
         let all = if crate::single::is_elevated() {
             manager.FindPackages()
         } else {
@@ -930,7 +953,7 @@ impl World {
             let path = services::full(s.path.trim());
             let file = program_in(&path).unwrap_or_else(|| path.trim_matches('"').into());
             // One of the app itself that stands still goes with it.
-            let own = |f: &PathBuf| inside(&file, f);
+            let own = |f: &PathBuf| self.proven && inside(&file, f);
             if s.run == Run::Stopped && self.folder.as_ref().is_some_and(own) {
                 continue;
             }
@@ -1004,6 +1027,16 @@ fn names_below(path: &Path, root: &Path) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// The list of Store apps. Use only this: the `windows` crate keeps a pointer to what makes it, and
+/// Windows drops that when the last thread is done with COM. So COM stays for good from here on.
+pub(super) fn packages() -> windows::core::Result<PackageManager> {
+    static KEPT: OnceLock<windows::core::Result<()>> = OnceLock::new();
+    // SAFETY: plain call; it is never undone.
+    let keep = || unsafe { CoIncrementMTAUsage() }.map(|_| ());
+    KEPT.get_or_init(keep).clone()?;
+    PackageManager::new()
 }
 
 /// `Name_1.2.3.4_x64__hash` belongs to `Name_hash`.
@@ -1161,6 +1194,7 @@ pub(super) mod tests {
             (r"PF\Foo ", Err(PLAIN)),
             (r"PF\Foo*", Err(PLAIN)),
             (r"PF\nul", Err(PLAIN)),
+            (r"PF\Foo.{21EC2020-3AEA-1069-A2DD-08002B30309D}", Err(PLAIN)),
             (r"PF\COM1.txt", Err(PLAIN)),
             ("PF\\Foo\0", Err(PLAIN)),
             // Windows and us.
@@ -1281,7 +1315,8 @@ pub(super) mod tests {
     #[test]
     fn our_own_rights_are_not_for_the_folders_of_the_user() {
         let dir = Dir::new("rights");
-        let w = World::test(&dir.0, &app(Origin::Machine, "Foo", None));
+        let mut w = World::test(&dir.0, &app(Origin::Machine, "Foo", None));
+        w.profile = Some(dir.0.join("Profile"));
         for (path, ours) in [
             (r"PF\Foo", true),
             (r"ProgramData\Foo", true),
@@ -1292,6 +1327,7 @@ pub(super) mod tests {
             (r"Roaming\Foo", false),
             (r"Roaming\Microsoft\Windows\Start Menu\Foo.lnk", false),
             (r"Desktop\Foo.lnk", false),
+            (r"Profile\Foo", false),
         ] {
             assert_eq!(w.with_our_rights(&dir.0.join(path)), ours, "{path}");
         }
@@ -1312,6 +1348,23 @@ pub(super) mod tests {
         assert_eq!(w.may_offer(&maker), YES);
         w.add_other("Something", "ACME GmbH", None);
         assert_eq!(w.may_offer(&maker), Err(OTHER));
+    }
+
+    #[test]
+    fn what_an_entry_says_about_its_folder() {
+        let folder = PathBuf::from(r"C:\Program Files\Foo");
+        let mut a = app(Origin::Machine, "Foo", Some(folder));
+        let world = |a: &App| World::of(a, "S-1-1");
+        assert!(!world(&a).proven && !world(&a).msi);
+        a.icon = Some(r"C:\Program Files\Foobar\a.exe".into());
+        assert!(!world(&a).proven);
+        a.icon = Some(r"c:\program files\foo\a.exe".into());
+        assert!(world(&a).proven);
+        a.icon = None;
+        a.how = How::Command(r"C:\Program Files\Foo\bin\u.exe /S".into());
+        assert!(world(&a).proven);
+        a.how = How::Msi("{1}".into());
+        assert!(!world(&a).proven && world(&a).msi);
     }
 
     #[test]

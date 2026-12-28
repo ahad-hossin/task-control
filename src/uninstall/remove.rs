@@ -740,6 +740,8 @@ pub(super) mod tests {
             let scratch = temp.with_file_name("scratch");
             let base = if scratch.is_dir() { scratch } else { temp };
             let dir = base.join(format!("uninstall-{}-{name}", std::process::id()));
+            // A run that was ended had the same process ID. Goes through no link.
+            let _ = fs::remove_dir_all(&dir);
             fs::create_dir(&dir).unwrap();
             // Without short names and links, as the guard wants it.
             let real = fs::canonicalize(&dir).unwrap();

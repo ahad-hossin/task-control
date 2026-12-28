@@ -522,6 +522,7 @@ pub(super) mod tests {
                 hive: Hive::User(user_sid().unwrap()),
                 top: format!(r"{TOP}\{name} {}", std::process::id()),
             };
+            let _ = delete(&lab.hive, &lab.top); // of a run that was ended
             reg::create(Root::User, &lab.top, false).unwrap();
             lab
         }

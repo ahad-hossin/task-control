@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::core::{w, Owned, HRESULT, HSTRING, PCWSTR, PWSTR};
-use windows::Management::Deployment::PackageManager;
 use windows::Win32::Foundation::{ERROR_CANCELLED, FILETIME, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Security::{TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_QUERY};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
@@ -27,7 +26,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, SW_SHOWNORMAL};
 
-use super::guard::uninstaller_gone;
+use super::guard::{packages, uninstaller_gone};
 use super::{keys, remove, App, Hive, How, Origin};
 use crate::apps;
 use crate::launch::{self, Found};
@@ -276,9 +275,8 @@ fn run_uninstaller(from: &str, command: &str, exec: Execute) -> i32 {
 }
 
 fn remove_package(name: &str) -> i32 {
-    let _com = startup::Com::start();
     let run = || -> windows::core::Result<HRESULT> {
-        let done = PackageManager::new()?.RemovePackageAsync(&HSTRING::from(name))?;
+        let done = packages()?.RemovePackageAsync(&HSTRING::from(name))?;
         done.join()?.ExtendedErrorCode()
     };
     run().unwrap_or_else(|e| e.code()).0
@@ -515,9 +513,8 @@ fn is_listed(desk: &Desk, app: &App) -> Result<bool, String> {
     let How::Package(name) = &app.how else {
         return Err("Its entry is damaged".into());
     };
-    let _com = startup::Com::start();
     let find = || -> windows::core::Result<bool> {
-        let all = PackageManager::new()?.FindPackagesByUserSecurityId(&HSTRING::from(&desk.sid))?;
+        let all = packages()?.FindPackagesByUserSecurityId(&HSTRING::from(&desk.sid))?;
         for package in all {
             if package
                 .Id()?

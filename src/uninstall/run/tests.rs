@@ -471,3 +471,21 @@ fn pc_uac_question() {
         }
     }
 }
+
+/// Windows drops what is behind `PackageManager` when the last thread is done with COM, while the
+/// `windows` crate keeps a pointer to it.
+#[test]
+fn packages_can_be_asked_for_again() {
+    let desk = Desk::read().unwrap();
+    let mut app = app(Origin::Store, "No.Such_1.0.0.0_x64__abc", None);
+    app.how = How::Package("No.Such_1.0.0.0_x64__abc".into());
+    for _ in 0..5 {
+        let (desk, app) = (desk.clone(), app.clone());
+        let ask = move || {
+            let _com = startup::Com::start();
+            is_listed(&desk, &app)
+        };
+        assert_eq!(std::thread::spawn(ask).join().unwrap(), Ok(false));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
