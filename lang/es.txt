@@ -4707,108 +4707,108 @@ en: {name} did not react any more and was closed.
 es: {name} dejó de reaccionar y se cerró.
 
 en: The PC went to sleep.
-es:
+es: El PC entró en suspensión.
 
 en: The PC woke up.
-es:
+es: El PC salió de la suspensión.
 
 en: Windows ended without shutting down.
-es:
+es: Windows terminó sin apagarse.
 
 en: A drive reports a problem
-es:
+es: Una unidad informa de un problema
 
 en: An app was uninstalled
-es:
+es: Se desinstaló una aplicación
 
 en: A rule of yours acted
-es:
+es: Actuó una de tus reglas
 
 en: The PC was checked for stutter
-es:
+es: Se comprobó si el PC tenía tirones
 
 [src/ui/events.rs]
 
 en: New and updated apps
-es:
+es: Aplicaciones nuevas y actualizadas
 
 en: Camera, microphone, location
-es:
+es: Cámara, micrófono, ubicación
 
 en: Startup and services
-es:
+es: Inicio y servicios
 
 en: Browser extensions
-es:
+es: Extensiones del navegador
 
 en: Slowdowns
-es:
+es: PC lento
 
 en: Crashes and restarts
-es:
+es: Bloqueos y reinicios
 
 en: Temperature and disks
-es:
+es: Temperatura y discos
 
 en: Unread only
-es:
+es: Solo sin leer
 
 en: Mark all as read
-es:
+es: Marcar todo como leído
 
 en: Every event is read
-es:
+es: Todos los eventos están leídos
 
 en: Clear all…
-es:
+es: Borrar todo…
 
 en: There are no events
-es:
+es: No hay eventos
 
 en: Clear all events?
-es:
+es: ¿Borrar todos los eventos?
 
 en: Every event is deleted, read or not, also those that a filter hides now. This cannot be undone.\nThe graphs and the history of your apps stay.
-es:
+es: Se eliminan todos los eventos, leídos o no, también los que ahora oculta un filtro. No se puede deshacer.\nLos gráficos y el historial de tus aplicaciones se conservan.
 
 en: Clear all
-es:
+es: Borrar todo
 
 en: Search events
-es:
+es: Buscar eventos
 
 en: Filter: {group}
-es:
+es: Filtro: {group}
 
 en: Unread
-es:
+es: Sin leer
 
 en: Events cannot be read now
-es:
+es: Ahora no se pueden leer los eventos
 
 en: The history file cannot be used. This page tries again by itself.
-es:
+es: No se puede usar el archivo de historial. Esta página vuelve a intentarlo sola.
 
 en: Reading events…
-es:
+es: Leyendo eventos…
 
 en: No events yet
-es:
+es: Aún no hay eventos
 
 en: New apps, use of the camera, crashes and other changes are listed here.
-es:
+es: Aquí aparecen las aplicaciones nuevas, el uso de la cámara, los bloqueos y otros cambios.
 
 en: No event matches
-es:
+es: Ningún evento coincide
 
 en: Show all events
-es:
+es: Mostrar todos los eventos
 
 en: This PC
-es:
+es: Este PC
 
 en: unread
-es:
+es: sin leer
 
 [src/ui/fmt.rs]
 
@@ -4857,453 +4857,453 @@ es: {day} {month}
 [src/ui/game.rs]
 
 en: In the background
-es:
+es: En segundo plano
 
 en: , {n} stutter
-es:
+es: , {n} tirón
 
 en: , {n} stutters
-es:
+es: , {n} tirones
 
 en: Just started
-es:
+es: Acaba de empezar
 
 en: Playing for {time}
-es:
+es: Jugando desde hace {time}
 
 en: Now {now}, average {all}, slowest 1% {slow}. {since}{more}
-es:
+es: Ahora {now}, media {all}, 1 % más lento {slow}. {since}{more}
 
 en: {behind}{more}. Average {all}, slowest 1% {slow}.
-es:
+es: {behind}{more}. Media {all}, 1 % más lento {slow}.
 
 en: {name}, open details
-es:
+es: {name}, abrir detalles
 
 [src/ui/installed.rs]
 
 en: Recent
-es:
+es: Recientes
 
 en: Installed
-es:
+es: Instaladas
 
 en: Uninstalling {app}
-es:
+es: Desinstalando {app}
 
 en: This did not work. Try again.
-es:
+es: No funcionó. Inténtalo de nuevo.
 
 en: The registry entries of {app} are back.
-es:
+es: Se restauraron las entradas del Registro de {app}.
 
 [src/ui/installed/flow.rs]
 
 en: Look for leftovers
-es:
+es: Buscar restos
 
 en: You choose
-es:
+es: Tú eliges
 
 en: Back to the list
-es:
+es: Volver a la lista
 
 en: Stop after this one
-es:
+es: Parar después de esta
 
 en: Stop waiting
-es:
+es: Dejar de esperar
 
 en: Getting ready
-es:
+es: Preparando
 
 en: Task Control notes what belongs to {app}, to find it again later.
-es:
+es: Task Control anota lo que pertenece a {app} para encontrarlo más tarde.
 
 en: Windows is removing {app}
-es:
+es: Windows está quitando {app}
 
 en: This takes a moment.
-es:
+es: Tarda un momento.
 
 en: Its window is open next to this one.
-es:
+es: Su ventana está abierta al lado de esta.
 
 en: Its window has been open for {n} min.
-es:
+es: Su ventana lleva {n} min abierta.
 
 en: Follow the steps of the uninstaller
-es:
+es: Sigue los pasos del desinstalador
 
 en: If Windows asks for permission, that is part of it. This page goes on by itself when it is through.
-es:
+es: Si Windows pide permiso, es parte del proceso. Esta página continúa sola cuando termine.
 
 en: Use it only if that window has closed and nothing happens here. Task Control then checks whether the app is gone.
-es:
+es: Úsalo solo si esa ventana se ha cerrado y aquí no pasa nada. Task Control comprueba entonces si la aplicación ya no está.
 
 en: Try again
-es:
+es: Volver a intentarlo
 
 en: Remove without uninstaller
-es:
+es: Quitar sin desinstalador
 
 en: Without the uninstaller, Task Control looks for its files and settings and shows them to you. Nothing is removed before you have said yes.
-es:
+es: Sin el desinstalador, Task Control busca sus archivos y ajustes y te los muestra. No se quita nada antes de que digas que sí.
 
 en: {app} is still installed
-es:
+es: {app} sigue instalado
 
 en: This did not work
-es:
+es: No funcionó
 
 en: Looking for what {app} left behind
-es:
+es: Buscando lo que dejó {app}
 
 en: Files, settings and shortcuts, in the places where apps keep them. This only looks. Then you see what was found, and choose.
-es:
+es: Archivos, ajustes y accesos directos, en los lugares donde las aplicaciones los guardan. Esto solo mira. Después ves lo que se encontró y eliges.
 
 en: Files go to the Recycle Bin. Registry entries were saved before.
-es:
+es: Los archivos van a la Papelera de reciclaje. Las entradas del Registro se guardaron antes.
 
 en: Removing what {app} left
-es:
+es: Quitando lo que dejó {app}
 
 en: Try the rest again
-es:
+es: Volver a intentar con el resto
 
 en: Put registry entries back
-es:
+es: Restaurar entradas del Registro
 
 en: {n} thing is still there
-es:
+es: Todavía queda {n} elemento
 
 en: {n} things are still there
-es:
+es: Todavía quedan {n} elementos
 
 en: Restart the PC to finish. What goes with the restart is not listed here.
-es:
+es: Reinicia el PC para terminar. Lo que desaparece con el reinicio no aparece aquí.
 
 en: Not everything was searched: {places}.
-es:
+es: No se buscó en todas partes: {places}.
 
 en: Nothing of {app} was found
-es:
+es: No se encontró nada de {app}
 
 en: {app} is gone and left nothing behind
-es:
+es: {app} ya no está y no dejó nada
 
 en: There is nothing more to do.
-es:
+es: No hay nada más que hacer.
 
 en: {app}: {things} found
-es:
+es: {app}: se encontraron {things}
 
 en: {app} is gone. It left {things}.
-es:
+es: {app} ya no está. Dejó {things}.
 
 en: They do no harm if they stay. What you remove can be brought back: files from the Recycle Bin, registry entries from here.
-es:
+es: No hacen daño si se quedan. Lo que quites se puede recuperar: los archivos, desde la Papelera de reciclaje; las entradas del Registro, desde aquí.
 
 en: Show in Explorer
-es:
+es: Mostrar en el Explorador
 
 en: Step {n} of {of}: {step}, done
-es:
+es: Paso {n} de {of}: {step}, hecho
 
 en: Step {n} of {of}: {step}, now
-es:
+es: Paso {n} de {of}: {step}, ahora
 
 en: Remove {n}
-es:
+es: Quitar {n}
 
 en: Leave everything
-es:
+es: Dejar todo
 
 en: Nothing is ticked
-es:
+es: No hay nada marcado
 
 en: {n} of {of} ticked
-es:
+es: {n} de {of} marcados
 
 en: {n} of {of} ticked, {size}
-es:
+es: {n} de {of} marcados, {size}
 
 en: {done} of {of}
-es:
+es: {done} de {of}
 
 en: {done} of {of} removed
-es:
+es: {done} de {of} quitados
 
 en: Surely its own
-es:
+es: Seguro que son suyos
 
 en: They were in its folder or have exactly its name.
-es:
+es: Estaban en su carpeta o tienen exactamente su nombre.
 
 en: Maybe not its own
-es:
+es: Quizá no sean suyos
 
 en: The name is only similar. Look at each one before you tick it.
-es:
+es: El nombre solo se parece. Mira cada uno antes de marcarlo.
 
 en: {things}, not ticked
-es:
+es: {things}, sin marcar
 
 en: {things}, {n} ticked.
-es:
+es: {things}, {n} marcados.
 
 en: Tick all: {name}
-es:
+es: Marcar todo: {name}
 
 en: Ticked
-es:
+es: Marcado
 
 en: Not ticked
-es:
+es: Sin marcar
 
 en: Remove {what}
-es:
+es: Quitar {what}
 
 [src/ui/installed/list.rs]
 
 en: Files are in the Recycle Bin
-es:
+es: Los archivos están en la Papelera de reciclaje
 
 en: Its settings in the registry are then as they were before you removed them. This does not install the app again.
-es:
+es: Sus ajustes del Registro quedan como estaban antes de que los quitaras. Esto no vuelve a instalar la aplicación.
 
 en: Put the registry entries of {app} back?
-es:
+es: ¿Restaurar las entradas del Registro de {app}?
 
 en: Put back
-es:
+es: Restaurar
 
 en: Windows removes it together with its settings and what it saved on this PC. That does not go to the Recycle Bin.
-es:
+es: Windows la quita junto con sus ajustes y lo que guardó en este PC. Eso no va a la Papelera de reciclaje.
 
 en: Save your work in it first. When it is ended, what is not saved is lost.
-es:
+es: Guarda antes tu trabajo en ella. Al finalizarla, se pierde lo que no esté guardado.
 
 en: Running now: {apps}.
-es:
+es: Ejecutándose ahora: {apps}.
 
 en: {app} is running
-es:
+es: {app} se está ejecutando
 
 en: Uninstall anyway
-es:
+es: Desinstalar de todos modos
 
 en: End and uninstall
-es:
+es: Finalizar y desinstalar
 
 en: Uninstall {app}?
-es:
+es: ¿Desinstalar {app}?
 
 en: this did not work
-es:
+es: no funcionó
 
 en: {app} could not be ended: {why}.
-es:
+es: No se pudo finalizar {app}: {why}.
 
 en: Close it yourself, or choose "{button}".
-es:
+es: Ciérrala tú o elige "{button}".
 
 en: Removed earlier
-es:
+es: Quitadas antes
 
 en: Read again
-es:
+es: Leer de nuevo
 
 en: Search {n} app
-es:
+es: Buscar en {n} aplicación
 
 en: Search {n} apps
-es:
+es: Buscar en {n} aplicaciones
 
 en: Search installed apps
-es:
+es: Buscar aplicaciones instaladas
 
 en: Click an app to uninstall it or to see more about it.
-es:
+es: Haz clic en una aplicación para desinstalarla o ver más sobre ella.
 
 en: Apps from the Store could not be read. Press F5 to try again.
-es:
+es: No se pudieron leer las aplicaciones de la Store. Pulsa F5 para volver a intentarlo.
 
 en: Nothing matches “{query}”
-es:
+es: Nada coincide con “{query}”
 
 en: Reading installed apps…
-es:
+es: Leyendo las aplicaciones instaladas…
 
 en: Installed apps cannot be read now
-es:
+es: Ahora no se pueden leer las aplicaciones instaladas
 
 en: Windows lists no installed apps
-es:
+es: Windows no muestra ninguna aplicación instalada
 
 en: Sort by {column}, {order}
-es:
+es: Ordenar por {column}, {order}
 
 en: Uninstaller gone
-es:
+es: Falta el desinstalador
 
 en: It cannot be uninstalled here.
-es:
+es: No se puede desinstalar aquí.
 
 en: Its uninstaller is gone, so Windows cannot remove it.
-es:
+es: Falta su desinstalador, así que Windows no puede quitarla.
 
 en: Looks for its files and settings and shows them to you. Nothing is removed before you have seen it and said yes.
-es:
+es: Busca sus archivos y ajustes y te los muestra. No se quita nada antes de que lo hayas visto y digas que sí.
 
 en: Asks first. Then you see what is left of it, and decide what goes.
-es:
+es: Primero pregunta. Después ves lo que queda de ella y decides qué se va.
 
 en: Opens its own uninstaller; Windows may ask for permission. Then you see what it left behind, and decide what goes.
-es:
+es: Abre su propio desinstalador; Windows puede pedir permiso. Después ves lo que dejó y decides qué se va.
 
 en: Show folder
-es:
+es: Mostrar carpeta
 
 en: Folder
-es:
+es: Carpeta
 
 [src/ui/installed/words.rs]
 
 en: Name
-es:
+es: Nombre
 
 en(date): Installed
-es:
+es: Instalada
 
 en: Last used
-es:
+es: Último uso
 
 en: Size
-es:
+es: Tamaño
 
 en: A to Z
-es:
+es: de la A a la Z
 
 en: Z to A
-es:
+es: de la Z a la A
 
 en: newest first
-es:
+es: las más nuevas primero
 
 en: oldest first
-es:
+es: las más antiguas primero
 
 en: longest ago first
-es:
+es: las usadas hace más tiempo primero
 
 en: latest first
-es:
+es: las más recientes primero
 
 en: largest first
-es:
+es: las más grandes primero
 
 en: smallest first
-es:
+es: las más pequeñas primero
 
 en: {n} day ago
-es:
+es: hace {n} día
 
 en: {n} days ago
-es:
+es: hace {n} días
 
 en: {n} month ago
-es:
+es: hace {n} mes
 
 en: {n} months ago
-es:
+es: hace {n} meses
 
 en: {n} year ago
-es:
+es: hace {n} año
 
 en: {n} years ago
-es:
+es: hace {n} años
 
 en: {month} {year}
-es:
+es: {month} de {year}
 
 en: Not seen
-es:
+es: No vista
 
 en: Not seen running since Task Control watches
-es:
+es: No se ha visto en ejecución desde que Task Control vigila
 
 en: size not known
-es:
+es: tamaño desconocido
 
 en: more than {size}
-es:
+es: más de {size}
 
 en: {n} thing
-es:
+es: {n} elemento
 
 en: {n} things
-es:
+es: {n} elementos
 
 en: Start menu
-es:
+es: Menú Inicio
 
 en: Registry, {key}
-es:
+es: Registro, {key}
 
 en: (Default)
-es:
+es: (Predeterminado)
 
 en: Value {name}
-es:
+es: Valor {name}
 
 en: Registry, {key}, {name}
-es:
+es: Registro, {key}, {name}
 
 en: Service {name}
-es:
+es: Servicio {name}
 
 en: {names} and {more} more
-es:
+es: {names} y {more} más
 
 en: One of them may belong to another app: {names}.
-es:
+es: Uno de ellos puede pertenecer a otra aplicación: {names}.
 
 en: {n} of them may belong to another app: {names}.
-es:
+es: {n} de ellos pueden pertenecer a otra aplicación: {names}.
 
 en: {n} file or folder goes to the Recycle Bin ({size}).
-es:
+es: {n} archivo o carpeta va a la Papelera de reciclaje ({size}).
 
 en: {n} files and folders go to the Recycle Bin ({size}).
-es:
+es: {n} archivos y carpetas van a la Papelera de reciclaje ({size}).
 
 en: {n} registry entry is saved first and then removed. You can put it back.
-es:
+es: {n} entrada del Registro se guarda primero y luego se elimina. Puedes restaurarla.
 
 en: {n} registry entries are saved first and then removed. You can put them back.
-es:
+es: {n} entradas del Registro se guardan primero y luego se eliminan. Puedes restaurarlas.
 
 en: Remove {n} thing of {app}?
-es:
+es: ¿Quitar {n} elemento de {app}?
 
 en: Remove {n} things of {app}?
-es:
+es: ¿Quitar {n} elementos de {app}?
 
 en: Nothing was removed
-es:
+es: No se quitó nada
 
 en: Removed {n} thing
-es:
+es: Se quitó {n} elemento
 
 en: Removed {n} things
-es:
+es: Se quitaron {n} elementos
 
 en: Files are in the Recycle Bin. To bring one back, choose Restore there.
-es:
+es: Los archivos están en la Papelera de reciclaje. Para recuperar uno, elige allí Restaurar.
 
 en: The registry entries were saved. You can put them back here, or later under "{button}" above the list.
-es:
+es: Las entradas del Registro se guardaron. Puedes restaurarlas aquí o más tarde en "{button}", encima de la lista.
 
 [src/ui/keys.rs]
 
@@ -5388,399 +5388,399 @@ es: En algunos teclados, Ctrl+Alt con una letra escribe caracteres. Elige otra c
 [src/ui/list.rs]
 
 en: Hide Windows programs
-es:
+es: Ocultar programas de Windows
 
 en: Windows, {n} program
-es:
+es: Windows, {n} programa
 
 en: Windows, {n} programs
-es:
+es: Windows, {n} programas
 
 en: Net
-es:
+es: Red
 
 en: Processes
-es:
+es: Procesos
 
 en: Power
-es:
+es: Consumo
 
 en: App type
-es:
+es: Tipo de aplicación
 
 en: Apps
-es:
+es: Aplicaciones
 
 en: Background processes
-es:
+es: Procesos en segundo plano
 
 en: Reading history
-es:
+es: Leyendo el historial
 
 en: Its file cannot be used now. This tries again by itself.
-es:
+es: Ahora no se puede usar su archivo. Se vuelve a intentar solo.
 
 en: The history cannot be read
-es:
+es: No se puede leer el historial
 
 en: The PC may have been off, or recording was paused.
-es:
+es: Puede que el PC estuviera apagado o que el registro estuviera en pausa.
 
 en: No apps were recorded at this time
-es:
+es: No se registraron aplicaciones en este momento
 
 en: Columns
-es:
+es: Columnas
 
 en: Sort by: {name}
-es:
+es: Ordenar por: {name}
 
 en: Paused
-es:
+es: En pausa
 
 en: Search name, publisher or PID
-es:
+es: Buscar por nombre, editor o PID
 
 en: The list is paused
-es:
+es: La lista está en pausa
 
 en: Hold Ctrl to pause the list
-es:
+es: Mantén Ctrl para pausar la lista
 
 en: Priority
-es:
+es: Prioridad
 
 en: Show all {n} processes
-es:
+es: Mostrar los {n} procesos
 
 en: Hide {n} quiet app
-es:
+es: Ocultar {n} aplicación inactiva
 
 en: Hide {n} quiet apps
-es:
+es: Ocultar {n} aplicaciones inactivas
 
 en: Show {n} quiet app
-es:
+es: Mostrar {n} aplicación inactiva
 
 en: Show {n} quiet apps
-es:
+es: Mostrar {n} aplicaciones inactivas
 
 en: unknown
-es:
+es: desconocido
 
 en: Low priority
-es:
+es: Prioridad baja
 
 en: Below normal priority
-es:
+es: Prioridad por debajo de lo normal
 
 en: Normal priority
-es:
+es: Prioridad normal
 
 en: Above normal priority
-es:
+es: Prioridad por encima de lo normal
 
 en: High priority
-es:
+es: Prioridad alta
 
 en: Partly suspended
-es:
+es: Suspendido en parte
 
 en: Suspended
-es:
+es: Suspendido
 
 en: No network
-es:
+es: Sin red
 
 en: Rule removed
-es:
+es: Regla quitada
 
 en: uses the microphone
-es:
+es: usa el micrófono
 
 en: used the microphone
-es:
+es: usó el micrófono
 
 en: uses the camera
-es:
+es: usa la cámara
 
 en: used the camera
-es:
+es: usó la cámara
 
 en: uses your location
-es:
+es: usa tu ubicación
 
 en: used your location
-es:
+es: usó tu ubicación
 
 en: {out}, {what} now
-es:
+es: {out}, {what} ahora
 
 en: {out}, {what} in the last hour
-es:
+es: {out}, {what} en la última hora
 
 en: , part of Windows
-es:
+es: , parte de Windows
 
 en: {out}, {n} process
-es:
+es: {out}, {n} proceso
 
 en: {out}, {n} processes
-es:
+es: {out}, {n} procesos
 
 en: , not running now
-es:
+es: , ahora no se está ejecutando
 
 [src/ui/list/own.rs]
 
 en: No app used this disk in this time
-es:
+es: Ninguna aplicación usó este disco en este tiempo
 
 en: No app used this graphics card in this time
-es:
+es: Ninguna aplicación usó esta tarjeta gráfica en este tiempo
 
 en: This is tried again every minute.
-es:
+es: Se vuelve a intentar cada minuto.
 
 en: Which app used this disk is not known for this time
-es:
+es: No se sabe qué aplicación usó este disco en este tiempo
 
 en: Which app uses this disk is not known now
-es:
+es: Ahora no se sabe qué aplicación usa este disco
 
 en: Windows has not said it yet. This is tried again by itself.
-es:
+es: Windows aún no lo ha dicho. Se vuelve a intentar solo.
 
 en: Which app used this graphics card is not known for this time
-es:
+es: No se sabe qué aplicación usó esta tarjeta gráfica en este tiempo
 
 en: Which app uses this graphics card is not known now
-es:
+es: Ahora no se sabe qué aplicación usa esta tarjeta gráfica
 
 en: Too much disk activity to tell the apps apart
-es:
+es: Demasiada actividad de disco para distinguir las aplicaciones
 
 en: this device
-es:
+es: este dispositivo
 
 en: Apps that used {name}
-es:
+es: Aplicaciones que usaron {name}
 
 en: Apps that use {name}
-es:
+es: Aplicaciones que usan {name}
 
 en: at {time}
-es:
+es: a las {time}
 
 en: now or in the last 5 minutes
-es:
+es: ahora o en los últimos 5 minutos
 
 en: in all of the time shown
-es:
+es: en todo el tiempo mostrado
 
 en: on average in the time shown
-es:
+es: de media en el tiempo mostrado
 
 en: {more}, {part}% not assigned
-es:
+es: {more}, {part}% sin asignar
 
 en: Show all disks
-es:
+es: Mostrar todos los discos
 
 en: Show all GPUs
-es:
+es: Mostrar todas las GPU
 
 [src/ui/list/table.rs]
 
 en: Status
-es:
+es: Estado
 
 en: Read
-es:
+es: Lectura
 
 en: Write
-es:
+es: Escritura
 
 en: GPU mem
-es:
+es: Mem. GPU
 
 en: Threads
-es:
+es: Subprocesos
 
 en: Handles
-es:
+es: Identificadores
 
 en: User
-es:
+es: Usuario
 
 en: Admin
-es:
+es: Admin.
 
 en: Since
-es:
+es: Desde
 
 en: Path
-es:
+es: Ruta
 
 en: Disk read
-es:
+es: Lectura de disco
 
 en: Disk write
-es:
+es: Escritura en disco
 
 en: Graphics memory
-es:
+es: Memoria de gráficos
 
 en: Process ID (PID)
-es:
+es: Id. de proceso (PID)
 
 en: Administrator rights
-es:
+es: Derechos de administrador
 
 en: Running since
-es:
+es: En ejecución desde
 
 en: Ended
-es:
+es: Terminado
 
 en: Efficiency
-es:
+es: Eficiencia
 
 [src/ui/list/table/draw.rs]
 
 en: Administrator
-es:
+es: Administrador
 
 en: Yes
-es:
+es: Sí
 
 en: Dec 28 88:88
-es:
+es: 28 dic 88:88
 
 en: Realtime
-es:
+es: Tiempo real
 
 en: No
-es:
+es: No
 
 en: Choose the columns
-es:
+es: Elegir las columnas
 
 en: Fit {column}
-es:
+es: Ajustar {column}
 
 en: Standard columns
-es:
+es: Columnas estándar
 
 en: Count what an app started as part of it
-es:
+es: Contar lo que inició una aplicación como parte de ella
 
 en: highest first
-es:
+es: el más alto primero
 
 en: lowest first
-es:
+es: el más bajo primero
 
 en: from A to Z
-es:
+es: de la A a la Z
 
 en: from Z to A
-es:
+es: de la Z a la A
 
 en: Sort by {column}
-es:
+es: Ordenar por {column}
 
 en: Width of {column}
-es:
+es: Ancho de {column}
 
 en: Columns scrolled sideways
-es:
+es: Columnas desplazadas de lado
 
 en: Windows processes
-es:
+es: Procesos de Windows
 
 en: {n} processes, open
-es:
+es: {n} procesos, abierto
 
 en: {n} processes, closed
-es:
+es: {n} procesos, cerrado
 
 en: , with {found}
-es:
+es: , con {found}
 
 en: Hide the {count} processes of {app}
-es:
+es: Ocultar los {count} procesos de {app}
 
 en: Show the {count} processes of {app}
-es:
+es: Mostrar los {count} procesos de {app}
 
 en: {n} threads
-es:
+es: {n} subprocesos
 
 en: {n} handles
-es:
+es: {n} identificadores
 
 en: Show the graph
-es:
+es: Mostrar el gráfico
 
 en: Hide the graph
-es:
+es: Ocultar el gráfico
 
 en: Select a row first
-es:
+es: Selecciona primero una fila
 
 en: It has ended
-es:
+es: Ha terminado
 
 en: A priority is for all processes of an app
-es:
+es: La prioridad es para todos los procesos de una aplicación
 
 [src/ui/mod.rs]
 
 en: The window could not be opened
-es:
+es: No se pudo abrir la ventana
 
 en: Task Control keeps running in the tray. You can try to open it again.
-es:
+es: Task Control sigue ejecutándose en el área de notificación. Puedes intentar abrirla de nuevo.
 
 en: &Open
-es:
+es: &Abrir
 
 en: &Pause recording
-es:
+es: &Pausar registro
 
 en: E&xit
-es:
+es: &Salir
 
 en: History file was damaged
-es:
+es: El archivo de historial estaba dañado
 
 en: A new history was started. The old file was kept as {name}.
-es:
+es: Se empezó un historial nuevo. El archivo antiguo se conservó como {name}.
 
 en: History is off
-es:
+es: El historial está desactivado
 
 en: The data folder is not safe to use, so nothing is saved. Live values still work. Folder: {folder}
-es:
+es: No es seguro usar la carpeta de datos, así que no se guarda nada. Los valores en directo siguen funcionando. Carpeta: {folder}
 
 en: Its folder cannot be found: {folder}. Is the drive connected? Open Settings to try again.
-es:
+es: No se encuentra su carpeta: {folder}. ¿Está conectada la unidad? Abre Configuración para volver a intentarlo.
 
 en: Other programs were let into the data folder, so nothing is saved. Open Settings to repair it.
-es:
+es: Se dio acceso a otros programas a la carpeta de datos, así que no se guarda nada. Abre Configuración para repararla.
 
 en: The history was made by a newer version of Task Control. Live values still work, but nothing is saved.
-es:
+es: El historial lo creó una versión más reciente de Task Control. Los valores en directo siguen funcionando, pero no se guarda nada.
 
 en: The history file could not be opened. Live values still work, but nothing is saved.
-es:
+es: No se pudo abrir el archivo de historial. Los valores en directo siguen funcionando, pero no se guarda nada.
 
 en: Some history is lost
-es:
+es: Se ha perdido parte del historial
 
 en: The history file could not be written for an hour. New values are lost until it can be written again.
-es:
+es: No se pudo escribir en el archivo de historial durante una hora. Los valores nuevos se pierden hasta que se pueda volver a escribir.
 
 en: Disk almost full
 es:
