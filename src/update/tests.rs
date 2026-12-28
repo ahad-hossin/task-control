@@ -25,10 +25,10 @@ use windows::Win32::Security::Cryptography::{
 use crate::single::{is_elevated, wide};
 
 /// A key pair that lives as long as the test.
-struct Signer(BCRYPT_KEY_HANDLE);
+pub(super) struct Signer(BCRYPT_KEY_HANDLE);
 
 impl Signer {
-    fn new() -> Signer {
+    pub fn new() -> Signer {
         let mut key = BCRYPT_KEY_HANDLE::default();
         // SAFETY: the handle outlives the calls and is destroyed once, by `drop`.
         unsafe {
@@ -39,7 +39,7 @@ impl Signer {
         Signer(key)
     }
 
-    fn public(&self) -> Key {
+    pub fn public(&self) -> Key {
         let (mut blob, mut len) = ([0; 72], 0);
         let to = Some(&mut blob[..]);
         // SAFETY: the buffer outlives the call.
@@ -49,7 +49,7 @@ impl Signer {
     }
 
     /// `update.txt` with this signed part.
-    fn sign(&self, text: &str) -> Vec<u8> {
+    pub fn sign(&self, text: &str) -> Vec<u8> {
         let (mut hash, mut signature, mut len) = ([0; 32], [0; 64], 0);
         // SAFETY: the buffers outlive the calls.
         unsafe {
@@ -71,7 +71,7 @@ impl Drop for Signer {
     }
 }
 
-fn text() -> String {
+pub(super) fn text() -> String {
     let hash = "0f".repeat(32);
     format!(
         "Task Control update 1\nversion 0.2.0\nsize 4711\nsha256 {hash}\nmin_schema 5\n\
@@ -206,17 +206,17 @@ fn only_a_newer_version_is_offered() {
 }
 
 /// A place for `UpdateSeen` that belongs to one test.
-struct Book(String);
+pub(super) struct Book(String);
 
 impl Book {
-    fn new(test: &str) -> Book {
+    pub fn new(test: &str) -> Book {
         let id = std::process::id();
         let key = format!(r"Software\Task Control Test update {test} {id}");
         reg::create(Root::User, &key, true).unwrap();
         Book(key)
     }
 
-    fn trust<'a>(&'a self, keys: &'a [Key]) -> Trust<'a> {
+    pub fn trust<'a>(&'a self, keys: &'a [Key]) -> Trust<'a> {
         Trust {
             keys,
             root: Root::User,
@@ -224,7 +224,7 @@ impl Book {
         }
     }
 
-    fn seen(&self) -> Option<String> {
+    pub fn seen(&self) -> Option<String> {
         reg::text(Root::User, &self.0, SEEN).unwrap()
     }
 }

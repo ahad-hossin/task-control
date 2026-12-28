@@ -9,7 +9,7 @@ use std::mem::offset_of;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, Row};
 use windows::core::{Owned, BOOL, HSTRING, PCWSTR};
@@ -45,6 +45,7 @@ use crate::db::device_id;
 use crate::events::{self, Event, Kind, Who};
 use crate::recorder::{Notice, Reply, Shared, DEV_DISK, DEV_VOLUME};
 use crate::sample::disk::{identity, unique};
+use crate::update;
 
 // Bits of `Health::state`.
 pub const FAIL_PREDICTED: u32 = 1;
@@ -555,7 +556,9 @@ impl<T: Send + 'static> Helpers<T> {
     }
 }
 
-/// Starts a thread that ends with the process. It stores health and free space once an hour.
+/// Starts a thread that ends with the process. It stores health and free space once an hour, unless
+/// recording is paused. After that it looks for updates, which can hold up the next look at the
+/// disks for 2 minutes.
 pub fn watch(shared: Arc<Shared>) {
     let run = move || {
         // SAFETY: plain call on the current thread. Failing leaves the priority as it is.
@@ -563,12 +566,7 @@ pub fn watch(shared: Arc<Shared>) {
         let mut drives = Helpers(HashMap::new());
         let mut spaces = Helpers(HashMap::new());
         let mut unstored = HashMap::new();
-        let mut wait = FIRST;
-        while !shared.wait_stop(wait) {
-            wait = EVERY;
-            if shared.paused.load(Relaxed) {
-                continue;
-            }
+        let mut look_at_disks = || {
             let found = (0..MAX_DRIVES).filter_map(|i| {
                 let answer = drives.ask(&i.to_string(), LIMIT, move || look(i));
                 answer?.ok()?
@@ -580,6 +578,17 @@ pub fn watch(shared: Arc<Shared>) {
             });
             let space = space.collect();
             keep(&shared, found, space, &mut unstored);
+        };
+        let mut due = Instant::now() + FIRST;
+        let left = |due: Instant| due.saturating_duration_since(Instant::now());
+        while let Some(early) = shared.wait_look(left(due)) {
+            if !early {
+                if !shared.paused.load(Relaxed) {
+                    look_at_disks();
+                }
+                due = Instant::now() + EVERY;
+            }
+            update::daily(&shared);
         }
     };
     let _ = std::thread::Builder::new().name("disks".into()).spawn(run);

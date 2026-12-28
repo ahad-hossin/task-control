@@ -130,7 +130,7 @@ fn progress(news: &News) -> Progress {
 pub(super) fn claim(shared: &Shared, now: Now) -> Done {
     {
         let mut state = lock(&shared.update);
-        if matches!(state.now, Now::Loading(_)) {
+        if matches!(state.now, Now::Looking | Now::Loading(_)) {
             return Err("Task Control is busy with updates already.".into());
         }
         *state = State { now, cancel: false };

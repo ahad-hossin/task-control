@@ -2,6 +2,19 @@
 //!
 //! Everything here comes from the internet, so nothing is used before its signature holds. The
 //! signature covers the version, the size and the hash of the program, and what is new in it.
+//!
+//! For Settings:
+//! - `shown` says what there is to see. `None`: nothing at all, not even the switch, since there is
+//!   no key yet. `WM_SETTINGS` or `WM_QUERY_DONE` comes after each change. It checks a signature and
+//!   reads the registry, so ask it then and not for every frame.
+//! - `switch` for the switch. Switching on looks at once.
+//! - `start` for the click on "Update", with `Shown::Ready` or a `Shown::Failed` that has news. Its
+//!   error is for the user. If all goes well, the installer closes this copy.
+//! - `cancel` while `Shown::Downloading` is not `last`.
+//! - `later` for "Later": from then on `Shown::Ready` says `later`, which hides the card and leaves
+//!   the row.
+//!
+//! GitHub sees the internet address of who asks, and nothing else.
 
 use std::fmt;
 use std::str::FromStr;
@@ -14,14 +27,17 @@ use windows::Win32::Security::Cryptography::{
 
 use crate::db;
 use crate::place::Progress;
-use crate::recorder::{lock, Shared};
+use crate::recorder::{lock, Shared, WriterMsg};
 use crate::reg::{self, Root};
 use crate::setup::{self, STATE_KEY};
 
 pub use load::{cancel, start};
+pub(crate) use look::daily;
+pub use look::{later, shown, switch, Shown};
 
 pub mod fetch;
 pub(crate) mod load;
+mod look;
 #[cfg(test)]
 mod tests;
 
@@ -252,8 +268,12 @@ impl News {
 // Settings.
 /// "1": the user wants to hear of new versions. Anything else is no.
 const ON: &str = "updates";
+/// When GitHub was asked last, in Unix seconds. Not set if it could not be reached.
+const LAST: &str = "updates_last";
 /// `update.txt` of the newest version that was offered. It is judged again whenever it is read.
 const NEWS: &str = "update_news";
+/// The version that the user does not want to be reminded of.
+const LATER: &str = "updates_later";
 
 /// What is being done about updates now, in `Shared::update`.
 #[derive(Default)]
@@ -267,14 +287,22 @@ pub struct State {
 enum Now {
     #[default]
     Idle,
+    Looking,
     Loading(Progress),
     /// What was tried last did not work, and why.
-    #[allow(dead_code)] // until Settings shows it
     Failed(String),
 }
 
 fn setting(shared: &Shared, key: &str) -> Option<String> {
     lock(&shared.settings).get(key).cloned()
+}
+
+/// It holds at once, also while the history cannot be written.
+fn set(shared: &Shared, key: &str, value: String) {
+    lock(&shared.settings).insert(key.into(), value.clone());
+    if let Some(writer) = shared.writer.get() {
+        let _ = writer.send(WriterMsg::Setting(key.into(), value));
+    }
 }
 
 fn is_on(shared: &Shared) -> bool {

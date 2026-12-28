@@ -206,11 +206,18 @@ pub struct Shared {
     pub uninstall: Mutex<Option<uninstall::Flow>>,
     /// How that thread is told to stop, and which flow is the present one.
     pub(crate) uninstall_ctl: uninstall::Ctl,
-    /// Set at the end, and what wakes those in `wait_stop`.
-    ending: Mutex<bool>,
+    /// Set at the end, and what wakes those in `wait_stop` and `wait_look`.
+    ending: Mutex<Ending>,
     ended: Condvar,
     #[cfg(test)]
     pub hooks: Hooks,
+}
+
+#[derive(Default)]
+struct Ending {
+    end: bool,
+    /// Look for updates now.
+    look: bool,
 }
 
 /// SQL of another module, run on the writer thread outside of a transaction. `Db::conn` gives the
@@ -335,13 +342,29 @@ impl Shared {
     pub fn wait_stop(&self, at_most: Duration) -> bool {
         let wait = self
             .ended
-            .wait_timeout_while(lock(&self.ending), at_most, |end| !*end);
-        *wait.unwrap_or_else(PoisonError::into_inner).0
+            .wait_timeout_while(lock(&self.ending), at_most, |ending| !ending.end);
+        wait.unwrap_or_else(PoisonError::into_inner).0.end
+    }
+
+    /// The same for the one thread that also looks for updates: `Some(true)` when it has to do that
+    /// before the time is over, `None` when the program ends.
+    pub(crate) fn wait_look(&self, at_most: Duration) -> Option<bool> {
+        let wait = self
+            .ended
+            .wait_timeout_while(lock(&self.ending), at_most, |e| !e.end && !e.look);
+        let mut ending = wait.unwrap_or_else(PoisonError::into_inner).0;
+        let look = std::mem::take(&mut ending.look);
+        (!ending.end).then_some(look)
+    }
+
+    pub(crate) fn look_now(&self) {
+        lock(&self.ending).look = true;
+        self.ended.notify_all();
     }
 
     /// Lets every `wait_stop` return true from now on.
     pub(crate) fn end(&self) {
-        *lock(&self.ending) = true;
+        lock(&self.ending).end = true;
         self.ended.notify_all();
     }
 
@@ -1851,6 +1874,27 @@ mod tests {
         shared.end();
         assert!(waits.join().unwrap());
         assert!(shared.wait_stop(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn a_look_wakes_only_who_waits_for_it() {
+        let shared = Shared::new(None);
+        assert_eq!(shared.wait_look(Duration::from_millis(20)), Some(false));
+        let (a, b) = (shared.clone(), shared.clone());
+        let looks = std::thread::spawn(move || a.wait_look(Duration::from_secs(60)));
+        let waits = std::thread::spawn(move || b.wait_stop(Duration::from_secs(60)));
+        sleep(Duration::from_millis(50));
+        shared.look_now();
+        assert_eq!(looks.join().unwrap(), Some(true));
+        // Once, also if nobody waited when it was asked for.
+        assert_eq!(shared.wait_look(Duration::ZERO), Some(false));
+        shared.look_now();
+        assert_eq!(shared.wait_look(Duration::from_secs(60)), Some(true));
+        assert!(!waits.is_finished());
+        shared.end();
+        assert!(waits.join().unwrap());
+        shared.look_now();
+        assert_eq!(shared.wait_look(Duration::from_secs(60)), None);
     }
 
     /// The sampler ends first and the writer last, also when the control thread never comes back.
