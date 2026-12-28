@@ -168,7 +168,9 @@ fn filetime(t: FILETIME) -> i64 {
 ///
 /// A process that cannot be opened, or whose ID belongs to another program by now, is named by
 /// its image name. A handle with only the limited right is not kept: the graphics kernel answers
-/// for it as for a process that never used the GPU, which would be recorded as zero use.
+/// for it as for a process that never used the GPU, which would be recorded as zero use. Nor is one
+/// of a process without threads: that is the copy of a program from which a memory dump is written.
+/// It never ends by itself, so with a handle to it, it would stay and block the program's file.
 fn open(p: &ProcRaw) -> (String, Option<Arc<ProcHandle>>) {
     let bare = || {
         if p.image.is_empty() {
@@ -204,7 +206,7 @@ fn open(p: &ProcRaw) -> (String, Option<Arc<ProcHandle>>) {
             Ok(()) => String::from_utf16_lossy(&buf[..len as usize]),
             Err(_) => bare(),
         };
-        (path, full.then(|| Arc::new(h)))
+        (path, (full && p.threads > 0).then(|| Arc::new(h)))
     }
 }
 
@@ -1267,6 +1269,20 @@ mod tests {
     fn field(row: &Row, app: u32, f: usize) -> Option<u64> {
         let e = apps(row).1.into_iter().find(|e| e.id == app)?;
         (e.mask >> f & 1 == 1).then_some(e.v[f])
+    }
+
+    /// Such a copy stayed in the process list, and its file locked, until this program ended.
+    #[test]
+    fn the_copy_of_a_program_is_not_held() {
+        let mut snap = Snapshot::default();
+        let procs = snap.take().unwrap();
+        let me = procs.iter().find(|p| p.key.pid == std::process::id());
+        let mut me = me.unwrap().clone();
+        let (path, handle) = open(&me);
+        assert!(handle.is_some());
+        me.threads = 0;
+        let copy = open(&me);
+        assert!(copy.0 == path && copy.1.is_none());
     }
 
     #[test]
