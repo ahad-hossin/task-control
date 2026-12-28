@@ -1460,6 +1460,7 @@ pub(crate) mod tests {
             &mut line,
             PROCESS_CREATION_FLAGS(0),
             PCWSTR::null(),
+            None,
         );
         std::env::remove_var(CHILD_VAR);
         let made = made.unwrap();

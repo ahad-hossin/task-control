@@ -35,8 +35,9 @@ use windows::Win32::System::Threading::{
     TerminateProcess, UpdateProcThreadAttribute, CREATE_NEW_CONSOLE, CREATE_NO_WINDOW,
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
     LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_CREATE_PROCESS, PROCESS_CREATION_FLAGS,
-    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, STARTUPINFOW,
 };
 use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows::Win32::UI::Shell::SHEvaluateSystemCommandTemplate;
@@ -379,7 +380,7 @@ fn start_limited(
             let dir = profile
                 .as_ref()
                 .map_or(PCWSTR::null(), |p| PCWSTR(p.as_ptr()));
-            let made = start_restricted(app, &mut line, flags, dir).map_err(failed)?;
+            let made = start_restricted(app, &mut line, flags, dir, None).map_err(failed)?;
             (made, Rights::Reduced(format!("{domain}\\{name}")))
         }
     };
@@ -415,7 +416,7 @@ fn donor(pid: u32) -> Option<Owned<HANDLE>> {
 }
 
 /// Not elevated and below high integrity. False if Windows does not say.
-fn limited(process: HANDLE) -> bool {
+pub(crate) fn limited(process: HANDLE) -> bool {
     let mut token = HANDLE::default();
     // SAFETY: the handle is closed by `Owned`.
     let token = unsafe {
@@ -462,6 +463,7 @@ fn start_child_of(
     // SAFETY: `parent`, `env` and the texts outlive the call.
     unsafe {
         create_with(
+            None,
             &[parent],
             startup,
             app,
@@ -474,13 +476,15 @@ fn start_child_of(
     .map_err(|e| e.message())
 }
 
-/// `CreateProcessW` with more attributes, each as its kind, its value and the size of that. The new
-/// process inherits handles only if `startup` has some; name them in the attributes too. The caller
-/// owns the two handles.
+/// `CreateProcessW` with more attributes, each as its kind, its value and the size of that, and with
+/// the rights of `token` instead of ours if there is one. The new process inherits handles only if
+/// `startup` has some; name them in the attributes too. The caller owns the two handles.
 ///
 /// # Safety
 /// The attributes, the texts, which end in NUL, and the environment must live until it returns.
+#[allow(clippy::too_many_arguments)] // those of Windows
 pub(crate) unsafe fn create_with(
+    token: Option<HANDLE>,
     attributes: &[(u32, *const c_void, usize)],
     startup: STARTUPINFOW,
     app: PCWSTR,
@@ -489,7 +493,8 @@ pub(crate) unsafe fn create_with(
     env: Option<*const c_void>,
     dir: PCWSTR,
 ) -> windows::core::Result<PROCESS_INFORMATION> {
-    let (count, mut size) = (attributes.len() as u32, 0);
+    // Room for none is not described.
+    let (count, mut size) = (attributes.len().max(1) as u32, 0);
     // SAFETY: asks for the size only, and fails by design.
     let _ = unsafe { InitializeProcThreadAttributeList(None, count, None, &mut size) };
     let mut buf = vec![0u64; size.div_ceil(8)];
@@ -513,18 +518,17 @@ pub(crate) unsafe fn create_with(
                 UpdateProcThreadAttribute(list, 0, kind as usize, value, size, None, None)
             })
             .and_then(|()| {
-                CreateProcessW(
-                    app,
-                    Some(PWSTR(line.as_mut_ptr())),
-                    None,
-                    None,
-                    inherit,
-                    flags | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
-                    env,
-                    dir,
-                    &startup.StartupInfo,
-                    &mut made,
-                )
+                let line = Some(PWSTR(line.as_mut_ptr()));
+                let flags = flags | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
+                let (startup, made) = (&startup.StartupInfo, &mut made);
+                match token {
+                    Some(_) => CreateProcessAsUserW(
+                        token, app, line, None, None, inherit, flags, env, dir, startup, made,
+                    ),
+                    None => CreateProcessW(
+                        app, line, None, None, inherit, flags, env, dir, startup, made,
+                    ),
+                }
             });
         DeleteProcThreadAttributeList(list);
         result?;
@@ -584,19 +588,32 @@ fn variable(block: &[u16], name: &str) -> Option<Vec<u16>> {
 }
 
 /// Starts it with our own token less the administrator part, at medium integrity. `app` may be
-/// null. The caller owns the two handles.
+/// null. It inherits nothing but `output`, which has to be inheritable, as its error output. The
+/// caller owns the two handles.
 pub(crate) fn start_restricted(
     app: PCWSTR,
     line: &mut [u16],
     flags: PROCESS_CREATION_FLAGS,
     dir: PCWSTR,
+    output: Option<HANDLE>,
 ) -> windows::core::Result<PROCESS_INFORMATION> {
     let access = TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT;
     let token = own_token(access)?;
     let mut low = HANDLE::default();
     let mut sid = [0u32; 17];
     let mut sid_len = size_of_val(&sid) as u32;
-    let mut made = PROCESS_INFORMATION::default();
+    let startup = output.map_or_else(STARTUPINFOW::default, |output| STARTUPINFOW {
+        dwFlags: STARTF_USESTDHANDLES | STARTF_FORCEOFFFEEDBACK,
+        hStdError: output,
+        ..Default::default()
+    });
+    let given = output.as_ref().map(|output| {
+        (
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            (output as *const HANDLE).cast(),
+            size_of::<HANDLE>(),
+        )
+    });
     // SAFETY: the buffers outlive the calls and the sizes are theirs.
     unsafe {
         CreateRestrictedToken(*token, LUA_TOKEN, None, None, None, &mut low)?;
@@ -616,25 +633,17 @@ pub(crate) fn start_restricted(
             &label as *const _ as _,
             label_len,
         )?;
-        let startup = STARTUPINFOW {
-            cb: size_of::<STARTUPINFOW>() as u32,
-            ..Default::default()
-        };
-        CreateProcessAsUserW(
+        create_with(
             Some(*low),
+            given.as_slice(),
+            startup,
             app,
-            Some(PWSTR(line.as_mut_ptr())),
-            None,
-            None,
-            false,
+            line,
             flags,
             None,
             dir,
-            &startup,
-            &mut made,
-        )?;
+        )
     }
-    Ok(made)
 }
 
 #[cfg(test)]

@@ -1,14 +1,28 @@
-use super::fetch::{get, Failure};
+use super::fetch::{child, exit_code, fetch, get, Child, Failure, Wanted};
 use super::*;
 
-use std::io::{Read, Write};
+use std::ffi::{c_void, OsString};
+use std::fs::File;
+use std::io::{ErrorKind, Read, Write};
+use std::mem::ManuallyDrop;
 use std::net::{TcpListener, TcpStream};
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::process::{Command, Stdio};
+use std::ptr::null;
+use std::sync::mpsc::channel;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use windows::core::PWSTR;
+use windows::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
+use windows::Win32::Networking::WinHttp::{
+    WinHttpGetIEProxyConfigForCurrentUser, WINHTTP_CURRENT_USER_IE_PROXY_CONFIG,
+};
 use windows::Win32::Security::Cryptography::{
     BCryptExportKey, BCryptFinalizeKeyPair, BCryptGenerateKeyPair, BCryptSignHash,
 };
+
+use crate::single::{is_elevated, wide};
 
 /// A key pair that lives as long as the test.
 struct Signer(BCRYPT_KEY_HANDLE);
@@ -457,4 +471,348 @@ fn a_silent_server_is_given_up() {
         get(&url, local, 100, &mut Vec::new()),
         Err(Failure::NoConnection)
     );
+}
+
+// ---- the child
+
+/// Not a test of its own: the process that asks, for the tests below. It does what `job:` says and
+/// ends with an exit code.
+#[test]
+#[ignore = "started by other tests"]
+fn fetching_child() {
+    let Some(job) = std::env::args().find_map(|a| a.strip_prefix("job:").map(String::from)) else {
+        return;
+    };
+    let mut out = std::io::stderr();
+    let (kind, what) = job.split_once('|').unwrap();
+    let code = match kind {
+        "get" => exit_code(get(what, local, MAX_PROGRAM, &mut out)),
+        "invalid" => {
+            let anywhere: Rule = |url| split(url.strip_prefix("https://")?, true);
+            exit_code(get(
+                "https://taskcontrol.invalid/a",
+                anywhere,
+                100,
+                &mut out,
+            ))
+        }
+        "hold" => {
+            let _open = TcpStream::connect(what).unwrap();
+            std::thread::sleep(Duration::from_secs(60));
+            0
+        }
+        "parent" => {
+            let _child = run(&format!("hold|{what}"));
+            std::thread::sleep(Duration::from_secs(60));
+            0
+        }
+        "endless" => {
+            while out.write_all(&[7; 4096]).is_ok() {}
+            0
+        }
+        "drip" => {
+            while out.write_all(&[7]).is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            0
+        }
+        "rights" => {
+            let handle = what.parse::<usize>().unwrap() as *mut c_void;
+            // SAFETY: a number that is no handle of a file fails, and nothing is closed.
+            let file = ManuallyDrop::new(unsafe { File::from_raw_handle(handle) });
+            let exe = std::env::current_exe().unwrap().metadata().unwrap().len();
+            let given = file.metadata().is_ok_and(|file| file.len() == exe);
+            write!(out, "admin {}, given {given}", is_elevated()).unwrap();
+            0
+        }
+        "proxy" => {
+            out.write_all(proxy_settings().as_bytes()).unwrap();
+            0
+        }
+        "code" => what.parse().unwrap(),
+        _ => unreachable!(),
+    };
+    std::process::exit(code);
+}
+
+fn job(job: &str) -> [String; 4] {
+    let test = "update::tests::fetching_child";
+    ["--exact", test, "--ignored", &format!("job:{job}")].map(String::from)
+}
+
+fn run(what: &str) -> Child {
+    Child::start(&job(what)).unwrap()
+}
+
+/// The result of a child that has up to 30 seconds, and what it sent.
+fn received(what: &str, max: u64) -> (Result<(), Failure>, Vec<u8>) {
+    let mut out = Vec::new();
+    let result = run(what).receive(max, Duration::from_secs(30), &mut out);
+    (result, out)
+}
+
+#[test]
+fn a_child_brings_the_file() {
+    let body = "0123456789abcdef".repeat(200_000);
+    let (base, server) = serve(&[&found("{base}b"), &file(&body)]);
+    let (result, out) = received(&format!("get|{base}a"), MAX_PROGRAM);
+    assert_eq!(result, Ok(()));
+    assert!(out == body.as_bytes(), "{} bytes", out.len());
+    server.join().unwrap();
+}
+
+#[test]
+fn a_child_says_why_it_failed() {
+    let (base, server) = serve(&[&answer("404 Not Found", "", "no")]);
+    let (result, out) = received(&format!("get|{base}a"), 100);
+    assert_eq!((result, out.len()), (Err(Failure::BadAnswer), 0));
+    server.join().unwrap();
+    use Failure::*;
+    for (code, wanted) in [
+        ("0", Ok(())),
+        ("1", Err(Broken)),
+        ("10", Err(NoConnection)),
+        ("11", Err(NewPlace)),
+        ("15", Err(Off)),
+        ("259", Err(Broken)), // "still running", if it is asked that way
+        ("-1", Err(Broken)),
+    ] {
+        assert_eq!(
+            received(&format!("code|{code}"), 100),
+            (wanted, vec![]),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn a_bad_child_is_ended() {
+    let (result, out) = received("endless|", 100_000);
+    assert_eq!(result, Err(Failure::TooLong));
+    assert!(out.len() <= 100_000 && out.iter().all(|&b| b == 7));
+    // One that says nothing, and one that never comes to an end.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let hold = format!("hold|{}", listener.local_addr().unwrap());
+    for what in [hold.as_str(), "drip|"] {
+        let begun = Instant::now();
+        let result = run(what).receive(100_000, Duration::from_secs(1), &mut Vec::new());
+        assert_eq!(result, Err(Failure::NoConnection), "{what}");
+        assert!(begun.elapsed() < Duration::from_secs(20), "{what}");
+    }
+    // Nowhere to put it.
+    let result = run("drip|").receive(100, Duration::from_secs(30), &mut &mut [0u8; 0][..]);
+    assert_eq!(result, Err(Failure::NotWritten));
+}
+
+/// Waits for a child that connects and then only waits, and lets `end` do its work: the connection
+/// has to break, which only the end of the child does.
+fn ends(listener: &TcpListener, end: impl FnOnce()) {
+    let (mut stream, _) = listener.accept().unwrap();
+    let short = Some(Duration::from_millis(300));
+    stream.set_read_timeout(short).unwrap();
+    let kind = |r: std::io::Result<usize>| r.map_err(|e| e.kind());
+    let waits = kind(stream.read(&mut [0]));
+    assert_eq!(waits, Err(ErrorKind::TimedOut));
+    end();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let ended = kind(stream.read(&mut [0]));
+    assert!(
+        matches!(ended, Ok(0) | Err(ErrorKind::ConnectionReset)),
+        "{ended:?}"
+    );
+}
+
+#[test]
+fn a_child_ends_with_its_parent() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let place = listener.local_addr().unwrap();
+    let child = run(&format!("hold|{place}"));
+    ends(&listener, || drop(child));
+    // Also when the parent is ended from outside.
+    let mut parent = Command::new(std::env::current_exe().unwrap())
+        .args(job(&format!("parent|{place}")))
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    ends(&listener, || parent.kill().unwrap());
+    parent.wait().unwrap();
+}
+
+#[test]
+fn a_child_gets_one_handle_and_no_rights() {
+    let file = File::open(std::env::current_exe().unwrap()).unwrap();
+    let handle = file.as_raw_handle();
+    // SAFETY: the handle is open.
+    unsafe { SetHandleInformation(HANDLE(handle), HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }
+        .unwrap();
+    let (result, out) = received(&format!("rights|{}", handle as usize), 100);
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!((result, out.as_str()), (Ok(()), "admin false, given false"));
+}
+
+#[test]
+fn a_child_is_told_no_address() {
+    let read = |args: &[&str]| Wanted::read(args.iter().map(Into::into));
+    let program = Wanted::Program(version("0.2.0"));
+    assert_eq!(read(&["news"]), Some(Wanted::News));
+    assert_eq!(read(&["program", "0.2.0"]), Some(program));
+    for wanted in [Wanted::News, program] {
+        let args = wanted.args();
+        assert_eq!(args[0], "--fetch");
+        assert_eq!(Wanted::read(args[1..].iter().map(Into::into)), Some(wanted));
+        assert!(allowed(&wanted.url(BASE)).is_some());
+    }
+    let base = "https://github.com/a/b/releases/";
+    let urls = [Wanted::News, program].map(|wanted| wanted.url(base));
+    assert_eq!(
+        urls,
+        [
+            "latest/download/update.txt",
+            "download/v0.2.0/taskcontrol.exe"
+        ]
+        .map(|p| base.to_string() + p)
+    );
+    for args in [
+        &[][..],
+        &["News"],
+        &["news", ""],
+        &["news", "https://github.com/"],
+        &["https://github.com/a"],
+        &["program"],
+        &["program", "0.2"],
+        &["program", "v0.2.0"],
+        &["program", "../0.2.0"],
+        &["program", "0.2.0", "0.3.0"],
+    ] {
+        assert_eq!(read(args), None, "{args:?}");
+    }
+}
+
+#[test]
+fn without_a_key_nothing_is_asked() {
+    if KEYS.is_empty() {
+        let mut out = Vec::new();
+        assert_eq!(fetch(Wanted::News, MAX_NEWS, &mut out), Err(Failure::Off));
+        let args = ["news"].map(OsString::from);
+        assert_eq!(child(args.into_iter()), Failure::Off as i32);
+        assert!(out.is_empty());
+    }
+}
+
+// ---- the proxy
+
+/// What the user has set, as WinHTTP reads it.
+fn proxy_settings() -> String {
+    let mut c = WINHTTP_CURRENT_USER_IE_PROXY_CONFIG::default();
+    // SAFETY: the record outlives the call. Its texts are left to the end of the process.
+    let done = unsafe { WinHttpGetIEProxyConfigForCurrentUser(&mut c) };
+    // SAFETY: Windows gives texts that end in NUL, or none.
+    let text = |p: PWSTR| (!p.is_null()).then(|| unsafe { p.to_string() });
+    let texts = [c.lpszAutoConfigUrl, c.lpszProxy, c.lpszProxyBypass].map(text);
+    format!(
+        "{:?} {} {texts:?}",
+        done.map_err(|e| e.code()),
+        c.fAutoDetect.as_bool()
+    )
+}
+
+#[test]
+fn a_child_sees_our_proxy_settings() {
+    let (result, out) = received("proxy|", 10_000);
+    assert_eq!(result, Ok(()));
+    assert_eq!(String::from_utf8(out).unwrap(), proxy_settings());
+}
+
+/// `INTERNET_PER_CONN_OPTIONW`
+#[repr(C)]
+struct ProxyOption(u32, usize);
+
+/// `INTERNET_PER_CONN_OPTION_LISTW`
+#[repr(C)]
+struct ProxyOptions {
+    size: u32,
+    connection: *const u16,
+    count: u32,
+    error: u32,
+    options: *mut ProxyOption,
+}
+
+/// Changes the proxy of this user, or takes it away.
+fn set_proxy(proxy: Option<&str>) {
+    windows_core::link!("wininet.dll" "system" fn InternetSetOptionW(internet: *const c_void,
+        option: u32, buffer: *const c_void, len: u32) -> i32);
+    let server = wide(proxy.unwrap_or_default());
+    let flags = if proxy.is_some() { 1 | 2 } else { 1 }; // PROXY_TYPE_DIRECT, PROXY_TYPE_PROXY
+    let mut options = [
+        ProxyOption(1, flags),                    // INTERNET_PER_CONN_FLAGS
+        ProxyOption(2, server.as_ptr() as usize), // INTERNET_PER_CONN_PROXY_SERVER
+    ];
+    let list = ProxyOptions {
+        size: size_of::<ProxyOptions>() as u32,
+        connection: null(),
+        count: 2,
+        error: 0,
+        options: options.as_mut_ptr(),
+    };
+    // SAFETY: the record and what it points to outlive the calls. 75 sets it, 39 and 37 tell the
+    // programs that run.
+    unsafe {
+        let done = InternetSetOptionW(null(), 75, (&raw const list).cast(), list.size);
+        assert_ne!(done, 0, "{}", windows::core::Error::from_thread());
+        InternetSetOptionW(null(), 39, null(), 0);
+        InternetSetOptionW(null(), 37, null(), 0);
+    }
+}
+
+/// The proxy of the user is asked, although we have administrator rights and the child has not. It
+/// wants a password and gets none.
+#[test]
+#[ignore = "needs admin and changes the proxy, so only on GitHub's PC"]
+fn admin_a_child_uses_the_proxy_of_the_user() {
+    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+        println!("not on GitHub's PC: nothing done");
+        return;
+    }
+    assert!(is_elevated());
+    struct Back;
+    impl Drop for Back {
+        fn drop(&mut self) {
+            set_proxy(None);
+        }
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _back = Back;
+    set_proxy(Some(&listener.local_addr().unwrap().to_string()));
+    let (tx, asked) = channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = tx.send(head(&mut stream));
+            let login = "Proxy-Authenticate: NTLM\r\nProxy-Authenticate: Negotiate\r\n\
+                         Content-Length: 0\r\n";
+            let answer = answer("407 Proxy Authentication Required", login, "");
+            let _ = stream.write_all(answer.as_bytes());
+        }
+    });
+    // Windows may take a moment to pass the change on.
+    for _ in 0..10 {
+        let (result, out) = received("invalid|", 100);
+        println!("{result:?}, settings {}", proxy_settings());
+        assert!(result.is_err() && out.is_empty());
+        let heads: Vec<String> = asked.try_iter().collect();
+        if !heads.is_empty() {
+            assert_eq!(result, Err(Failure::BadAnswer));
+            assert!(
+                heads[0].starts_with("CONNECT taskcontrol.invalid:443 "),
+                "{heads:?}"
+            );
+            let secret = |head: &String| head.to_lowercase().contains("authorization");
+            assert!(!heads.iter().any(secret), "{heads:?}");
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    panic!("the child did not ask the proxy");
 }

@@ -457,6 +457,7 @@ fn start_writer(
     // SAFETY: the attributes and the texts outlive the call; the handles are new and ours.
     let child = unsafe {
         let made = crate::launch::create_with(
+            None,
             &attributes,
             startup,
             PCWSTR(exe.as_ptr()),

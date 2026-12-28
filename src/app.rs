@@ -35,6 +35,7 @@ use crate::single::{self, Guard, Start};
 use crate::system::locks;
 use crate::ui;
 use crate::uninstall;
+use crate::update::fetch;
 
 /// `crash.log` starts again from empty before it would pass this size.
 const CRASH_MAX: u64 = 256 * 1024;
@@ -153,6 +154,8 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
             }
             // Our own copy saves a memory dump: see `dump::start_writer`.
             Some(dump::CHILD) => return dump::write_child(),
+            // Our own copy asks the network: see `update::fetch`.
+            Some(fetch::CHILD) => return fetch::child(args),
             // Ends here: what follows `--taskmgr` comes from any program and is never read.
             Some("--taskmgr") => return setup::taskmgr::answer_redirect(),
             _ => false,

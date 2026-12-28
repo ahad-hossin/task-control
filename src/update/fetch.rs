@@ -1,14 +1,22 @@
 //! Asks GitHub, by WinHTTP. What comes back is not to be believed before `update::verify`.
 //!
+//! A process of its own does it, for as long as it takes, so that nothing from the internet is read
+//! with administrator rights: see `fetch` and `child`.
+//!
 //! WinHTTP finds the proxy of the user and checks the certificate as Windows always does. It gets
 //! no cookies and never signs in, neither to a server nor to a proxy: a false one would get the
 //! hash of the password.
 
-use std::ffi::c_void;
-use std::io::Write;
+use std::ffi::{c_void, OsString};
+use std::io::{PipeReader, Read, Write};
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
 
-use windows::core::{w, HSTRING, PCWSTR};
+use windows::core::{w, Owned, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{
+    SetHandleInformation, E_ACCESSDENIED, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0,
+};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
@@ -20,18 +28,34 @@ use windows::Win32::Networking::WinHttp::{
     WINHTTP_QUERY_STATUS_CODE,
 };
 
-use super::{Address, Rule};
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
+use windows::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
+use windows::Win32::System::Threading::{
+    GetExitCodeProcess, ResumeThread, TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW,
+    CREATE_SUSPENDED,
+};
+
+use super::{allowed, Address, Rule, Version, BASE, KEYS, MAX_NEWS, MAX_PROGRAM};
+use crate::launch::{limited, start_restricted};
+use crate::single::{is_elevated, join_args, wide};
+
+/// The argument for the process that asks the network.
+pub(crate) const CHILD: &str = "--fetch";
 
 /// How often GitHub may send us on.
 const REDIRECTS: usize = 5;
 /// How long the other side may be silent, in milliseconds.
 const PATIENCE: i32 = if cfg!(test) { 3_000 } else { 30_000 };
 
-/// Why there is no file.
+/// Why there is no file. The numbers are exit codes of the child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
-    /// Also when it broke off on the way.
-    NoConnection,
+    /// Also when it broke off on the way or took too long.
+    NoConnection = 10,
     /// Sent on to a place that is not GitHub: "Get this version by hand."
     NewPlace,
     /// Something else than the file, for example 404.
@@ -39,6 +63,11 @@ pub enum Failure {
     TooLong,
     /// What came could not be passed on.
     NotWritten,
+    /// There is no key yet, so nothing was asked. The child also says it when it is asked for
+    /// something else than a file of ours, or has administrator rights.
+    Off,
+    /// The child could not be started, or ended in another way.
+    Broken,
 }
 
 impl From<windows::core::Error> for Failure {
@@ -189,4 +218,192 @@ fn follow(from: &Address, location: &str, rule: Rule) -> Option<Address> {
         return rule(&format!("{kind}://{host}:{port}{location}"));
     }
     rule(location)
+}
+
+/// What there is to ask for. The child is told this and never an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wanted {
+    /// `update.txt` of the newest version.
+    News,
+    /// The program itself.
+    Program(Version),
+}
+
+impl Wanted {
+    pub(super) fn read(args: impl Iterator<Item = OsString>) -> Option<Wanted> {
+        let args: Vec<_> = args.collect();
+        let args: Option<Vec<_>> = args.iter().map(|arg| arg.to_str()).collect();
+        match args?[..] {
+            ["news"] => Some(Wanted::News),
+            ["program", version] => version.parse().ok().map(Wanted::Program),
+            _ => None,
+        }
+    }
+
+    pub(super) fn args(self) -> Vec<String> {
+        match self {
+            Wanted::News => vec![CHILD.into(), "news".into()],
+            Wanted::Program(version) => {
+                vec![CHILD.into(), "program".into(), version.to_string()]
+            }
+        }
+    }
+
+    pub(super) fn url(self, base: &str) -> String {
+        match self {
+            Wanted::News => format!("{base}latest/download/update.txt"),
+            Wanted::Program(version) => format!("{base}download/v{version}/taskcontrol.exe"),
+        }
+    }
+
+    fn max(self) -> u64 {
+        match self {
+            Wanted::News => MAX_NEWS,
+            Wanted::Program(_) => MAX_PROGRAM,
+        }
+    }
+
+    /// How long it may take in all.
+    fn time(self) -> Duration {
+        match self {
+            Wanted::News => Duration::from_secs(2 * 60),
+            Wanted::Program(_) => Duration::from_secs(30 * 60),
+        }
+    }
+}
+
+/// Writes what is wanted to `out`, at most `max` bytes. Blocks until it is there, for minutes if the
+/// network is slow. After a failure, part of it may have been written.
+pub fn fetch(wanted: Wanted, max: u64, out: &mut dyn Write) -> Result<(), Failure> {
+    if KEYS.is_empty() {
+        return Err(Failure::Off);
+    }
+    let child = Child::start(&wanted.args()).map_err(|_| Failure::Broken)?;
+    child.receive(max, wanted.time(), out)
+}
+
+/// The process that `fetch` starts: `args` is what follows `--fetch`. Returns its exit code, 0 when
+/// the whole file is written.
+pub(crate) fn child(args: impl Iterator<Item = OsString>) -> i32 {
+    let done = match Wanted::read(args) {
+        Some(wanted) if !KEYS.is_empty() && !is_elevated() => {
+            let url = wanted.url(BASE);
+            get(&url, allowed, wanted.max(), &mut std::io::stderr())
+        }
+        _ => Err(Failure::Off),
+    };
+    exit_code(done)
+}
+
+pub(super) fn exit_code(done: Result<(), Failure>) -> i32 {
+    done.map_or_else(|failure| failure as i32, |()| 0)
+}
+
+/// What the child's exit code says. It may be any number.
+fn told(code: u32) -> Result<(), Failure> {
+    use Failure::*;
+    let all = [NoConnection, NewPlace, BadAnswer, TooLong, NotWritten, Off];
+    match code {
+        0 => Ok(()),
+        _ => Err(all
+            .into_iter()
+            .find(|failure| *failure as u32 == code)
+            .unwrap_or(Broken)),
+    }
+}
+
+/// Room in the pipe: what comes between two looks at it.
+const ROOM: u32 = 256 * 1024;
+const LOOK: u32 = 10;
+
+/// Our own program without administrator rights. Any program of the user can change what it does,
+/// so what it sends is worth no more than what the internet sends. It ends with this value, and
+/// also when our process ends in any way.
+pub(super) struct Child {
+    process: Owned<HANDLE>,
+    output: PipeReader,
+    /// Windows ends the child when this is closed.
+    _job: Owned<HANDLE>,
+}
+
+impl Child {
+    /// It inherits one handle, the pipe it writes to. That is its error output, since the test
+    /// program, which is the child in the tests, writes lines of its own to the other.
+    pub(super) fn start(args: &[String]) -> windows::core::Result<Child> {
+        let exe = wide(std::env::current_exe()?);
+        let name = std::iter::once("taskcontrol".to_string());
+        let mut line = join_args(name.chain(args.iter().cloned()).map(Into::into));
+        let (mut output, mut theirs) = (HANDLE::default(), HANDLE::default());
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: every handle is new, ours, and closed by its owner; the texts and `limits`
+        // outlive the calls.
+        unsafe {
+            CreatePipe(&mut output, &mut theirs, None, ROOM)?;
+            let (output, theirs) = (PipeReader::from_raw_handle(output.0), Owned::new(theirs));
+            SetHandleInformation(*theirs, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)?;
+            let job = Owned::new(CreateJobObjectW(None, None)?);
+            SetInformationJobObject(
+                *job,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            )?;
+            let app = PCWSTR(exe.as_ptr());
+            let flags = CREATE_SUSPENDED | CREATE_NO_WINDOW;
+            let made = start_restricted(app, &mut line, flags, PCWSTR::null(), Some(*theirs))?;
+            let (process, thread) = (Owned::new(made.hProcess), Owned::new(made.hThread));
+            // Suspended, so that it runs no line before all this is sure.
+            if AssignProcessToJobObject(*job, *process).is_err()
+                || !limited(*process)
+                || ResumeThread(*thread) == u32::MAX
+            {
+                let _ = TerminateProcess(*process, 1);
+                return Err(E_ACCESSDENIED.into());
+            }
+            Ok(Child {
+                process,
+                output,
+                _job: job,
+            })
+        }
+    }
+
+    /// Writes what the child sends to `out`, at most `max` bytes, until the child ends. It is ended
+    /// after `time`, whatever it does.
+    pub(super) fn receive(
+        mut self,
+        max: u64,
+        time: Duration,
+        out: &mut dyn Write,
+    ) -> Result<(), Failure> {
+        let (begun, mut buf) = (Instant::now(), vec![0u8; 64 * 1024]);
+        let (mut left, mut wait) = (max, 0);
+        while begun.elapsed() < time {
+            // In this order: what it wrote before its end is still in the pipe. The end of the pipe
+            // would not do, as another process may have got hold of the other side.
+            // SAFETY: the handles are open and `ready` outlives the call.
+            let (ended, ready) = unsafe {
+                let ended = WaitForSingleObject(*self.process, wait) == WAIT_OBJECT_0;
+                let (pipe, mut ready) = (HANDLE(self.output.as_raw_handle()), 0);
+                let _ = PeekNamedPipe(pipe, None, 0, None, Some(&mut ready), None);
+                (ended, ready)
+            };
+            if ready > 0 {
+                // Does not wait, since something is there.
+                let n = self.output.read(&mut buf).map_err(|_| Failure::Broken)?;
+                left = left.checked_sub(n as u64).ok_or(Failure::TooLong)?;
+                out.write_all(&buf[..n]).map_err(|_| Failure::NotWritten)?;
+                wait = 0;
+            } else if ended {
+                let mut code = u32::MAX;
+                // SAFETY: the handle is open and `code` outlives the call.
+                let asked = unsafe { GetExitCodeProcess(*self.process, &mut code) };
+                return asked.map_err(|_| Failure::Broken).and(told(code));
+            } else {
+                wait = LOOK;
+            }
+        }
+        Err(Failure::NoConnection)
+    }
 }

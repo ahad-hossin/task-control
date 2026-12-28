@@ -3938,9 +3938,14 @@ mod tests {
             .chain([0])
             .collect();
         let flags = CREATE_SUSPENDED | CREATE_NO_WINDOW;
-        let made =
-            crate::launch::start_restricted(PCWSTR(exe.as_ptr()), &mut line, flags, PCWSTR::null())
-                .unwrap();
+        let made = crate::launch::start_restricted(
+            PCWSTR(exe.as_ptr()),
+            &mut line,
+            flags,
+            PCWSTR::null(),
+            None,
+        )
+        .unwrap();
         // SAFETY: the handles are new and ours.
         let (process, _thread) = unsafe {
             (
