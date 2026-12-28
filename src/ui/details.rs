@@ -14,6 +14,7 @@ mod freeze;
 mod links;
 mod totals;
 
+pub use auto::add_rule;
 pub(super) use freeze::{ask_next, QUESTION};
 
 use std::borrow::Cow;
@@ -461,6 +462,11 @@ impl Details {
                 format!("CPU priority: {prio}"),
             ),
             kept(
+                RuleKind::Efficiency,
+                s.efficiency.then_some(true),
+                "Efficiency mode".into(),
+            ),
+            kept(
                 RuleKind::Cores,
                 s.cores.map(|_| true),
                 format!("CPU cores: {}", core_numbers(s.cores.unwrap_or_default())),
@@ -639,8 +645,8 @@ enum Part {
     Switch(u32, &'static str, bool, bool),
     /// The first one is the main one.
     Buttons(Vec<Press>),
-    #[allow(dead_code)] // for the automatic rule
-    /// Values to choose, side by side and wrapped: ID, text and spoken name.
+    /// Values to choose, side by side and wrapped: ID, text and spoken name. With ID 0 it is a word
+    /// between them.
     Choices(Vec<(u32, String, String)>),
     /// A small graph, and what a screen reader says of it.
     Chart(Vec<graph::Pt>, String),
@@ -816,6 +822,10 @@ impl Part {
                 let places = choice_places(g, all, r.w);
                 for ((id, text, name), (x, y, w)) in all.iter().zip(places) {
                     let at = rect(r.x + x, r.y + y + 2.0, w, 28.0);
+                    if *id == 0 {
+                        g.text(text, at, NAME, t.text, Align::Left);
+                        continue;
+                    }
                     kit::choice(g, ui, *id, at, text, name.clone(), t);
                 }
             }
@@ -860,16 +870,23 @@ const CHART_H: f32 = 56.0;
 /// Where each choice goes in a card `w` wide: x, y and width.
 fn choice_places(g: &mut Gfx, all: &[(u32, String, String)], w: f32) -> Vec<(f32, f32, f32)> {
     let (mut x, mut y) = (0.0, 0.0);
-    let one = |(_, text, _): &(u32, String, String)| {
-        let wide = kit::choice_width(g, text).min(w);
-        if x > 0.0 && x + wide > w {
+    let widths = all.iter().map(|(id, text, _)| match id {
+        0 => g.text_width(text, NAME).ceil() + 1.0,
+        _ => kit::choice_width(g, text).min(w),
+    });
+    let widths: Vec<f32> = widths.collect();
+    let one = |(i, &wide): (usize, &f32)| {
+        // A word goes to the next line together with the choice after it.
+        let next = widths.get(i + 1).filter(|_| all[i].0 == 0);
+        let whole = wide + next.map_or(0.0, |n| n + 8.0);
+        if x > 0.0 && x + whole > w {
             (x, y) = (0.0, y + CHOICE_LINE);
         }
         let at = (x, y, wide);
         x += wide + 8.0;
         at
     };
-    all.iter().map(one).collect()
+    widths.iter().enumerate().map(one).collect()
 }
 
 /// One key for each logical processor. Tab stops at one of them, the arrow keys go to the others.
@@ -1001,8 +1018,8 @@ impl Details {
                 RuleKind::Network => "wi_fi_off",
                 RuleKind::Priority => "speedometer_middle",
                 RuleKind::Cores => "cpu",
-                RuleKind::Efficiency => "speedometer_middle",
-                RuleKind::Auto => "speedometer_middle",
+                RuleKind::Efficiency => "bolt",
+                RuleKind::Auto => "pulse",
             };
             let mut buttons = Vec::new();
             let (kind, name) = (rule.kind as u32, &rule.text);
@@ -1015,6 +1032,18 @@ impl Details {
             out.push(Part::Line(icon, rule.text.clone(), Err(buttons)));
             if !rule.holds {
                 let text = "Not in force: another program has removed it from Windows.";
+                out.push(Part::Words(text.into(), true));
+            }
+            if rule.kind == RuleKind::Priority && self.state.want().changes() {
+                let text = match self.state.efficiency {
+                    true => "Waits until efficiency mode is off.",
+                    false => "Waits while the automatic rule acts.",
+                };
+                out.push(Part::Words(text.into(), true));
+            }
+            if rule.kind == RuleKind::Efficiency {
+                let text = "It runs slower and saves power. A program that it starts may keep a \
+                            low priority.";
                 out.push(Part::Words(text.into(), true));
             }
             if let Some(from) = &rule.from {
@@ -1504,6 +1533,7 @@ impl Details {
         const NETWORK: u32 = RuleKind::Network as u32;
         const PRIORITY: u32 = RuleKind::Priority as u32;
         const CORES: u32 = RuleKind::Cores as u32;
+        const EFFICIENCY: u32 = RuleKind::Efficiency as u32;
         match a {
             KILL => act(self, Verb::Kill),
             DISABLE if self.state.disabled == Some(true) => act(self, Verb::Enable),
@@ -1568,6 +1598,7 @@ impl Details {
             _ if a == REMOVE + DISABLED => act(self, Verb::Enable),
             _ if a == REMOVE + NETWORK => act(self, Verb::Unblock),
             _ if a == REMOVE + PRIORITY => act(self, Verb::Priority(None)),
+            _ if a == REMOVE + EFFICIENCY => act(self, Verb::Efficiency(false)),
             _ if a == AGAIN + DISABLED => act(self, Verb::Disable),
             _ if a == AGAIN + NETWORK => act(self, Verb::Block),
             _ if a >= PROCS => {
@@ -2012,6 +2043,7 @@ mod tests {
             (RuleKind::Disable, Verb::Enable),
             (RuleKind::Network, Verb::Unblock),
             (RuleKind::Priority, Verb::Priority(None)),
+            (RuleKind::Efficiency, Verb::Efficiency(false)),
         ] {
             assert_eq!(run(&mut d, REMOVE + kind as u32), verb);
         }
@@ -2426,6 +2458,24 @@ mod tests {
             draw(&mut d, t, 100, Some(&format!("new-{name}-ask")));
             let mut d = waiting(0, Some(crate::freeze::Answer::Unknown));
             draw(&mut d, t, 100, Some(&format!("new-{name}-unknown")));
+        }
+    }
+
+    #[test]
+    #[ignore = "writes pictures to the temp folder"]
+    fn totals_visual() {
+        for (name, mode) in [("light", Mode::Light), ("dark", Mode::Dark)] {
+            let t = resolve(mode, Accent::Teal);
+            let mut d = Details::new(&pc(PATH, &[100]), 1);
+            d.extra[4] = Box::new(totals::tests::known());
+            draw(&mut d, &t, 100, Some(&format!("totals-{name}")));
+            draw_wide(
+                &mut d,
+                &t,
+                100,
+                400.0,
+                Some(&format!("totals-{name}-small")),
+            );
         }
     }
 

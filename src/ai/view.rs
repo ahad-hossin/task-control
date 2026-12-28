@@ -258,6 +258,12 @@ impl View {
             if state.cores.is_some() {
                 rules.bool("cores_kept", true);
             }
+            if state.efficiency {
+                rules.bool("efficiency_mode", true);
+            }
+            if let Some(rule) = state.auto {
+                rules.str("automatic_rule", rule.then.name());
+            }
             if state.paused {
                 rules.bool("paused", true);
             }

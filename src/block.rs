@@ -208,10 +208,15 @@ pub fn moved(rules: &[Rule], old: impl Fn(&str) -> Option<AppMeta>, new: &AppMet
             ..from.clone()
         })
     };
-    [RuleKind::Disable, RuleKind::Network]
-        .into_iter()
-        .filter_map(make)
-        .collect()
+    [
+        RuleKind::Disable,
+        RuleKind::Network,
+        RuleKind::Efficiency,
+        RuleKind::Auto,
+    ]
+    .into_iter()
+    .filter_map(make)
+    .collect()
 }
 
 /// `Rule::value` of a disable or network rule that stays with its path: the user freed another path
@@ -1117,13 +1122,20 @@ mod tests {
             rule(4, RuleKind::Priority, &old.path),
             rule(5, RuleKind::Disable, &old.path),
             rule(6, RuleKind::Network, &old.path),
+            rule(7, RuleKind::Efficiency, &old.path),
+            rule(8, RuleKind::Auto, &old.path),
         ];
         let to = |rules: &[Rule], old: &AppMeta, new: &AppMeta| -> Vec<(RuleKind, Option<i64>)> {
             let made = moved(rules, |p| (p == old.path).then(|| old.clone()), new);
             assert!(made.iter().all(|r| r.path == new.path && r.id == 0));
             made.iter().map(|r| (r.kind, r.origin)).collect()
         };
-        let both = [(RuleKind::Disable, Some(5)), (RuleKind::Network, Some(6))];
+        let both = [
+            (RuleKind::Disable, Some(5)),
+            (RuleKind::Network, Some(6)),
+            (RuleKind::Efficiency, Some(7)),
+            (RuleKind::Auto, Some(8)),
+        ];
         assert_eq!(to(&rules, &old, &new), both);
 
         // From one that was itself extended: the first one stays the origin.

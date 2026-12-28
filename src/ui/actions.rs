@@ -32,6 +32,7 @@ use crate::facts::Sign;
 use crate::launch;
 use crate::model::{self, ProcKey};
 use crate::recorder::{lock, Reply, Shared, WriterMsg};
+use crate::ui::details;
 use crate::ui::dialog::{Dialog, Look};
 use crate::ui::fmt;
 use crate::ui::gfx::{Gfx, Rect};
@@ -106,6 +107,9 @@ pub enum Verb {
     Unblock,
     /// `None` lets go of the priority that was set.
     Priority(Option<Prio>),
+    Efficiency(bool),
+    /// Opens the details with the automatic rule: a new one, or `true` for the one it has.
+    Rule(bool),
     Details,
     Events,
     /// Of no app: ends the taskbar and desktop, and starts them again.
@@ -135,6 +139,9 @@ impl Verb {
             Verb::Block => "Block network",
             Verb::Unblock => "Allow network",
             Verb::Priority(_) => "CPU priority",
+            Verb::Efficiency(_) => "Efficiency mode",
+            Verb::Rule(false) => "Add a rule\u{2026}",
+            Verb::Rule(true) => "Change the rule\u{2026}",
             Verb::Details => "Details",
             Verb::Events => "Events",
             Verb::RestartShell => "Restart",
@@ -158,6 +165,8 @@ impl Verb {
             Verb::Block => "wi_fi_off",
             Verb::Unblock => "global",
             Verb::Priority(_) => "speedometer_middle",
+            Verb::Efficiency(_) => "bolt",
+            Verb::Rule(_) => "pulse",
             Verb::Details => "info_circle",
             Verb::Events => "history",
             Verb::RestartShell | Verb::Restart => "restart",
@@ -180,6 +189,8 @@ impl Verb {
             Verb::DeleteDump => "The memory dump".into(),
             Verb::Block | Verb::Unblock => format!("The network of {name}"),
             Verb::Priority(_) => format!("The priority of {name}"),
+            Verb::Efficiency(_) => format!("Efficiency mode of {name}"),
+            Verb::Rule(_) => format!("The rule for {name}"),
             Verb::RestartShell => "Explorer".into(),
             Verb::Storage => "The page of Windows about storage".into(),
             _ => name.to_string(),
@@ -197,7 +208,9 @@ impl Verb {
             Verb::Enable => "enabled",
             Verb::Block => "blocked",
             Verb::Unblock => "allowed",
-            Verb::Priority(_) => "changed",
+            Verb::Priority(_) | Verb::Rule(_) => "changed",
+            Verb::Efficiency(true) => "turned on",
+            Verb::Efficiency(false) => "turned off",
             Verb::Details | Verb::Events | Verb::Start | Verb::Storage => "opened",
             Verb::RestartShell | Verb::Restart => "restarted",
         };
@@ -257,6 +270,7 @@ impl Subject {
             // It only reads.
             Verb::CommandLine(key) => self.gone(key),
             Verb::Disable | Verb::Block => self.guard(true),
+            Verb::Efficiency(true) | Verb::Rule(false) => self.guard(true),
             Verb::Priority(Some(_)) => {
                 // The rule is for a path.
                 let bare = !self.meta.path.contains('\\');
@@ -268,6 +282,8 @@ impl Subject {
             | Verb::ResumeOne(_)
             | Verb::Enable
             | Verb::Unblock
+            | Verb::Efficiency(false)
+            | Verb::Rule(true)
             | Verb::Priority(None) => None,
             Verb::Events => (!ready(Page::Events)).then(|| "There is no such page".into()),
             Verb::Details
@@ -606,7 +622,7 @@ impl Flow {
             items.push(MenuItem::note(why));
         } else {
             if let Some(why) = s.guard(true) {
-                items.push(MenuItem::note("Cannot be disabled or blocked"));
+                items.push(MenuItem::note("Cannot be disabled, blocked or have a rule"));
                 items.push(MenuItem::note(why));
             }
             if s.procs.is_empty() {
@@ -621,6 +637,8 @@ impl Flow {
             either(state.disabled == Some(true), Verb::Enable, Verb::Disable),
             either(state.blocked == Some(true), Verb::Unblock, Verb::Block),
             Pick::Priorities,
+            Pick::Do(Verb::Efficiency(!state.efficiency)),
+            Pick::Do(Verb::Rule(state.auto.is_some())),
         ];
         let line = picks.len();
         if ready(Page::Events) {
@@ -651,7 +669,12 @@ impl Flow {
                     (set, s.why_not(set).filter(|_| state.prio.is_none()))
                 }
             };
-            let item = MenuItem::new(verb.label(), first + i as u32).icon(verb.icon());
+            let item = MenuItem::new(verb.label(), first + i as u32);
+            let item = match verb {
+                // It is on, and choosing it turns it off.
+                Verb::Efficiency(false) => item.checked(true),
+                _ => item.icon(verb.icon()),
+            };
             items.push(match why {
                 Some(why) => item.disabled(why),
                 None => item,
@@ -810,6 +833,12 @@ impl Flow {
         }
         if verb == Verb::Priority(None) && s.state.prio.is_none() {
             return;
+        }
+        if let Verb::Rule(has) = verb {
+            if !has {
+                details::add_rule(app);
+            }
+            return self.out.push(Cmd::Open(Panel::App(app)));
         }
         let started = match verb {
             Verb::KillTree(key) => started(&self.shared, key),
@@ -996,7 +1025,10 @@ impl Flow {
     /// `verb` has worked, so the entry it came from is dealt with.
     fn decided(&self, verb: Verb, entry: Option<Key>) {
         // What is taken back waits again.
-        let back = matches!(verb, Verb::Enable | Verb::Unblock | Verb::Priority(None));
+        let back = matches!(
+            verb,
+            Verb::Enable | Verb::Unblock | Verb::Priority(None) | Verb::Efficiency(false)
+        );
         let (state, did) = match back {
             true => (FlagState::Waiting, None),
             false => (FlagState::Acted, Some(verb)),
@@ -1029,14 +1061,18 @@ impl Flow {
             Verb::Block => Job::Network(app, true),
             Verb::Unblock => Job::Network(app, false),
             Verb::Priority(prio) => Job::Priority(app, prio),
+            Verb::Efficiency(on) => Job::Efficiency(app, on),
             Verb::RestartShell => Job::RestartShell,
             Verb::Dump(key) => Job::Estimate(app, key),
             Verb::SaveDump(key) => Job::Dump { app, key },
             // Only with what the row shows: see `begin_row`.
             Verb::EndRow | Verb::EndOwn => return,
-            Verb::Details | Verb::Events | Verb::Storage | Verb::CancelDump | Verb::DeleteDump => {
-                return
-            }
+            Verb::Details
+            | Verb::Events
+            | Verb::Rule(_)
+            | Verb::Storage
+            | Verb::CancelDump
+            | Verb::DeleteDump => return,
         };
         self.request(app, verb, entry, job);
     }
@@ -1532,9 +1568,14 @@ mod tests {
             paused: true,
             prio: Some(Prio::High),
             guard: None,
+            efficiency: true,
             ..State::default()
         };
         let (mut f, rx) = flow();
+        choose(&mut f, app, "Efficiency mode");
+        assert_eq!(job(&rx).1, Job::Efficiency(app, true));
+        choose(&mut f, app, "Add a rule\u{2026}");
+        assert_eq!(f.commands(), [Cmd::Open(Panel::App(app))]);
         choose(&mut f, app, "Suspend");
         assert_eq!(job(&rx).1, Job::Suspend(app));
         choose(&mut f, app, "Block network");
@@ -1556,6 +1597,7 @@ mod tests {
             ("Resume", Job::Resume(app)),
             ("Enable", Job::Disable(app, false)),
             ("Allow network", Job::Network(app, false)),
+            ("Efficiency mode", Job::Efficiency(app, false)),
         ] {
             choose(&mut f, app, label);
             assert_eq!(job(&rx).1, want);
@@ -2137,7 +2179,15 @@ mod tests {
 
     #[test]
     fn what_cannot_be_done_is_gray_and_says_why() {
-        const ALL: [&str; 5] = ["End", "Suspend", "Disable", "Block network", "CPU priority"];
+        const ALL: [&str; 7] = [
+            "End",
+            "Suspend",
+            "Disable",
+            "Block network",
+            "CPU priority",
+            "Efficiency mode",
+            "Add a rule\u{2026}",
+        ];
         let (mut f, rx) = flow();
         let gray = |menu: &Menu| -> Vec<&str> {
             let why = |l: &&str| line(menu, l).unwrap().1.is_some();

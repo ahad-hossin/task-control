@@ -88,11 +88,28 @@ impl super::Card for Card {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::{Card as _, State};
     use super::*;
     use crate::apps::AppMeta;
     use crate::recorder::Shared;
+
+    /// Half a year of a browser.
+    pub fn known() -> Card {
+        Card {
+            known: Some(Totals {
+                since: 1_798_286_400 - 180 * 86_400,
+                secs: 4_180_000,
+                cpu: 190_000_000,
+                rx: 812 << 30,
+                tx: 96 << 30,
+                energy: 1_450_000_000,
+                ..Totals::default()
+            }),
+            price: Price::new("0.3", "$", String::new),
+            ..Card::default()
+        }
+    }
 
     #[test]
     fn the_card_waits_for_values_and_shows_five() {
