@@ -266,7 +266,7 @@ Task Control makes no other connection to the internet.
   can cause such a warning too, because harmful programs use the same setting.
 - **One PC so far.** Other hardware may show less, or show it wrong. Please open an
   [issue](https://github.com/ahad-hossin/task-control/issues) if you see that.
-- **Updates.** A real update from one published version to the next has not been tried yet.
+- **Updates.** The first update from inside the program, from 0.2.0 to 0.2.1, worked. It was tried on one PC.
 - **CPU temperature** needs a driver, because Windows does not tell programs. PawnIO by namazso, signed by
   Microsoft, comes with Task Control and is installed only if you say yes. It works with AMD Ryzen, Threadripper
   and EPYC, and not yet with Intel.
