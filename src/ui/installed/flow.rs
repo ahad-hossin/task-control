@@ -103,7 +103,8 @@ impl Installed {
                 if a == AGAIN {
                     self.send(Order::Close);
                 }
-                self.wish(flow.app, a == FORCE);
+                let forced = a == FORCE || flow.app.how == How::Missing;
+                self.wish(flow.app, forced);
             }
             (STOP, Step::Running { .. } | Step::Removing { .. }) => {
                 self.stopping = true;

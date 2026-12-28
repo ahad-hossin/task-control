@@ -237,10 +237,29 @@ fn verb(from: &str, args: &str) -> PCWSTR {
     }
 }
 
+const WINGET: &str = r"%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe";
+
+/// The program of a command, and what follows it. `winget` is only in a folder of the user, where
+/// any program could take its place: it is never looked for if it would run as administrator.
+fn program<'a>(from: &str, command: &'a str) -> Option<(PathBuf, &'a str)> {
+    startup::program(command).or_else(|| {
+        let end = command.find(' ').unwrap_or(command.len());
+        let (name, args) = command.split_at(end);
+        let is = |n: &str| name.eq_ignore_ascii_case(n);
+        if from != "u" || !is("winget") && !is("winget.exe") {
+            return None;
+        }
+        // The alias of a Store app, which cannot be opened as a file.
+        let file = PathBuf::from(startup::expand(WINGET));
+        std::fs::symlink_metadata(&file).ok()?;
+        Some((file, args))
+    })
+}
+
 /// Starts what the entry says and waits for it. `from`: "m" for an entry of the machine.
 fn run_uninstaller(from: &str, command: &str, exec: Execute) -> i32 {
     let command = startup::expand(command);
-    let Some((file, args)) = startup::program(command.trim()) else {
+    let Some((file, args)) = program(from, command.trim()) else {
         return (NOT_STARTED | 2) as i32; // ERROR_FILE_NOT_FOUND
     };
     let ends = ["exe", "com", "cmd", "bat"];
@@ -409,7 +428,8 @@ fn at_work(file: Option<&str>, folders: &[PathBuf]) -> bool {
     })
 }
 
-/// Runs the uninstaller of `app` and waits until it is through or `stop` is set.
+/// Runs the uninstaller of `app` and waits until it is through or `stop` is set. An error means that
+/// nothing was started.
 pub fn uninstall(desk: &Desk, app: &App, stop: &AtomicBool) -> Result<Ended, String> {
     let from = match app.origin {
         Origin::Machine | Origin::Machine32 => "m",
@@ -443,7 +463,13 @@ pub fn uninstall(desk: &Desk, app: &App, stop: &AtomicBool) -> Result<Ended, Str
     folders.extend(temp_of(desk).map(|t| lower(&t)));
     folders.extend(app.folder.as_deref().map(lower));
 
-    let begun = started(&helper).ok_or("Windows does not say when it was started")?;
+    let Some(begun) = started(&helper) else {
+        // It runs, so this is no error: those mean that nothing was started.
+        return Ok(Ended {
+            code: None,
+            stopped: true,
+        });
+    };
     let mut snap = Snapshot::default();
     let mut tree = Tree::default();
     tree.all.insert(pid, (begun, None));
@@ -570,8 +596,14 @@ pub fn listed(desk: &Desk, app: &App) -> Result<Listed, String> {
         Hive::User(sid) => (Root::Users, format!(r"{sid}\{key}")),
     };
     let env = env_of(desk, app)?;
-    let gone = uninstaller_gone(&list::how_now(root, &key, &env), &env);
+    let gone = is_left_over(&list::how_now(root, &key, &env), &env);
     Ok(Listed { entry, gone })
+}
+
+/// Whether an entry that is there stands for nothing that is installed.
+fn is_left_over(how: &How, env: &Env) -> bool {
+    // One that its uninstaller emptied names no app or no uninstaller any more.
+    *how == How::Refused(list::NO_COMMAND) || uninstaller_gone(how, env)
 }
 
 /// What names in the entry of the app mean.

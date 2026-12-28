@@ -398,14 +398,14 @@ fn uninstall_flow(
     if !forced {
         set(s, number, Step::Running { since: unix_now() });
         lock(&ctl.running).push(app.id.clone());
-        let ended = hands.uninstall(&desk, app, &ctl.stop)?;
-        if !ended.stopped {
+        let ended = hands.uninstall(&desk, app, &ctl.stop);
+        if !ended.as_ref().is_ok_and(|e| e.stopped) {
             let mut running = lock(&ctl.running);
             if let Some(at) = running.iter().position(|id| *id == app.id) {
                 running.swap_remove(at);
             }
         }
-        match hands.verdict(&desk, app, ended)? {
+        match hands.verdict(&desk, app, ended?)? {
             Verdict::Gone { restart: r } => restart = r,
             Verdict::Still { why, cancelled } => {
                 if !wanted(s, number) {
@@ -634,6 +634,8 @@ mod tests {
         verdict: Verdict,
         /// The uninstaller goes on until somebody stops waiting.
         hangs: bool,
+        /// Nothing could be started.
+        fails: bool,
         listed: Arc<Mutex<Result<Listed, String>>>,
         removed: Arc<Mutex<Vec<What>>>,
     }
@@ -642,6 +644,7 @@ mod tests {
         Fake {
             verdict,
             hangs: false,
+            fails: false,
             listed: Arc::new(Mutex::new(Ok(Listed::default()))),
             removed: Default::default(),
         }
@@ -683,6 +686,9 @@ mod tests {
         }
 
         fn uninstall(&self, _: &Desk, _: &App, stop: &AtomicBool) -> Result<Ended, String> {
+            if self.fails {
+                return Err("no helper".into());
+            }
             while self.hangs && !stop.load(SeqCst) {
                 sleep(Duration::from_millis(5));
             }
@@ -928,6 +934,15 @@ mod tests {
             let gone_now = hangs(id, How::Missing);
             assert!(begin_with(&s, gone_now, true, fake(gone())).is_err());
         }
+
+        // One that never started does not count as running.
+        let fails = Fake {
+            fails: true,
+            ..fake(gone())
+        };
+        begin_with(&s, command(), false, fails).unwrap();
+        wait(&s, |s| matches!(s, Step::Failed(_)));
+        close(&s);
 
         // It failed, so it may be forced; its entry is then a find.
         begin_with(&s, command(), false, fake(still(false))).unwrap();

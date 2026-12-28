@@ -500,6 +500,20 @@ fn every_step_has_a_way_on() {
     assert!(has(&p, FORCE));
     act(&mut p, FORCE);
     assert!(matches!(&orders()[..], [Order::Begin(_, true)]));
+    // One whose uninstaller is gone has only that way, also at the next try.
+    let failed = || Step::Failed("It did not work.".into());
+    step(&mut p, name, failed());
+    act(&mut p, AGAIN);
+    assert!(matches!(
+        &orders()[..],
+        [Order::Close, Order::Begin(_, false)]
+    ));
+    step(&mut p, "Zip Tool", failed());
+    act(&mut p, AGAIN);
+    assert!(matches!(
+        &orders()[..],
+        [Order::Close, Order::Begin(_, true)]
+    ));
     step(&mut p, name, Step::Done(done()));
     act(&mut p, KEPT_AGAIN);
     assert!(matches!(&orders()[..], [Order::Remove(what)] if what.len() == 2));

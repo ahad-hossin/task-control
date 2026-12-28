@@ -26,7 +26,7 @@ const NAME: usize = 200;
 const COMMAND: usize = 7_000;
 
 const NO_REMOVE: &str = "Its maker does not allow this";
-const NO_COMMAND: &str = "Its entry names no uninstaller";
+pub(super) const NO_COMMAND: &str = "Its entry names no uninstaller";
 const TOO_LONG: &str = "Its uninstall command is too long";
 const NETWORK: &str = "Its uninstaller is on the network";
 

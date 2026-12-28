@@ -64,6 +64,39 @@ fn only_entries_of_the_machine_ask_for_rights() {
     assert!(!asks("m", "steam://uninstall/400") && !asks("u", "/S") && !asks("", ""));
 }
 
+/// Many portable apps from `winget` name nothing else, and it is only in the user's own folder.
+#[test]
+fn winget_is_found_for_the_user_only() {
+    let file = startup::expand(WINGET);
+    let there = std::fs::symlink_metadata(&file).is_ok();
+    let want = there.then(|| (PathBuf::from(&file), " uninstall --product-code a b"));
+    for name in ["winget", "WinGet.exe"] {
+        let command = format!("{name} uninstall --product-code a b");
+        assert_eq!(program("u", &command), want);
+        // Never with administrator rights: every program of the user could take its place.
+        assert_eq!(program("m", &command), None);
+    }
+    assert_eq!(program("u", "wingetx uninstall"), None);
+}
+
+/// Some uninstallers empty their entry and leave the key.
+#[test]
+fn an_emptied_entry_is_only_a_leftover() {
+    let lab = Lab::new("emptied");
+    let env = Env::machine();
+    let left = || is_left_over(&list::how_now(Root::User, &lab.top, &env), &env);
+    let set = |name, value| reg::set_text(Root::User, &lab.top, name, value).unwrap();
+    assert!(left());
+    set("UninstallString", r"C:\Windows\System32\cmd.exe");
+    assert!(left(), "it has no name");
+    set("DisplayName", "Foo");
+    assert!(!left());
+    set("UninstallString", "");
+    assert!(left(), "it names no uninstaller");
+    reg::set_number(Root::User, &lab.top, "NoRemove", 1).unwrap();
+    assert!(!left());
+}
+
 #[test]
 fn commands_that_are_not_run() {
     if is_elevated() {
