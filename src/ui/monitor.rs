@@ -50,7 +50,7 @@ use crate::pack;
 use crate::recorder::{lock, DbJob, Details, Notice, Query, Reply, Shared, DEV_DISK, DEV_GPU};
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::graph::{self, Pt, Scale};
-use crate::ui::kit::{edge, faded, font, rect};
+use crate::ui::kit::{self, edge, faded, font, rect};
 use crate::ui::parts::{self, MARGIN};
 use crate::ui::screens::{Cmd, Page, Panel};
 use crate::ui::theme::Theme;
@@ -81,6 +81,9 @@ const PAGE_FILE: u32 = 0x105;
 const TAB: u32 = 0x110;
 const BANNER: u32 = 0x120;
 const BANNER_CLOSE: u32 = 0x130;
+/// Opens Settings, where something can be done about it.
+const BANNER_FIX: u32 = 0x140;
+const FIX_END: u32 = 0x150;
 /// Actions of the device menu: all devices, or this plus the device ID.
 const DEVICE_ALL: u32 = 0x1000;
 /// One logical processor each in the per-core view.
@@ -755,7 +758,8 @@ impl Monitor {
                 let device = (id != 0).then_some(id);
                 return self.set_view(View { device, ..view });
             }
-            BANNER_CLOSE..DEVICE_ALL => {
+            BANNER_FIX..FIX_END => self.commands.push(Cmd::Open(Panel::Settings)),
+            BANNER_CLOSE..BANNER_FIX => {
                 let list = lock(&self.shared.notices);
                 let these = list.iter().filter(|n| kind(n) == action - BANNER_CLOSE);
                 self.closed.extend(these.cloned());
@@ -1803,6 +1807,8 @@ fn kind(n: &Notice) -> u32 {
         Notice::SourceOff(_) => 8,
         Notice::HotkeyTaken => 9,
         Notice::Say { .. } => 10,
+        Notice::FolderMissing(_) => 11,
+        Notice::FolderRights(_) => 12,
     }
 }
 
@@ -1821,6 +1827,13 @@ fn banner_text(n: &Notice) -> Option<String> {
                 dir.display()
             ));
         }
+        Notice::FolderMissing(dir) => {
+            return Some(format!(
+                "History is off: its folder cannot be found: {}",
+                dir.display()
+            ));
+        }
+        Notice::FolderRights(_) => "History is off: other programs were let into its folder",
         Notice::DbTooNew(_) => "History is off: it was made by a newer version of Task Control",
         Notice::DbOff => "History is off: its file could not be opened",
         Notice::RowsDropped => "Some history is lost: its file could not be written",
@@ -1857,6 +1870,18 @@ fn draw_banners(g: &mut Gfx, ui: &mut Ui, r: Rect, all: &[(u32, String)], t: &Th
             let at = rect(end, row.y, w, row.h);
             g.text(&more, at, SMALL, t.text_secondary, Align::Left);
             end -= 8.0;
+        }
+        // The three that say that the data folder is not used.
+        if [2, 11, 12].contains(kind) {
+            let w = kit::button_width(g, "Settings");
+            end -= w;
+            let at = rect(end, row.y + 2.0, w, 28.0);
+            let id = BANNER_FIX + kind;
+            kit::button(g, ui, id, at, "Settings", kit::Look::Plain, true, t);
+            if let Some(w) = ui.widgets.last_mut() {
+                w.name = "Open Settings to repair the history".into();
+            }
+            end -= 12.0;
         }
         let at = rect(row.x + 34.0, row.y, end - row.x - 34.0, row.h);
         g.text(text, at, font(13, 400), t.text, Align::Left);
@@ -2769,6 +2794,8 @@ pub(crate) mod tests {
             Notice::DbRecovered(PathBuf::from(r"C:\x\history.damaged-1766700000.db")),
             Notice::DbTooNew(9),
             Notice::FolderRefused(PathBuf::from(r"C:\ProgramData\Task Control")),
+            Notice::FolderMissing(PathBuf::from(r"E:\Task Control")),
+            Notice::FolderRights(PathBuf::from(r"C:\ProgramData\Task Control")),
             Notice::DbOff,
             Notice::RowsDropped,
             Notice::DiskLow,
@@ -2793,7 +2820,7 @@ pub(crate) mod tests {
             assert!((30..=95).contains(&text.len()), "{text}");
         }
         kinds.dedup();
-        assert_eq!(kinds.len(), 10);
+        assert_eq!(kinds.len(), 12);
         assert!(kinds.iter().all(|k| *k < BANNER_CLOSE - BANNER));
         let kept = banner_text(&every_notice()[0]).unwrap();
         assert!(kept.ends_with("history.damaged-1766700000.db"));

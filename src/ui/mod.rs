@@ -51,7 +51,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{
     RegisterSuspendResumeNotification, UnregisterSuspendResumeNotification,
 };
-use windows::Win32::System::Threading::INFINITE;
+use windows::Win32::System::Threading::{SetEvent, INFINITE};
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetDoubleClickTime, RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT,
@@ -65,6 +65,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::place;
 use crate::recorder::{lock, Notice, Query, Shared, WriterMsg};
 use crate::sample::SamplerCmd;
 use crate::setup::CLASS;
@@ -151,6 +152,10 @@ pub fn run_message_loop(
     dpi_override: Option<u32>,
     stop: Box<dyn FnOnce()>,
 ) -> i32 {
+    if place::window_was_open() {
+        // SAFETY: the event is open as long as the guard.
+        let _ = unsafe { SetEvent(guard.show_event()) };
+    }
     run(shared, guard.show_event(), dpi_override, stop)
 }
 
@@ -400,6 +405,7 @@ impl Controller {
             return;
         };
         self.over.set(true);
+        place::note_window(self.main().is_some());
         if let Some(main) = self.main() {
             Window::close(main);
         }
@@ -776,6 +782,21 @@ fn notice_text(notice: &Notice) -> (&str, String) {
                 ),
             );
         }
+        Notice::FolderMissing(dir) => {
+            return (
+                "History is off",
+                format!(
+                    "Its folder cannot be found: {}. Is the drive connected? Open Settings to try \
+                     again.",
+                    dir.display()
+                ),
+            );
+        }
+        Notice::FolderRights(_) => (
+            "History is off",
+            "Other programs were let into the data folder, so nothing is saved. Open Settings to \
+             repair it.",
+        ),
         Notice::DbTooNew(_) => (
             "History is off",
             "The history was made by a newer version of Task Control. Live values still work, \
@@ -1032,7 +1053,7 @@ mod tests {
     use std::thread::{self, sleep};
 
     use windows::core::Error;
-    use windows::Win32::System::Threading::{CreateEventW, SetEvent};
+    use windows::Win32::System::Threading::CreateEventW;
     use windows::Win32::UI::Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER};
 
     use super::gfx::testutil::{gui_objects, mb, memory};
@@ -1183,6 +1204,8 @@ mod tests {
             Notice::DbRecovered(PathBuf::from(r"C:\x\history.damaged-1766700000.db")),
             Notice::DbTooNew(9),
             Notice::FolderRefused(PathBuf::from(r"C:\ProgramData\Task Control")),
+            Notice::FolderMissing(PathBuf::from(r"E:\Task Control")),
+            Notice::FolderRights(PathBuf::from(r"C:\ProgramData\Task Control")),
             Notice::DbOff,
             Notice::RowsDropped,
             Notice::DiskLow,

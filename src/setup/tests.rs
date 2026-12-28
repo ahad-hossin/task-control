@@ -17,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::*;
 use crate::app;
 use crate::single::tests::{run_child_unelevated, CHILD_VAR};
+use crate::single::DATA_DIR;
 
 // ----- The part of the real program -----
 
@@ -671,6 +672,52 @@ fn admin_uninstall_all() {
     let out = go(true, None);
     assert!(out.failed.is_empty() && out.notes.iter().any(|n| n.contains(DATA_DIR)));
     assert!(!data("history.db").exists() && data("notes.txt").exists());
+}
+
+/// A chosen data folder outlasts an update and a normal removal, and goes with everything.
+#[test]
+#[ignore = "needs admin"]
+fn admin_a_chosen_folder_is_kept_or_goes() {
+    let Some(_clean) = Clean::start() else { return };
+    let _com = Com::new();
+    let (dir, _exe) = temp_copy("chosen", "unused.exe");
+    let chosen = dir.join("data");
+    // Both as the program makes them.
+    for folder in [Path::new(DATA_DIR), &chosen] {
+        drop(single::private_folder(folder).unwrap());
+    }
+    fs::write(chosen.join("history.db"), "kept").unwrap();
+    reg::create(Root::Machine, STATE_KEY, false).unwrap();
+    let text = chosen.display().to_string();
+    reg::set_text(Root::Machine, STATE_KEY, "Data", &text).unwrap();
+    reg::set_number(Root::Machine, STATE_KEY, "Restored", 1).unwrap();
+    let go = |everything: bool| {
+        let planted = |s: Step| {
+            if s == Step::Close {
+                let _ = fs::remove_file(data("shown")); // not one of our names
+            }
+            Ok(())
+        };
+        let out = take_out(everything, &planted).unwrap().1;
+        assert!(out.removed && out.failed.is_empty(), "{out:?}");
+        report(&out, everything)
+    };
+    for _ in 0..2 {
+        put_in(|_| Ok(())).unwrap();
+        until("the window", || shown().is_some());
+        assert_eq!(place::current(), chosen);
+    }
+    assert!(go(false).contains(&text));
+    assert_eq!(place::current(), chosen);
+    assert_eq!(reg::values(Root::Machine, STATE_KEY).unwrap(), ["Data"]);
+    assert_eq!(fs::read(chosen.join("history.db")).unwrap(), b"kept");
+
+    put_in(|_| Ok(())).unwrap();
+    until("the window", || shown().is_some());
+    go(true);
+    assert!(!chosen.exists() && !Path::new(DATA_DIR).exists());
+    assert!(!reg::exists(Root::Machine, STATE_KEY).unwrap());
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]

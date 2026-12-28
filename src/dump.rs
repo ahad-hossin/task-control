@@ -40,6 +40,7 @@ use windows::Win32::System::Threading::{
     STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES, STARTUPINFOW,
 };
 
+use crate::place;
 use crate::single::{join_args, wide};
 
 const GIB: u64 = 1 << 30;
@@ -99,6 +100,8 @@ pub fn stop() {
     }
 }
 
+const MOVING: &str = "The data is being moved to another folder. Try again when that is done.";
+
 /// Holds the one place for a dump until it is dropped.
 struct Claim;
 
@@ -107,6 +110,9 @@ impl Claim {
         let mut now = running();
         if now.is_some() {
             return Err("A memory dump is already being saved".into());
+        }
+        if place::now().is_some() {
+            return Err(MOVING.into());
         }
         CANCEL.store(false, Ordering::SeqCst);
         *now = Some(status);
@@ -216,6 +222,10 @@ fn is_dump(dir: &Path, file: &Path) -> bool {
 }
 
 fn delete(dir: &Path, file: &Path) -> std::result::Result<(), String> {
+    // It would be there again afterwards.
+    if place::now().is_some() {
+        return Err(MOVING.into());
+    }
     if matches!(fs::symlink_metadata(file), Err(e) if e.kind() == ErrorKind::NotFound) {
         return Err("It is not there any more".into());
     }
@@ -653,7 +663,7 @@ fn write_while(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::recorder::test_dir;
     use std::os::windows::process::CommandExt;
@@ -672,7 +682,7 @@ mod tests {
         std::process::exit(write_child());
     }
 
-    static ONE: Mutex<()> = Mutex::new(());
+    pub(crate) static ONE: Mutex<()> = Mutex::new(());
 
     fn one() -> MutexGuard<'static, ()> {
         ONE.lock().unwrap_or_else(PoisonError::into_inner)

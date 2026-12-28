@@ -17,6 +17,7 @@ use super::{
     Step, DIR_SDDL, ENTRY, EXE, LINK, NEW, OLD, RESTORE, STATE_KEY,
 };
 use crate::block;
+use crate::place;
 use crate::reg::{self, Root::Machine};
 use crate::sensors::driver;
 use crate::single::{self, wide, DATA_DIR};
@@ -51,8 +52,8 @@ fn ours(what: impl Into<String>) -> Found {
 }
 
 const HISTORY: &str = "History and settings";
-const DUMPS: &str = "Memory dumps";
-const TEMPORARY: &str = "Temporary files";
+pub(crate) const DUMPS: &str = "Memory dumps";
+pub(crate) const TEMPORARY: &str = "Temporary files";
 
 /// The complete list, in the order in which it goes. There is no cache on disk.
 pub(super) const TRACES: &[Trace] = &[
@@ -116,7 +117,7 @@ pub(super) const TRACES: &[Trace] = &[
     Trace {
         name: HISTORY,
         step: Step::History,
-        writers: &["db.rs", "app.rs", "single.rs", "measure.rs"],
+        writers: &["db.rs", "app.rs", "single.rs", "measure.rs", "place.rs"],
         look: || data(HISTORY),
     },
     Trace {
@@ -140,10 +141,16 @@ pub(super) const TRACES: &[Trace] = &[
     Trace {
         name: "Registry key",
         step: Step::Program,
-        writers: &["setup.rs", "setup/taskmgr.rs", "sensors/driver.rs"],
-        // While the driver waits for a restart it holds the mark, see `remove_program`.
+        writers: &[
+            "setup.rs",
+            "setup/taskmgr.rs",
+            "sensors/driver.rs",
+            "place.rs",
+        ],
+        // It stays for a driver that waits for a restart, and to know where the data is that was
+        // kept: see `remove_program`.
         look: || match reg::exists(Machine, STATE_KEY) {
-            Ok(true) if !driver_is_marked() => {
+            Ok(true) if !driver_is_marked() && !place::is_noted() => {
                 vec![ours(format!(r"HKEY_LOCAL_MACHINE\{STATE_KEY}"))]
             }
             _ => Vec::new(),
@@ -206,15 +213,16 @@ pub(super) fn look_again(everything: bool) -> Vec<Found> {
 
 // ----- The data folder -----
 
-struct DataFile {
-    kind: &'static str,
-    path: PathBuf,
-    bytes: u64,
+pub(crate) struct DataFile {
+    pub kind: &'static str,
+    pub path: PathBuf,
+    pub bytes: u64,
 }
 
 fn data(kind: &str) -> Vec<Found> {
-    let files = data_files(Path::new(DATA_DIR)).unwrap_or_default();
-    let files = files.into_iter().filter(|f| f.kind == kind);
+    let places = place::all().into_iter();
+    let files = places.flat_map(|dir| data_files(&dir).unwrap_or_default());
+    let files = files.filter(|f| f.kind == kind);
     files
         .map(|f| Found {
             what: f.path.display().to_string(),
@@ -232,7 +240,7 @@ const DRIVER_DIR: &str = "driver";
 type KindOf = fn(&str) -> Option<&'static str>;
 
 /// Our files in the data folder, by their names. Goes through no link.
-fn data_files(dir: &Path) -> Done<Vec<DataFile>> {
+pub(crate) fn data_files(dir: &Path) -> Done<Vec<DataFile>> {
     let mut files = Vec::new();
     let places: [(PathBuf, KindOf); 3] = [
         (dir.into(), kind_of_history),
@@ -308,7 +316,12 @@ fn kind_of_dump(name: &str) -> Option<&'static str> {
 /// next restart and is added to `waiting`. Returns a note if the folder stays because of others.
 pub(super) fn delete_data(dir: &Path, waiting: &mut Vec<String>) -> Done<Option<String>> {
     if matches!(fs::symlink_metadata(dir), Err(e) if e.kind() == ErrorKind::NotFound) {
-        return Ok(None);
+        return Ok((!place::drive_there(dir)).then(|| {
+            format!(
+                "The history in {} was not deleted, because its drive is missing. Delete that folder yourself.",
+                dir.display()
+            )
+        }));
     }
     // Held open, so that the names below mean files in our folder, where only administrators write.
     // That is also why Windows may be told to delete them later.
@@ -335,6 +348,24 @@ pub(super) fn delete_data(dir: &Path, waiting: &mut Vec<String>) -> Done<Option<
             dir.display()
         )
     }))
+}
+
+/// Deletes our files in a data folder that is not used any more, and the folder if it is empty.
+/// What is in use is an error and never left to the next restart: the data can come back here.
+pub(crate) fn delete_left(dir: &Path) -> Done {
+    if matches!(fs::symlink_metadata(dir), Err(e) if e.kind() == ErrorKind::NotFound) {
+        return Ok(());
+    }
+    let folder = single::ours(dir).map_err(|why| {
+        format!(
+            "The old data in {} was not deleted: the folder is a link or has other rights ({why:?}).",
+            dir.display()
+        )
+    })?;
+    let left = delete_files(dir, &mut |_| Err("It is in use.".into()));
+    drop(folder);
+    remove_folder(dir, &mut Vec::new(), &|_| Err(String::new()));
+    all_done(left.into_iter())
 }
 
 /// Goes on after a failure and returns what is left.
@@ -398,9 +429,14 @@ fn at_restart(path: &Path) -> Done {
 /// Whether Windows will delete something of the data folder at the next restart. New data there
 /// would go with it.
 pub(super) fn data_waits() -> Done<bool> {
+    waits(Path::new(DATA_DIR))
+}
+
+/// The same for a folder that data is to go to.
+pub(crate) fn waits(dir: &Path) -> Done<bool> {
     let key = r"SYSTEM\CurrentControlSet\Control\Session Manager";
     let list = reg::texts(Machine, key, "PendingFileRenameOperations").map_err(plain)?;
-    Ok(waits_in(&list, DATA_DIR))
+    Ok(waits_in(&list, &dir.to_string_lossy()))
 }
 
 /// Windows writes `\??\C:\folder\file`, followed by the new name or an empty line.
