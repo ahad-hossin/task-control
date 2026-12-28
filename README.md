@@ -1,6 +1,6 @@
 <p align="center">
   <img src="docs/images/film.webp" width="100%"
-       alt="A short film of Task Control: the live graph, a click on an earlier moment, the process table and the details of an app">
+       alt="A short film of Task Control: it names the app that slows the PC down, goes back in time, ends the app, explains the stutters of a game, shows watts and cost, switches off a new startup item, and finds what an uninstalled app left behind">
 </p>
 
 <h1 align="center">Task Control</h1>
@@ -19,7 +19,7 @@
   <a href="#known-limits">Known limits</a>
 </p>
 
-![The Monitor page in the dark theme: tabs, one headline value, the graph, and the apps behind it](docs/images/monitor-dark.webp)
+![The Monitor page: the CPU graph jumps to 89%, and a sentence names Update Helper as the cause](docs/images/monitor-dark.webp)
 
 Your PC was slow ten minutes ago, and now everything looks fine. Task Control records what every app uses, so you
 can click that moment on the graph and see which one it was.
@@ -27,7 +27,7 @@ can click that moment on the graph and see which one it was.
 It is one program file that sits in the tray, with no account and no telemetry. It is not a virus scanner and not
 a tuning tool: it shows and explains, and it changes something only when you say so or have set a rule for it.
 
-> **The state of it.** This is version 0.2.0, and it is young. So far it has been developed and used on one PC.
+> **The state of it.** It is young. So far it has been developed and used on one PC.
 > Read the [known limits](#known-limits) before you rely on it.
 
 ## What it does
@@ -48,7 +48,7 @@ a tuning tool: it shows and explains, and it changes something only when you say
 
 ### Processes
 
-![The process table, with apps, background processes and Windows processes in groups](docs/images/processes.webp)
+![The process table with CPU, memory, disk, network, GPU and power of each app](docs/images/processes.webp)
 
 - **The process table.** Apps, background processes and Windows processes in three groups. What an app has started
   stands below it as a tree, and can be counted as part of it. The status says when something does not respond, is
@@ -70,7 +70,7 @@ a tuning tool: it shows and explains, and it changes something only when you say
 
 ### Know an app
 
-![The side panel with the details of an app: publisher, signature, processes, connections and totals](docs/images/details.webp)
+![The details of a game: buttons to end, disable or block it, what it uses now, its frame rate and its stutters](docs/images/details.webp)
 
 - **Who made it.** Publisher, whether the signature is valid, version, country, dates, when it was first seen,
   where its file is, and its SHA-256 hash.
@@ -83,7 +83,7 @@ a tuning tool: it shows and explains, and it changes something only when you say
 
 ### Events and alerts
 
-![The Events page, grouped by day](docs/images/events.webp)
+![The Events page, by day: a startup item added, an app updated, the microphone used, an app crashed](docs/images/events.webp)
 
 - **Events, the diary.** New and updated apps. Use of the camera, microphone and location. New startup items,
   services and drivers. Changes to the hosts file. New browser extensions and new permissions they ask for, in
@@ -100,11 +100,11 @@ a tuning tool: it shows and explains, and it changes something only when you say
   priority, Block network, Wait, or "It is normal". Windows notifications for alerts come at most once in 10 minutes
   and never over a full-screen game or film, and you can switch them off. Heat and disk health have their own.
 
-![An alert that says what happened, what is usual, and what you can do](docs/images/alerts.webp)
+![An alert says that a game stuttered while Cloud Drive used the disk, and offers what to do](docs/images/alerts.webp)
 
 ### Temperature, power and cost
 
-![The Power tab: watts of the CPU and the graphics card, and the estimated rest](docs/images/power.webp)
+![Energy and cost: today, yesterday, this month, per day and per app](docs/images/power.webp)
 
 - **Temperature.** Disks, graphics card and, if you want, the CPU, in Celsius or Fahrenheit. Set a limit for each,
   and you get a message when it gets too hot.
@@ -139,7 +139,7 @@ a tuning tool: it shows and explains, and it changes something only when you say
 
 ### Uninstall an app, and what it left behind
 
-![The uninstaller, showing files and registry entries that an app left behind](docs/images/uninstaller.webp)
+![The leftovers of a removed app, each with the reason why it is there, ticked and ready to remove](docs/images/uninstaller.webp)
 
 - **Its own uninstaller first.** Then Task Control looks for files, settings and shortcuts that stayed.
 - **You choose.** Finds are sorted into "Surely its own" and "Maybe not its own", and each says why it is there.
@@ -150,7 +150,7 @@ a tuning tool: it shows and explains, and it changes something only when you say
 
 ### At home on your PC
 
-![The start page of Settings, where each topic says in a few words how it is set](docs/images/settings.webp)
+![The Look page of Settings: theme, accent color, language and the tabs on Monitor](docs/images/settings.webp)
 
 - **In place of Task Manager,** if you want. Then Ctrl+Shift+Esc and the taskbar menu open Task Control.
 - **In the tray.** One click opens or closes the window. Recording goes on without it, and can be paused.
@@ -297,6 +297,7 @@ the functions of Windows, and `rusqlite`, with SQLite inside. The window is draw
 | `src/ai` | The connection for your own AI |
 | `src/update`, `src/setup` | Updates, installation and removal |
 | `src/ui` | The window |
+| `tools/film.ps1` | Draws the film and the pictures above from the real screens, with made-up apps |
 
 `cargo test --lib` runs the tests. Tests that need administrator rights run on GitHub. The
 [design document](docs/superpowers/specs/2026-12-26-task-control-design.md) explains the decisions. Changes come
