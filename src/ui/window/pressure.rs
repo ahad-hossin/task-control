@@ -187,7 +187,8 @@ fn admin_pressure_window_with_full_memory() {
     let begun = Instant::now();
     let hwnd = open_with(shared, Make::all(), None, false).unwrap();
     println!("window after {:?}", begun.elapsed());
-    assert!(begun.elapsed() < Duration::from_secs(3));
+    // Mostly the disk of GitHub's PC, from which it all has to come back: 2 to 5 s.
+    assert!(begun.elapsed() < Duration::from_secs(12));
     let end = crate::ui::overload::END;
     assert!(with_ui(hwnd, |ui| ui.get(end).is_some()).unwrap());
     Window::close(hwnd);
