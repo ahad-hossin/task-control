@@ -12,8 +12,8 @@ use windows::core::{GUID, HSTRING, PWSTR};
 use windows::Management::Deployment::PackageManager;
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS};
 use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_UNSUPPORTED_TYPE, HANDLE,
-    STATUS_INVALID_CID, UNICODE_STRING,
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND, ERROR_PATH_NOT_FOUND,
+    ERROR_UNSUPPORTED_TYPE, HANDLE, STATUS_INVALID_CID, UNICODE_STRING,
 };
 use windows::Win32::Storage::FileSystem::{
     GetDriveTypeW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
@@ -925,9 +925,17 @@ impl World {
         let failed = |e: windows::core::Error| e.message();
         for program in reg::subkeys(Root::Machine, ROOTS).map_err(failed)? {
             let key = format!(r"{ROOTS}\{program}\UserSyncRoots");
-            for user in reg::values(Root::Machine, &key).map_err(failed)? {
-                let root = reg::text(Root::Machine, &key, &user).map_err(failed)?;
-                self.yours.extend(root.map(PathBuf::from));
+            let read = || -> windows::core::Result<Vec<Option<String>>> {
+                let users = reg::values(Root::Machine, &key)?;
+                let root = |user: &String| reg::text(Root::Machine, &key, user);
+                users.iter().map(root).collect()
+            };
+            match read() {
+                Err(e) if is_closed_of_another(&e, &program, &desk.sid) => {}
+                roots => {
+                    let roots = roots.map_err(failed)?.into_iter().flatten();
+                    self.yours.extend(roots.map(PathBuf::from));
+                }
             }
         }
         let accounts = format!(r"{}\Software\Microsoft\OneDrive\Accounts", desk.sid);
@@ -1180,6 +1188,21 @@ fn text_of(root: Root, key: &str, name: &str) -> Done<Option<String>> {
         Err(e) if e.code() == ERROR_UNSUPPORTED_TYPE.to_hresult() => Ok(None),
         text => text.map_err(|e| format!("{key}: {}", e.message())),
     }
+}
+
+/// Nobody may read this synchronised folder, and its name, as in `OneDrive!<SID>!Personal`, says that
+/// it is of somebody other than `sid`.
+///
+/// shortcut: as in `read_entries`, what another user has outside the profile is then not known.
+fn is_closed_of_another(e: &windows::core::Error, name: &str, sid: &str) -> bool {
+    let is_sid = |part: &&str| {
+        let rest = part.get(..4).filter(|s| s.eq_ignore_ascii_case("S-1-"));
+        rest.is_some() && part[4..].bytes().all(|b| b == b'-' || b.is_ascii_digit())
+    };
+    let mut sids = name.split(['!', '|']).filter(is_sid).peekable();
+    e.code() == ERROR_ACCESS_DENIED.to_hresult()
+        && sids.peek().is_some()
+        && sids.all(|s| !s.eq_ignore_ascii_case(sid))
 }
 
 /// Said of a damaged Store app, whose folder is gone.
@@ -1981,6 +2004,29 @@ pub(super) mod tests {
         assert_eq!(w.may_remove(&What::Service("Dhcp".into())), Err(RIGHTS));
     }
 
+    #[test]
+    fn only_closed_folders_of_somebody_else_are_passed_over() {
+        let me = "S-1-5-21-1-2-3-1001";
+        let denied: windows::core::Error = ERROR_ACCESS_DENIED.into();
+        for (name, want) in [
+            ("OneDrive!S-1-5-21-1-2-3-1002!Personal|abc", true),
+            ("OneDrive!S-1-5-21-1-2-3-1001!Personal|abc", false),
+            ("OneDrive!s-1-5-21-1-2-3-1001!Personal", false),
+            ("A!S-1-5-21-1-2-3-1002!S-1-5-21-1-2-3-1001", false),
+            ("OneDrive!Personal", false),
+            ("OneDrive!S-1-x!Personal", false),
+            ("", false),
+        ] {
+            assert_eq!(is_closed_of_another(&denied, name, me), want, "{name}");
+        }
+        let other = "OneDrive!S-1-5-21-1-2-3-1002!Personal";
+        assert!(!is_closed_of_another(
+            &ERROR_FILE_NOT_FOUND.into(),
+            other,
+            me
+        ));
+    }
+
     /// PF 6: reads this PC and changes nothing.
     #[test]
     fn this_pc() {
@@ -1998,12 +2044,8 @@ pub(super) mod tests {
             w.unread
         );
         assert!(w.places.len() >= 6 && !w.busy.is_empty());
-        // Administrators can read all of it, or nothing would ever be offered.
-        assert!(
-            w.unread.is_empty() || !crate::single::is_elevated(),
-            "{:?}",
-            w.unread
-        );
+        // All of it can be read, or nothing would ever be offered.
+        assert!(w.unread.is_empty(), "{:?}", w.unread);
         let own = std::env::current_exe().unwrap();
         assert!(
             w.busy.iter().any(|b| same_path(b, &own)),
