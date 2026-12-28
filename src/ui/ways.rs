@@ -1,4 +1,4 @@
-//! The two graphs of the Net tab: what was sent above, what was received below. P5.
+//! The two lines of the Net tab: what was sent and what was received. P5.
 //!
 //! A part of the Monitor screen: how the parts work together is in `monitor.rs`. The points of the
 //! graph are the sum of both, and stay what the time bar and the axis are about. Here is only which
@@ -10,14 +10,14 @@ use crate::model::{Level, Measure, Row, S_NET_RX, S_NET_TX};
 use crate::recorder::Reply;
 use crate::ui::fmt;
 use crate::ui::gfx::{Gfx, Rect};
-use crate::ui::graph::{self, Pt};
+use crate::ui::graph::{self, plot_rect, Pt};
 use crate::ui::kit::rect;
 use crate::ui::monitor::{Monitor, Part, View};
 use crate::ui::strip::Track;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{Color, Theme};
 use crate::ui::timebar::{point_at, Range};
 
-/// In the order in which they are drawn.
+/// In the order of `split`.
 pub const NAMES: [&str; 2] = ["Sent", "Received"];
 
 #[derive(Default)]
@@ -188,25 +188,29 @@ pub fn lines_max(m: &Monitor) -> usize {
     }
 }
 
-/// The upper and the lower half of `r`, which `graph::plot_rect` leaves the same edges as `r`.
-fn halves(r: Rect) -> [Rect; 2] {
-    let h = (r.h / 2.0).round();
-    [rect(r.x, r.y, r.w, h), rect(r.x, r.y + h, r.w, r.h - h)]
+/// Color of one of `NAMES`: of its line, its arrow and its key.
+pub fn tone(i: usize, t: &Theme) -> Color {
+    match i {
+        0 => graph::other(t),
+        _ => t.accent,
+    }
 }
 
-/// Draws both into `r`, each with a scale of its own: a small download beside a large upload would
-/// be a flat line. `live`: a dot where each is now.
+/// Draws both on one scale: what was received with a fill, and the line of what was sent over it.
+/// `live`: a dot where each is now.
 pub fn draw(m: &Monitor, g: &mut Gfx, r: Rect, all: &[Pt], step: i64, live: bool, t: &Theme) {
     let both = split(m, all);
-    for ((pts, r), name) in both.iter().zip(halves(r)).zip(NAMES) {
-        let mut scale = graph::scale(pts, Measure::Net);
-        scale.mid = None; // its name is there
-        let plot = graph::draw_named(g, r, name, pts, &scale, step, t);
+    let scale = graph::scale(&both.concat(), Measure::Net);
+    let [sent, got] = &both;
+    graph::draw_plain(g, r, got, &scale, Measure::Net, step, t);
+    graph::draw_second(g, r, sent, &scale, step, tone(0, t), t);
+    let plot = plot_rect(r);
+    for (i, pts) in both.iter().enumerate().rev() {
         let last = pts.iter().rev().find(|p| p.n > 0);
         if let Some(p) = last.filter(|_| live) {
             let y = plot.y + plot.h - scale.y(p.avg) * plot.h;
             let dot = rect(plot.x + plot.w - 2.5, y - 2.5, 5.0, 5.0);
-            g.rrect(dot, 2.5, Some(t.accent), None);
+            g.rrect(dot, 2.5, Some(tone(i, t)), None);
         }
     }
 }
@@ -321,5 +325,67 @@ mod tests {
         assert!(on_reply(&mut m, 6, Reply::Failed));
         assert!(m.ways.track.pts.iter().flatten().all(|p| p.t >= T0));
         assert!(split(&m, &[before]).iter().all(|pts| pts[0].n == 0));
+    }
+
+    #[test]
+    fn the_lines_differ_with_every_accent() {
+        use crate::ui::graph::tests::contrast as contrast_ratio;
+        use crate::ui::theme::{resolve, Accent, Mode};
+        for accent in [
+            Accent::Teal,
+            Accent::Purple,
+            Accent::Blue,
+            Accent::Green,
+            Accent::Orange,
+            Accent::Pink,
+        ] {
+            for mode in [Mode::Light, Mode::Dark] {
+                let t = resolve(mode, accent);
+                let part = |c: Color, at: u32| (c.0 >> at & 0xFF) as i32;
+                let far: i32 = [16, 8, 0]
+                    .map(|at| (part(tone(0, &t), at) - part(tone(1, &t), at)).abs())
+                    .iter()
+                    .sum();
+                assert!(far > 150, "{accent:?} {mode:?}: {far}");
+                for back in [t.bg_top, t.bg_bottom] {
+                    assert!(
+                        contrast_ratio(tone(0, &t), back) >= 3.0,
+                        "{accent:?} {mode:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// As with a torrent: much goes out, little comes in, and once it is the other way round.
+    #[test]
+    #[ignore = "writes pictures to the temp folder"]
+    fn ways_visual() {
+        use crate::ui::gallery::{DEFAULT, SMALLEST};
+        use crate::ui::theme::{resolve, Accent, Mode};
+        let rows = (0..300u64).map(|i| {
+            let up = 900_000 + (i % 60) * 14_000 + (i * 7919 % 13) * 16_000;
+            let down = match i {
+                170..200 => 2_600_000 - (i * 104_729 % 11) * 40_000,
+                _ => 60_000 + (i * 7919 % 7) * 9_000,
+            };
+            sent(T0 + i as i64, Some(up), Some(down))
+        });
+        let shared = shared(rows);
+        let (dark, light) = [Mode::Dark, Mode::Light]
+            .map(|mode| resolve(mode, Accent::Teal))
+            .into();
+        let orange = resolve(Mode::Dark, Accent::Orange);
+        for (name, size, zoom, t) in [
+            ("dark", DEFAULT, 100, &dark),
+            ("light", DEFAULT, 100, &light),
+            ("orange", DEFAULT, 100, &orange),
+            ("contrast", DEFAULT, 100, &contrast()),
+            ("small", SMALLEST, 150, &dark),
+        ] {
+            let mut m = Monitor::new(shared.clone());
+            open(&mut m, Measure::Net);
+            picture(&format!("ways-{name}"), &mut m, size, zoom, t);
+        }
     }
 }

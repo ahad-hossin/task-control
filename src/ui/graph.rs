@@ -531,33 +531,49 @@ pub fn draw_heat(
     draw_in(g, r, pts, scale, Measure::Temp, step, &hues, theme);
 }
 
-/// `draw_plain` for one of several graphs above each other, with its name between the ends of its
-/// scale. It keeps the label column whatever its height is, or their times would not match.
-/// Returns the plot.
-pub fn draw_named(
+/// A second line on the graph that `draw_plain` has drawn, on the same scale: without a fill, so
+/// that both can be seen, and without the labels, which are there.
+pub fn draw_second(
     g: &mut Gfx,
     r: Rect,
-    name: &str,
     pts: &[Pt],
     scale: &Scale,
     step: i64,
+    color: Color,
     theme: &Theme,
-) -> Rect {
-    let hues = hues(scale, false, theme.accent, theme.accent);
-    draw_as(g, r, false, pts, scale, Measure::Net, step, &hues, theme);
-    let plot = plot_in(r, false);
-    let font = Font {
-        size: 12,
-        weight: 500,
+) {
+    let hues = hues(scale, false, color, color);
+    draw_as(
+        g,
+        r,
+        (is_mini(r), true),
+        pts,
+        scale,
+        Measure::Net,
+        step,
+        &hues,
+        theme,
+    );
+}
+
+/// A color that is far from the accent, for a second line.
+pub fn other(t: &Theme) -> Color {
+    if high_contrast_theme(t) {
+        return t.text;
+    }
+    let [cold, warm, _] = if t.dark { HEAT_DARK } else { HEAT_LIGHT };
+    let far = |c: &Color| -> i32 {
+        let part = |c: Color, at: u32| (c.0 >> at & 0xFF) as i32;
+        [16, 8, 0]
+            .map(|at| (part(*c, at) - part(t.accent, at)).pow(2))
+            .iter()
+            .sum()
     };
-    let at = Rect {
-        x: plot.x + plot.w + 8.0,
-        y: plot.y + plot.h / 2.0 - PAD,
-        w: GUTTER - 8.0,
-        h: 2.0 * PAD,
-    };
-    g.text(name, at, font, theme.text, Align::Right);
-    plot
+    if far(&warm) >= far(&cold) {
+        warm
+    } else {
+        cold
+    }
 }
 
 /// Line and fill only, edge to edge, whatever the size of `r`. Temperatures have a `critical`.
@@ -574,7 +590,7 @@ pub fn draw_small(
         Some(c) => (Measure::Temp, heat_hues(0.0, scale.top, c, theme)),
         None => (Measure::Cpu, hues(scale, false, theme.accent, theme.accent)),
     };
-    draw_as(g, r, true, pts, scale, measure, step, &hues, theme);
+    draw_as(g, r, (true, false), pts, scale, measure, step, &hues, theme);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -588,15 +604,26 @@ fn draw_in(
     hues: &[(f32, Color)],
     theme: &Theme,
 ) {
-    draw_as(g, r, is_mini(r), pts, scale, measure, step, hues, theme);
+    draw_as(
+        g,
+        r,
+        (is_mini(r), false),
+        pts,
+        scale,
+        measure,
+        step,
+        hues,
+        theme,
+    );
 }
 
 /// `hues` are the colors of the plot from its top (position 0) to its bottom (position 1).
+/// `mini`: without labels, edge to edge. `second`: only the line, see `draw_second`.
 #[allow(clippy::too_many_arguments)]
 fn draw_as(
     g: &mut Gfx,
     r: Rect,
-    mini: bool,
+    (mini, second): (bool, bool),
     pts: &[Pt],
     scale: &Scale,
     measure: Measure,
@@ -625,7 +652,7 @@ fn draw_as(
     let gray = theme.text_secondary;
 
     g.push_clip(r);
-    if !mini {
+    if !mini && !second {
         let font = Font {
             size: 12,
             weight: 400,
@@ -653,7 +680,7 @@ fn draw_as(
             g.line((plot.x, y), (plot.x + plot.w, y), gray, 1.0, true);
         }
     }
-    for &(xa, xb) in &lay.gaps {
+    for &(xa, xb) in lay.gaps.iter().filter(|_| !second) {
         if !mini && xb - xa >= BREAK - 0.5 {
             let cx = (xa + xb) / 2.0;
             g.line((xa, base), (cx - 11.0, base), gray, 1.0, true);
@@ -718,7 +745,9 @@ fn draw_as(
             g.gradient_fill_between(&band, &soft, y0, y1);
         }
     }
-    g.gradient_fill_between(&outline(&lines), &paint(0x58, 0x08), y0, y1);
+    if !second {
+        g.gradient_fill_between(&outline(&lines), &paint(0x58, 0x08), y0, y1);
+    }
     let solid = paint(0xFF, 0xFF);
     for line in &lines {
         g.gradient_line(line, &solid, y0, y1, width_px / px);

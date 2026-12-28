@@ -56,7 +56,7 @@ use crate::ui::graph::{self, Pt, Scale};
 use crate::ui::kit::{self, edge, faded, font, rect};
 use crate::ui::parts::{self, MARGIN};
 use crate::ui::screens::{Cmd, Page, Panel};
-use crate::ui::theme::Theme;
+use crate::ui::theme::{Color, Theme};
 use crate::ui::timebar::{app_value, from_ring, point_at, Range};
 use crate::ui::widgets::{Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID};
 use crate::ui::{badges, fmt, list, overload, power, settings, strip, timebar, ways};
@@ -1187,8 +1187,8 @@ impl Monitor {
             // What follows stands still while the numbers change.
             let room = g.text_width(RATE, big).ceil() + 1.0;
             let mut x = r.x;
-            for (text, up) in [(&sent, true), (&got, false)] {
-                draw_way(g, (x + 9.0, r.y + r.h / 2.0), up, t);
+            for (i, text) in [&sent, &got].into_iter().enumerate() {
+                draw_way(g, (x + 9.0, r.y + r.h / 2.0), i == 0, ways::tone(i, t));
                 x += 26.0;
                 let w = room.max(g.text_width(text, big).ceil() + 1.0);
                 g.text(text, rect(x, r.y, w, r.h), big, t.text, Align::Left);
@@ -1489,8 +1489,12 @@ impl Monitor {
                 break;
             }
             if let Some(tone) = item.tone {
+                let color = match self.view.measure {
+                    Measure::Net => ways::tone(tone, t),
+                    _ => power::tone(tone, t),
+                };
                 let dot = rect(x, line.y + line.h / 2.0 - 4.0, 8.0, 8.0);
-                g.rrect(dot, 2.0, Some(power::tone(tone, t)), edge(t));
+                g.rrect(dot, 2.0, Some(color), edge(t));
                 x += 13.0;
             } else {
                 facts += 1;
@@ -1754,8 +1758,19 @@ impl Monitor {
                     );
                 }
             }
-            // In the line above the graph.
-            Measure::Net | Measure::Procs => {}
+            // The values are in the line above the graph, so this is only the key of its lines.
+            Measure::Net => {
+                let all = ways::NAMES.into_iter().enumerate();
+                return all
+                    .map(|(i, name)| Item {
+                        label: name.into(),
+                        value: String::new(),
+                        room: "",
+                        tone: Some(i),
+                    })
+                    .collect();
+            }
+            Measure::Procs => {}
             Measure::Temp | Measure::Power => return power::items(self),
         }
         out
@@ -1775,7 +1790,8 @@ pub struct Item {
     pub value: String,
     /// A long value of this kind: its width is kept free, so what follows stays in place.
     pub room: &'static str,
-    /// The layer of the Power graph that this is the key of: see `power::tone`.
+    /// The layer of the Power graph, or the line of the Net graph, that this is the key of: see
+    /// `tone` of both.
     pub tone: Option<usize>,
 }
 
@@ -2100,11 +2116,11 @@ pub fn tab_value(measure: Measure, sys: &SysVals) -> Option<String> {
 }
 
 /// An arrow up for what is sent, or down for what is received, around `at`.
-fn draw_way(g: &mut Gfx, at: (f32, f32), up: bool, t: &Theme) {
+fn draw_way(g: &mut Gfx, at: (f32, f32), up: bool, color: Color) {
     let dir = if up { -1.0 } else { 1.0 };
     let p = |x: f32, y: f32| (at.0 + x, at.1 + y * dir);
-    g.line(p(0.0, -9.0), p(0.0, 8.0), t.accent, 2.5, false);
-    g.polyline(&[p(-7.0, 2.0), p(0.0, 9.0), p(7.0, 2.0)], t.accent, 2.5);
+    g.line(p(0.0, -9.0), p(0.0, 8.0), color, 2.5, false);
+    g.polyline(&[p(-7.0, 2.0), p(0.0, 9.0), p(7.0, 2.0)], color, 2.5);
 }
 
 /// Up time: the two largest units.
