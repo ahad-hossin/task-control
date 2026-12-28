@@ -33,6 +33,7 @@ pub mod system;
 pub mod totals;
 pub mod ui;
 pub mod uninstall;
+pub mod update;
 
 // `#[implement]` writes paths that start with `::windows_core`, a crate that is no dependency of
 // this one. They lead here instead. Only `ui::uia` needs it: the macro of the `windows` crate that
