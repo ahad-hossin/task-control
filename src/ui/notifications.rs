@@ -1259,7 +1259,8 @@ impl Notifications {
             out.push(Part::Buttons(vec![all], Line::Full));
             out.push(Part::Hint(match (f.state, f.verb) {
                 (FlagState::Kept, _) => {
-                    "You kept this. Your AI cannot flag the same file again; a changed one it can."
+                    "You kept this. Your AI can flag it again only when something about it has changed \
+                     or cannot be checked."
                         .into()
                 }
                 (_, Some(Suggest::End)) => {

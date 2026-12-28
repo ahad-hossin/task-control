@@ -26,7 +26,7 @@ use crate::ai::net;
 use crate::ai::pipe::Caller;
 use crate::ai::wire::Status;
 use crate::ai::{About, Client, ClientState, Flag, FlagState, Level, NewFlag, Subject, Suggest};
-use crate::apps::{fold, is_file_path, AppMeta};
+use crate::apps::{fold, is_file_path, runs_others, AppMeta};
 use crate::control;
 use crate::events::store::{self, Filter};
 use crate::events::system::HOSTS_LINES;
@@ -451,14 +451,15 @@ impl View {
         let (key, app, name, path) = match about {
             About::App(id) => {
                 let meta = lock(&self.shared.apps).meta(*id)?.clone();
-                let key = meta.path.to_lowercase();
+                let key = self.app_key(*id, &meta.path)?;
                 (key, Some(*id), meta.name, Some(meta.path))
             }
             About::Startup(id) => {
                 let items = startup::list().ok()?;
                 let item = items.into_iter().find(|i| same_id(&startup_key(i), id))?;
                 let path = startup_file(&item);
-                (startup_key(&item), None, item.name, path)
+                let key = judged(&startup_key(&item), &[&item.command])?;
+                (key, None, item.name, path)
             }
             About::Service(id) | About::Driver(id) => {
                 let driver = matches!(about, About::Driver(_));
@@ -467,12 +468,12 @@ impl View {
                     .into_iter()
                     .find(|s| s.driver == driver && same_id(&s.id, id))?;
                 let path = program_of(&s.path);
-                (s.id, None, s.name, Some(path))
+                (service_key(&s)?, None, s.name, Some(path))
             }
             About::Event(id) => {
                 let id = *id;
                 let e = self.db(move |db| store::one(db, id))??;
-                let key = format!("{}:{}", e.ev.kind as u8, e.ev.key);
+                let key = event_key(&e)?;
                 let path = e
                     .app
                     .and_then(|app| Some(lock(&self.shared.apps).meta(app)?.path.clone()));
@@ -490,6 +491,23 @@ impl View {
             path,
             sha256,
         })
+    }
+
+    /// The path. What a program does that runs what others give it is not in its file, but in how
+    /// each of its processes was started.
+    fn app_key(&self, app: u32, path: &str) -> Option<String> {
+        let of = path.to_lowercase();
+        if !runs_others(path) {
+            return Some(of);
+        }
+        let procs = lock(&self.shared.live).proc_now.clone();
+        let lines = procs.iter().filter(|p| p.app == app).map(|p| {
+            // One that cannot be read is like no other.
+            let unread = || format!("{} {}", p.key.pid, p.key.start);
+            command_line_of(p.key).unwrap_or_else(unread)
+        });
+        let lines: BTreeSet<String> = lines.collect();
+        judged(&of, &lines.iter().map(String::as_str).collect::<Vec<_>>())
     }
 
     fn commands(&self) -> bool {
@@ -670,13 +688,54 @@ fn stored(db: &Connection, id: u32, from: i64) -> rusqlite::Result<Stored> {
     })
 }
 
+fn sha256(bytes: &[u8]) -> Option<[u8; 32]> {
+    let mut out = [0u8; 32];
+    // SAFETY: both buffers are passed with their lengths.
+    let done = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut out) };
+    done.is_ok().then_some(out)
+}
+
 /// The first 48 bits of the SHA-256 of our own key, which are its ID.
 fn short_hash(key: &str) -> u64 {
-    let mut out = [0u8; 32];
-    // SAFETY: both buffers are passed with their lengths. A failure leaves zeros, which match
-    // no ID that a list has given.
-    let _ = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, key.as_bytes(), &mut out) };
-    out.iter().take(6).fold(0, |n, &b| n << 8 | u64::from(b))
+    // A failure gives 0, which matches no ID that a list has given.
+    let hash = sha256(key.as_bytes()).unwrap_or_default();
+    hash.iter().take(6).fold(0, |n, &b| n << 8 | u64::from(b))
+}
+
+/// What a flag is about, and a hash of all that the user judges with it. A decision holds for
+/// nothing else: with another key the AI may flag it again.
+fn judged(of: &str, parts: &[&str]) -> Option<String> {
+    let mut all = Vec::new();
+    for part in parts {
+        // With its length, so that nothing can move from one part to the next.
+        all.extend((part.len() as u64).to_le_bytes());
+        all.extend(part.as_bytes());
+    }
+    let hash = sha256(&all)?;
+    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+    Some(format!("{of} {hex}"))
+}
+
+/// Begins with the number of the kind, which the page reads.
+fn event_key(e: &store::Stored) -> Option<String> {
+    let (id, t) = (e.id.to_string(), e.ev.t.to_string());
+    let parts = [&*id, &*t, &e.ev.key, &e.ev.subject, &e.ev.detail];
+    judged(&format!("{}:", e.ev.kind as u8), &parts)
+}
+
+/// Many services are started through the same file of Windows, and what they are is in a DLL.
+fn service_key(s: &Service) -> Option<String> {
+    // The copy of a user has the DLL of the original, `Name` for `Name_1a2b`.
+    let base = s.id.rsplit_once('_').map_or(&*s.id, |id| id.0);
+    let dll = services::service_dll(&s.id, base);
+    let dll = dll.map(|d| program_of(&d)).unwrap_or_default();
+    let now = || format!("{:?}", SystemTime::now());
+    let content = match &*dll {
+        "" => String::new(),
+        // What cannot be read is like nothing that was judged before.
+        dll => facts::content(dll, MAX_FILE).map_or_else(|_| now(), |h| format!("{h:?}")),
+    };
+    judged(&s.id, &[&s.path, &dll, &content])
 }
 
 fn same_id(key: &str, id: &str) -> bool {
@@ -1349,6 +1408,98 @@ mod tests {
             assert!(found.eq_ignore_ascii_case(&system), "{found}");
         }
         assert_eq!(program_of(""), "");
+    }
+
+    /// The user has decided about one thing. Whatever is another one can be flagged.
+    #[test]
+    fn a_decision_holds_only_for_what_was_judged() {
+        let t = Test::new("judged");
+        let shared = &t.view.shared;
+        lock(&shared.settings).insert(ON.into(), "1".into());
+        let client = t.view.db(|db| {
+            db.execute_batch(
+                "INSERT INTO ai_client(id,key,name,state,made) VALUES(1,x'00','a',2,0)",
+            )?;
+            Ok(clients::list(db)?.remove(0))
+        });
+        let client = client.unwrap();
+        assert_eq!(client.state, ClientState::Allowed);
+        let ask = |about: About| {
+            let new = NewFlag {
+                about,
+                level: Level::Look,
+                reason: "r".into(),
+                evidence: Vec::new(),
+                suggest: Suggest::Nothing,
+            };
+            // Not the limit of an hour.
+            let old = "UPDATE flag SET made=0";
+            t.view.db(|db| db.execute_batch(old)).unwrap();
+            let (status, out) = t.view.flag(client.id, &new);
+            assert_eq!(status, Status::Ok, "{out}");
+            !out.contains("refused")
+        };
+        let decide = |state: FlagState| {
+            let state = state as u8;
+            let all = move |db: &Connection| db.execute("UPDATE flag SET state=?1", [state]);
+            t.view.db(all).unwrap();
+        };
+        // The hosts file has one key for all of its changes.
+        let hosts = |line: &str| event(Kind::Hosts, "hosts", "hosts", &format!("Added: {line}"));
+        let mut later = hosts("0.0.0.0 ads.example");
+        later.t += 90_000;
+        t.events(vec![hosts("0.0.0.0 ads.example")]);
+        t.events(vec![later]);
+        for state in [FlagState::Kept, FlagState::Later] {
+            t.view
+                .db(|db| db.execute_batch("DELETE FROM flag"))
+                .unwrap();
+            assert!(ask(About::Event(1)));
+            decide(state);
+            assert!(!ask(About::Event(1)), "the same event");
+            assert!(ask(About::Event(2)), "another change");
+        }
+        // An app with a file that cannot be read now.
+        let file = t.dir.join("a.exe");
+        std::fs::write(&file, "one").unwrap();
+        let app = About::App(t.app(file.to_str().unwrap(), "a", false));
+        assert!(ask(app.clone()));
+        decide(FlagState::Kept);
+        assert!(!ask(app.clone()));
+        let held = crate::open::tests::hold(&file).unwrap();
+        assert!(ask(app.clone()), "nobody knows what is in it");
+        drop(held);
+        decide(FlagState::Kept);
+        std::fs::write(&file, "two").unwrap();
+        assert!(ask(app), "changed");
+    }
+
+    #[test]
+    fn all_that_was_judged_is_in_the_key() {
+        let startup = |command: &str| judged("RunUser\\a", &[command]);
+        assert_eq!(startup("a.exe /x"), startup("a.exe /x"));
+        assert_ne!(startup("a.exe /x"), startup("a.exe /y"));
+        assert_ne!(judged("a", &["bc", "d"]), judged("a", &["b", "cd"]));
+        let of = |path: &str| service_key(&service("tc no such service", path));
+        assert!(of("a.exe").is_some());
+        assert_eq!(of("a.exe -k x"), of("a.exe -k x"));
+        assert_ne!(of("a.exe -k x"), of("a.exe -k y"));
+        // What runs what others give it is known by how it was started.
+        let t = Test::new("host-key");
+        let host = r"C:\Windows\System32\cmd.exe";
+        let app = t.app(host, "cmd", false);
+        let none = t.view.app_key(app, host).unwrap();
+        t.app(host, "cmd", true);
+        let one = t.view.app_key(app, host).unwrap();
+        assert_ne!(none, one);
+        assert_eq!(t.view.app_key(app, r"C:\a.exe").unwrap(), r"c:\a.exe");
+        let e = store::Stored {
+            id: 1,
+            ev: event(Kind::Hosts, "hosts", "hosts", ""),
+            app: None,
+            read: false,
+        };
+        assert!(event_key(&e).unwrap().starts_with("12:"));
     }
 
     #[test]

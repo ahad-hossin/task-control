@@ -39,17 +39,19 @@ pub fn add(
         About::Driver(id) => (3, id.clone()),
         About::Event(id) => (4, id.to_string()),
     };
-    // A file that cannot be read now is not known to have changed.
+    // A decision holds only for what was judged: `key` has all of it but the file. When a file
+    // cannot be read, now or then, nobody knows whether it is the same: better twice than never.
     let (kept, open): (bool, bool) = db.query_row(
-        "SELECT ifnull(max(state=?4), 0), ifnull(max(state IN (?5,?6)), 0) FROM flag
-         WHERE kind=?1 AND key=?2 AND (?3 IS NULL OR sha256 IS ?3)",
+        "SELECT ifnull(max(state=?4 AND ?7), 0), ifnull(max(state=?5 OR (state=?6 AND ?7)), 0)
+         FROM flag WHERE kind=?1 AND key=?2 AND sha256 IS ?3",
         params![
             kind,
             subject.key,
             subject.sha256,
             FlagState::Kept as u8,
             FlagState::Waiting as u8,
-            FlagState::Later as u8
+            FlagState::Later as u8,
+            subject.path.is_none() || subject.sha256.is_some()
         ],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
@@ -222,9 +224,30 @@ pub(crate) mod tests {
         assert_eq!(make(db, 2, "a", Some(1), 1), Err(No::Waiting));
         set(db, id, FlagState::Kept);
         assert_eq!(make(db, 2, "a", Some(1), 1), Err(No::Kept));
-        assert_eq!(make(db, 2, "a", None, 1), Err(No::Kept));
+        // It cannot be read now, so it can be another one.
+        assert!(make(db, 2, "a", None, 1).is_ok());
         assert!(make(db, 2, "a", Some(2), 1).is_ok());
         assert!(make(db, 2, "b", Some(1), 1).is_ok());
+    }
+
+    #[test]
+    fn a_file_that_was_never_read_is_flagged_again() {
+        let mut t = Temp::new("flags-unread");
+        let db = t.0.conn();
+        let add = |s: &Subject| add(db, 1, &flag(About::App(9)), s, 0).unwrap();
+        let mut unread = subject("a", None);
+        unread.path = Some(r"C:\a.exe".into());
+        let id = add(&unread).unwrap();
+        assert_eq!(add(&unread), Err(No::Waiting));
+        for state in [FlagState::Later, FlagState::Kept] {
+            set(db, id, state);
+            let again = add(&unread).unwrap();
+            db.execute("DELETE FROM flag WHERE id=?1", [again]).unwrap();
+        }
+        // Without a file, all that was judged is in the key.
+        let id = add(&subject("b", None)).unwrap();
+        set(db, id, FlagState::Kept);
+        assert_eq!(add(&subject("b", None)), Err(No::Kept));
     }
 
     #[test]

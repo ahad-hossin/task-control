@@ -36,7 +36,7 @@ const VIEW: &str = "
     crate::ai::net: Conn list
     crate::ai::pipe: Caller
     crate::ai::wire: Status
-    crate::apps: AppMeta fold is_file_path
+    crate::apps: AppMeta fold is_file_path runs_others
     crate::control: guard_of
     crate::events: Group Kind
     crate::events::system: HOSTS_LINES
@@ -47,7 +47,7 @@ const VIEW: &str = "
     crate::recorder: Notice Reply Shared lock
     crate::reg: Root text
     crate::sample::nt: command_line
-    crate::system::services: Care Run Service full list
+    crate::system::services: Care Run Service full list service_dll
     crate::system::startup: Item Source file_of list
     rusqlite: Connection OptionalExtension Result
     std::io: ErrorKind
