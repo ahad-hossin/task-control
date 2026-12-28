@@ -39,8 +39,9 @@ rule = Regel
 automatic rule = automatische Regel
 end = beenden
 end process tree = Prozessstruktur beenden
-suspend = anhalten
+suspend (an app) = anhalten
 resume = fortsetzen
+pause (recording, list) = pausieren, Pausiert; never "anhalten"
 stop = beenden (services: beenden), start = starten, restart = neu starten
 disable = deaktivieren
 enable = aktivieren

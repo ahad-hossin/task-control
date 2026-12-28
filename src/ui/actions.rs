@@ -303,6 +303,92 @@ impl Verb {
         };
         lang::get(all[went as usize]).replace("{name}", name)
     }
+
+    /// The same where the app is not known any more. Whole sentences again: "the app" put in for a
+    /// name has no case in other languages.
+    fn failed_unknown(self, partly: bool) -> String {
+        let all = match self {
+            Verb::Kill | Verb::EndOwn => [
+                n!("The app could not be ended"),
+                n!("The app was only partly ended"),
+            ],
+            Verb::KillOne(_) => [
+                n!("A process of the app could not be ended"),
+                n!("A process of the app was only partly ended"),
+            ],
+            Verb::KillTree(_) => [
+                n!("A process of the app and what it started could not be ended"),
+                n!("A process of the app and what it started was only partly ended"),
+            ],
+            Verb::EndRow => [
+                n!("The app and what it started could not be ended"),
+                n!("The app and what it started was only partly ended"),
+            ],
+            Verb::Suspend => [
+                n!("The app could not be suspended"),
+                n!("The app was only partly suspended"),
+            ],
+            Verb::SuspendOne(_) => [
+                n!("A process of the app could not be suspended"),
+                n!("A process of the app was only partly suspended"),
+            ],
+            Verb::Resume => [
+                n!("The app could not be resumed"),
+                n!("The app was only partly resumed"),
+            ],
+            Verb::ResumeOne(_) => [
+                n!("A process of the app could not be resumed"),
+                n!("A process of the app was only partly resumed"),
+            ],
+            Verb::CommandLine(_) => [
+                n!("The command line of the app could not be read"),
+                n!("The command line of the app was only partly read"),
+            ],
+            Verb::Dump(_) | Verb::SaveDump(_) => [
+                n!("The memory of the app could not be saved"),
+                n!("The memory of the app was only partly saved"),
+            ],
+            Verb::Disable => [
+                n!("The app could not be disabled"),
+                n!("The app was only partly disabled"),
+            ],
+            Verb::Enable => [
+                n!("The app could not be enabled"),
+                n!("The app was only partly enabled"),
+            ],
+            Verb::Block => [
+                n!("The network of the app could not be blocked"),
+                n!("The network of the app was only partly blocked"),
+            ],
+            Verb::Unblock => [
+                n!("The network of the app could not be allowed"),
+                n!("The network of the app was only partly allowed"),
+            ],
+            Verb::Priority(_) => [
+                n!("The priority of the app could not be changed"),
+                n!("The priority of the app was only partly changed"),
+            ],
+            Verb::Efficiency(true) => [
+                n!("Efficiency mode of the app could not be turned on"),
+                n!("Efficiency mode of the app was only partly turned on"),
+            ],
+            Verb::Efficiency(false) => [
+                n!("Efficiency mode of the app could not be turned off"),
+                n!("Efficiency mode of the app was only partly turned off"),
+            ],
+            Verb::Start => [
+                n!("The app could not be opened"),
+                n!("The app was only partly opened"),
+            ],
+            Verb::Restart => [
+                n!("The app could not be restarted"),
+                n!("The app was only partly restarted"),
+            ],
+            // The others have no name in their sentence, or never get here.
+            _ => return self.failed("", if partly { Went::Partly } else { Went::Not }),
+        };
+        lang::get(all[usize::from(partly)]).into()
+    }
 }
 
 /// How something did not work: the place of its sentence in `Verb::failed`.
@@ -631,12 +717,6 @@ fn named(shared: &Shared, apps: &[u32]) -> Vec<Started> {
 }
 
 /// "Notes, Paint (3) and 2 more".
-fn capital(text: String) -> String {
-    let mut rest = text.chars();
-    let first = rest.next().into_iter().flat_map(char::to_uppercase);
-    first.chain(rest).collect()
-}
-
 fn names(of: &[&Started]) -> String {
     let mut all: Vec<(&str, usize)> = Vec::new();
     for s in of {
@@ -1396,11 +1476,9 @@ impl Flow {
                 Verb::Unblock => state.is_some_and(|s| s.blocked.is_none()),
                 _ => r.done > 0,
             };
-            let went = if part { Went::Partly } else { Went::Not };
             match s.is_none() && verb != Verb::RestartShell {
-                // Most titles have the name in the middle, where "The" would be wrong.
-                true => capital(verb.failed(t!("the app", "inside a sentence"), went)),
-                false => verb.failed(name, went),
+                true => verb.failed_unknown(part),
+                false => verb.failed(name, if part { Went::Partly } else { Went::Not }),
             }
         };
         if r.done > 0 && !each.is_empty() {

@@ -3297,6 +3297,120 @@ es: No se pudo reiniciar {name}
 en: {name} was only partly restarted
 es: {name} solo se reinició en parte
 
+en: The app could not be ended
+es: No se pudo finalizar la aplicación
+
+en: The app was only partly ended
+es: La aplicación solo se finalizó en parte
+
+en: A process of the app could not be ended
+es: No se pudo finalizar un proceso de la aplicación
+
+en: A process of the app was only partly ended
+es: Un proceso de la aplicación solo se finalizó en parte
+
+en: A process of the app and what it started could not be ended
+es: No se pudo finalizar un proceso de la aplicación y lo que inició
+
+en: A process of the app and what it started was only partly ended
+es: Un proceso de la aplicación y lo que inició solo se finalizaron en parte
+
+en: The app and what it started could not be ended
+es: No se pudo finalizar la aplicación y lo que inició
+
+en: The app and what it started was only partly ended
+es: La aplicación y lo que inició solo se finalizaron en parte
+
+en: The app could not be suspended
+es: No se pudo suspender la aplicación
+
+en: The app was only partly suspended
+es: La aplicación solo se suspendió en parte
+
+en: A process of the app could not be suspended
+es: No se pudo suspender un proceso de la aplicación
+
+en: A process of the app was only partly suspended
+es: Un proceso de la aplicación solo se suspendió en parte
+
+en: The app could not be resumed
+es: No se pudo reanudar la aplicación
+
+en: The app was only partly resumed
+es: La aplicación solo se reanudó en parte
+
+en: A process of the app could not be resumed
+es: No se pudo reanudar un proceso de la aplicación
+
+en: A process of the app was only partly resumed
+es: Un proceso de la aplicación solo se reanudó en parte
+
+en: The command line of the app could not be read
+es: No se pudo leer la línea de comandos de la aplicación
+
+en: The command line of the app was only partly read
+es: La línea de comandos de la aplicación solo se leyó en parte
+
+en: The memory of the app could not be saved
+es: No se pudo guardar la memoria de la aplicación
+
+en: The memory of the app was only partly saved
+es: La memoria de la aplicación solo se guardó en parte
+
+en: The app could not be disabled
+es: No se pudo deshabilitar la aplicación
+
+en: The app was only partly disabled
+es: La aplicación solo se deshabilitó en parte
+
+en: The app could not be enabled
+es: No se pudo habilitar la aplicación
+
+en: The app was only partly enabled
+es: La aplicación solo se habilitó en parte
+
+en: The network of the app could not be blocked
+es: No se pudo bloquear la red de la aplicación
+
+en: The network of the app was only partly blocked
+es: La red de la aplicación solo se bloqueó en parte
+
+en: The network of the app could not be allowed
+es: No se pudo permitir la red de la aplicación
+
+en: The network of the app was only partly allowed
+es: La red de la aplicación solo se permitió en parte
+
+en: The priority of the app could not be changed
+es: No se pudo cambiar la prioridad de la aplicación
+
+en: The priority of the app was only partly changed
+es: La prioridad de la aplicación solo se cambió en parte
+
+en: Efficiency mode of the app could not be turned on
+es: No se pudo activar el modo de eficiencia de la aplicación
+
+en: Efficiency mode of the app was only partly turned on
+es: El modo de eficiencia de la aplicación solo se activó en parte
+
+en: Efficiency mode of the app could not be turned off
+es: No se pudo desactivar el modo de eficiencia de la aplicación
+
+en: Efficiency mode of the app was only partly turned off
+es: El modo de eficiencia de la aplicación solo se desactivó en parte
+
+en: The app could not be opened
+es: No se pudo abrir la aplicación
+
+en: The app was only partly opened
+es: La aplicación solo se abrió en parte
+
+en: The app could not be restarted
+es: No se pudo reiniciar la aplicación
+
+en: The app was only partly restarted
+es: La aplicación solo se reinició en parte
+
 en: Its file is not known
 es: No se conoce su archivo
 
@@ -3524,9 +3638,6 @@ es: {name} se deshabilitó, pero no se finalizó
 
 en: {name} was ended, but could not be opened again
 es: {name} se finalizó, pero no se pudo abrir de nuevo
-
-en(inside a sentence): the app
-es: la aplicación
 
 en: It worked for {n} process, but not for {bad}.
 es: Funcionó con {n} proceso, pero no con {bad}.
@@ -4074,7 +4185,7 @@ en: Not the same for all of its processes
 es: No es igual en todos sus procesos
 
 en: All {n}
-es: Los {n}
+es: Todos ({n})
 
 en: {count} of {n}: {cores}
 es: {count} de {n}: {cores}
@@ -4580,10 +4691,10 @@ en: Show fewer: connections
 es: Mostrar menos: conexiones
 
 en: Show all {rows}
-es: Mostrar las {rows}
+es: Mostrar todo ({rows})
 
 en: Show all {rows}: connections
-es: Mostrar las {rows}: conexiones
+es: Mostrar todo ({rows}): conexiones
 
 en: UDP has no fixed other side.
 es: UDP no tiene un extremo fijo al otro lado.
@@ -4996,7 +5107,7 @@ en: There is nothing more to do.
 es: No hay nada más que hacer.
 
 en: {app}: {things} found
-es: {app}: se encontraron {things}
+es: {app}: encontrado: {things}
 
 en: {app} is gone. It left {things}.
 es: {app} ya no está. Dejó {things}.
@@ -5023,10 +5134,10 @@ en: Nothing is ticked
 es: No hay nada marcado
 
 en: {n} of {of} ticked
-es: {n} de {of} marcados
+es: Marcados: {n} de {of}
 
 en: {n} of {of} ticked, {size}
-es: {n} de {of} marcados, {size}
+es: Marcados: {n} de {of}, {size}
 
 en: {done} of {of}
 es: {done} de {of}
@@ -5050,7 +5161,7 @@ en: {things}, not ticked
 es: {things}, sin marcar
 
 en: {things}, {n} ticked.
-es: {things}, {n} marcados.
+es: {things}; marcados: {n}.
 
 en: Tick all: {name}
 es: Marcar todo: {name}
@@ -6132,7 +6243,7 @@ en: Serious
 es: Grave
 
 en: Show all {n}
-es: Mostrar las {n}
+es: Mostrar todo ({n})
 
 en(for a decision): Waiting
 es: En espera
@@ -6627,16 +6738,16 @@ es: De {start} a {end}
 [src/ui/overload.rs]
 
 en: PC overloaded. Recording goes on, new icons wait.
-es:
+es: PC sobrecargado. El registro sigue; los iconos nuevos esperan.
 
 en: PC overloaded. Everything is recorded in full.
-es:
+es: PC sobrecargado. Todo se registra por completo.
 
 en: End: {name}
 es: Finalizar: {name}
 
 en: Keep full details
-es:
+es: Mantener todos los detalles
 
 en: The cause is not known yet
 es: Aún no se conoce la causa
@@ -6970,10 +7081,10 @@ en: Accent color
 es: Color de énfasis
 
 en: Language
-es:
+es: Idioma
 
 en: Changes at once. Windows' own error messages stay in the language of Windows, and some details in the history stay in English.
-es:
+es: Cambia al momento. Los mensajes de error de Windows siguen en el idioma de Windows y algunos detalles del historial siguen en inglés.
 
 en: Tabs on Monitor
 es: Pestañas de Monitor
@@ -7042,10 +7153,10 @@ en: Priorities and disabled apps stay in force while recording is paused.
 es: Las prioridades y las aplicaciones deshabilitadas siguen vigentes mientras el registro está en pausa.
 
 en: Full details while the PC is overloaded
-es:
+es: Todos los detalles con el PC sobrecargado
 
 en: Measurements always go on. With this, names, icons and signatures of new apps do not wait either. That is a little more work for the PC.
-es:
+es: Las mediciones siguen siempre. Con esto, los nombres, iconos y firmas de las aplicaciones nuevas tampoco esperan. Es un poco más de trabajo para el PC.
 
 en: Closes the window. Opening it again ends the pause.
 es: Cierra la ventana. Al abrirla de nuevo termina la pausa.
@@ -7183,13 +7294,13 @@ en: An app is being uninstalled. Finish that first, then try again.
 es: Se está desinstalando una aplicación. Termina eso primero y vuelve a intentarlo.
 
 en: The driver is being set up. Try again when that is done.
-es:
+es: Se está instalando el controlador. Vuelve a intentarlo cuando termine.
 
 en: History is being deleted. Try again when that is done.
-es:
+es: Se está eliminando el historial. Vuelve a intentarlo cuando termine.
 
 en: First apply how long history is kept, or put the old number back.
-es:
+es: Primero aplica cuánto tiempo se guarda el historial o vuelve a poner el número anterior.
 
 en: Delete what is older than {long}?
 es: ¿Eliminar lo que tenga más de {long}?
@@ -7314,7 +7425,7 @@ en: For a better estimate
 es: Para una estimación mejor
 
 en: Language: {name}
-es:
+es: Idioma: {name}
 
 en: Hidden
 es: Oculta
@@ -7394,85 +7505,85 @@ en: Safety
 es: Seguridad
 
 en: install setup start startup autostart boot login sign in automatic
-es:
+es: instalar instalación configurar inicio iniciar arranque arrancar encender sesión automático automáticamente
 
 en: update updates upgrade version new newer newest latest release check download automatic automatically online offline internet network github
-es:
+es: actualizar actualización actualizaciones version versión nuevo nueva última comprobar buscar descargar descarga automático internet red github
 
 en: replace default ctrl shift esc taskmgr instead
-es:
+es: reemplazar sustituir predeterminado ctrl mayús esc administrador de tareas en vez lugar
 
 en: theme dark light night day mode black white bright appearance design
-es:
+es: tema oscuro claro noche día modo negro blanco apariencia aspecto diseño
 
 en: accent colour teal purple blue green orange pink design
-es:
+es: color énfasis acento turquesa morado azul verde naranja rosa diseño
 
 en: visible hide show hidden columns cpu memory ram disk gpu graphics net network internet processes temp power
-es:
+es: visible ocultar mostrar oculto columnas pestañas cpu memoria ram disco gpu gráficos red internet procesos temperatura energía
 
 en: hotkey hotkeys key keys combination open show pause ctrl win
-es:
+es: tecla teclas atajo combinación abrir mostrar pausa pausar ctrl win
 
 en: confirm question kill close end stop terminate warning mistake
-es:
+es: confirmar preguntar pregunta finalizar cerrar terminar matar detener aviso error
 
 en: confirm question block forbid warning mistake
-es:
+es: confirmar preguntar pregunta bloquear prohibir aviso error
 
 en: processor hot cold heat warm cool cooling fan sensor driver pawnio degrees read
-es:
+es: procesador caliente frío calor refrigeración ventilador sensor controlador pawnio grados leer
 
 en: celsius fahrenheit degrees hot cold c f
-es:
+es: celsius centígrados fahrenheit grados caliente frío c f
 
 en: critical limit alert alerts warning alarm too hot cold heat overheat cooling cpu processor gpu graphics card disk ssd degrees
-es:
+es: crítico límite alerta alertas aviso alarma demasiado caliente frío calor sobrecalentamiento refrigeración cpu procesador gpu tarjeta gráfica disco ssd grados
 
 en: cost costs money euro euros dollar dollars pound currency kwh kilowatt energy bill expensive cheap
-es:
+es: coste costo precio dinero euro euros dólar dólares libra moneda divisa kwh kilovatio energía factura recibo caro barato luz
 
 en: psu 80 plus watt watts loss electricity
-es:
+es: fuente alimentación 80 plus vatio vatios pérdida electricidad luz
 
 en: power plug socket outlet watt watts measure calibrate electricity
-es:
+es: energía enchufe toma corriente vatio vatios medir calibrar electricidad
 
 en: priority priorities disabled stop
-es:
+es: prioridad prioridades deshabilitado detener parar reglas
 
 en: overload busy slow hang load all everything record capture
-es:
+es: sobrecarga sobrecargado ocupado lento colgado cuelga carga todo detalles registrar capturar
 
 en: stop off recording private
-es:
+es: detener parar apagar registro grabación pausa privado
 
 en: place folder drive move location data save saved storage size space database repair another
-es:
+es: lugar ubicación carpeta unidad mover datos guardar guardado almacenamiento tamaño espacio base reparar otro
 
 en: old normal microsoft original
-es:
+es: antiguo viejo normal microsoft original
 
 en: version license licence help info information update setup set up first start again
-es:
+es: version versión licencia ayuda info información acerca actualizar configuración primer inicio otra vez
 
 en: quit close stop end leave off
-es:
+es: salir cerrar detener finalizar terminar apagar
 
 en: artificial intelligence claude chatgpt gpt assistant mcp connect
-es:
+es: inteligencia artificial ia claude chatgpt gpt asistente mcp conectar
 
 en: delete remove crash files space
-es:
+es: eliminar borrar quitar bloqueo fallo archivos espacio volcado
 
 en: automatic automatically auto clear remove erase limit days months old age keep retention size privacy
-es:
+es: automático automáticamente borrar eliminar quitar limpiar límite días meses antiguo edad conservar guardar retención tamaño privacidad
 
 en: language german deutsch spanish español espanol english locale translation
-es:
+es: idioma lengua alemán deutsch german español espanol spanish inglés english traducción
 
 en: delete erase remove reset empty wipe forget privacy
-es:
+es: eliminar borrar quitar restablecer vaciar olvidar privacidad
 
 en: Windows' contrast colors
 es: Colores de contraste de Windows
@@ -8026,8 +8137,17 @@ es: último día
 en: last 12 months
 es: últimos 12 meses
 
-en: last {period}
-es: últimos {period}
+en: last 5 minutes
+es: últimos 5 minutos
+
+en: last 3 hours
+es: últimas 3 horas
+
+en: last 3 days
+es: últimos 3 días
+
+en: last 30 days
+es: últimos 30 días
 
 en: {text}, pinned at {pinned}
 es: {text}, fijado en {pinned}
@@ -8442,7 +8562,7 @@ en: Maximize
 es: Maximizar
 
 en: {n} new
-es: {n} nuevos
+es: Novedades: {n}
 
 en: Icons
 es: Iconos
@@ -8559,8 +8679,8 @@ es: Otra aplicación la usa
 en: A running program or a service uses it
 es: Un programa o servicio en ejecución la usa
 
-en: An app of only one user has no say in it
-es: Una aplicación de un solo usuario no decide sobre esto
+en: It is for all users, but the app was only for one
+es: Es de todos los usuarios, pero la aplicación era solo de uno
 
 en: It could not be told whose it is
 es: No se pudo saber de quién es
@@ -8769,8 +8889,3 @@ es: Hay que instalarla a mano. Configuración dice dónde conseguirla.
 
 en: Task Control {version} is available
 es: Task Control {version} está disponible
-
-[no longer in the program]
-
-en: Your PC is overloaded. Details are paused.
-es: Tu PC está sobrecargado. Los detalles están en pausa.

@@ -1516,7 +1516,7 @@ en: Ended: Task Control was closed
 de: Beendet: Task Control wurde geschlossen
 
 en: Ended: Recording was paused
-de: Beendet: Die Aufzeichnung wurde angehalten
+de: Beendet: Die Aufzeichnung wurde pausiert
 
 en: Ended: You changed the rule
 de: Beendet: Sie haben die Regel geändert
@@ -1771,16 +1771,16 @@ en: Full in: {n} days
 de: Voll in: {n} Tagen
 
 en: Stutters: {n} in {time} seconds
-de: Ruckler: {n} in {time} Sekunden
+de: Ruckler: {n}, Dauer in Sekunden: {time}
 
 en: Stutters: {n} in {time} minutes
-de: Ruckler: {n} in {time} Minuten
+de: Ruckler: {n}, Dauer in Minuten: {time}
 
 en: Stutters: {n} in {time} hours
-de: Ruckler: {n} in {time} Stunden
+de: Ruckler: {n}, Dauer in Stunden: {time}
 
 en: Stutters: {n} in {time} days
-de: Ruckler: {n} in {time} Tagen
+de: Ruckler: {n}, Dauer in Tagen: {time}
 
 en: Longest: {time}
 de: Längster: {time}
@@ -3297,6 +3297,120 @@ de: {name} konnte nicht neu gestartet werden
 en: {name} was only partly restarted
 de: {name} wurde nur teilweise neu gestartet
 
+en: The app could not be ended
+de: Die App konnte nicht beendet werden
+
+en: The app was only partly ended
+de: Die App wurde nur teilweise beendet
+
+en: A process of the app could not be ended
+de: Ein Prozess der App konnte nicht beendet werden
+
+en: A process of the app was only partly ended
+de: Ein Prozess der App wurde nur teilweise beendet
+
+en: A process of the app and what it started could not be ended
+de: Ein Prozess der App und das von ihm Gestartete konnten nicht beendet werden
+
+en: A process of the app and what it started was only partly ended
+de: Ein Prozess der App und das von ihm Gestartete wurden nur teilweise beendet
+
+en: The app and what it started could not be ended
+de: Die App und das von ihr Gestartete konnten nicht beendet werden
+
+en: The app and what it started was only partly ended
+de: Die App und das von ihr Gestartete wurden nur teilweise beendet
+
+en: The app could not be suspended
+de: Die App konnte nicht angehalten werden
+
+en: The app was only partly suspended
+de: Die App wurde nur teilweise angehalten
+
+en: A process of the app could not be suspended
+de: Ein Prozess der App konnte nicht angehalten werden
+
+en: A process of the app was only partly suspended
+de: Ein Prozess der App wurde nur teilweise angehalten
+
+en: The app could not be resumed
+de: Die App konnte nicht fortgesetzt werden
+
+en: The app was only partly resumed
+de: Die App wurde nur teilweise fortgesetzt
+
+en: A process of the app could not be resumed
+de: Ein Prozess der App konnte nicht fortgesetzt werden
+
+en: A process of the app was only partly resumed
+de: Ein Prozess der App wurde nur teilweise fortgesetzt
+
+en: The command line of the app could not be read
+de: Die Befehlszeile der App konnte nicht gelesen werden
+
+en: The command line of the app was only partly read
+de: Die Befehlszeile der App wurde nur teilweise gelesen
+
+en: The memory of the app could not be saved
+de: Der Speicher der App konnte nicht gespeichert werden
+
+en: The memory of the app was only partly saved
+de: Der Speicher der App wurde nur teilweise gespeichert
+
+en: The app could not be disabled
+de: Die App konnte nicht deaktiviert werden
+
+en: The app was only partly disabled
+de: Die App wurde nur teilweise deaktiviert
+
+en: The app could not be enabled
+de: Die App konnte nicht aktiviert werden
+
+en: The app was only partly enabled
+de: Die App wurde nur teilweise aktiviert
+
+en: The network of the app could not be blocked
+de: Das Netzwerk der App konnte nicht gesperrt werden
+
+en: The network of the app was only partly blocked
+de: Das Netzwerk der App wurde nur teilweise gesperrt
+
+en: The network of the app could not be allowed
+de: Das Netzwerk der App konnte nicht zugelassen werden
+
+en: The network of the app was only partly allowed
+de: Das Netzwerk der App wurde nur teilweise zugelassen
+
+en: The priority of the app could not be changed
+de: Die Priorität der App konnte nicht geändert werden
+
+en: The priority of the app was only partly changed
+de: Die Priorität der App wurde nur teilweise geändert
+
+en: Efficiency mode of the app could not be turned on
+de: Der Effizienzmodus der App konnte nicht eingeschaltet werden
+
+en: Efficiency mode of the app was only partly turned on
+de: Der Effizienzmodus der App wurde nur teilweise eingeschaltet
+
+en: Efficiency mode of the app could not be turned off
+de: Der Effizienzmodus der App konnte nicht ausgeschaltet werden
+
+en: Efficiency mode of the app was only partly turned off
+de: Der Effizienzmodus der App wurde nur teilweise ausgeschaltet
+
+en: The app could not be opened
+de: Die App konnte nicht geöffnet werden
+
+en: The app was only partly opened
+de: Die App wurde nur teilweise geöffnet
+
+en: The app could not be restarted
+de: Die App konnte nicht neu gestartet werden
+
+en: The app was only partly restarted
+de: Die App wurde nur teilweise neu gestartet
+
 en: Its file is not known
 de: Die Datei ist nicht bekannt
 
@@ -3524,9 +3638,6 @@ de: {name} ist deaktiviert, aber nicht beendet
 
 en: {name} was ended, but could not be opened again
 de: {name} wurde beendet, konnte aber nicht neu geöffnet werden
-
-en(inside a sentence): the app
-de: die App
 
 en: It worked for {n} process, but not for {bad}.
 de: Bei {n} Prozess hat es funktioniert, aber nicht bei {bad}.
@@ -4322,7 +4433,7 @@ en: Acting since {since}
 de: Wirkt seit {since}
 
 en: Rests while recording is paused
-de: Ruht, solange die Aufzeichnung angehalten ist
+de: Ruht, solange die Aufzeichnung pausiert ist
 
 en: Waits until the app runs
 de: Wartet, bis die App läuft
@@ -4423,10 +4534,10 @@ en: Measured from the next time this is in front.
 de: Wird gemessen, sobald dies das nächste Mal im Vordergrund ist.
 
 en: {n} stutter in {time}, the longest {ms} ms.
-de: {n} Ruckler in {time}, der längste {ms} ms.
+de: {n} Ruckler, Spielzeit {time}, der längste {ms} ms.
 
 en: {n} stutters in {time}, the longest {ms} ms.
-de: {n} Ruckler in {time}, der längste {ms} ms.
+de: {n} Ruckler, Spielzeit {time}, der längste {ms} ms.
 
 en: Frame rate from {time}: {all}, slowest 1% {slow}
 de: Bildrate ab {time}: {all}, langsamstes 1 % {slow}
@@ -4909,7 +5020,7 @@ en: Back to the list
 de: Zurück zur Liste
 
 en: Stop after this one
-de: Nach diesem anhalten
+de: Nach diesem stoppen
 
 en: Stop waiting
 de: Nicht mehr warten
@@ -4996,7 +5107,7 @@ en: There is nothing more to do.
 de: Es gibt nichts mehr zu tun.
 
 en: {app}: {things} found
-de: {app}: {things} gefunden
+de: {app}: Gefunden: {things}
 
 en: {app} is gone. It left {things}.
 de: {app} ist weg. Zurückgeblieben: {things}.
@@ -5424,7 +5535,7 @@ en: The history cannot be read
 de: Der Verlauf kann nicht gelesen werden
 
 en: The PC may have been off, or recording was paused.
-de: Der PC war vielleicht aus, oder die Aufzeichnung war angehalten.
+de: Der PC war vielleicht aus, oder die Aufzeichnung war pausiert.
 
 en: No apps were recorded at this time
 de: Zu dieser Zeit wurden keine Apps aufgezeichnet
@@ -5436,16 +5547,16 @@ en: Sort by: {name}
 de: Sortieren nach: {name}
 
 en: Paused
-de: Angehalten
+de: Pausiert
 
 en: Search name, publisher or PID
 de: Name, Herausgeber oder PID suchen
 
 en: The list is paused
-de: Die Liste ist angehalten
+de: Die Liste ist pausiert
 
 en: Hold Ctrl to pause the list
-de: Strg halten, um die Liste anzuhalten
+de: Strg halten, um die Liste zu pausieren
 
 en: Priority
 de: Priorität
@@ -5747,7 +5858,7 @@ en: &Open
 de: &Öffnen
 
 en: &Pause recording
-de: Aufzeichnung &anhalten
+de: Aufzeichnung &pausieren
 
 en: E&xit
 de: &Beenden
@@ -5786,7 +5897,7 @@ en: Disk almost full
 de: Datenträger fast voll
 
 en: History is paused until there is more space.
-de: Der Verlauf ist angehalten, bis mehr Platz da ist.
+de: Der Verlauf pausiert, bis mehr Platz da ist.
 
 en: History is on again
 de: Verlauf ist wieder an
@@ -6070,7 +6181,7 @@ en: Some history is lost: its file could not be written
 de: Ein Teil des Verlaufs ist verloren: In seine Datei konnte nicht geschrieben werden
 
 en: History is paused: the disk is almost full
-de: Verlauf ist angehalten: Der Datenträger ist fast voll
+de: Verlauf pausiert: Der Datenträger ist fast voll
 
 en: Network use per app is missing: Windows does not give it now
 de: Netzwerknutzung je App fehlt: Windows liefert sie gerade nicht
@@ -6627,16 +6738,16 @@ de: Von {start} bis {end}
 [src/ui/overload.rs]
 
 en: PC overloaded. Recording goes on, new icons wait.
-de:
+de: PC überlastet. Die Aufzeichnung läuft weiter, neue Symbole warten.
 
 en: PC overloaded. Everything is recorded in full.
-de:
+de: PC überlastet. Alles wird vollständig aufgezeichnet.
 
 en: End: {name}
 de: Beenden: {name}
 
 en: Keep full details
-de:
+de: Alle Details behalten
 
 en: The cause is not known yet
 de: Die Ursache ist noch nicht bekannt
@@ -6934,7 +7045,7 @@ en: Show the window
 de: Fenster anzeigen
 
 en: Pause recording
-de: Aufzeichnung anhalten
+de: Aufzeichnung pausieren
 
 en: Start with Windows
 de: Mit Windows starten
@@ -6970,10 +7081,10 @@ en: Accent color
 de: Akzentfarbe
 
 en: Language
-de:
+de: Sprache
 
 en: Changes at once. Windows' own error messages stay in the language of Windows, and some details in the history stay in English.
-de:
+de: Wirkt sofort. Die Fehlermeldungen von Windows bleiben in der Sprache von Windows, und manche Angaben im Verlauf bleiben englisch.
 
 en: Tabs on Monitor
 de: Registerkarten in "Monitor"
@@ -7039,13 +7150,13 @@ en: Keep app rules while paused
 de: App-Regeln in der Pause beibehalten
 
 en: Priorities and disabled apps stay in force while recording is paused.
-de: Prioritäten und deaktivierte Apps gelten weiter, während die Aufzeichnung angehalten ist.
+de: Prioritäten und deaktivierte Apps gelten weiter, während die Aufzeichnung pausiert ist.
 
 en: Full details while the PC is overloaded
-de:
+de: Alle Details bei überlastetem PC
 
 en: Measurements always go on. With this, names, icons and signatures of new apps do not wait either. That is a little more work for the PC.
-de:
+de: Gemessen wird immer weiter. Hiermit warten auch Namen, Symbole und Signaturen neuer Apps nicht. Das ist etwas mehr Arbeit für den PC.
 
 en: Closes the window. Opening it again ends the pause.
 de: Schließt das Fenster. Erneutes Öffnen beendet die Pause.
@@ -7093,7 +7204,7 @@ en: Install
 de: Installieren
 
 en(verb): Pause
-de: Anhalten
+de: Pausieren
 
 en: Almost done…
 de: Fast fertig…
@@ -7183,13 +7294,13 @@ en: An app is being uninstalled. Finish that first, then try again.
 de: Eine App wird gerade deinstalliert. Schließen Sie das zuerst ab und versuchen Sie es dann erneut.
 
 en: The driver is being set up. Try again when that is done.
-de:
+de: Der Treiber wird gerade eingerichtet. Versuchen Sie es erneut, wenn das fertig ist.
 
 en: History is being deleted. Try again when that is done.
-de:
+de: Der Verlauf wird gerade gelöscht. Versuchen Sie es erneut, wenn das fertig ist.
 
 en: First apply how long history is kept, or put the old number back.
-de:
+de: Übernehmen Sie zuerst, wie lange der Verlauf bleibt, oder tragen Sie wieder die alte Zahl ein.
 
 en: Delete what is older than {long}?
 de: Alles löschen, was älter als {long} ist?
@@ -7314,7 +7425,7 @@ en: For a better estimate
 de: Für eine bessere Schätzung
 
 en: Language: {name}
-de:
+de: Sprache: {name}
 
 en: Hidden
 de: Ausgeblendet
@@ -7394,85 +7505,85 @@ en: Safety
 de: Sicherheit
 
 en: install setup start startup autostart boot login sign in automatic
-de:
+de: installieren installation einrichten setup start starten autostart hochfahren booten anmelden anmeldung automatisch
 
 en: update updates upgrade version new newer newest latest release check download automatic automatically online offline internet network github
-de:
+de: update updates aktualisieren aktualisierung upgrade version neu neuer neueste prüfen suchen herunterladen download automatisch online offline internet netzwerk github
 
 en: replace default ctrl shift esc taskmgr instead
-de:
+de: ersetzen standard strg umschalt esc taskmanager statt anstelle
 
 en: theme dark light night day mode black white bright appearance design
-de:
+de: design dunkel hell nacht tag modus schwarz weiß aussehen darstellung thema
 
 en: accent colour teal purple blue green orange pink design
-de:
+de: akzent farbe akzentfarbe türkis lila violett blau grün orange rosa pink design
 
 en: visible hide show hidden columns cpu memory ram disk gpu graphics net network internet processes temp power
-de:
+de: sichtbar ausblenden anzeigen versteckt spalten registerkarten cpu arbeitsspeicher ram datenträger festplatte gpu grafik netz netzwerk internet prozesse temperatur leistung
 
 en: hotkey hotkeys key keys combination open show pause ctrl win
-de:
+de: taste tasten tastenkombination kurzbefehl hotkey öffnen anzeigen pausieren pause strg win
 
 en: confirm question kill close end stop terminate warning mistake
-de:
+de: bestätigen nachfragen frage rückfrage beenden schließen abschießen stoppen warnung versehen fehler
 
 en: confirm question block forbid warning mistake
-de:
+de: bestätigen nachfragen frage sperren blockieren verbieten warnung versehen fehler
 
 en: processor hot cold heat warm cool cooling fan sensor driver pawnio degrees read
-de:
+de: prozessor heiß kalt hitze wärme warm kühl kühlung lüfter sensor treiber pawnio grad auslesen
 
 en: celsius fahrenheit degrees hot cold c f
-de:
+de: celsius fahrenheit grad heiß kalt c f
 
 en: critical limit alert alerts warning alarm too hot cold heat overheat cooling cpu processor gpu graphics card disk ssd degrees
-de:
+de: kritisch grenze grenzwert meldung meldungen warnung alarm zu heiß kalt hitze überhitzen kühlung cpu prozessor gpu grafikkarte datenträger festplatte ssd grad
 
 en: cost costs money euro euros dollar dollars pound currency kwh kilowatt energy bill expensive cheap
-de:
+de: kosten preis strompreis geld euro dollar pfund währung kwh kilowatt energie rechnung teuer billig günstig
 
 en: psu 80 plus watt watts loss electricity
-de:
+de: netzteil 80 plus watt verlust strom
 
 en: power plug socket outlet watt watts measure calibrate electricity
-de:
+de: strom stecker steckdose watt messen messgerät kalibrieren eichen leistungsaufnahme
 
 en: priority priorities disabled stop
-de:
+de: priorität prioritäten deaktiviert stoppen anhalten regeln
 
 en: overload busy slow hang load all everything record capture
-de:
+de: überlastung überlastet ausgelastet langsam hängt hängen last alles details aufzeichnen erfassen
 
 en: stop off recording private
-de:
+de: stoppen aus aufzeichnung pausieren pause privat
 
 en: place folder drive move location data save saved storage size space database repair another
-de:
+de: ort speicherort ordner laufwerk verschieben daten speichern gespeichert größe platz speicherplatz datenbank reparieren anderer
 
 en: old normal microsoft original
-de:
+de: alt alter normal microsoft original
 
 en: version license licence help info information update setup set up first start again
-de:
+de: version lizenz hilfe info information über update einrichtung einrichten erster start erneut
 
 en: quit close stop end leave off
-de:
+de: beenden schließen stoppen verlassen aus
 
 en: artificial intelligence claude chatgpt gpt assistant mcp connect
-de:
+de: künstliche intelligenz ki claude chatgpt gpt assistent mcp verbinden
 
 en: delete remove crash files space
-de:
+de: löschen entfernen absturz dateien speicherplatz speicherabbild
 
 en: automatic automatically auto clear remove erase limit days months old age keep retention size privacy
-de:
+de: automatisch löschen entfernen aufräumen begrenzen grenze tage monate alt alter behalten aufbewahren größe datenschutz
 
 en: language german deutsch spanish español espanol english locale translation
-de:
+de: sprache deutsch german spanisch español espanol englisch english übersetzung
 
 en: delete erase remove reset empty wipe forget privacy
-de:
+de: löschen entfernen zurücksetzen leeren vergessen datenschutz
 
 en: Windows' contrast colors
 de: Kontrastfarben von Windows
@@ -8026,8 +8137,17 @@ de: letzter Tag
 en: last 12 months
 de: letzte 12 Monate
 
-en: last {period}
-de: letzte {period}
+en: last 5 minutes
+de: letzte 5 Minuten
+
+en: last 3 hours
+de: letzte 3 Stunden
+
+en: last 3 days
+de: letzte 3 Tage
+
+en: last 30 days
+de: letzte 30 Tage
 
 en: {text}, pinned at {pinned}
 de: {text}, angeheftet bei {pinned}
@@ -8098,7 +8218,7 @@ de: Aufs Diagramm klicken für {n} weitere
 [src/ui/tray.rs]
 
 en: Task Control - Paused
-de: Task Control - Angehalten
+de: Task Control - Pausiert
 
 [src/ui/ways.rs]
 
@@ -8559,8 +8679,8 @@ de: Eine andere App verwendet es
 en: A running program or a service uses it
 de: Ein laufendes Programm oder ein Dienst verwendet es
 
-en: An app of only one user has no say in it
-de: Eine App nur eines Benutzers hat darüber nicht zu bestimmen
+en: It is for all users, but the app was only for one
+de: Es gilt für alle Benutzer, die App war aber nur für einen
 
 en: It could not be told whose it is
 de: Es ließ sich nicht sagen, wem es gehört
@@ -8655,7 +8775,7 @@ en: Windows deleted it for good instead of moving it to the Recycle Bin.
 de: Windows hat es endgültig gelöscht, statt es in den Papierkorb zu verschieben.
 
 en: You stopped before it.
-de: Sie haben vorher angehalten.
+de: Sie haben vorher abgebrochen.
 
 en: The folder of the app is still there.
 de: Der Ordner der App ist noch da.
@@ -8769,8 +8889,3 @@ de: Sie muss von Hand installiert werden. In den Einstellungen steht, wo Sie sie
 
 en: Task Control {version} is available
 de: Task Control {version} ist verfügbar
-
-[no longer in the program]
-
-en: Your PC is overloaded. Details are paused.
-de: Ihr PC ist überlastet. Details sind angehalten.

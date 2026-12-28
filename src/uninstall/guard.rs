@@ -51,7 +51,7 @@ const OURS: &str = n!("Task Control needs it");
 const YOURS: &str = n!("Your own files can be in it");
 const OTHER: &str = n!("Another app uses it");
 const USED: &str = n!("A running program or a service uses it");
-const RIGHTS: &str = n!("An app of only one user has no say in it");
+const RIGHTS: &str = n!("It is for all users, but the app was only for one");
 const NOT_SAFE: &str = n!("It could not be told whose it is");
 
 /// A folder in which leftovers are looked for. It is never one itself.

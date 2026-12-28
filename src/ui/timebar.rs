@@ -1386,7 +1386,12 @@ fn range_text(m: &Monitor) -> String {
             Period::Hour1 => t!("last hour").into(),
             Period::Day1 => t!("last day").into(),
             Period::Year1 => t!("last 12 months").into(),
-            p => tf!("last {period}", period = p.label()),
+            Period::Min5 => t!("last 5 minutes").into(),
+            Period::Hours3 => t!("last 3 hours").into(),
+            Period::Days3 => t!("last 3 days").into(),
+            Period::Days30 => t!("last 30 days").into(),
+            // A live range has one of the lengths above.
+            p => p.label().into(),
         },
         Range::Fixed(..) => tf!(
             "{from} to {to}",
