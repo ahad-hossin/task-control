@@ -1240,6 +1240,13 @@ fn a_long_name_leaves_room_for_what_happened() {
                 assert!(title.encode_utf16().count() <= 63, "{title}");
                 assert!(title.starts_with("Rem"), "{title}");
             }
+            // No name to shorten here.
+            (a.cause, a.count) = (Cause::Restarted, 12);
+            for days in [0, 1, 30] {
+                a.first = a.last - days * 86_400;
+                let title = short_title(&a);
+                assert!(title.encode_utf16().count() <= 63, "{title}");
+            }
         });
     }
     (a.cause, a.count) = (Cause::Crash, 3);

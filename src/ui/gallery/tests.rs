@@ -17,8 +17,8 @@ use crate::lang::tests::{in_english, OUTSIDE};
 use crate::ui::gfx::testutil::{out_dir, within, Drawn};
 use crate::ui::gfx::Gfx;
 
-/// Every text has to fit. Until the layout has room for all, what does not is only listed.
-const ALL_FIT: bool = false;
+/// Every text has to fit. Turn it off to only list what does not.
+const ALL_FIT: bool = true;
 
 /// The file that a run with pictures writes what it finds to, instead of the pictures.
 const FOUND: &str = "TASKCONTROL_FIT";
@@ -172,17 +172,36 @@ fn picture_tests() -> Vec<String> {
     names.map(String::from).collect()
 }
 
-/// In the language `Long`, or in the one that `TASKCONTROL_LANG` says.
+/// In the language `Long` and in all that people can choose, or only in the one that
+/// `TASKCONTROL_LANG` says.
 #[test]
-#[ignore = "draws every picture twice; opens a window that is not shown"]
+#[ignore = "draws every picture in every language; opens a window that is not shown"]
 fn every_text_fits() {
-    let lang = std::env::var(OUTSIDE).unwrap_or("long".into());
+    let one = std::env::var(OUTSIDE).ok();
+    let langs = one.map_or(vec!["long".into(), "de".into(), "es".into()], |l| vec![l]);
     let tests = picture_tests();
     assert!(tests.len() > 30, "{tests:?}");
     let (english, failed) = run("en", &tests);
     assert!(failed.is_empty(), "in English: {failed:?}");
-    let (other, failed) = run(&lang, &tests);
+    let (tests, english) = (&tests, &english);
+    // At the same time, each in a process of its own.
+    let lists: Vec<_> = std::thread::scope(|s| {
+        let all: Vec<_> = langs
+            .iter()
+            .map(|l| s.spawn(move || compare(l, tests, english)))
+            .collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    if ALL_FIT {
+        let bad: Vec<_> = lists.into_iter().flatten().collect();
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+}
 
+/// Writes the list of what does not fit in `lang` though it does in English. Returns it, if there is
+/// anything.
+fn compare(lang: &str, tests: &[String], english: &Found) -> Option<String> {
+    let (other, failed) = run(lang, tests);
     let mut files = BTreeMap::<&str, Vec<String>>::new();
     let mut kinds = BTreeMap::<&str, usize>::new();
     for ([kind, from, text], seen) in &other {
@@ -224,9 +243,7 @@ fn every_text_fits() {
     std::fs::write(&path, &list).unwrap();
     println!("{}", list.lines().next().unwrap());
     println!("{}", path.display());
-    if ALL_FIT {
-        assert!(all == 0 && failed.is_empty(), "{list}");
-    }
+    (all > 0 || !failed.is_empty()).then_some(list)
 }
 
 #[test]

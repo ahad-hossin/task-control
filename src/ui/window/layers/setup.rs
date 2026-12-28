@@ -368,34 +368,34 @@ fn setup_visual() {
         let act = |win: &mut Window, name: &str| {
             let all = win.ui.widgets.iter();
             let mut mine = all.filter(|w| owner(w.id) == Some(OWNER) && w.role != Role::Text);
-            let id = mine.find(|w| w.name.starts_with(name)).unwrap().id;
+            let id = mine.find(|w| w.name.starts_with(name)).expect(name).id;
             win.activate(id);
         };
         let setup = win.setup.as_mut().expect("it came");
         setup.pretend(true, false);
         setup.answer_redirect(Redirect::NotInstalled);
         save(&mut win, "1");
-        act(&mut win, "Next");
+        act(&mut win, t!("Next"));
         save(&mut win, "2");
-        act(&mut win, "Replace Windows");
+        act(&mut win, t!("Replace Windows Task Manager"));
         let mut all = win.ui.widgets.iter();
-        let field = all.find(|w| w.name.starts_with("Days or months"));
+        let field = all.find(|w| w.name.starts_with(t!("Days or months that are kept")));
         win.ui.focus = field.map(|w| w.id);
         win.tell_focus();
         for c in "30".chars() {
             win.char(c as u16);
         }
         save(&mut win, "2-keep");
-        act(&mut win, "Next");
+        act(&mut win, t!("Next"));
         save(&mut win, "3");
-        act(&mut win, "CPU temperature");
-        act(&mut win, "Next");
+        act(&mut win, t!("CPU temperature"));
+        act(&mut win, t!("Next"));
         save(&mut win, "4a");
         for c in "0.30".chars() {
             win.char(c as u16);
         }
         save(&mut win, "4");
-        act(&mut win, "Next");
+        act(&mut win, t!("Next"));
         win.setup.as_mut().unwrap().choose_folder(Some(plan(false)));
         save(&mut win, "5");
         let fake = fake();
@@ -409,7 +409,7 @@ fn setup_visual() {
             total: 1 << 30,
             last: false,
         }));
-        act(&mut win, "Start");
+        act(&mut win, t!("Start", "verb"));
         std::thread::sleep(Duration::from_millis(100));
         save(&mut win, "6-work");
         crate::place::pretend(None);
@@ -420,7 +420,8 @@ fn setup_visual() {
         win.take_replies();
         save(&mut win, "7-failed");
         lock(&fake.fails).clear();
-        act(&mut win, "Try again");
+        let again = tf!("Try again: {name}", name = "");
+        act(&mut win, again.split(':').next().unwrap());
         while win.setup.as_ref().unwrap().is_working() {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -432,7 +433,7 @@ fn setup_visual() {
         win.open_setup(again);
         win.setup_in.set(1.0);
         save(&mut win, "9-again");
-        act(&mut win, "Next");
+        act(&mut win, t!("Next"));
         save(&mut win, "9-again2");
         win.setup = None;
         win.about = true;
