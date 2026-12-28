@@ -193,10 +193,13 @@ fn what_an_installed_copy_takes_over_is_there_before_it() {
         price: "0.3".into(),
         currency: String::new(),
         folder: Some(plan(false)),
+        keep: "30d".into(),
     };
     let tasks = it.tasks();
     let names: Vec<String> = tasks.iter().map(|t| format!("{t:?}")).collect();
-    let begins = ["Price", "Notify", "Folder", "Temp", "Replace", "Install"];
+    let begins = [
+        "Price", "Notify", "Keep", "Folder", "Temp", "Replace", "Install",
+    ];
     assert_eq!(names.len(), begins.len());
     for (name, begin) in names.iter().zip(begins) {
         assert!(name.starts_with(begin), "{names:?}");
@@ -204,6 +207,32 @@ fn what_an_installed_copy_takes_over_is_there_before_it() {
     // Only an installed copy can stand in for Task Manager.
     it.want.install = false;
     assert!(!it.tasks().contains(&Task::Replace(true)));
+}
+
+#[test]
+fn how_long_history_is_kept_is_asked_and_checked() {
+    let shared = shared(Some(DONE));
+    lock(&shared.settings).insert(db::KEEP.into(), "6m".into());
+    let mut it = again(&shared);
+    it.pretend(true, true);
+    assert_eq!((it.keep.text.as_str(), it.unit), ("6", 'm'));
+    let go = |it: &mut Welcome, id| _ = it.on_event(&Event::Action(id));
+    let enter = |it: &mut Welcome, text: &str| {
+        it.step = WAY;
+        it.keep.text = text.into();
+        go(it, NEXT);
+        (it.step, it.tasks())
+    };
+    assert_eq!(enter(&mut it, "6"), (WATCH, vec![]));
+    // What cannot be used stays there, and is said.
+    assert_eq!(enter(&mut it, "0"), (WAY, vec![]));
+    assert!(it.note.is_some());
+    // On the way back it holds nobody up.
+    go(&mut it, BACK);
+    assert_eq!((it.step, it.keep.text.as_str()), (LOOK, "6"));
+    go(&mut it, SPAN);
+    assert_eq!(enter(&mut it, "30").1, [Task::Keep("30d".into())]);
+    assert_eq!(enter(&mut it, "").1, [Task::Keep(String::new())]);
 }
 
 #[test]

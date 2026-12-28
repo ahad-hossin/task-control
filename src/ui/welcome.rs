@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_ESCAPE, VK_RETURN};
 
+use crate::db;
 use crate::model::{S_E_CPU, S_E_EST, S_E_GPU, S_E_LOSS};
 use crate::place::{self, Plan};
 use crate::recorder::{lock, Reply, Shared, WriterMsg, SETUP, SETUP_NEW};
@@ -47,6 +48,11 @@ const PRICE: u32 = IDS + 0x16;
 const CURRENCY: u32 = IDS + 0x17;
 /// Of a move of the history on its way.
 const CANCEL: u32 = IDS + 0x18;
+const KEEP: u32 = IDS + 0x19;
+/// What `KEEP` takes.
+const KEEPS: Takes = Takes::Whole(1, 999);
+/// Plus the place in `choices::SPANS`.
+const SPAN: u32 = IDS + 0x20;
 /// Plus the place in the list: a line of the last step, and its two buttons after a failure.
 const LINE: u32 = IDS + 0x100;
 const AGAIN: u32 = IDS + 0x200;
@@ -87,6 +93,8 @@ struct Choice {
     currency: String,
     /// Where the history goes. `None`: it stays.
     folder: Option<Plan>,
+    /// How long it is kept, as in `db::KEEP`.
+    keep: String,
 }
 
 pub struct Welcome {
@@ -105,6 +113,9 @@ pub struct Welcome {
     want: Choice,
     price: TextBox,
     currency: TextBox,
+    /// The number of days or months that history is kept.
+    keep: TextBox,
+    unit: char,
     step: usize,
     /// What is wrong with the price or the folder.
     note: Option<String>,
@@ -181,6 +192,7 @@ impl Welcome {
             price: of("price_kwh"),
             currency: of("currency"),
             folder: None,
+            keep: of(db::KEEP),
         };
         let mut currency = TextBox::default();
         currency.text.clone_from(&was.currency);
@@ -200,6 +212,8 @@ impl Welcome {
             },
             price: TextBox::numbers(was.price.clone()),
             currency,
+            keep: TextBox::numbers(choices::split_keep(&was.keep).0),
+            unit: choices::split_keep(&was.keep).1,
             was,
             step: LOOK,
             note: None,
@@ -278,6 +292,9 @@ impl Welcome {
         if was.notify != want.notify || (!self.again && want.notify) {
             all.push(Task::Notify(want.notify));
         }
+        if was.keep != want.keep {
+            all.push(Task::Keep(want.keep.clone()));
+        }
         all.extend(want.folder.clone().map(Task::Folder));
         if was.temp != want.temp {
             all.push(Task::Temp(want.temp));
@@ -338,8 +355,25 @@ impl Welcome {
         }
     }
 
+    /// Takes how long history is kept. False when that is no number.
+    fn take_keep(&mut self, unit: char) -> bool {
+        match check(KEEPS, &self.keep.text) {
+            Ok(n) => {
+                // Without a number the unit says nothing, and is not kept.
+                self.want.keep = choices::join_keep(&(n, unit));
+                self.unit = unit;
+                true
+            }
+            Err(why) => {
+                self.note = Some(why);
+                false
+            }
+        }
+    }
+
     fn next(&mut self) {
-        if self.step == COST && !self.take_price() {
+        if self.step == COST && !self.take_price() || self.step == WAY && !self.take_keep(self.unit)
+        {
             return;
         }
         match &self.run {
@@ -357,6 +391,9 @@ impl Welcome {
         if self.step == COST && !self.take_price() {
             // What cannot be used does not hold anybody up on the way back.
             self.price = TextBox::numbers(self.want.price.clone());
+        }
+        if self.step == WAY && !self.take_keep(self.unit) {
+            self.keep = TextBox::numbers(choices::split_keep(&self.want.keep).0);
         }
         self.go(self.step - 1);
     }
@@ -435,6 +472,9 @@ impl Welcome {
             TEMP => self.want.temp = !self.want.temp,
             ALERTS => self.want.notify = !self.want.notify,
             FOLDER => self.choose(),
+            SPAN.. if ((id - SPAN) as usize) < choices::SPANS.len() => {
+                self.unit = choices::SPANS[(id - SPAN) as usize].0;
+            }
             _ => {}
         }
     }
@@ -453,6 +493,7 @@ impl Welcome {
                 let text = match self.focused {
                     Some(PRICE) => &mut self.price,
                     Some(CURRENCY) => &mut self.currency,
+                    Some(KEEP) => &mut self.keep,
                     _ => return false,
                 };
                 if vk == VK_RETURN {
@@ -486,6 +527,7 @@ impl Welcome {
                 match self.focused {
                     Some(PRICE) => self.price.on_event(ev),
                     Some(CURRENCY) => self.currency.on_event(ev),
+                    Some(KEEP) => self.keep.on_event(ev),
                     _ => false,
                 }
             }

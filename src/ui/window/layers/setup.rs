@@ -236,7 +236,7 @@ fn the_setup_can_be_used_by_keyboard_alone() {
         assert!(left.is_empty(), "{step}: {left:?}");
         assert_eq!(
             radios,
-            [2, 1, 0, 0, 0][step - 1],
+            [2, 2, 0, 0, 0][step - 1],
             "one stop for each question"
         );
         b.focus(start.unwrap());
@@ -378,6 +378,14 @@ fn setup_visual() {
         act(&mut win, "Next");
         save(&mut win, "2");
         act(&mut win, "Replace Windows");
+        let mut all = win.ui.widgets.iter();
+        let field = all.find(|w| w.name.starts_with("Days or months"));
+        win.ui.focus = field.map(|w| w.id);
+        win.tell_focus();
+        for c in "30".chars() {
+            win.char(c as u16);
+        }
+        save(&mut win, "2-keep");
         act(&mut win, "Next");
         save(&mut win, "3");
         act(&mut win, "CPU temperature");

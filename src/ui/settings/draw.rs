@@ -1,8 +1,9 @@
 //! The topics: what can be seen is chosen by seeing it.
 
 use super::{
-    Control, Field, Row, Settings, AGAIN, BAR, CHOOSE, EXAMPLE, FIELDS, HEADING, LIGHT, LIMITS,
-    MORE, NOTE, NOW, REPAIR, SHORTCUT, SLIDE, STANDARD, TAB_NAMES, TEXT, TITLE, UNITS, WARN,
+    Control, Field, Row, Settings, AGAIN, APPLY, BAR, CHOOSE, EXAMPLE, FIELDS, HEADING, LIGHT,
+    LIMITS, MORE, NOTE, NOW, REPAIR, SHORTCUT, SLIDE, STANDARD, TAB_NAMES, TEXT, TITLE, UNITS,
+    WARN,
 };
 use crate::model::S_CPU_TEMP;
 use crate::place::{self, Trouble};
@@ -94,7 +95,7 @@ impl Settings {
         match row {
             // Without dumps only what was just said about them stays.
             Row::Dumps => self.dumps.0 > 0 || self.notes.iter().any(|n| n.0 == row),
-            Row::Clear => self.shared.data_dir.is_some() && place::shown().is_none(),
+            Row::Keep | Row::Clear => self.shared.data_dir.is_some() && place::shown().is_none(),
             _ => true,
         }
     }
@@ -321,34 +322,16 @@ impl Settings {
 
     /// The two units side by side, with the right end at `end`.
     fn draw_units(&self, g: &mut Gfx, ui: &mut Ui, end: f32, y: f32, t: &Theme) -> f32 {
-        const W: f32 = 52.0;
         let chosen = usize::from(self.setting("temp_unit") == "f");
-        let all = rect(end - 2.0 * W, y, 2.0 * W, 28.0);
-        g.rrect(all, 14.0, Some(t.period_button), edge(t));
-        let at = ui.eased(Row::TempUnit.id(0), chosen as f32);
-        let mark = rect(all.x + 2.0 + at * W, y + 2.0, W - 4.0, 24.0);
-        g.rrect(mark, 12.0, Some(t.accent), None);
-        for (i, (_, name, sign)) in UNITS.iter().enumerate() {
-            let id = Row::TempUnit.id(MORE + i as u32);
-            let at = rect(all.x + i as f32 * W, y, W, 28.0);
-            let on = i == chosen;
-            if let Some(fill) = lit(ui, id, t).filter(|_| !on) {
-                g.rrect(
-                    rect(at.x + 2.0, y + 2.0, W - 4.0, 24.0),
-                    12.0,
-                    Some(fill),
-                    None,
-                );
-            }
-            let ink = if on { t.on_accent } else { t.text };
-            g.text(sign, at, font(13, 500), ink, Align::Center);
-            ui.add(Widget {
-                action: id,
-                selected: on,
-                ..Widget::new(id, Role::Radio, at, *name)
-            });
-        }
-        all.x
+        let all = UNITS.map(|(_, name, sign)| (sign, name));
+        choices::two(
+            g,
+            ui,
+            Row::TempUnit.id(MORE),
+            (all, chosen, 52.0),
+            (end, y),
+            t,
+        )
     }
 
     // --- Power and cost ---
@@ -465,6 +448,11 @@ impl Settings {
             left = self.draw_units(g, ui, end, band.y, t);
         }
         let from = ui.widgets.len();
+        if row == Row::Keep {
+            left = choices::draw_spans(g, ui, row.id(MORE), self.kept().1, (end, band.y), t) - 8.0;
+            // The field, which is placed next, comes first with Tab.
+            ui.widgets[from..].reverse();
+        }
         for f in FIELDS.iter().filter(|f| f.row == row).rev() {
             left = self.draw_field(g, ui, f, left, band.y, t) - 8.0;
         }
@@ -484,6 +472,17 @@ impl Settings {
         let mut y = self.draw_words(g, ui, row, (x, y, w), t);
         match row {
             Row::History => y = self.draw_place(g, ui, rect(x, y, w, 0.0), t),
+            Row::Keep if self.trimming.is_some() => {
+                let at = rect(x, y + 6.0, w, 28.0);
+                g.text("Deleting\u{2026}", at, SMALL, t.text_secondary, Align::Left);
+                ui.add(Widget::new(row.id(APPLY), Role::Text, at, "Deleting"));
+                y = at.y + at.h;
+            }
+            Row::Keep if self.keep_waits() => {
+                let at = rect(x, y + 6.0, kit::button_width(g, "Apply"), 28.0);
+                kit::button(g, ui, row.id(APPLY), at, "Apply", Look::Main, true, t);
+                y = at.y + at.h;
+            }
             Row::Price => {
                 let at = rect(at.x, y + 10.0, at.w, 0.0);
                 y = choices::draw_example(g, ui, EXAMPLE, at, self.example(), t);

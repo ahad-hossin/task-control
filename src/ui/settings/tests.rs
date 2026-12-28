@@ -106,7 +106,9 @@ fn what_can_be_switched_is_stored() {
 #[test]
 fn boxes_store_what_is_right_and_put_back_what_is_not() {
     let (mut p, rx) = panel();
-    for f in FIELDS.iter().filter(|f| f.row != Row::Wall) {
+    // Those two store by themselves, and are tested for themselves.
+    let others = |f: &&Field| !matches!(f.row, Row::Wall | Row::Keep);
+    for f in FIELDS.iter().filter(others) {
         let id = f.row.id(f.part);
         set(&p, f.key, "80");
         p.on_event(&Event::Focus(Some(id)));
@@ -197,6 +199,53 @@ fn what_changes_much_asks_first() {
         assert!(p.commands().is_empty(), "{row:?}");
         assert_eq!(p.busy.drain(..).count(), 1, "{row:?}");
     }
+}
+
+/// Nothing holds before "Apply", and what deletes something is asked about first.
+#[test]
+fn old_history_goes_only_after_a_yes() {
+    let (mut p, rx) = panel();
+    let id = |part| Row::Keep.id(part);
+    let enter = |p: &mut Settings, text: &str| {
+        p.on_event(&Event::Focus(Some(id(0))));
+        p.edit.as_mut().unwrap().1.text = text.into();
+        p.on_event(&Event::Focus(None));
+    };
+    let asked = |p: &mut Settings| p.commands().iter().any(|c| matches!(c, Cmd::Ask(_)));
+    enter(&mut p, "30");
+    assert!(p.keep_waits() && stored(&rx).is_empty());
+    p.on_event(&Event::Action(id(APPLY)));
+    assert!(asked(&mut p) && stored(&rx).is_empty());
+    p.on_event(&Event::Answer {
+        tag: Row::Keep as u32,
+        button: 1,
+        checked: false,
+    });
+    let Ok(WriterMsg::Setting(key, value)) = rx.try_recv() else {
+        panic!("not stored");
+    };
+    assert_eq!((key.as_str(), value.as_str()), (db::KEEP, "30d"));
+    // Only then the rest, which reads what is stored.
+    assert!(matches!(rx.try_recv(), Ok(WriterMsg::Db(..))));
+    let job = p.trimming.unwrap();
+    assert!(p.on_reply(job, Reply::Done) && !p.keep_waits());
+    let _ = rx.try_iter().count();
+
+    // More is kept: no question. As much as before: nothing to do.
+    p.on_event(&Event::Action(id(MORE + 1)));
+    assert!(p.keep_waits());
+    p.on_event(&Event::Action(id(APPLY)));
+    assert!(!asked(&mut p));
+    assert_eq!(stored(&rx), [(db::KEEP.to_string(), "30m".to_string())]);
+    p.on_event(&Event::Action(id(MORE + 1)));
+    assert!(!p.keep_waits());
+    // Nonsense changes nothing, and nothing entered keeps everything.
+    enter(&mut p, "0");
+    assert!(!p.keep_waits() && p.notes.iter().any(|n| n.0 == Row::Keep));
+    enter(&mut p, "");
+    p.on_event(&Event::Action(id(APPLY)));
+    assert!(!asked(&mut p));
+    assert_eq!(stored(&rx), [(db::KEEP.to_string(), String::new())]);
 }
 
 #[test]
@@ -535,7 +584,7 @@ fn every_setting_is_there_and_found() {
     p.dumps = (2, 3_328_599_654);
     let t = light();
     let all: Vec<Row> = find::rows().collect();
-    assert_eq!(all.len(), 23);
+    assert_eq!(all.len(), 24);
     for (i, row) in all.iter().enumerate() {
         assert!(!all[i + 1..].contains(row), "{row:?} twice");
         let name = p.words(*row, &t).1;
@@ -565,6 +614,7 @@ fn every_setting_is_there_and_found() {
         "currency",
         "hotkey_pause",
         "hotkey_show",
+        "keep_history",
         "pause_rules",
         "price_kwh",
         "psu_efficiency",
@@ -919,6 +969,12 @@ fn settings_visual() {
                 save(&format!("other{}", topic as u32), &mut p, &mut ui);
             }
             p.waits = None;
+            set(&p, db::KEEP, "6m");
+            p.open_topic(Topic::History, FIND);
+            save("keep", &mut p, &mut ui);
+            p.keep = Some(("30".into(), 'd'));
+            save("keep-new", &mut p, &mut ui);
+            p.keep = None;
             p.back();
             save("later", &mut p, &mut ui);
             for text in ["hot", "delete", "xyz"] {

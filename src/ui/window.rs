@@ -1725,7 +1725,7 @@ impl Window {
     fn update_glass(&mut self, g: &mut Gfx, size: (f32, f32), zoomed: bool, t: &Theme) {
         let popup = self.popup_open() || self.front.is_some();
         let setup = self.setup.is_some() || self.setup_out.is_some();
-        let top = self.top_layer(content(size)).is_some();
+        let top = self.screen.floats();
         let wanted = popup || top || setup || self.panel.is_some() || self.leaving.is_some();
         if !wanted || !t.glass {
             g.drop_glass(0);
@@ -4016,6 +4016,32 @@ mod tests {
             println!("{scale}: {all} frames, {over} of them of the top layer");
             assert!(over > all / 2);
         }
+        reset();
+    }
+
+    /// The tooltip stays glass when new values come, and in the moves of the mouse after that.
+    #[test]
+    fn a_tooltip_stays_glass_over_a_tick() {
+        let mut w = Twins::new(1.0, true);
+        w.over(0.4);
+        w.win.draw(&mut w.used, w.size, false);
+        assert!(!w.used.end() && w.used.has_glass(0));
+        for i in 0..3 {
+            w.t += 1;
+            let row = Twins::row(w.t - 1).0;
+            lock(&w.win.shared.live).ring.push_back(row);
+            w.win.handle(WM_TICK, WPARAM(0), LPARAM(0));
+            assert!(!w.win.draw(&mut w.used, w.size, false), "all of it");
+            assert!(!w.used.end() && w.used.has_glass(0), "tick {i}");
+            w.over(0.5 + i as f32 / 10.0);
+            w.win.draw(&mut w.used, w.size, false);
+            assert!(!w.used.end() && w.used.has_glass(0), "move {i}");
+        }
+        // Without a tooltip its memory is given back.
+        w.win.mouse_leave();
+        w.win.dirty = true;
+        w.win.draw(&mut w.used, w.size, false);
+        assert!(!w.used.end() && !w.used.has_glass(0));
         reset();
     }
 

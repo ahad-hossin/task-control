@@ -1,12 +1,13 @@
 //! What Settings and the setup at the first start have in common: what is chosen by seeing it, and
 //! the choosing of a folder.
 
+use crate::db;
 use crate::place::{self, Place, Plan};
 use crate::recorder::Shared;
 use crate::system::locks;
 use crate::ui::cost::Price;
 use crate::ui::gfx::{Align, Gfx, Rect};
-use crate::ui::kit::{edge, faded, font, rect};
+use crate::ui::kit::{edge, faded, font, lit, rect};
 use crate::ui::parts::{INDENT, NAME, SMALL, TEXT};
 use crate::ui::theme::{self, Mode, Theme};
 use crate::ui::widgets::{Role, TextBox, Ui, Widget};
@@ -265,6 +266,84 @@ pub fn draw_example(
         format!("{first} {second}"),
     ));
     card.y + card.h
+}
+
+/// How long history is kept. The letters are those of the setting `db::KEEP`.
+pub const SPANS: [(char, &str); 2] = [('d', "Days"), ('m', "Months")];
+
+/// The number and the unit of `db::KEEP`. No number: everything is kept.
+pub fn split_keep(setting: &str) -> (String, char) {
+    match db::keep_seconds(setting) {
+        Some(_) => {
+            let (n, unit) = setting.split_at(setting.len() - 1);
+            (n.into(), if unit == "m" { 'm' } else { 'd' })
+        }
+        None => (String::new(), 'd'),
+    }
+}
+
+pub fn join_keep((n, unit): &(String, char)) -> String {
+    match n.as_str() {
+        "" => String::new(),
+        n => format!("{n}{unit}"),
+    }
+}
+
+/// "30 days".
+pub fn span(n: &str, unit: char) -> String {
+    let one = if unit == 'm' { "month" } else { "day" };
+    match n {
+        "1" => format!("1 {one}"),
+        n => format!("{n} {one}s"),
+    }
+}
+
+/// The choice of the unit, with the right end at `end`. Returns where it begins.
+pub fn draw_spans(
+    g: &mut Gfx,
+    ui: &mut Ui,
+    first: u32,
+    unit: char,
+    end: (f32, f32),
+    t: &Theme,
+) -> f32 {
+    let chosen = SPANS.iter().position(|s| s.0 == unit).unwrap_or(0);
+    let names = SPANS.map(|(_, name)| (name, name));
+    two(g, ui, first, (names, chosen, 66.0), end, t)
+}
+
+/// Two choices side by side, `w` wide each, with the right end at `end`. Each is what it shows and
+/// what it is called, with the IDs from `first` on. Returns where they begin.
+pub fn two(
+    g: &mut Gfx,
+    ui: &mut Ui,
+    first: u32,
+    (names, chosen, w): ([(&str, &str); 2], usize, f32),
+    (end, y): (f32, f32),
+    t: &Theme,
+) -> f32 {
+    let all = rect(end - 2.0 * w, y, 2.0 * w, 28.0);
+    g.rrect(all, 14.0, Some(t.period_button), edge(t));
+    let at = ui.eased(first + 3, chosen as f32);
+    let mark = rect(all.x + 2.0 + at * w, y + 2.0, w - 4.0, 24.0);
+    g.rrect(mark, 12.0, Some(t.accent), None);
+    for (i, (text, name)) in names.into_iter().enumerate() {
+        let id = first + i as u32;
+        let at = rect(all.x + i as f32 * w, y, w, 28.0);
+        let on = i == chosen;
+        if let Some(fill) = lit(ui, id, t).filter(|_| !on) {
+            let at = rect(at.x + 2.0, y + 2.0, w - 4.0, 24.0);
+            g.rrect(at, 12.0, Some(fill), None);
+        }
+        let ink = if on { t.on_accent } else { t.text };
+        g.text(text, at, font(13, 500), ink, Align::Center);
+        ui.add(Widget {
+            action: id,
+            selected: on,
+            ..Widget::new(id, Role::Radio, at, name)
+        });
+    }
+    all.x
 }
 
 /// A box to type into, with its name for the screen reader and what counts while it is empty.
