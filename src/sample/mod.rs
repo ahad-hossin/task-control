@@ -939,15 +939,14 @@ impl Sampler {
             return;
         };
         self.started.clear();
-        let mut apps = lock(&self.shared.apps);
         for p in procs {
             self.idle.entry(p.key).or_insert_with(|| {
-                let app = apps.intern(&open(p).0);
+                let path = open(p).0; // before the lock: the window may want it
+                let app = lock(&self.shared.apps).intern(&path);
                 self.started.push((p.key, app));
                 app
             });
         }
-        drop(apps);
         let live: HashSet<ProcKey> = procs.iter().map(|p| p.key).collect();
         self.idle.retain(|k, _| live.contains(k));
         self.watch
@@ -1058,6 +1057,15 @@ impl Sampler {
         }
 
         let page_files = pagefile::in_use();
+
+        let steady = &self.shared.steady;
+        let ready = match steady.want_ready.load(Relaxed) {
+            true => self.snap.ready(),
+            false => 0,
+        };
+        let full = self.out.disks.iter().filter(|d| d.active >= Some(9500));
+        let slow = full.filter_map(|d| d.response_us).max();
+        steady.sampled(ready, slow.filter(|_| probe_ok));
 
         // Everything that allocates or calls the system is done; the lock covers moves only.
         let for_ring = row.clone();

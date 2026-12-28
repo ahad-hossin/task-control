@@ -21,6 +21,8 @@ pub mod kit;
 pub mod list;
 pub mod monitor;
 pub mod motion;
+pub mod overload;
+pub mod pace;
 pub mod pagefile;
 pub mod parts;
 pub mod power;
@@ -33,6 +35,7 @@ pub mod strip;
 pub mod system;
 pub mod theme;
 pub mod timebar;
+mod tray;
 pub mod uia;
 pub mod widgets;
 pub mod window;
@@ -58,21 +61,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetDoubleClickTime, RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT,
     INPUT_MOUSE, MOD_CONTROL, MOD_NOREPEAT, MOD_WIN,
 };
-use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO,
-    NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS,
-    NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICONDATAW_0, NOTIFYICON_VERSION_4,
-    NOTIFY_ICON_DATA_FLAGS, NOTIFY_ICON_MESSAGE,
-};
+use windows::Win32::UI::Shell::NIN_SELECT;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::place;
 use crate::recorder::{lock, Notice, Query, Shared, WriterMsg};
-use crate::sample::SamplerCmd;
+use crate::sample::{self, SamplerCmd};
 use crate::setup::CLASS;
 use crate::single::{wide, Guard};
+use crate::steady;
 use icons::Seg;
 use keys::Chord;
+use tray::{Job, Tray};
 
 // Tests run the real loop with a stand-in for the main window that is never shown.
 #[cfg(test)]
@@ -99,20 +99,18 @@ pub const WM_SETTINGS: u32 = WM_APP + 5;
 pub const WM_KEYS: u32 = WM_APP + 6;
 /// From Explorer: something was done with the tray icon.
 const WM_TRAY: u32 = WM_APP + 4;
+/// From `steady::hang`: is somebody there?
+pub const WM_PULSE: u32 = WM_APP + 7;
 
 /// Request ID of the query that tells the controller a flush is through. Not for other queries.
 const FLUSHED: u64 = u64::MAX;
 /// How long a suspend waits for the flush. Windows gives a program about 2 seconds.
 const FLUSH_WAIT: Duration = Duration::from_millis(1500);
 
-/// `uID` of the tray icon and `SetTimer` ID: one of each.
+/// `uID` of the tray icon: there is one.
 const ID: u32 = 1;
 /// Enter or Space on the tray icon: `NIN_SELECT | NINF_KEY`, which the crate leaves out.
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
-/// At logon Explorer may not be ready for the icon. After a minute of tries only
-/// `TaskbarCreated` is waited for, which Explorer sends when its taskbar starts.
-const TRAY_TRIES: u32 = 30;
-const TRAY_RETRY_MS: u32 = 2000;
 
 const CMD_OPEN: usize = 1;
 const CMD_EXIT: usize = 2;
@@ -161,6 +159,7 @@ pub fn run_message_loop(
 }
 
 fn run(shared: Arc<Shared>, show: HANDLE, dpi: Option<u32>, stop: Box<dyn FnOnce()>) -> i32 {
+    sample::go_first();
     let hwnd = match create_window() {
         Ok(hwnd) => hwnd,
         Err(e) => {
@@ -181,6 +180,7 @@ fn run(shared: Arc<Shared>, show: HANDLE, dpi: Option<u32>, stop: Box<dyn FnOnce
         }
         let power = RegisterSuspendResumeNotification(HANDLE(hwnd.0), DEVICE_NOTIFY_WINDOW_HANDLE);
         ctl.shared.ui_hwnd.store(hwnd.0 as isize, Relaxed);
+        ctl.watch.set(steady::watch(&ctl.shared));
         ctl.shortcuts();
         // Also shows the notices from before there was a window to post to.
         ctl.add_icon();
@@ -194,7 +194,7 @@ fn run(shared: Arc<Shared>, show: HANDLE, dpi: Option<u32>, stop: Box<dyn FnOnce
             let _ = UnregisterSuspendResumeNotification(power);
         }
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        let _ = DestroyWindow(hwnd); // and its timer
+        let _ = DestroyWindow(hwnd);
     }
     0
 }
@@ -237,7 +237,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
 }
 
 /// Everything that changes is in a `Cell`, and no lock is held across a call into Windows: the
-/// tray menu and the calls to Explorer let other messages in.
+/// tray menu lets other messages in.
 struct Controller {
     shared: Arc<Shared>,
     dpi: Option<u32>,
@@ -254,15 +254,12 @@ struct Controller {
     over: Cell<bool>,
     /// Size the tray icon was made in.
     icon_px: Cell<i32>,
-    icon_shown: Cell<bool>,
-    /// Tries left to add the tray icon.
-    tries: Cell<u32>,
+    tray: Tray,
+    /// Until the recorder stops.
+    watch: Cell<Option<steady::Watch>>,
     /// Message time of the last click on the tray icon that counted.
     last_click: Cell<Option<u32>>,
     in_menu: Cell<bool>,
-    /// How many entries of `Shared::notices` have been shown.
-    seen: Cell<usize>,
-    showing: Cell<bool>,
     suspended: Cell<bool>,
     paused: Cell<bool>,
     slots: RefCell<[Slot; 2]>,
@@ -277,6 +274,7 @@ impl Controller {
         hwnd: HWND,
         stop: Box<dyn FnOnce()>,
     ) -> Controller {
+        let tray = Tray::start(shared.clone(), hwnd);
         Controller {
             shared,
             dpi,
@@ -289,12 +287,10 @@ impl Controller {
             stop: Cell::new(Some(stop)),
             over: Cell::default(),
             icon_px: Cell::default(),
-            icon_shown: Cell::default(),
-            tries: Cell::default(),
+            tray,
+            watch: Cell::default(),
             last_click: Cell::default(),
             in_menu: Cell::default(),
-            seen: Cell::default(),
-            showing: Cell::default(),
             suspended: Cell::default(),
             paused: Cell::default(),
             slots: RefCell::default(),
@@ -359,12 +355,12 @@ impl Controller {
                 lock(&self.shared.replies).retain(|r| open && r.0 != FLUSHED);
                 self.pass_on(msg, w, l);
             }
-            WM_NOTICE => self.show_notices(),
+            WM_NOTICE => self.tray.send(Job::Notices),
+            WM_PULSE => self.shared.steady.pulse.store(w.0 as u32, Relaxed),
             // Even IDs are the pause shortcut.
             WM_HOTKEY if w.0 == 2 || w.0 == 4 => self.set_paused(!self.paused.get()),
             WM_HOTKEY => self.toggle(false),
             WM_TRAY => self.tray_event(l.0 as u32 & 0xFFFF, w),
-            WM_TIMER => self.try_icon(),
             WM_DISPLAYCHANGE | WM_DPICHANGED => {
                 if self.icon_px.get() != icon_px() {
                     self.add_icon();
@@ -407,10 +403,11 @@ impl Controller {
         };
         self.over.set(true);
         place::note_window(self.main().is_some());
+        self.watch.take(); // from here on the thread may well wait
         if let Some(main) = self.main() {
             Window::close(main);
         }
-        self.tray(NIM_DELETE, &self.icon_data(NOTIFY_ICON_DATA_FLAGS(0)));
+        self.tray.stop();
         stop();
     }
 
@@ -442,17 +439,24 @@ impl Controller {
         if self.opening.replace(true) {
             return;
         }
-        match Window::open(self.shared.clone(), self.dpi) {
+        let open = || Window::open(self.shared.clone(), self.dpi);
+        let made = open().or_else(|_| {
+            steady::memory::free_reserve();
+            open()
+        });
+        match made {
             Ok(main) => {
                 self.main.set(main);
                 bring_forward(main);
             }
             Err(_) if !self.open_failed.get() => {
-                self.open_failed.set(self.balloon(
-                    "The window could not be opened",
-                    "Task Control keeps running in the tray. You can try to open it again.",
-                    true,
-                ));
+                self.open_failed.set(true);
+                self.shared.notify(Notice::Say {
+                    title: "The window could not be opened".into(),
+                    text: "Task Control keeps running in the tray. You can try to open it again."
+                        .into(),
+                    warning: true,
+                });
             }
             Err(_) => {}
         }
@@ -553,60 +557,11 @@ impl Controller {
 
     // ----- Tray -----
 
-    fn icon_data(&self, flags: NOTIFY_ICON_DATA_FLAGS) -> NOTIFYICONDATAW {
-        NOTIFYICONDATAW {
-            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: self.hwnd,
-            uID: ID,
-            uFlags: flags,
-            Anonymous: NOTIFYICONDATAW_0 {
-                uVersion: NOTIFYICON_VERSION_4,
-            },
-            ..Default::default()
-        }
-    }
-
-    fn tray(&self, action: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
-        // SAFETY: the struct knows its size and lives through the call.
-        unsafe { Shell_NotifyIconW(action, data) }.as_bool()
-    }
-
     /// Adds the tray icon, or draws it again, in the size for the taskbar's present scale.
     fn add_icon(&self) {
-        self.tries.set(TRAY_TRIES);
-        self.try_icon();
-    }
-
-    fn try_icon(&self) {
-        let px = icon_px();
-        self.icon_px.set(px);
-        // Explorer makes its own copy of the icon, so ours goes when this statement ends.
-        let shown = make_icon(px).is_ok_and(|icon| {
-            let mut data = self.icon_data(NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
-            data.uCallbackMessage = WM_TRAY;
-            data.hIcon = *icon;
-            let tip = match self.paused.get() {
-                true => "Task Control - Paused",
-                false => "Task Control",
-            };
-            put_text(&mut data.szTip, tip);
-            // Adding fails if the icon is there: after a change of scale, or when Explorer was
-            // too slow to answer an earlier try.
-            (self.tray(NIM_ADD, &data) || self.tray(NIM_MODIFY, &data))
-                && self.tray(NIM_SETVERSION, &data)
-        });
-        self.icon_shown.set(shown);
-        let left = self.tries.get();
-        // SAFETY: a timer of our own window. Ending one that does not run fails and does nothing.
-        unsafe {
-            if shown || left == 0 {
-                let _ = KillTimer(Some(self.hwnd), ID as usize);
-            } else {
-                self.tries.set(left - 1);
-                SetTimer(Some(self.hwnd), ID as usize, TRAY_RETRY_MS, None);
-            }
-        }
-        self.show_notices();
+        self.icon_px.set(icon_px());
+        let paused = self.paused.get();
+        self.tray.send(Job::Icon { paused });
     }
 
     /// `at` holds the screen position of the click, or of the icon if the keyboard was used.
@@ -667,50 +622,10 @@ impl Controller {
             // Closed with Esc: the keyboard goes back to the tray. After a click elsewhere
             // another window is in front, and keeps it.
             _ if unsafe { GetForegroundWindow() } == self.hwnd => {
-                self.tray(NIM_SETFOCUS, &self.icon_data(NOTIFY_ICON_DATA_FLAGS(0)));
+                self.tray.send(Job::Focus);
             }
             _ => {}
         }
-    }
-
-    // ----- Notices -----
-
-    /// Shows the entries of `Shared::notices` that have not been shown yet. Those that cannot be
-    /// shown now, because Explorer does not run, are tried again when the icon is back.
-    fn show_notices(&self) {
-        if !self.icon_shown.get() || self.showing.replace(true) {
-            return;
-        }
-        loop {
-            let next = lock(&self.shared.notices).get(self.seen.get()).cloned();
-            let Some(notice) = next else { break };
-            let (title, text) = notice_text(&notice);
-            let warning = match notice {
-                Notice::DiskOk => false,
-                Notice::Say { warning, .. } => warning,
-                _ => true,
-            };
-            if !self.balloon(title, &text, warning) {
-                break;
-            }
-            self.seen.set(self.seen.get() + 1);
-        }
-        let mut list = lock(&self.shared.notices);
-        if self.seen.get() == list.len() {
-            settle(&mut list);
-            self.seen.set(list.len());
-        }
-        drop(list);
-        self.showing.set(false);
-    }
-
-    fn balloon(&self, title: &str, text: &str, warning: bool) -> bool {
-        let mut data = self.icon_data(NIF_INFO | NIF_SHOWTIP);
-        put_text(&mut data.szInfoTitle, title);
-        put_text(&mut data.szInfo, text);
-        let icon = if warning { NIIF_WARNING } else { NIIF_INFO };
-        data.dwInfoFlags = icon | NIIF_RESPECT_QUIET_TIME;
-        self.tray(NIM_MODIFY, &data)
     }
 
     // ----- Sleep and clock -----

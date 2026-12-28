@@ -30,12 +30,15 @@ use crate::model::{Entry, Level, Measure, ProcKey, ProcNow, Row, SysVals};
 use crate::place::Place;
 use crate::sample::{self, SamplerCmd};
 use crate::sensors;
+use crate::steady;
 use crate::system::{self, pagefile};
 use crate::ui::graph::Pt;
 use crate::ui::{fmt, WM_NOTICE, WM_QUERY_DONE, WM_SETTINGS};
 
 /// Rows are committed this often, so a crash loses about this much.
 const COMMIT: Duration = Duration::from_secs(10);
+/// The same while the PC is overloaded.
+const COMMIT_LATE: Duration = Duration::from_secs(60);
 /// Most rows kept while they cannot be written: one hour.
 const MAX_ROWS: usize = 3600;
 /// How long a stop waits for the control thread.
@@ -143,6 +146,10 @@ pub struct Shared {
     pub sampler: OnceLock<Sender<SamplerCmd>>,
     /// Set once by `start`. Send with `control::ask` when an answer is wanted.
     pub control: OnceLock<Sender<control::Job>>,
+    /// The same for a thread that only ends programs: see `control::ask`.
+    pub ender: OnceLock<Sender<control::Job>>,
+    /// Whether the PC is overloaded.
+    pub steady: steady::State,
     /// Goes up whenever `Details::devices` changes.
     pub dev_gen: AtomicU32,
     /// What is in force. Written by the control thread, which then raises `rules_gen`.
@@ -193,6 +200,8 @@ impl Shared {
             writer: OnceLock::new(),
             sampler: OnceLock::new(),
             control: OnceLock::new(),
+            ender: OnceLock::new(),
+            steady: steady::State::default(),
             dev_gen: AtomicU32::new(0),
             rules: Mutex::default(),
             rules_gen: AtomicU32::new(0),
@@ -650,7 +659,11 @@ impl Writer {
                 } else if !std::mem::replace(&mut self.dropping, true) {
                     self.shared.notify(Notice::RowsDropped);
                 }
-                if self.last_commit.elapsed() >= COMMIT {
+                let every = match self.shared.steady.overloaded() {
+                    true => COMMIT_LATE,
+                    false => COMMIT,
+                };
+                if self.last_commit.elapsed() >= every {
                     // Gives way to whatever the user is doing. A flush or a stop does not: Windows
                     // allows little time before it sleeps or ends the session.
                     let _low = Background::begin();
@@ -813,7 +826,9 @@ impl Writer {
         }
         if from == 0 {
             // They are in force in Windows, and must not be lost with a damaged history.
-            for rule in &lock(&self.shared.rules).list {
+            // Copied first: the window must not wait for the disk to get at them.
+            let rules = lock(&self.shared.rules).list.clone();
+            for rule in &rules {
                 let _ = db.insert_rule(rule, now);
             }
         }
@@ -880,10 +895,12 @@ impl Writer {
             .into_iter()
             .map(|(id, path)| (id, path, self.stamps.get(&id).copied()))
             .collect();
-        let tx = self.tx.clone();
+        let (tx, shared) = (self.tx.clone(), self.shared.clone());
         let work = move || {
             let _low = Background::begin();
             for (id, path, known) in jobs {
+                // Names and signatures can wait until the PC has time for them.
+                while shared.steady.overloaded() && !shared.wait_stop(Duration::from_secs(1)) {}
                 // An unchanged file keeps its facts.
                 let same = known == Some(apps::file_stamp(&path).unwrap_or((0, 0)));
                 let facts = (!same).then(|| Box::new(cleaned(facts::read(&path))));
@@ -1052,6 +1069,10 @@ pub fn start(shared: Arc<Shared>) -> Threads {
     let (tx, jobs) = channel();
     let _ = shared.control.set(tx);
     let control = control::spawn(shared.clone(), jobs, block::Api::default());
+    let (tx, jobs) = channel();
+    if control::spawn_ender(shared.clone(), jobs).is_ok() {
+        let _ = shared.ender.set(tx);
+    }
     let events = events::start(&shared);
     system::disks::watch(shared.clone());
     let (tx, cmds) = channel();
@@ -1095,6 +1116,9 @@ impl Threads {
         self.events.stop();
         if let Some(tx) = self.shared.control.get() {
             let _ = tx.send(control::Job::Stop);
+        }
+        if let Some(tx) = self.shared.ender.get() {
+            let _ = tx.send(control::Job::Stop); // it has nothing to save
         }
         join_within(self.control, CONTROL_WAIT);
         if let Some(tx) = self.shared.writer.get() {

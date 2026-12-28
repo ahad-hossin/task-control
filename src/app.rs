@@ -16,8 +16,9 @@ use windows::Win32::System::LibraryLoader::{
     SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 use windows::Win32::System::Threading::{
-    CreateProcessW, OpenProcess, WaitForSingleObject, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
-    PROCESS_SYNCHRONIZE, STARTUPINFOW,
+    CreateProcessW, GetCurrentProcess, OpenProcess, SetEvent, TerminateProcess,
+    WaitForSingleObject, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_SYNCHRONIZE,
+    STARTUPINFOW,
 };
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -56,6 +57,8 @@ pub(crate) struct Copy {
     pub guard: Guard,
     pub shared: Arc<Shared>,
     headless: bool,
+    /// Open the window at once.
+    open: bool,
     dpi: Option<u32>,
     /// Write what each thread costs to `measure.log` in the data folder.
     measure: bool,
@@ -71,7 +74,7 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
     trust_only_windows();
     let (mut mode, mut data, mut dpi) = (Mode::Tray, None::<PathBuf>, None::<u32>);
     let mut measure = false;
-    let (mut quiet, mut all, mut crashed) = (false, false, None::<u32>);
+    let (mut quiet, mut all, mut open, mut crashed) = (false, false, false, None::<u32>);
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         let known = match arg.to_str() {
@@ -116,6 +119,11 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
                 true
             }
             Some(setup::APART) => true,
+            // After a hang the user was waiting for the window.
+            Some(SHOW) => {
+                open = true;
+                true
+            }
             Some("--after-crash") => {
                 crashed = args.next().and_then(|v| v.to_str()?.parse().ok());
                 crashed.is_some()
@@ -206,6 +214,7 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
             guard,
             shared,
             headless: mode == Mode::Headless,
+            open: std::mem::take(&mut open),
             dpi,
             measure,
         });
@@ -221,13 +230,27 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
 fn record(copy: Copy) -> i32 {
     // Without it, processes of other users cannot be opened and are named by their image name.
     let _ = single::enable_debug_privilege();
-    let threads = recorder::start(copy.shared.clone());
-    place::tidy(&copy.shared);
+    // On a thread of its own, since it reads the history file: with a disk that everybody waits
+    // for, the tray icon and the window come first. Usually it is done at once.
+    let (tx, started) = channel();
+    let shared = copy.shared.clone();
+    let start = std::thread::Builder::new().name("start".into());
+    let start = start.spawn(move || {
+        let threads = recorder::start(shared.clone());
+        place::tidy(&shared);
+        let _ = tx.send(threads);
+    });
+    let mut threads = started.recv_timeout(START_WAIT).ok();
     let stop = move || {
         setup::ended();
         dump::cancel();
         place::cancel();
-        threads.stop();
+        if threads.is_none() && start.is_ok() {
+            threads = started.recv().ok();
+        }
+        if let Some(threads) = threads {
+            threads.stop();
+        }
         dump::stop();
         place::stop();
     };
@@ -238,6 +261,10 @@ fn record(copy: Copy) -> i32 {
         wait_for_ctrl_c();
         stop();
         return 0;
+    }
+    if copy.open {
+        // SAFETY: the event is open as long as the guard.
+        let _ = unsafe { SetEvent(copy.guard.show_event()) };
     }
     ui::run_message_loop(copy.shared, &copy.guard, copy.dpi, Box::new(stop))
 }
@@ -253,6 +280,10 @@ pub(crate) fn trust_only_windows() {
         std::env::set_var(name, value);
     }
 }
+
+/// How long the first window waits for the recorder.
+const START_WAIT: Duration = Duration::from_secs(1);
+const SHOW: &str = "--show";
 
 /// How often the program starts again within `CRASH_SPAN` seconds.
 const CRASH_STARTS: usize = 3;
@@ -291,7 +322,7 @@ unsafe extern "system" fn on_exception(info: *const EXCEPTION_POINTERS) -> i32 {
         crash_line(log, "?", msg, ("offset", at.wrapping_sub(base) as u32));
     }
     drop(log);
-    start_again();
+    start_again(false);
     1 // EXCEPTION_EXECUTE_HANDLER: end now, without a window from Windows
 }
 
@@ -301,8 +332,8 @@ extern "C" {
     static IMAGE: u8;
 }
 
-/// Runs inside a crash, so it allocates nothing.
-fn start_again() {
+/// Runs inside a crash, so it allocates nothing. `show`: the new copy opens its window.
+fn start_again(show: bool) {
     static ONCE: AtomicBool = AtomicBool::new(false);
     let Some(line) = AGAIN.get() else {
         return;
@@ -312,6 +343,11 @@ fn start_again() {
         return;
     }
     buf[..line.len()].copy_from_slice(line);
+    let more = line.len() - 1; // over the NUL
+    if show && more + SHOW.len() + 2 <= buf.len() {
+        let text = " ".bytes().chain(SHOW.bytes()).map(u16::from);
+        buf[more..].iter_mut().zip(text).for_each(|(to, c)| *to = c);
+    }
     let startup = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
         ..Default::default()
@@ -333,6 +369,45 @@ fn start_again() {
             &mut made,
         )
     };
+}
+
+/// An allocation has failed for good, and the caller ends the program. Only the log line may need
+/// memory, so it comes last; a second failure in it goes past here.
+pub(crate) fn out_of_memory(size: usize) {
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    if ONCE.swap(true, Relaxed) {
+        return;
+    }
+    start_again(false);
+    let at = ("bytes", size.min(u32::MAX as usize) as u32);
+    with_log(|log| crash_line(log, "?", "out of memory", at));
+}
+
+/// Not waited for: who asks may have it.
+fn with_log(write: impl FnOnce(&Path)) {
+    let log = CRASH_LOG.try_lock();
+    if let Some(log) = log.as_deref().ok().and_then(Option::as_ref) {
+        write(log);
+    }
+}
+
+/// The window thread hangs, as `what` says. Not counted as a crash: the line begins with a word.
+pub(crate) fn log_hang(what: &str) {
+    let version = env!("CARGO_PKG_VERSION");
+    let line = format!("hang {} v{version} {what}\n", unix_now());
+    with_log(|log| append(log, line.as_bytes()));
+}
+
+/// The window thread hangs for good. An installed copy starts again, with its window, as after a
+/// crash and no more often than that. Every other copy goes on recording.
+pub(crate) fn leave_hang() {
+    if AGAIN.get().is_none() {
+        return;
+    }
+    with_log(|log| crash_line(log, "ui", "the window did not answer", ("?", 0)));
+    start_again(true);
+    // SAFETY: plain call. Not `exit`, which waits for libraries that the thread may be stuck in.
+    let _ = unsafe { TerminateProcess(GetCurrentProcess(), 1) };
 }
 
 fn wait_for_end(pid: u32) {
@@ -419,7 +494,7 @@ fn wait_for_ctrl_c() {
 /// Appends each panic to `crash.log` in `dir`, which must be the checked data folder: this
 /// process is elevated and writes nowhere else. Nothing is sent anywhere. The hook runs before
 /// the abort that a panic ends in, in a release build.
-fn log_crashes(dir: &Path) {
+pub(crate) fn log_crashes(dir: &Path) {
     static ONCE: Once = Once::new();
     *lock(&CRASH_LOG) = Some(dir.join("crash.log"));
     ONCE.call_once(hook_panics);
@@ -443,7 +518,7 @@ fn hook_panics() {
         before(info);
         // Otherwise a panic ends its thread, not the program.
         if cfg!(panic = "abort") {
-            start_again();
+            start_again(false);
         }
     }));
 }
@@ -462,7 +537,11 @@ fn crash_line(path: &Path, thread: &str, msg: &str, at: (&str, u32)) {
     );
     let len = line.position() as usize;
     buf[len - 1] = b'\n';
-    let full = std::fs::metadata(path).is_ok_and(|m| m.len() + len as u64 > CRASH_MAX);
+    append(path, &buf[..len]);
+}
+
+fn append(path: &Path, line: &[u8]) {
+    let full = std::fs::metadata(path).is_ok_and(|m| m.len() + line.len() as u64 > CRASH_MAX);
     let mut options = OpenOptions::new();
     let file = options
         .create(true)
@@ -470,7 +549,7 @@ fn crash_line(path: &Path, thread: &str, msg: &str, at: (&str, u32)) {
         .append(!full)
         .truncate(full);
     if let Ok(mut file) = file.open(path) {
-        let _ = file.write_all(&buf[..len]);
+        let _ = file.write_all(line);
     }
 }
 
@@ -575,6 +654,9 @@ mod tests {
             now
         ));
         assert!(!may_start_again("no time in here\n", now));
+        let hang = format!("hang {now} v0.1.0 no answer for 3 s: win32u.dll+1534\n");
+        assert!(!may_start_again(&hang.repeat(9), now));
+        assert!(may_start_again(&(hang + &log(&[now])), now));
     }
 
     #[test]

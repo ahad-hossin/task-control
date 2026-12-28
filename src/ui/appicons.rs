@@ -100,7 +100,8 @@ impl AppIcons {
     /// After a frame: has what was missing loaded, from the top down, instead of what was asked
     /// for before.
     pub fn load(&mut self, shared: &Arc<Shared>) {
-        if self.missing.is_empty() {
+        // None from the disk while the PC is overloaded. The first frame after that asks again.
+        if self.missing.is_empty() || shared.steady.overloaded() {
             return;
         }
         let mut jobs = lock(&self.jobs);
