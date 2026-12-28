@@ -380,17 +380,35 @@ const ALIVE: &str = "Alive";
 const WAITS: u32 = 0;
 const OPEN: u32 = 1;
 const OFF: u32 = 2;
-/// A large history is copied first.
+/// The window loop runs, and the history is still being opened: a large one is read, and copied
+/// before it is changed.
+const OPENING: u32 = 3;
+/// It was closed in good order meanwhile.
+const LEFT: u32 = 4;
+/// Until its window loop runs.
 const ALIVE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 20 } else { 5 * 60 });
+/// Until the history is open. No healthy one takes that long, not even on a slow disk. Who hangs for
+/// good records nothing, so then the old version comes back.
+const OPENING_WAIT: Duration = Duration::from_secs(if cfg!(test) { 30 } else { 2 * 60 * 60 });
 /// How long no copy may run meanwhile. One that has crashed starts another one at once.
 const ALONE: Duration = Duration::from_secs(5);
 
-/// The running copy works: its window loop runs, and it knows whether the history is `open`. Tells
-/// the installation that waits for this, if there is one.
-pub(crate) fn alive(open: bool) {
+/// The running copy works: its window loop runs, and it knows whether the history is `open`, or
+/// `None` while that is not decided. Tells the installation that waits for this, if there is one.
+pub(crate) fn alive(open: Option<bool>) {
+    match open {
+        None => answer(&[WAITS], OPENING),
+        Some(true) => answer(&[WAITS, OPENING], OPEN),
+        Some(false) => answer(&[WAITS, OPENING], OFF),
+    }
+}
+
+/// Says `now` if one of `after` was said last.
+fn answer(after: &[u32], now: u32) {
     let m = Root::Machine;
-    if installed() && matches!(reg::number(m, STATE_KEY, ALIVE), Ok(Some(WAITS))) {
-        let _ = reg::set_number(m, STATE_KEY, ALIVE, if open { OPEN } else { OFF });
+    let said = |last: u32| after.contains(&last);
+    if installed() && matches!(reg::number(m, STATE_KEY, ALIVE), Ok(Some(last)) if said(last)) {
+        let _ = reg::set_number(m, STATE_KEY, ALIVE, now);
     }
 }
 
@@ -402,6 +420,8 @@ pub fn started(shared: &Arc<Shared>) {
 /// First thing at every orderly end.
 pub fn ended() {
     taskmgr::ended();
+    // The user may close it while the history is opened, which is no fault of it.
+    answer(&[OPENING], LEFT);
 }
 
 /// Starts the installed copy through its task, which needs no prompt, and shows its window.
@@ -544,7 +564,7 @@ fn put_in(at: impl Fn(char) -> Done) -> Result<(), (i32, String)> {
 ///   same way: the task names the same file. The old one is kept beside it as `OLD`, and the entry in
 ///   Installed apps may show the old number, both until the next installation.
 /// - j: the same. The history is whole, as it was or changed, and `db::go_back` keeps it so. `ALIVE`
-///   stays at `WAITS` and the next start answers it, which nobody reads.
+///   stays at `WAITS` or `OPENING` and the next start answers it, which nobody reads.
 ///
 /// So after a power cut from g on, nothing goes back to the old version by itself.
 fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
@@ -691,9 +711,10 @@ fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
     }
     let said = || reg::number(Root::Machine, STATE_KEY, ALIVE).ok().flatten();
     let runs = || copies().iter().any(|c| c.installed);
-    let open = wait_alive(said, runs, ALIVE_WAIT, ALONE)?;
-    // A history that is off for another reason was so before.
-    if !open && before.goes_up() {
+    let end = wait_alive(said, runs, [ALIVE_WAIT, OPENING_WAIT], ALONE)?;
+    // A history that is off for another reason was so before. One that was not open yet when the user
+    // closed the copy is whole: the next start goes on with it.
+    if end == OFF && before.goes_up() {
         return Err("The installed copy could not take over the history.".into());
     }
     at('j')?;
@@ -702,29 +723,36 @@ fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
     Ok(())
 }
 
-/// Waits for `alive`. True: the history is open.
+/// Waits for `alive` and returns the end of it: `OPEN`, `OFF` or `LEFT`. `limits`: until something is
+/// said, and until the history is open. The rounds are counted and not the time, which goes on while
+/// the PC sleeps.
 fn wait_alive(
     said: impl Fn() -> Option<u32>,
     runs: impl Fn() -> bool,
-    limit: Duration,
+    limits: [Duration; 2],
     alone: Duration,
-) -> Done<bool> {
-    let begun = Instant::now();
-    let mut seen = begun;
-    while begun.elapsed() < limit {
-        match said() {
-            Some(OPEN) => return Ok(true),
-            Some(OFF) => return Ok(false),
-            _ => {}
-        }
+) -> Done<u32> {
+    let (mut waited, mut gone) = (Duration::ZERO, Duration::ZERO);
+    loop {
+        // Looking at every process each time costs too much for hours.
+        let (limit, round, why) = match said() {
+            Some(end @ (OPEN | OFF | LEFT)) => return Ok(end),
+            Some(OPENING) => (limits[1], 1000, "did not get the history open"),
+            _ => (limits[0], 200, "was not ready"),
+        };
         if runs() {
-            seen = Instant::now();
-        } else if seen.elapsed() >= alone {
+            gone = Duration::ZERO;
+        } else if gone >= alone {
             return Err("The installed copy ended again right after its start.".into());
         }
-        std::thread::sleep(Duration::from_millis(200));
+        if waited >= limit {
+            return Err(format!("The installed copy started but {why} in time."));
+        }
+        let round = Duration::from_millis(round);
+        std::thread::sleep(round);
+        waited += round;
+        gone += round;
     }
-    Err("The installed copy started but was not ready in time.".into())
 }
 
 /// The data folder with its handles, between two copies: no other can start in it. `None`: there is
@@ -1297,16 +1325,15 @@ fn close(copies: Vec<Running>) -> Done {
     Ok(())
 }
 
-/// Waits for a running copy and asks it for its window.
+/// Waits for a running copy and asks it for its window. Rounds are counted, as in `wait_alive`.
 fn show_window(seconds: u64) -> bool {
-    let end = Instant::now() + Duration::from_secs(seconds);
-    while !single::signal(SHOW_EVENT) {
-        if Instant::now() >= end {
-            return false;
+    for _ in 0..seconds * 10 {
+        if single::signal(SHOW_EVENT) {
+            return true;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    true
+    single::signal(SHOW_EVENT)
 }
 
 // ----- Helpers -----

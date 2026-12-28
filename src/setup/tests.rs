@@ -1,7 +1,7 @@
 //! Tests whose names start with `admin_` install a test copy under its own names, in CI only. The
 //! copy is this test program: under the name of the real one it plays its part, see `play`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Read;
 use std::rc::Rc;
 
@@ -45,8 +45,9 @@ static PLAY: extern "C" fn() = {
 /// ignore `WM_CLOSE`, and `WM_APP` makes it crash.
 ///
 /// These files are only for a new version, not for the one of `install_old`: `mute`, it never says
-/// that it works; `off`, it says that the history is off; `crash`, it ends when it shall show its
-/// window; `upgrade`, it opens the history, which changes an old one.
+/// that it works; `opening`, it goes on opening the history; `off`, it says that the history is off;
+/// `crash`, it ends when it shall show its window, and `leave`, it ends then as the user would have it
+/// end; `upgrade`, it opens the history, which changes an old one.
 fn running_copy(copy: app::Copy) -> i32 {
     unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         if m != WM_CLOSE {
@@ -89,7 +90,7 @@ fn running_copy(copy: app::Copy) -> i32 {
         )
         .unwrap();
         if !told("mute") {
-            alive(!told("off"));
+            alive((!told("opening")).then(|| !told("off")));
         }
         loop {
             let show = [copy.guard.show_event()];
@@ -99,6 +100,10 @@ fn running_copy(copy: app::Copy) -> i32 {
             {
                 if told("crash") {
                     return 1;
+                }
+                if told("leave") {
+                    ended();
+                    return 0;
                 }
                 fs::write(data("shown"), std::process::id().to_string()).unwrap();
             }
@@ -189,10 +194,10 @@ fn versions_compare_by_number() {
 #[test]
 fn a_start_counts_once_the_copy_says_so() {
     let (long, short) = (Duration::from_secs(60), Duration::from_millis(500));
-    let wait = |said, runs, limit, alone| wait_alive(|| said, || runs, limit, alone);
-    assert_eq!(wait(Some(OPEN), true, long, long), Ok(true));
+    let wait = |said, runs, limit, alone| wait_alive(|| said, || runs, [limit, long], alone);
+    assert_eq!(wait(Some(OPEN), true, long, long), Ok(OPEN));
     // It has said so, and is replaced or closed already.
-    assert_eq!(wait(Some(OFF), false, long, long), Ok(false));
+    assert_eq!(wait(Some(OFF), false, long, long), Ok(OFF));
     // It crashed, or never gets ready.
     for said in [Some(WAITS), Some(77), None] {
         let begun = Instant::now();
@@ -205,10 +210,46 @@ fn a_start_counts_once_the_copy_says_so() {
     let begun = Instant::now();
     let said = || (begun.elapsed() > short * 4).then_some(OPEN);
     let runs = || (begun.elapsed().as_millis() / 400).is_multiple_of(2);
-    assert_eq!(wait_alive(said, runs, long, short * 2), Ok(true));
+    assert_eq!(wait_alive(said, runs, [long; 2], short * 2), Ok(OPEN));
     // Nobody waits, and this is not the installed copy.
-    alive(true);
+    alive(Some(true));
     assert_eq!(reg::number(Root::Machine, STATE_KEY, ALIVE), Ok(None));
+}
+
+/// A large history takes longer than anything else, and the user may close the copy meanwhile.
+#[test]
+fn a_copy_that_opens_the_history_gets_its_time() {
+    let (long, short) = (Duration::from_secs(60), Duration::from_millis(500));
+    for end in [OPEN, OFF, LEFT] {
+        let begun = Instant::now();
+        let said = || {
+            Some(if begun.elapsed() < short * 3 {
+                OPENING
+            } else {
+                end
+            })
+        };
+        let runs = || end != LEFT || said() == Some(OPENING);
+        assert_eq!(wait_alive(said, runs, [short, long], long), Ok(end));
+    }
+    // It hangs for good, or has crashed.
+    let wait = |runs, limit, alone| wait_alive(|| Some(OPENING), || runs, [short, limit], alone);
+    assert!(wait(true, short, long).unwrap_err().contains("history"));
+    assert!(wait(false, long, short).unwrap_err().contains("ended"));
+}
+
+/// While the PC sleeps the clock goes on, but no round does.
+#[test]
+fn sleep_does_not_count_as_waiting() {
+    let rounds = Cell::new(0);
+    let said = || {
+        // Each round seems to take longer than the limit.
+        std::thread::sleep(Duration::from_millis(300));
+        rounds.set(rounds.get() + 1);
+        (rounds.get() > 3).then_some(OPEN)
+    };
+    let limit = Duration::from_millis(700);
+    assert_eq!(wait_alive(said, || true, [limit; 2], limit), Ok(OPEN));
 }
 
 /// Only then is there no history that could go back.
@@ -908,6 +949,7 @@ fn admin_a_new_version_that_does_not_work_is_taken_back() {
         (&["mute"][..], "not ready in time"),
         (&["crash", "mute"], "ended again"),
         (&["mute", "hang"], "not ready in time"),
+        (&["opening"], "history open in time"),
     ] {
         for file in files {
             fs::write(data(file), "").unwrap();
@@ -923,8 +965,12 @@ fn admin_a_new_version_that_does_not_work_is_taken_back() {
         assert_eq!(seen(), before, "{files:?}");
         assert!(!waits());
     }
+    // Closed by the user while the history is opened: no reason to take it back.
+    for file in ["opening", "leave"] {
+        fs::write(data(file), "").unwrap();
+    }
     put_in(|_| Ok(())).unwrap();
-    assert!(!waits());
+    assert!(!waits() && seen().entry != before.entry);
 }
 
 /// The new version changes the history, and the old one gets it back as it was.

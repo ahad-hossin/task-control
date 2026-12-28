@@ -40,7 +40,7 @@ use crate::stutter;
 use crate::system::{self, pagefile};
 use crate::totals;
 use crate::ui::graph::Pt;
-use crate::ui::{fmt, WM_NOTICE, WM_QUERY_DONE, WM_SETTINGS};
+use crate::ui::{fmt, WM_NOTICE, WM_QUERY_DONE, WM_SETTINGS, WM_TICK};
 use crate::uninstall;
 use crate::update;
 
@@ -914,6 +914,7 @@ impl Writer {
                     return self.off(Notice::DbOff);
                 }
                 let _ = self.shared.history.set(true);
+                self.shared.post(WM_TICK); // for `Controller::say_alive`
                 if let OpenOutcome::Recovered { kept } = outcome {
                     self.shared.notify(Notice::DbRecovered(kept));
                 }
