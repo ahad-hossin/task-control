@@ -6,7 +6,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::fetch::{fetch, Failure, Wanted};
-use super::load::{claim, finish, reason, Fetch, Gate};
+use super::load::{cancel, claim, finish, reason, Fetch, Gate};
 use super::{
     is_on, offered, set, setting, verify, News, Now, Refused, Trust, LAST, LATER, MAX_NEWS, NEWS,
     ON,
@@ -33,10 +33,14 @@ pub enum Shown {
         later: bool,
     },
     /// It cannot take over our history. The user gets it from `BASE` and installs it by hand.
-    ByHand(News),
+    ByHand {
+        news: News,
+        later: bool,
+    },
     /// `last`: it is being installed and cannot be cancelled any more.
     Downloading(Progress),
-    /// A look or a download has failed, and why. `news`: `start` can be tried again.
+    /// `why` something has failed, in full. With `news` it was the installation of that, and `start`
+    /// can be tried again. Without, it was a look: what was found before is shown instead.
     Failed {
         why: String,
         news: Option<News>,
@@ -46,7 +50,9 @@ pub enum Shown {
 /// `None`: updates are not mentioned anywhere.
 pub fn shown(shared: &Shared) -> Option<Shown> {
     let trust = Trust::real();
-    (!trust.keys.is_empty()).then(|| shown_with(shared, &trust, setup::installed()))
+    // A test has no installed copy.
+    let installed = setup::installed() || cfg!(test);
+    (!trust.keys.is_empty()).then(|| shown_with(shared, &trust, installed))
 }
 
 fn shown_with(shared: &Shared, trust: &Trust, installed: bool) -> Shown {
@@ -57,37 +63,49 @@ fn shown_with(shared: &Shared, trust: &Trust, installed: bool) -> Shown {
         Now::Loading(p) => return Shown::Downloading(*p),
         _ if !is_on(shared) => return Shown::Off,
         Now::Looking => return Shown::Looking,
-        Now::Failed(why) => Some(why.clone()),
+        Now::Failed(why) => Some((why.clone(), true)),
+        Now::NotLooked(why) => Some((why.clone(), false)),
         Now::Idle => None,
     };
     let found = offered(shared, trust);
-    if let Some(why) = failed {
-        let news = found.and_then(|(news, offer)| offer.is_ok().then_some(news));
-        return Shown::Failed { why, news };
-    }
-    match found {
-        Some((news, Ok(()))) => {
-            let later = setting(shared, LATER) == Some(news.version.to_string());
+    let later = |news: &News| setting(shared, LATER) == Some(news.version.to_string());
+    match (failed, found) {
+        (Some((why, true)), found) => {
+            let news = found.and_then(|(news, offer)| offer.is_ok().then_some(news));
+            Shown::Failed { why, news }
+        }
+        (_, Some((news, Ok(())))) => {
+            let later = later(&news);
             Shown::Ready { news, later }
         }
-        Some((news, Err(Refused::ByHand))) => Shown::ByHand(news),
-        _ if last(shared).is_none() => Shown::Looking,
+        (_, Some((news, Err(Refused::ByHand)))) => {
+            let later = later(&news);
+            Shown::ByHand { news, later }
+        }
+        (Some((why, false)), _) => Shown::Failed { why, news: None },
+        _ if looked(shared).is_none() => Shown::Looking,
         _ => Shown::NothingNew,
     }
 }
 
 /// The user switches updates on or off.
 pub fn switch(shared: &Shared, on: bool) {
-    if let failed @ Now::Failed(_) = &mut lock(&shared.update).now {
-        *failed = Now::Idle;
-    }
+    forget_failure(shared);
     if on {
         set(shared, LAST, String::new()); // so it is due
+    } else {
+        cancel(shared);
     }
     set(shared, ON, u8::from(on).to_string());
     shared.post(WM_SETTINGS);
     if on {
         shared.look_now();
+    }
+}
+
+fn forget_failure(shared: &Shared) {
+    if let failed @ (Now::Failed(_) | Now::NotLooked(_)) = &mut lock(&shared.update).now {
+        *failed = Now::Idle;
     }
 }
 
@@ -97,7 +115,8 @@ pub fn later(shared: &Shared) {
 }
 
 fn hide(shared: &Shared, trust: &Trust) {
-    if let Some((news, Ok(()))) = offered(shared, trust) {
+    if let Some((news, Ok(()) | Err(Refused::ByHand))) = offered(shared, trust) {
+        forget_failure(shared);
         set(shared, LATER, news.version.to_string());
         shared.post(WM_SETTINGS);
     }
@@ -127,13 +146,14 @@ fn unix_now() -> i64 {
     now.map_or(0, |d| d.as_secs() as i64)
 }
 
-fn last(shared: &Shared) -> Option<i64> {
+/// When GitHub was asked last, in Unix seconds. `None` before the first answer.
+pub fn looked(shared: &Shared) -> Option<i64> {
     setting(shared, LAST)?.parse().ok()
 }
 
 fn look(shared: &Shared, trust: &Trust, fetch: Fetch, now: i64) {
     // Not before now: the clock was wrong then.
-    let due = last(shared).is_none_or(|last| !(0..DAY).contains(&(now - last)));
+    let due = looked(shared).is_none_or(|last| !(0..DAY).contains(&(now - last)));
     if !is_on(shared) || !due || claim(shared, Now::Looking).is_err() {
         return;
     }
@@ -192,4 +212,4 @@ fn keep(shared: &Shared, trust: &Trust, text: Vec<u8>) -> Result<Option<Notice>,
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

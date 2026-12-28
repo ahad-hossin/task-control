@@ -2,7 +2,7 @@
 //!
 //! A start page with a few topics, each with how it is set now, and one topic open at a time. Here
 //! is what the settings are and do; `find.rs` has the topics, their summaries and the search,
-//! `start.rs` draws the start page and `draw.rs` the topics.
+//! `start.rs` draws the start page, `draw.rs` the topics and `update.rs` a new version.
 //!
 //! Widget IDs and actions from `0x6000_0000`, requests with owner 6: see `screens.rs`.
 //!
@@ -15,6 +15,7 @@ mod find;
 mod start;
 #[cfg(test)]
 mod tests;
+mod update;
 
 use std::mem::take;
 use std::sync::atomic::Ordering::Relaxed;
@@ -49,11 +50,14 @@ use crate::ui::settings::find::Topic;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{high_contrast_theme, inside, Event, TextBox, Ui, Widget};
 use crate::ui::{ai_panel, cost, fmt, strip, WM_KEYS};
+use crate::update::{self as updates, Shown};
 
 /// Everything that can be set or done here. Its number is part of widget IDs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Row {
     Start,
+    /// Shown only once there is a key to check updates with.
+    Updates,
     Taskmgr,
     Theme,
     Accent,
@@ -227,6 +231,8 @@ enum Control {
         on: bool,
         enabled: bool,
     },
+    /// Opens a menu.
+    Choice(&'static str),
     Button {
         text: &'static str,
         name: &'static str,
@@ -244,6 +250,14 @@ struct Settings {
     size: Option<Option<u64>>,
     /// Saved memory dumps: files and bytes.
     dumps: (u32, u64),
+    /// What there is to see of updates, read only when it can have changed. `None`: nothing.
+    update: Option<Shown>,
+    /// What is new in that version is open.
+    whats_new: bool,
+    /// The address is on the clipboard.
+    copied: bool,
+    /// Where the button of `Row::Updates` was drawn last, for its menu.
+    menu_at: Rect,
     /// Requests on their way.
     busy: Vec<(u64, Row)>,
     clearing: Option<u64>,
@@ -363,6 +377,10 @@ impl Settings {
             redirect: None,
             size: None,
             dumps: (0, 0),
+            update: None,
+            whats_new: false,
+            copied: false,
+            menu_at: Rect::default(),
             busy: Vec::new(),
             clearing: None,
             keep: None,
@@ -404,6 +422,7 @@ impl Settings {
 
     /// Asks for what is not in `Shared::settings`.
     fn read(&mut self) {
+        self.read_update();
         if self.installed {
             self.run(Row::Start, |_| vec![Got::Logon(logon())]);
         }
@@ -471,6 +490,7 @@ impl Settings {
                 "Install Task Control",
                 "This copy does not start by itself. Installing puts it into Program Files and starts it with Windows.",
             ),
+            Row::Updates => return ("refresh", "Look for updates", self.update_text()),
             Row::Taskmgr => (
                 "speedometer_middle",
                 "Replace Task Manager",
@@ -609,6 +629,12 @@ impl Settings {
             },
             Row::Start if !enabled => Control::Word("Installing\u{2026}"),
             Row::Start => button("Install", "Install Task Control"),
+            Row::Updates => match self.update {
+                None => Control::None,
+                Some(Shown::NotInstalled) => self.control(Row::Start),
+                Some(Shown::Off) => Control::Choice(update::OFF),
+                Some(_) => Control::Choice(update::DAILY),
+            },
             Row::Taskmgr => match &self.redirect {
                 None => Control::Word("Reading\u{2026}"),
                 Some(Redirect::NotInstalled | Redirect::Other) => Control::None,
@@ -717,6 +743,7 @@ impl Settings {
                 ),
                 ("Install", Look::Main),
             ),
+            (Row::Updates, _) => self.act_update(part),
             (Row::Taskmgr, _) if self.redirect == Some(Redirect::On) => self.replace(false),
             (Row::Taskmgr, _) => self.ask(
                 row,
@@ -1442,6 +1469,7 @@ impl Screen for Settings {
             | Event::MouseUp { .. }
             | Event::MouseLeave => return self.pulled(ev),
             Event::Action(id) => self.act(id),
+            Event::QueryDone => return self.read_update(),
             Event::Answer { tag, button: 1, .. } => self.agreed(tag),
             Event::Focus(id) => {
                 self.commit();

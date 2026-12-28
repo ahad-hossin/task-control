@@ -7,12 +7,13 @@
 //! - `shown` says what there is to see. `None`: nothing at all, not even the switch, since there is
 //!   no key yet. `WM_SETTINGS` or `WM_QUERY_DONE` comes after each change. It checks a signature and
 //!   reads the registry, so ask it then and not for every frame.
-//! - `switch` for the switch. Switching on looks at once.
+//! - `looked` says when that was found out.
+//! - `switch` for the switch. Switching on looks at once, and off cancels a download.
 //! - `start` for the click on "Update", with `Shown::Ready` or a `Shown::Failed` that has news. Its
 //!   error is for the user. If all goes well, the installer closes this copy.
 //! - `cancel` while `Shown::Downloading` is not `last`.
-//! - `later` for "Later": from then on `Shown::Ready` says `later`, which hides the card and leaves
-//!   the row.
+//! - `later` for "Later": from then on `Shown::Ready` and `Shown::ByHand` say `later`, which hides
+//!   the card and leaves the row.
 //!
 //! GitHub sees the internet address of who asks, and nothing else.
 
@@ -33,11 +34,11 @@ use crate::setup::{self, STATE_KEY};
 
 pub use load::{cancel, start};
 pub(crate) use look::daily;
-pub use look::{later, shown, switch, Shown};
+pub use look::{later, looked, shown, switch, Shown};
 
 pub mod fetch;
 pub(crate) mod load;
-mod look;
+pub(crate) mod look;
 #[cfg(test)]
 mod tests;
 
@@ -289,8 +290,10 @@ enum Now {
     Idle,
     Looking,
     Loading(Progress),
-    /// What was tried last did not work, and why.
+    /// A new version was not installed, and why.
     Failed(String),
+    /// The last look did not work, and why.
+    NotLooked(String),
 }
 
 fn setting(shared: &Shared, key: &str) -> Option<String> {
@@ -328,6 +331,10 @@ pub struct Trust<'a> {
 
 impl Trust<'_> {
     pub fn real() -> Trust<'static> {
+        #[cfg(test)]
+        if let Some(trust) = look::tests::PRETEND.get() {
+            return trust;
+        }
         Trust {
             keys: KEYS,
             root: Root::Machine,

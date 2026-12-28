@@ -61,7 +61,13 @@ impl Topic {
             Topic::Heat => &[Row::CpuTemp, Row::Limits, Row::TempUnit],
             Topic::Power => &[Row::Price, Row::Supply, Row::Wall],
             Topic::History => &[Row::History, Row::Pause, Row::Keep, Row::Dumps, Row::Clear],
-            Topic::Start => &[Row::Start, Row::Shortcuts, Row::Taskmgr, Row::Original],
+            Topic::Start => &[
+                Row::Start,
+                Row::Updates,
+                Row::Shortcuts,
+                Row::Taskmgr,
+                Row::Original,
+            ],
             Topic::Safety => &[Row::AskKill, Row::AskDisable, Row::PauseRules],
         }
     }
@@ -83,6 +89,10 @@ impl Row {
     fn everyday(self) -> &'static str {
         match self {
             Row::Start => "install setup start startup autostart boot login sign in automatic",
+            Row::Updates => {
+                "update updates upgrade version new newer newest latest release check download \
+                 automatic automatically online offline internet network github"
+            }
             Row::Taskmgr => "replace default ctrl shift esc taskmgr instead",
             Row::Theme => "theme dark light night day mode black white bright appearance design",
             Row::Accent => "accent colour teal purple blue green orange pink design",

@@ -4,12 +4,18 @@ use std::sync::Arc;
 
 use super::*;
 use crate::update::tests::{text, Book, Signer};
+use crate::update::Key;
+
+thread_local! {
+    /// What `Trust::real` is for this thread. See `Case::pretend`.
+    pub(crate) static PRETEND: Cell<Option<Trust<'static>>> = const { Cell::new(None) };
+}
 
 const NOW: i64 = 1_800_000_000;
 
 /// A copy with updates switched on, its key, and a GitHub that answers as `says`.
-struct Case {
-    shared: Arc<Shared>,
+pub(crate) struct Case {
+    pub shared: Arc<Shared>,
     signer: Signer,
     book: Book,
     says: RefCell<Result<Vec<u8>, Failure>>,
@@ -18,28 +24,57 @@ struct Case {
 
 impl Case {
     fn new(test: &str) -> Case {
-        let case = Case {
-            shared: Shared::new(None),
-            signer: Signer::new(),
-            book: Book::new(test),
-            says: RefCell::new(Err(Failure::NoConnection)),
-            asked: Cell::new(0),
-        };
+        let case = Case::of(Shared::new(None), test);
         switch(&case.shared, true);
         case
     }
 
+    /// As it is before anybody has switched it on.
+    pub fn of(shared: Arc<Shared>, test: &str) -> Case {
+        Case {
+            shared,
+            signer: Signer::new(),
+            book: Book::new(test),
+            says: RefCell::new(Err(Failure::NoConnection)),
+            asked: Cell::new(0),
+        }
+    }
+
+    /// The program itself believes the key of this test, as long as this is there.
+    pub fn pretend(&self) {
+        let keys: &'static [Key] = Box::leak(Box::new([self.signer.public()]));
+        let trust = self.book.trust(&[]);
+        let book = Box::leak(trust.book.to_string().into_boxed_str());
+        let root = trust.root;
+        PRETEND.set(Some(Trust { keys, root, book }));
+    }
+
+    pub fn loads(&self, now: Progress) {
+        let _ = claim(&self.shared, Now::Loading(now));
+        if let Now::Loading(p) = &mut lock(&self.shared.update).now {
+            *p = now;
+        }
+    }
+
+    pub fn ends(&self, done: Result<(), String>) {
+        finish(&self.shared, done);
+    }
+
+    pub fn offline(&self) {
+        *self.says.borrow_mut() = Err(Failure::NoConnection);
+    }
+
     /// GitHub has this version from now on.
-    fn has(&self, version: &str) {
+    pub fn has(&self, version: &str) {
         self.has_text(&text().replace("0.2.0", version));
     }
 
-    fn has_text(&self, text: &str) {
+    pub fn has_text(&self, text: &str) {
         *self.says.borrow_mut() = Ok(self.signer.sign(text));
     }
 
     /// The loop comes by at this time. Returns how often the network was asked.
-    fn at(&self, now: i64) -> u32 {
+    pub fn at(&self, now: i64) -> u32 {
         self.during(now, &|| ())
     }
 
@@ -87,6 +122,12 @@ impl Case {
         };
         let mut all = lock(&self.shared.notices);
         all.drain(..).map(title).collect()
+    }
+}
+
+impl Drop for Case {
+    fn drop(&mut self) {
+        PRETEND.set(None);
     }
 }
 
@@ -188,8 +229,48 @@ fn each_new_version_is_told_once() {
             .replace("min_schema 5", "min_schema 900"),
     );
     case.at(NOW + 4 * DAY);
-    assert!(matches!(case.shown(), Shown::ByHand(news) if news.version.to_string() == "901.0.0"));
+    assert!(
+        matches!(case.shown(), Shown::ByHand { news, later: false } if news.version.to_string() == "901.0.0")
+    );
     assert_eq!(case.told(), ["Task Control 901.0.0 is available"]);
+    hide(&case.shared, &case.book.trust(&keys));
+    assert!(matches!(case.shown(), Shown::ByHand { later: true, .. }));
+}
+
+/// What was found can still be installed, so that is what counts.
+#[test]
+fn a_failed_look_hides_nothing_that_was_found() {
+    let case = Case::new("found");
+    case.has("900.0.0");
+    case.at(NOW);
+    case.offline();
+    assert_eq!(case.at(NOW + DAY), 1);
+    assert_eq!(case.ready(), ready("900.0.0"));
+}
+
+#[test]
+fn off_cancels_and_later_puts_a_failure_away() {
+    let case = Case::new("cancels");
+    case.has("900.0.0");
+    case.at(NOW);
+    let progress = Progress {
+        done: 1,
+        total: 2,
+        last: false,
+    };
+    case.loads(progress);
+    switch(&case.shared, false);
+    assert!(lock(&case.shared.update).cancel);
+    case.ends(Err("cancelled".into()));
+    assert_eq!(case.shown(), Shown::Off);
+
+    switch(&case.shared, true);
+    case.loads(progress);
+    case.ends(Err("why".into()));
+    assert_eq!(case.failed(), Some("why".into()));
+    let keys = [case.signer.public()];
+    hide(&case.shared, &case.book.trust(&keys));
+    assert_eq!(case.ready(), Some(("900.0.0".into(), true)));
 }
 
 #[test]
@@ -227,7 +308,7 @@ fn settings_see_what_goes_on() {
     // The program ends in the middle of a look: the next start looks again.
     switch(&case.shared, true);
     assert_eq!(case.during(NOW, &|| case.shared.end()), 1);
-    assert_eq!(last(&case.shared), None);
+    assert_eq!(looked(&case.shared), None);
 }
 
 /// As long as there is no key, nothing of this is there.
@@ -239,7 +320,7 @@ fn without_a_key_there_is_nothing_to_see() {
         assert_eq!(shown(&shared), None);
         daily(&shared);
         later(&shared);
-        assert_eq!(last(&shared), None);
+        assert_eq!(looked(&shared), None);
         assert!(lock(&shared.notices).is_empty());
     }
 }

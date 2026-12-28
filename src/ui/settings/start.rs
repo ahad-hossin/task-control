@@ -41,6 +41,7 @@ impl Settings {
             return self.draw_results(g, ui, rect(r.x, y, r.w, r.h), t) - r.y;
         }
 
+        y = self.draw_offer(g, ui, (rect(r.x, y, r.w, 0.0), r.x), false, t);
         y = self.draw_steps(g, ui, rect(r.x, y, r.w, 0.0), t);
         let w = (r.w - GAP) / 2.0;
         for (i, topic) in Topic::ALL.into_iter().enumerate() {
@@ -205,8 +206,10 @@ impl Settings {
         }
         let all: f32 = lines.iter().map(|l| l.7 + 32.0).sum();
         let card = rect(r.x, r.y, r.w, 40.0 + all + 2.0);
-        let line = edge(t).unwrap_or((faded(t.accent, 0.45), 1.0));
-        g.rrect(card, 12.0, Some(t.card), Some(line));
+        // One card at a time stands out.
+        let update = self.offer().is_some_and(|o| o.card);
+        let line = (!update).then_some((faded(t.accent, 0.45), 1.0));
+        g.rrect(card, 12.0, Some(t.card), edge(t).or(line));
         let head = rect(x, r.y + 10.0, w - 32.0, 20.0);
         g.text(
             "Worth doing first",
@@ -235,8 +238,12 @@ impl Settings {
             let at = rect(x + w - button, y + (20.0 + high - 28.0) / 2.0, button, 28.0);
             let id = STEP_DO + row as u32;
             if ready {
-                // One after the other.
-                let look = if n == 0 { Look::Main } else { Look::Plain };
+                // One after the other, and an update before them.
+                let look = if n == 0 && !update {
+                    Look::Main
+                } else {
+                    Look::Plain
+                };
                 kit::button(g, ui, id, at, label, look, true, t);
                 if let Some(w) = ui.widgets.last_mut() {
                     w.name = title.into();

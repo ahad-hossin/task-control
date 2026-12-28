@@ -95,6 +95,7 @@ impl Settings {
         match row {
             // Without dumps only what was just said about them stays.
             Row::Dumps => self.dumps.0 > 0 || self.notes.iter().any(|n| n.0 == row),
+            Row::Updates => self.update.is_some(),
             Row::Keep | Row::Clear => self.shared.data_dir.is_some() && place::shown().is_none(),
             _ => true,
         }
@@ -397,7 +398,8 @@ impl Settings {
             (TEXT, text, 400, t.text_secondary),
             (NOTE, note.unwrap_or_default(), 500, t.text),
         ] {
-            if text.is_empty() {
+            // That of the updates stands above the buttons it is about.
+            if text.is_empty() || (row, part) == (Row::Updates, NOTE) {
                 continue;
             }
             let h = g.paragraph(&text, (x, y), w, font(13, weight), Some(ink));
@@ -434,6 +436,12 @@ impl Settings {
             Control::Switch { on, enabled } => {
                 left -= 40.0;
                 kit::switch(g, ui, id, band, &title, on, enabled, t);
+            }
+            Control::Choice(text) => {
+                left -= kit::choice_width(g, text);
+                let r = rect(left, band.y, end - left, band.h);
+                kit::choice(g, ui, id, r, text, format!("{title}, {text}"), t);
+                self.menu_at = r;
             }
             Control::Button { text, name, look } => {
                 left -= kit::button_width(g, text);
@@ -472,6 +480,7 @@ impl Settings {
         let mut y = self.draw_words(g, ui, row, (x, y, w), t);
         match row {
             Row::History => y = self.draw_place(g, ui, rect(x, y, w, 0.0), t),
+            Row::Updates => y = self.draw_offer(g, ui, (rect(at.x, y, at.w, 0.0), x), true, t),
             Row::Keep if self.trimming.is_some() => {
                 let at = rect(x, y + 6.0, w, 28.0);
                 g.text("Deleting\u{2026}", at, SMALL, t.text_secondary, Align::Left);

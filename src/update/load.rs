@@ -75,8 +75,7 @@ pub(super) fn reason(failure: Failure) -> String {
     }
 }
 
-const WRONG: &str =
-    "What came is not the file that we have signed, so it was deleted. Nothing was changed.";
+const WRONG: &str = "What came is not the file that we have signed, so it was deleted.";
 
 /// Installs the version that is offered. Call it only when the user has clicked. It goes on in a
 /// thread of its own, one at a time; an error says why it does not even begin.
@@ -143,6 +142,7 @@ pub(super) fn finish(shared: &Shared, done: Done) {
     {
         let mut state = lock(&shared.update);
         state.now = match done {
+            Err(why) if matches!(state.now, Now::Looking) => Now::NotLooked(why),
             Err(why) if !state.cancel => Now::Failed(why),
             _ => Now::Idle,
         };
@@ -182,14 +182,16 @@ struct Way<'a> {
 
 /// `news` comes from `Trust::judge`.
 fn load(shared: &Shared, news: &News, way: &Way) -> Done {
-    let _folder = (way.hold)()?;
-    let held = bring(way, news, &mut |bytes| step(shared, bytes));
-    let done = held.and_then(|_held| {
+    let same = |why| format!("Nothing was changed. {why}");
+    let _folder = (way.hold)().map_err(same)?;
+    let held = bring(way, news, &mut |bytes| step(shared, bytes)).and_then(|held| {
         last(shared)?;
         // Again, since the download may have taken long.
         (way.may)(shared)?;
-        (way.install)(way.file)
+        Ok(held)
     });
+    // The installer says itself how it leaves things.
+    let done = held.map_err(same).and_then(|_held| (way.install)(way.file));
     // If it stays, `daily` deletes it.
     let _ = setup::remove(way.file);
     done

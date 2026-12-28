@@ -73,7 +73,7 @@ impl Try {
         let why = self.run(&sends(sent, &|_| ()), &|_| Ok(())).unwrap_err();
         assert_eq!(self.installed.get(), 0, "{why}");
         assert!(!self.file().exists(), "{why}");
-        why
+        same(&why)
     }
 
     fn now(&self) -> Option<Progress> {
@@ -88,6 +88,12 @@ impl Drop for Try {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+/// What it says after that nothing was changed.
+fn same(why: &str) -> String {
+    let rest = why.strip_prefix("Nothing was changed. ");
+    rest.expect(why).into()
 }
 
 type Sends<'a> = dyn Fn(Wanted, u64, &mut dyn Write) -> Result<(), Failure> + 'a;
@@ -185,7 +191,7 @@ fn only_the_signed_file_is_started() {
             Err(failure)
         };
         let why = case.run(&fetch, &|_| Ok(())).unwrap_err();
-        assert_eq!(why, reason(failure));
+        assert_eq!(same(&why), reason(failure));
         assert!(case.installed.get() == 0 && !case.file().exists());
     }
 }
@@ -217,7 +223,8 @@ fn a_folder_that_is_not_ours_gets_no_file() {
         may: &|_| Ok(()),
         install: &|_| unreachable!(),
     };
-    assert_eq!(load(&case.shared, &case.news, &way), Err("not ours".into()));
+    let why = load(&case.shared, &case.news, &way).unwrap_err();
+    assert_eq!(same(&why), "not ours");
     // What is in the way cannot be deleted: nothing is asked.
     fs::create_dir(case.file()).unwrap();
     let done = case.run(&|_, _, _| unreachable!(), &|_| Ok(()));

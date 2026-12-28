@@ -10,6 +10,8 @@ use crate::ui::theme::{resolve, Accent, Color, Mode};
 use crate::ui::widgets::{rule, Role};
 use crate::ui::window;
 
+mod update;
+
 fn panel() -> (Settings, Receiver<WriterMsg>) {
     let shared = Shared::new(Some(out_dir()));
     let (tx, rx) = channel();
@@ -582,9 +584,10 @@ fn typed(p: &mut Settings, text: &str) {
 fn every_setting_is_there_and_found() {
     let (mut p, _rx) = lively(true);
     p.dumps = (2, 3_328_599_654);
+    p.update = Some(Shown::Off);
     let t = light();
     let all: Vec<Row> = find::rows().collect();
-    assert_eq!(all.len(), 24);
+    assert_eq!(all.len(), 25);
     for (i, row) in all.iter().enumerate() {
         assert!(!all[i + 1..].contains(row), "{row:?} twice");
         let name = p.words(*row, &t).1;

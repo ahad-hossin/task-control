@@ -2215,6 +2215,7 @@ impl Window {
                 self.ask(keys);
                 self.greet();
                 self.looked = None;
+                self.send(Spot::Panel, &Event::QueryDone); // Settings shows more than it stores
                 self.dirty = true;
                 DONE
             }
