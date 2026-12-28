@@ -1687,7 +1687,7 @@ pub fn hide_windows(shared: &Shared, on: bool) {
     store(shared, HIDE_KEY, if on { "1" } else { "0" });
 }
 
-fn store(shared: &Shared, key: &str, value: &str) {
+pub(super) fn store(shared: &Shared, key: &str, value: &str) {
     // It holds for this run also when it cannot be stored.
     lock(&shared.settings).insert(key.into(), value.into());
     if let Some(writer) = shared.writer.get() {

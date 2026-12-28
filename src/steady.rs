@@ -6,7 +6,7 @@
 //! - measures whether programs still get on: see `Seen::trouble`. That is not the same as a PC that
 //!   is busy: a game or a compiler may use every processor without anybody waiting,
 //! - switches the emergency mode on and off, with a delay so that it does not flicker. What gets
-//!   simpler asks `State::cause`,
+//!   simpler asks `State::overloaded`, and what the user may want in full asks `State::waits`,
 //! - gives the whole process the priority class "high" in that mode, and before it as soon as our
 //!   own threads come late. Threads in background mode stay at the bottom whatever the class is,
 //! - keeps our memory in place while the PC runs out of it: see `memory`,
@@ -54,10 +54,15 @@ pub enum Cause {
     Disk,
 }
 
+/// The setting "1": what is known about apps goes on in full while the PC is overloaded.
+pub const FULL: &str = "overload_full";
+
 /// Part of `Shared`.
 #[derive(Default)]
 pub struct State {
     cause: AtomicU8,
+    /// `FULL`.
+    pub full: AtomicBool,
     /// The sampler counts the threads that wait for a processor.
     pub want_ready: AtomicBool,
     ready: AtomicU32,
@@ -81,6 +86,11 @@ impl State {
 
     pub fn overloaded(&self) -> bool {
         self.cause.load(Relaxed) != 0
+    }
+
+    /// The names, icons and signatures of apps, and the writing to the disk, have to wait.
+    pub fn waits(&self) -> bool {
+        self.overloaded() && !self.full.load(Relaxed)
     }
 
     pub(crate) fn set(&self, cause: Option<Cause>) {

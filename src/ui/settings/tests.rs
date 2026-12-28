@@ -81,16 +81,17 @@ fn numbers_are_checked() {
 #[test]
 fn what_can_be_switched_is_stored() {
     let (mut p, rx) = panel();
-    for row in [Row::AskKill, Row::AskDisable, Row::PauseRules] {
-        let key = row.switch_key().unwrap();
+    for row in [Row::AskKill, Row::AskDisable, Row::PauseRules, Row::Full] {
+        let (key, on) = row.switch_key().unwrap();
+        let other = |on| if on { "0" } else { "1" }.to_string();
         let shown = |p: &Settings| p.control(row);
         let is = |on| Control::Switch { on, enabled: true };
-        assert_eq!(shown(&p), is(true), "{key}: the default");
-        set(&p, key, "0");
-        assert_eq!(shown(&p), is(false), "{key}");
+        assert_eq!(shown(&p), is(on), "{key}: the default");
+        set(&p, key, &other(on));
+        assert_eq!(shown(&p), is(!on), "{key}");
         p.on_event(&Event::Action(row.id(0)));
-        assert_eq!(shown(&p), is(true), "{key}");
-        assert_eq!(stored(&rx), [(key.into(), "1".into())]);
+        assert_eq!(shown(&p), is(on), "{key}");
+        assert_eq!(stored(&rx), [(key.into(), other(!on))]);
     }
     p.on_event(&Event::Action(Row::TempUnit.id(MORE + 1)));
     assert_eq!(stored(&rx), [("temp_unit".into(), "f".into())]);
@@ -587,7 +588,7 @@ fn every_setting_is_there_and_found() {
     p.update = Some(Shown::Off);
     let t = light();
     let all: Vec<Row> = find::rows().collect();
-    assert_eq!(all.len(), 25);
+    assert_eq!(all.len(), 26);
     for (i, row) in all.iter().enumerate() {
         assert!(!all[i + 1..].contains(row), "{row:?} twice");
         let name = p.words(*row, &t).1;
@@ -618,6 +619,7 @@ fn every_setting_is_there_and_found() {
         "hotkey_pause",
         "hotkey_show",
         "keep_history",
+        "overload_full",
         "pause_rules",
         "price_kwh",
         "psu_efficiency",

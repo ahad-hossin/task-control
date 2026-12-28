@@ -1,21 +1,26 @@
 //! What Monitor shows above everything else while the PC is overloaded: the app that is the cause,
-//! with "End", and that details are paused.
+//! with "End", and that names and icons wait, unless the user wants them all the same.
+
+use std::sync::atomic::Ordering::Relaxed;
 
 use crate::apps::COMPRESSED;
 use crate::model::Measure;
 use crate::recorder::{lock, Shared};
-use crate::steady::Cause;
+use crate::steady::{self, Cause};
 use crate::ui::actions::{why_not, Verb};
 use crate::ui::dialog::Look;
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::kit::{self, edge, font, rect};
+use crate::ui::list;
 use crate::ui::parts::MARGIN;
 use crate::ui::screens::Cmd;
 use crate::ui::theme::Theme;
 use crate::ui::timebar::{app_text, app_value};
 use crate::ui::widgets::{Role, Ui, Widget};
 
-const TEXT: &str = "Your PC is overloaded. Details are paused.";
+/// What is measured never waits.
+const WAITS: &str = "PC overloaded. Recording goes on, new icons wait.";
+const ALL: &str = "PC overloaded. Everything is recorded in full.";
 const H: f32 = 60.0;
 /// Height of the strip with the space below it.
 pub const STEP: f32 = 68.0;
@@ -23,6 +28,8 @@ pub const STEP: f32 = 68.0;
 const LINE: u32 = 0x106;
 const NAME: u32 = 0x107;
 pub const END: u32 = 0x108;
+/// "Keep full details", until it is clicked. Settings takes it back.
+pub const FULL: u32 = 0x10F;
 
 /// The app that takes most of what is missing.
 #[derive(Clone, PartialEq, Debug)]
@@ -73,6 +80,23 @@ impl State {
             }
             end -= 12.0;
         }
+        let waits = !shared.steady.full.load(Relaxed);
+        if waits {
+            let text = "Keep full details";
+            let w = kit::button_width(g, text);
+            end -= w;
+            kit::button(
+                g,
+                ui,
+                FULL,
+                rect(end, row.y + 15.0, w, 30.0),
+                text,
+                Look::Plain,
+                true,
+                t,
+            );
+            end -= 12.0;
+        }
         let line = |y: f32, h: f32| rect(left, row.y + y, (end - left).max(0.0), h);
         let (who, does) = match &self.0 {
             Some(c) => (c.name.as_str(), c.does.as_str()),
@@ -89,10 +113,17 @@ impl State {
         g.text(does, room, font(13, 400), t.text, Align::Left);
         ui.add(Widget::new(NAME, Role::Text, at, format!("{who} {does}")));
         let at = line(32.0, 18.0);
-        g.text(TEXT, at, font(12, 400), t.text_secondary, Align::Left);
-        ui.add(Widget::new(LINE, Role::Text, at, TEXT));
+        let text = if waits { WAITS } else { ALL };
+        g.text(text, at, font(12, 400), t.text_secondary, Align::Left);
+        ui.add(Widget::new(LINE, Role::Text, at, text));
         STEP
     }
+}
+
+/// For a click on "Keep full details".
+pub fn keep_full(shared: &Shared) {
+    shared.steady.full.store(true, Relaxed);
+    list::store(shared, steady::FULL, "1");
 }
 
 fn find(shared: &Shared, cause: Cause, last: Option<u32>, held: bool) -> Option<Culprit> {
@@ -220,6 +251,10 @@ mod tests {
             shared.steady.set(Some(Cause::Memory));
             let name = format!("overload-small-{theme}");
             frame(&name, Page::Monitor, &mut m, None, SMALLEST, 100, &t);
+            m.on_event(&crate::ui::widgets::Event::Action(FULL));
+            assert!(shared.steady.overloaded() && !shared.steady.waits());
+            let name = format!("overload-full-{theme}");
+            frame(&name, Page::Monitor, &mut m, None, DEFAULT, 100, &t);
         }
     }
 }
