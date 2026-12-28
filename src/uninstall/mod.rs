@@ -12,10 +12,19 @@ pub mod list;
 pub mod remove;
 pub mod run;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::SeqCst};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::recorder::Shared;
+use crate::events::{self, Event, Kind, Who};
+use crate::recorder::{lock, Shared};
+use crate::reg::{self, Root};
+use crate::ui::{fmt, WM_QUERY_DONE};
+
+use find::Traces;
+use guard::World;
+use run::{Desk, Ended, Verdict};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Origin {
@@ -165,24 +174,588 @@ impl App {
     }
 }
 
-/// Starts the flow for `app`. `forced`: without its uninstaller. Refused while there is another.
-pub fn begin(s: &Arc<Shared>, app: App, forced: bool) -> Result<(), String> {
-    todo!("{s:p} {app:?} {forced}")
+/// How the thread "uninstall" is told to stop, and what it has to remember.
+#[derive(Default)]
+pub(crate) struct Ctl {
+    stop: AtomicBool,
+    /// Grows with each flow and each `close`: a thread of an old one changes nothing any more.
+    flow: AtomicU64,
+    /// The uninstaller was cancelled, or may still run: the app is not removed without it.
+    no_force: AtomicBool,
+    forced: AtomicBool,
+    /// When the app was gone, so that both writes of its event are one.
+    gone: AtomicI64,
 }
 
-/// Does not wait for the uninstaller any longer. That goes on by itself.
+/// What the flow does to the PC, so that tests can make it up.
+trait Hands: Send + 'static {
+    fn desk(&self) -> Result<Desk, String>;
+    fn world(&self, desk: &Desk, app: &App) -> World;
+    fn note(&self, app: &App, world: &World) -> Traces;
+    fn uninstall(&self, desk: &Desk, app: &App, stop: &AtomicBool) -> Result<Ended, String>;
+    fn verdict(&self, desk: &Desk, app: &App, ended: Ended) -> Result<Verdict, String>;
+    fn search(&self, traces: &Traces, world: &World) -> (Vec<Find>, Notes);
+    /// Paths that Windows removes or moves at the next restart.
+    fn pending(&self) -> Vec<PathBuf>;
+    fn remove(
+        &self,
+        desk: &Desk,
+        app: &App,
+        ticked: &[What],
+        progress: &mut dyn FnMut(u32, u32) -> bool,
+    ) -> Outcome;
+}
+
+struct Real;
+
+impl Hands for Real {
+    fn desk(&self) -> Result<Desk, String> {
+        Desk::read()
+    }
+
+    fn world(&self, desk: &Desk, app: &App) -> World {
+        World::read(desk, app)
+    }
+
+    fn note(&self, app: &App, world: &World) -> Traces {
+        find::note(app, world)
+    }
+
+    fn uninstall(&self, desk: &Desk, app: &App, stop: &AtomicBool) -> Result<Ended, String> {
+        run::uninstall(desk, app, stop)
+    }
+
+    fn verdict(&self, desk: &Desk, app: &App, ended: Ended) -> Result<Verdict, String> {
+        run::verdict(desk, app, ended)
+    }
+
+    fn search(&self, traces: &Traces, world: &World) -> (Vec<Find>, Notes) {
+        find::search(traces, world)
+    }
+
+    fn pending(&self) -> Vec<PathBuf> {
+        const KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager";
+        let list = reg::texts(Root::Machine, KEY, "PendingFileRenameOperations");
+        let paths = list.unwrap_or_default();
+        let paths = paths.iter().filter_map(|l| l.split_once(r"\??\"));
+        paths.map(|(_, path)| PathBuf::from(path)).collect()
+    }
+
+    fn remove(
+        &self,
+        desk: &Desk,
+        app: &App,
+        ticked: &[What],
+        progress: &mut dyn FnMut(u32, u32) -> bool,
+    ) -> Outcome {
+        remove::remove(desk, app, ticked, progress)
+    }
+}
+
+const BUSY: &str = "Another app is being uninstalled";
+
+/// Starts the flow for `app`. `forced`: without its uninstaller. Refused while there is another.
+pub fn begin(s: &Arc<Shared>, app: App, forced: bool) -> Result<(), String> {
+    begin_with(s, app, forced, Real)
+}
+
+fn begin_with(s: &Arc<Shared>, app: App, forced: bool, hands: impl Hands) -> Result<(), String> {
+    if let How::Refused(why) = app.how {
+        return Err(why.into());
+    }
+    let ctl = &s.uninstall_ctl;
+    let number;
+    {
+        let mut flow = lock(&s.uninstall);
+        let failed = match flow.as_ref() {
+            None => false,
+            Some(f) if matches!(f.step, Step::Done(_) | Step::Failed(_)) => false,
+            // Its uninstaller failed, and the user now wants it gone without it.
+            Some(f) if forced && f.app.id == app.id => match f.step {
+                Step::StillInstalled(_) => !ctl.no_force.load(SeqCst),
+                _ => return Err(BUSY.into()),
+            },
+            Some(_) => return Err(BUSY.into()),
+        };
+        // Windows Installer and the Store keep lists of their own, which would be left wrong.
+        let may = app.how == How::Missing || failed && matches!(app.how, How::Command(_));
+        if forced && !may {
+            return Err("This app can only be removed by its uninstaller".into());
+        }
+        ctl.stop.store(false, SeqCst);
+        ctl.no_force.store(false, SeqCst);
+        ctl.forced.store(forced, SeqCst);
+        ctl.gone.store(0, SeqCst);
+        number = ctl.flow.fetch_add(1, SeqCst) + 1;
+        *flow = Some(Flow {
+            app: app.clone(),
+            step: Step::Preparing,
+        });
+    }
+    s.post(WM_QUERY_DONE);
+    spawn(s, number, move |s| {
+        uninstall_flow(s, number, &app, forced, &hands)
+    });
+    Ok(())
+}
+
+fn spawn(
+    s: &Arc<Shared>,
+    number: u64,
+    job: impl FnOnce(&Arc<Shared>) -> Result<(), String> + Send + 'static,
+) {
+    let shared = s.clone();
+    let run = move || {
+        if let Err(why) = job(&shared) {
+            set(&shared, number, Step::Failed(why));
+        }
+    };
+    if std::thread::Builder::new()
+        .name("uninstall".into())
+        .spawn(run)
+        .is_err()
+    {
+        set(s, number, Step::Failed("Windows could not start it".into()));
+    }
+}
+
+fn set(s: &Shared, number: u64, step: Step) {
+    {
+        let mut flow = lock(&s.uninstall);
+        match flow.as_mut() {
+            Some(f) if s.uninstall_ctl.flow.load(SeqCst) == number => f.step = step,
+            _ => return,
+        }
+    }
+    s.post(WM_QUERY_DONE);
+}
+
+/// False once the flow was dropped or the program ends.
+fn wanted(s: &Shared, number: u64) -> bool {
+    s.uninstall_ctl.flow.load(SeqCst) == number && !s.wait_stop(Duration::ZERO)
+}
+
+fn uninstall_flow(
+    s: &Arc<Shared>,
+    number: u64,
+    app: &App,
+    forced: bool,
+    hands: &impl Hands,
+) -> Result<(), String> {
+    let ctl = &s.uninstall_ctl;
+    let desk = hands.desk()?;
+    let traces = hands.note(app, &hands.world(&desk, app));
+    if !wanted(s, number) {
+        return Ok(());
+    }
+    let mut restart = false;
+    if !forced {
+        set(s, number, Step::Running { since: unix_now() });
+        let ended = hands.uninstall(&desk, app, &ctl.stop)?;
+        match hands.verdict(&desk, app, ended)? {
+            Verdict::Gone { restart: r } => restart = r,
+            Verdict::Still { why, cancelled } => {
+                if !wanted(s, number) {
+                    return Ok(());
+                }
+                ctl.no_force.store(cancelled || ended.stopped, SeqCst);
+                set(s, number, Step::StillInstalled(why));
+                return Ok(());
+            }
+        }
+        // It is gone, whether or not anybody still looks.
+        let t = unix_now();
+        record(s, app, t, None, 1);
+        if wanted(s, number) {
+            ctl.gone.store(t, SeqCst);
+        }
+    }
+    if !wanted(s, number) {
+        return Ok(());
+    }
+    set(s, number, Step::Searching);
+    let (mut finds, mut notes) = hands.search(&traces, &hands.world(&desk, app));
+    let pending = hands.pending();
+    finds.retain(|f| match &f.what {
+        What::File(p) | What::Folder(p) => !pending.iter().any(|q| within(q, p)),
+        _ => true,
+    });
+    let in_folder = |q: &PathBuf| app.folder.as_deref().is_some_and(|f| within(q, f));
+    notes.restart |= restart || pending.iter().any(in_folder);
+    // Without its uninstaller the entry is still there, and goes last.
+    if let Some((hive, key)) = app.entry(&desk.sid).filter(|_| forced) {
+        let what = What::Key(hive, key);
+        if !finds.iter().any(|f| f.what == what) {
+            finds.push(Find {
+                what,
+                why: format!("{}'s entry in the list of apps", app.name),
+                class: Class::Sure,
+                size: None,
+                ticked: true,
+            });
+        }
+    }
+    set(s, number, Step::Finds(finds, notes));
+    Ok(())
+}
+
+/// Does not wait for the uninstaller any longer. That goes on by itself. While removing: stops
+/// after the present item.
 pub fn stop_waiting(s: &Shared) {
-    todo!("{s:p}")
+    s.uninstall_ctl.stop.store(true, SeqCst);
 }
 
 /// Back to the list: drops the flow, unless something is being removed.
 pub fn close(s: &Shared) {
-    todo!("{s:p}")
+    {
+        let mut flow = lock(&s.uninstall);
+        if matches!(flow.as_ref().map(|f| &f.step), Some(Step::Removing { .. })) {
+            return;
+        }
+        s.uninstall_ctl.stop.store(true, SeqCst);
+        s.uninstall_ctl.flow.fetch_add(1, SeqCst);
+        *flow = None;
+    }
+    s.post(WM_QUERY_DONE);
 }
 
 /// Removes these of the finds.
 pub fn remove(s: &Arc<Shared>, ticked: Vec<What>) {
-    todo!("{s:p} {ticked:?}")
+    remove_with(s, ticked, Real)
+}
+
+fn remove_with(s: &Arc<Shared>, mut ticked: Vec<What>, hands: impl Hands) {
+    let ctl = &s.uninstall_ctl;
+    let (app, number) = {
+        let mut flow = lock(&s.uninstall);
+        let Some(flow) = flow.as_mut() else {
+            return;
+        };
+        // Only what was found, or what was kept the last time.
+        match &flow.step {
+            Step::Finds(finds, _) => ticked.retain(|w| finds.iter().any(|f| f.what == *w)),
+            Step::Done(done) => ticked.retain(|w| done.kept.iter().any(|k| k.0 == *w)),
+            _ => return,
+        }
+        if ticked.is_empty() {
+            return;
+        }
+        ctl.stop.store(false, SeqCst);
+        flow.step = Step::Removing {
+            done: 0,
+            of: ticked.len() as u32,
+        };
+        (flow.app.clone(), ctl.flow.load(SeqCst))
+    };
+    s.post(WM_QUERY_DONE);
+    spawn(s, number, move |s| {
+        let desk = hands.desk()?;
+        let outcome = hands.remove(&desk, &app, &ticked, &mut |done, of| {
+            set(s, number, Step::Removing { done, of });
+            !s.uninstall_ctl.stop.load(SeqCst) && wanted(s, number)
+        });
+        after(s, &app, &ticked, &outcome);
+        set(s, number, Step::Done(outcome));
+        Ok(())
+    });
+}
+
+/// Writes the event once more, or for the first time if only this took the app away.
+fn after(s: &Arc<Shared>, app: &App, ticked: &[What], outcome: &Outcome) {
+    let ctl = &s.uninstall_ctl;
+    if ctl.gone.load(SeqCst) != 0 {
+        record(s, app, ctl.gone.load(SeqCst), Some(outcome), 0);
+    } else if ctl.forced.load(SeqCst) {
+        // The app is gone when its own entry is.
+        let entry = ticked.iter().find(|w| match w {
+            What::Key(_, k) => app.entry("").is_some_and(|e| e.1 == *k),
+            _ => false,
+        });
+        if entry.is_some_and(|e| !outcome.kept.iter().any(|k| k.0 == *e)) {
+            ctl.gone.store(unix_now(), SeqCst);
+            record(s, app, ctl.gone.load(SeqCst), Some(outcome), 1);
+        }
+    }
+}
+
+fn record(s: &Arc<Shared>, app: &App, t: i64, outcome: Option<&Outcome>, n: u32) {
+    let mut detail = Vec::new();
+    for (label, value) in [("Publisher", &app.publisher), ("Version", &app.version)] {
+        if !value.is_empty() {
+            detail.push(format!("{label}: {value}"));
+        }
+    }
+    if let Some(o) = outcome {
+        detail.push(format!(
+            "Moved to the Recycle Bin: {} ({})",
+            o.files,
+            fmt::bytes(o.bytes)
+        ));
+        detail.push(format!("Registry entries removed: {}", o.entries));
+        detail.extend(o.backup.iter().map(|b| format!("Backup: {b}")));
+        if !o.kept.is_empty() {
+            detail.push(format!("Not removed: {}", o.kept.len()));
+        }
+    }
+    events::record(
+        s,
+        Event {
+            t,
+            until: t,
+            kind: Kind::AppRemoved,
+            who: Who::Nobody,
+            key: app.id.clone(),
+            subject: app.name.clone(),
+            detail: detail.join("\n"),
+            n,
+        },
+    );
+}
+
+fn unix_now() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |d| d.as_secs() as i64)
+}
+
+/// `path` is `folder` or in it, whatever the case of the letters.
+fn within(path: &Path, folder: &Path) -> bool {
+    let low = |p: &Path| {
+        let text = p.to_string_lossy().to_lowercase();
+        text.trim_end_matches('\\').to_string()
+    };
+    low(path)
+        .strip_prefix(&low(folder))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
 }
 
 pub use remove::{backups, put_back, Backup};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::{on_db, test_writer};
+    use crate::recorder::WriterMsg;
+    use std::sync::Mutex;
+    use std::thread::sleep;
+
+    /// Made-up hands. Nothing on the PC is read or changed.
+    #[derive(Clone)]
+    struct Fake {
+        verdict: Verdict,
+        /// The uninstaller goes on until somebody stops waiting.
+        hangs: bool,
+        removed: Arc<Mutex<Vec<What>>>,
+    }
+
+    fn fake(verdict: Verdict) -> Fake {
+        Fake {
+            verdict,
+            hangs: false,
+            removed: Default::default(),
+        }
+    }
+
+    fn gone() -> Verdict {
+        Verdict::Gone { restart: false }
+    }
+
+    fn still(cancelled: bool) -> Verdict {
+        let why = "why".into();
+        Verdict::Still { why, cancelled }
+    }
+
+    fn folder(at: &str) -> Find {
+        Find {
+            what: What::Folder(at.into()),
+            why: "why".into(),
+            class: Class::Sure,
+            size: Some(1),
+            ticked: true,
+        }
+    }
+
+    impl Hands for Fake {
+        fn desk(&self) -> Result<Desk, String> {
+            Ok(Desk {
+                sid: "S-1".into(),
+                donors: Vec::new(),
+            })
+        }
+
+        fn world(&self, _: &Desk, _: &App) -> World {
+            World::default()
+        }
+
+        fn note(&self, _: &App, _: &World) -> Traces {
+            Traces::default()
+        }
+
+        fn uninstall(&self, _: &Desk, _: &App, stop: &AtomicBool) -> Result<Ended, String> {
+            while self.hangs && !stop.load(SeqCst) {
+                sleep(Duration::from_millis(5));
+            }
+            Ok(Ended {
+                code: Some(0),
+                stopped: stop.load(SeqCst),
+            })
+        }
+
+        fn verdict(&self, _: &Desk, _: &App, _: Ended) -> Result<Verdict, String> {
+            Ok(self.verdict.clone())
+        }
+
+        fn search(&self, _: &Traces, _: &World) -> (Vec<Find>, Notes) {
+            let finds = [r"C:\a\Foo", r"C:\a\Later", r"C:\a\Kept"].map(folder);
+            (finds.into(), Notes::default())
+        }
+
+        fn pending(&self) -> Vec<PathBuf> {
+            vec![r"c:\A\LATER\x.dll".into()]
+        }
+
+        fn remove(
+            &self,
+            _: &Desk,
+            _: &App,
+            ticked: &[What],
+            progress: &mut dyn FnMut(u32, u32) -> bool,
+        ) -> Outcome {
+            progress(0, ticked.len() as u32);
+            self.removed.lock().unwrap().extend_from_slice(ticked);
+            let kept = ticked
+                .iter()
+                .filter(|w| matches!(w, What::Folder(p) if p.ends_with("Kept")));
+            let kept: Vec<_> = kept.map(|w| (w.clone(), "locked".into())).collect();
+            Outcome {
+                files: (ticked.len() - kept.len()) as u32,
+                kept,
+                ..Outcome::default()
+            }
+        }
+    }
+
+    fn app(how: How) -> App {
+        App {
+            id: "m:Foo".into(),
+            origin: Origin::Machine,
+            name: "Foo".into(),
+            publisher: "Acme".into(),
+            version: "1".into(),
+            size: None,
+            date: None,
+            last_used: None,
+            icon: None,
+            folder: Some(r"C:\a\Later".into()),
+            how,
+        }
+    }
+
+    fn command() -> App {
+        app(How::Command("x".into()))
+    }
+
+    fn step(s: &Shared) -> Option<Step> {
+        lock(&s.uninstall).as_ref().map(|f| f.step.clone())
+    }
+
+    fn wait(s: &Shared, is: impl Fn(&Step) -> bool) -> Step {
+        for _ in 0..2000 {
+            if let Some(now) = step(s).filter(|st| is(st)) {
+                return now;
+            }
+            sleep(Duration::from_millis(5));
+        }
+        panic!("still {:?}", step(s));
+    }
+
+    fn events(s: &Arc<Shared>) -> Vec<(u32, String)> {
+        on_db(s, |db| {
+            let mut all = db
+                .prepare("SELECT n,detail FROM event WHERE kind=26")
+                .unwrap();
+            let rows = all.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            rows.map(Result::unwrap).collect()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn every_step_and_way_out() {
+        let (s, dir, thread) = test_writer("uninstall-flow");
+        let refused = app(How::Refused("no"));
+        assert_eq!(
+            begin_with(&s, refused, false, fake(gone())),
+            Err("no".into())
+        );
+        assert!(begin_with(&s, command(), true, fake(gone())).is_err());
+
+        // Waiting is given up: still there, and not to be removed without its uninstaller.
+        let slow = Fake {
+            hangs: true,
+            ..fake(still(false))
+        };
+        begin_with(&s, command(), false, slow).unwrap();
+        wait(&s, |s| matches!(s, Step::Running { .. }));
+        assert_eq!(
+            begin_with(&s, command(), false, fake(gone())),
+            Err(BUSY.into())
+        );
+        stop_waiting(&s);
+        wait(&s, |s| matches!(s, Step::StillInstalled(_)));
+        assert!(begin_with(&s, command(), true, fake(gone())).is_err());
+        close(&s);
+        assert_eq!(step(&s), None);
+
+        // It failed, so it may be forced; its entry is then a find.
+        begin_with(&s, command(), false, fake(still(false))).unwrap();
+        wait(&s, |s| matches!(s, Step::StillInstalled(_)));
+        begin_with(&s, command(), true, fake(gone())).unwrap();
+        let Step::Finds(finds, notes) = wait(&s, |s| matches!(s, Step::Finds(..))) else {
+            unreachable!()
+        };
+        // What goes at the next restart is not offered.
+        assert_eq!((finds.len(), notes.restart), (3, true));
+        assert!(matches!(finds[2].what, What::Key(..)));
+        assert!(events(&s).is_empty());
+        close(&s);
+        // Cancelled by the user: no.
+        begin_with(&s, command(), false, fake(still(true))).unwrap();
+        wait(&s, |s| matches!(s, Step::StillInstalled(_)));
+        assert!(begin_with(&s, command(), true, fake(gone())).is_err());
+        close(&s);
+
+        let hands = fake(gone());
+        begin_with(&s, command(), false, hands.clone()).unwrap();
+        let Step::Finds(finds, _) = wait(&s, |s| matches!(s, Step::Finds(..))) else {
+            unreachable!()
+        };
+        assert_eq!(events(&s).len(), 1);
+        // Only what was found goes.
+        let mut ticked: Vec<What> = finds.iter().map(|f| f.what.clone()).collect();
+        ticked.push(What::Folder(r"C:\Windows".into()));
+        remove_with(&s, ticked.clone(), hands.clone());
+        let Step::Done(done) = wait(&s, |s| matches!(s, Step::Done(_))) else {
+            unreachable!()
+        };
+        assert_eq!((done.files, done.kept.len()), (1, 1));
+        assert_eq!(hands.removed.lock().unwrap().len(), 2);
+        // Still one event, now with what was removed.
+        let all = events(&s);
+        assert_eq!((all.len(), all[0].0), (1, 1));
+        assert!(all[0].1.contains("Publisher: Acme") && all[0].1.contains("Not removed: 1"));
+        // "Try again" takes only what was kept.
+        remove_with(&s, ticked, hands.clone());
+        wait(&s, |s| matches!(s, Step::Done(d) if d.files == 0));
+        assert_eq!(hands.removed.lock().unwrap().len(), 3);
+        // A finished one does not stand in the way of the next.
+        begin_with(&s, app(How::Missing), true, fake(gone())).unwrap();
+        wait(&s, |s| matches!(s, Step::Finds(..)));
+        close(&s);
+        remove_with(&s, Vec::new(), hands);
+        assert_eq!(step(&s), None);
+
+        s.writer.get().unwrap().send(WriterMsg::Stop).unwrap();
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

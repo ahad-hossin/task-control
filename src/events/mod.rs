@@ -47,11 +47,12 @@ pub enum Kind {
     Wake = 23,
     Unexpected = 24,
     DiskHealth = 25,
+    AppRemoved = 26,
 }
 
 impl Kind {
     /// In the order of their numbers, which begin at 1 and have no gaps.
-    pub const ALL: [Kind; 25] = [
+    pub const ALL: [Kind; 26] = [
         Kind::NewApp,
         Kind::AppUpdated,
         Kind::Camera,
@@ -77,6 +78,7 @@ impl Kind {
         Kind::Wake,
         Kind::Unexpected,
         Kind::DiskHealth,
+        Kind::AppRemoved,
     ];
 
     /// `None` for a number of a later version.
@@ -111,6 +113,7 @@ impl Kind {
             Kind::Wake => "PC woke up",
             Kind::Unexpected => "Unexpected shutdown",
             Kind::DiskHealth => "Disk health warning",
+            Kind::AppRemoved => "App uninstalled",
         }
     }
 
@@ -200,6 +203,10 @@ impl Kind {
                 "This drive reports a problem, or its errors have gone up. Make a copy of your \
                  important files now."
             }
+            Kind::AppRemoved => {
+                "You uninstalled this app with Task Control. What was moved to the Recycle Bin can \
+                 be restored there."
+            }
         }
     }
 
@@ -224,6 +231,7 @@ impl Kind {
             Kind::Wake => "sun",
             Kind::Unexpected => "danger_triangle",
             Kind::DiskHealth => "ssd_round",
+            Kind::AppRemoved => "widget_2",
         }
     }
 
@@ -248,7 +256,7 @@ impl Kind {
 
     pub fn group(self) -> Group {
         match self {
-            Kind::NewApp | Kind::AppUpdated => Group::Apps,
+            Kind::NewApp | Kind::AppUpdated | Kind::AppRemoved => Group::Apps,
             Kind::Camera | Kind::Mic | Kind::Location => Group::Privacy,
             Kind::StartupAdded
             | Kind::StartupChanged
@@ -387,7 +395,7 @@ mod tests {
             let icons = crate::ui::icons::ICONS;
             assert!(icons.iter().any(|(name, _)| *name == k.icon()), "{k:?}");
         }
-        for n in [0, 26, 40, 255] {
+        for n in [0, 27, 40, 255] {
             assert_eq!(Kind::from_u8(n), None);
         }
     }
