@@ -22,6 +22,10 @@ pub type Key = [u8; 64];
 /// a key there are no updates, and nothing asks the network.
 pub const KEYS: &[Key] = &[];
 
+/// Where the versions are. Set before the release, and never changed after it: old copies always ask
+/// here.
+pub const BASE: &str = "https://github.com/ahad-hossin/<name>/releases/";
+
 /// `update.txt` is never longer.
 pub const MAX_NEWS: u64 = 8 * 1024;
 /// The program is never larger.
@@ -150,6 +154,49 @@ fn parse(text: &str) -> Option<News> {
 fn exact<T: FromStr + fmt::Display>(text: &str) -> Option<T> {
     let value: T = text.parse().ok()?;
     (value.to_string() == text).then_some(value)
+}
+
+/// Where one request goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Address {
+    /// By HTTPS. Only the tests know a rule that says no.
+    pub secure: bool,
+    pub host: String,
+    pub port: u16,
+    /// With what follows the `?`.
+    pub path: String,
+}
+
+/// Says where an address leads, or `None` if nothing may be asked there.
+pub type Rule = fn(&str) -> Option<Address>;
+
+/// The rule for this program, also for each place it is sent on to: GitHub, by HTTPS. The names are
+/// not listed one by one, since a new one would cut off every installed copy; what counts is the
+/// signature.
+pub fn allowed(url: &str) -> Option<Address> {
+    let address = split(url.strip_prefix("https://")?, true)?;
+    let part = address.host.strip_suffix(".githubusercontent.com");
+    let ours = address.host == "github.com"
+        || part.is_some_and(|part| part.split('.').all(|name| !name.is_empty()));
+    (ours && address.port == 443).then_some(address)
+}
+
+/// Takes `host[:port]/path` apart. No user name, and nothing that another program could read in
+/// another way.
+fn split(rest: &str, secure: bool) -> Option<Address> {
+    let (place, path) = rest.split_at(rest.find('/')?);
+    let (host, port) = match place.split_once(':') {
+        Some((host, port)) => (host, exact(port)?),
+        None => (place, if secure { 443 } else { 80 }),
+    };
+    let named = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
+    let plain = |c: char| c.is_ascii_graphic() && c != '\\' && c != '#';
+    (!host.is_empty() && host.chars().all(named) && path.chars().all(plain)).then(|| Address {
+        secure,
+        host: host.to_ascii_lowercase(),
+        port,
+        path: path.into(),
+    })
 }
 
 /// Exactly `N` bytes, as small hex digits.

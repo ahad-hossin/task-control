@@ -184,3 +184,75 @@ fn only_a_newer_version_is_offered() {
     // This program itself has a version that can be compared.
     assert!(version(env!("CARGO_PKG_VERSION")) < version("1000.0.0"));
 }
+
+#[test]
+fn only_github_is_asked() {
+    let good = |host: &str, path: &str| {
+        Some(Address {
+            secure: true,
+            host: host.into(),
+            port: 443,
+            path: path.into(),
+        })
+    };
+    let assets = "release-assets.githubusercontent.com";
+    for (url, wanted) in [
+        ("https://github.com/a/b", good("github.com", "/a/b")),
+        ("https://github.com:443/", good("github.com", "/")),
+        ("https://GitHub.com/A?b=/c", good("github.com", "/A?b=/c")),
+        (
+            "https://release-assets.githubusercontent.com/x%20y?sp=r&sig=a%2Bb%3D",
+            good(assets, "/x%20y?sp=r&sig=a%2Bb%3D"),
+        ),
+    ] {
+        assert_eq!(allowed(url), wanted, "{url}");
+    }
+    assert!(allowed(BASE).is_some());
+    for url in [
+        "http://github.com/a",
+        "http://127.0.0.1:8080/a",
+        "https://127.0.0.1/a",
+        "ftp://github.com/a",
+        "https://github.com:80/a",
+        "https://github.com:0443/a",
+        "https://github.com:/a",
+        "https://me@github.com/a",
+        "https://me:secret@github.com/a",
+        "https://github.com:443@evil.com/a",
+        "https://github.com.evil.com/a",
+        "https://evilgithub.com/a",
+        "https://www.github.com/a",
+        "https://github.com./a",
+        "https://evilgithubusercontent.com/a",
+        "https://githubusercontent.com/a",
+        "https://.githubusercontent.com/a",
+        "https://a..githubusercontent.com/a",
+        "https://a.githubusercontent.com.evil.com/a",
+        "https://evil.com/github.com/a",
+        "https://evil.com?.githubusercontent.com/a",
+        "https://evil.com#.githubusercontent.com/a",
+        "https://evil.com\\.githubusercontent.com/a",
+        "https://evil.com%2f.githubusercontent.com/a",
+        "https://github.com/a b",
+        "https://github.com/a\\b",
+        "https://github.com/a#b",
+        "https://github.com/a\r\nHost: evil.com",
+        "https://github.com/\u{e4}",
+        "https://g\u{131}thub.com/a",
+        "https://github.com",
+        "https:///a",
+        " https://github.com/a",
+        // One without a host is put together by who follows it.
+        "/a/b",
+        "//github.com/a",
+        "a/b",
+        "",
+    ] {
+        assert_eq!(allowed(url), None, "{url:?}");
+    }
+}
+
+#[test]
+fn a_key_needs_a_real_place() {
+    assert!(KEYS.is_empty() || !BASE.contains('<'));
+}
