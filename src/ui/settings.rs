@@ -40,7 +40,7 @@ use crate::ui::parts::{self, INDENT, NAME, SMALL, TEXT as BODY};
 use crate::ui::screens::{Cmd, Panel, Screen, Title, TitleIcon};
 use crate::ui::theme::{self, Mode, Theme};
 use crate::ui::widgets::{high_contrast_theme, Event, Menu, MenuItem, Role, TextBox, Ui, Widget};
-use crate::ui::{fmt, window, WM_KEYS};
+use crate::ui::{ai_panel, fmt, window, WM_KEYS};
 
 // Rows that would do nothing yet. True shows the row; whoever builds what is named does that.
 /// `taskmgr::state` and `set`: S3.
@@ -94,6 +94,7 @@ enum Row {
     Original,
     About,
     Exit,
+    Ai,
     /// Shown only when there are dumps.
     Dumps,
     /// Shown only while there is a history.
@@ -101,7 +102,7 @@ enum Row {
 }
 
 /// From top to bottom, and whether it is shown. What most people look for comes first.
-const ROWS: [(Row, bool); 22] = [
+const ROWS: [(Row, bool); 23] = [
     (Row::Start, true),
     (Row::Taskmgr, TASKMGR),
     (Row::Theme, true),
@@ -109,6 +110,7 @@ const ROWS: [(Row, bool); 22] = [
     (Row::TempUnit, TEMP_UNIT),
     (Row::Tabs, TABS),
     (Row::Shortcuts, SHORTCUTS),
+    (Row::Ai, ai_panel::READY),
     (Row::AskKill, ASK_KILL),
     (Row::AskDisable, ASK_DISABLE),
     (Row::Pause, PAUSE),
@@ -165,7 +167,8 @@ impl Row {
             | Row::Accent
             | Row::TempUnit
             | Row::Tabs
-            | Row::Shortcuts => "General",
+            | Row::Shortcuts
+            | Row::Ai => "General",
             Row::AskKill | Row::AskDisable => "Apps",
             Row::Pause | Row::History | Row::Dumps | Row::Clear => "Recording",
             Row::CpuTemp | Row::Limits | Row::Price => "Temperature and power",
@@ -520,6 +523,14 @@ impl Settings {
                 "Keyboard shortcuts",
                 "Choose one, then press the new keys. Esc keeps the old ones.",
             ),
+            Row::Ai => (
+                "user",
+                "Your AI",
+                match ai_panel::is_on(&self.shared) {
+                    true => "It can look at this PC and flag what seems wrong. Only you can act.",
+                    false => "Let Claude or another AI look at this PC. Only you can act.",
+                },
+            ),
             Row::AskKill => ("close_square", "Ask before ending an app", ""),
             Row::AskDisable => ("forbidden_circle", "Ask before disabling an app", ""),
             Row::CpuTemp => {
@@ -651,6 +662,7 @@ impl Settings {
             Row::Dumps if !enabled => Control::Word("Deleting\u{2026}"),
             Row::Dumps if self.dumps.0 == 0 => Control::None,
             Row::Dumps => button("Delete all", "Delete all memory dumps"),
+            Row::Ai => button("Open", "Open Your AI"),
             Row::Original => button("Open", "Open Windows Task Manager"),
             Row::About => Control::Button {
                 text: "Show",
@@ -747,6 +759,7 @@ impl Settings {
                 "Windows does not tell programs the CPU temperature. To read it, Task Control installs PawnIO, a small signed driver that comes with Task Control.\n\nIt is removed again when you switch this off or uninstall Task Control. If another program has installed PawnIO already, that one is used and stays.",
                 ("Turn on", Look::Main),
             ),
+            (Row::Ai, _) => self.out.push(Cmd::Open(Panel::Ai)),
             (Row::Pause, _) => self.shared.paused.store(true, Relaxed),
             (Row::History, AGAIN) => self.do_place("Trying\u{2026}", |shared, place| {
                 place::try_again(shared, place)
@@ -1882,6 +1895,7 @@ mod tests {
             Row::TempUnit,
             Row::Tabs,
             Row::Shortcuts,
+            Row::Ai,
             Row::AskKill,
             Row::AskDisable,
             Row::Pause,

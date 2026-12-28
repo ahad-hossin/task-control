@@ -19,6 +19,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RIGHT, VK_SPACE, VK_UP,
 };
 
+use crate::ai::About;
 use crate::model::{Measure, ProcKey};
 use crate::recorder::{lock, DbJob, Reply, Shared, DEV_DISK};
 use crate::setup::plain;
@@ -1136,6 +1137,23 @@ impl Screen for System {
         self.answer(ask, reply)
     }
 
+    fn look_for(&mut self, about: &About, name: &str) {
+        let (tab, kind) = match about {
+            About::Startup(_) => (Tab::Startup, 0),
+            About::Service(_) => (Tab::Services, 0),
+            About::Driver(_) => (Tab::Services, 1),
+            About::App(_) | About::Event(_) => return,
+        };
+        self.open_tab(tab);
+        self.kind = kind;
+        self.search.clear();
+        for c in name.chars() {
+            self.search.on_event(&Event::Char(c));
+        }
+        self.scroll.y = 0.0;
+        self.relist();
+    }
+
     fn commands(&mut self) -> Vec<Cmd> {
         take(&mut self.out)
     }
@@ -2039,6 +2057,20 @@ mod tests {
         p.on_event(&Event::Action(KIND_IS + 1));
         p.build();
         assert_eq!(names(&p), ["Disk Filter"]);
+    }
+
+    #[test]
+    fn what_a_flag_is_about_is_found() {
+        for (about, tab, name) in [
+            (About::Startup(String::new()), Tab::Startup, "Updater"),
+            (About::Service(String::new()), Tab::Services, "Audio"),
+            (About::Driver(String::new()), Tab::Services, "Disk"),
+        ] {
+            let mut p = page(Tab::Disks);
+            p.look_for(&about, name);
+            assert_eq!((p.tab, p.search.text.as_str()), (tab, name));
+            assert_eq!(p.kind == 1, matches!(about, About::Driver(_)));
+        }
     }
 
     #[test]

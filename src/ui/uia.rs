@@ -213,9 +213,13 @@ pub fn frame_drawn(hwnd: HWND) {
                 }
                 News::Selected => (api.event)(from, UIA_SelectionItem_ElementSelectedEventId),
                 News::Focus => (api.event)(from, UIA_AutomationFocusChangedEventId),
-                News::Dialog => {
+                News::Dialog | News::Strip => {
                     let Some(notify) = api.notify else { continue };
-                    let text = with_ui(hwnd, |ui| ui.dialog.clone()).unwrap_or_default();
+                    let text = with_ui(hwnd, |ui| match what {
+                        News::Dialog => ui.dialog.clone(),
+                        _ => ui.strip.clone(),
+                    });
+                    let text = text.unwrap_or_default();
                     // Both are only read, and outlive the call.
                     let (text, id) = (BSTR::from(text.as_str()), BSTR::from("dialog"));
                     let kind = NotificationKind_Other;
@@ -234,6 +238,8 @@ enum News {
     Focus,
     /// One has opened, and its text is read out.
     Dialog,
+    /// The same for the strip over the page.
+    Strip,
 }
 
 /// The parts of a frame whose change is worth an event.
@@ -248,6 +254,7 @@ struct Seen {
     /// Tabs and rows, and whether each is selected.
     marks: Vec<(u32, bool)>,
     dialog: String,
+    strip: String,
 }
 
 impl Seen {
@@ -261,6 +268,7 @@ impl Seen {
             rows: rows.len(),
             marks: marks.map(|w| (w.id, w.selected)).collect(),
             dialog: ui.dialog.clone(),
+            strip: ui.strip.clone(),
         }
     }
 
@@ -278,6 +286,9 @@ impl Seen {
         }
         if !new.dialog.is_empty() && self.dialog != new.dialog {
             news.push((0, News::Dialog));
+        }
+        if !new.strip.is_empty() && self.strip != new.strip {
+            news.push((0, News::Strip));
         }
         if let Some(id) = new.focus.filter(|_| self.focus != new.focus) {
             news.push((id, News::Focus));
