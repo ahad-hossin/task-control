@@ -1,9 +1,7 @@
 //! Tests whose names start with `admin_` install a test copy under its own names, in CI only. The
 //! copy is this test program: under the name of the real one it plays its part, see `play`.
 
-use std::cell::{Cell, RefCell};
 use std::io::Read;
-use std::rc::Rc;
 
 use windows::core::w;
 use windows::Win32::Foundation::{E_ACCESSDENIED, LRESULT};
@@ -282,6 +280,38 @@ fn undo_runs_backwards_and_past_a_failure() {
     }
     assert_eq!(undo.run(), ["b is left"]);
     assert_eq!(*seen.borrow(), "cba");
+}
+
+/// The new version is still in use, or a virus scanner holds it.
+#[test]
+fn the_old_version_stays_if_it_cannot_come_back() {
+    let (dir, exe) = temp_copy("way-back", "taskcontrol.exe");
+    let old = dir.join("taskcontrol.old.exe");
+    let name = |p: &Path| -> &'static str { p.display().to_string().leak() };
+    for held in [true, false] {
+        fs::write(&old, "old").unwrap();
+        fs::write(&exe, "new").unwrap();
+        let mut undo = Undo::default();
+        let (e, g) = old_version(name(&old), name(&exe));
+        undo.add(e);
+        undo.add(g);
+        let hold = OpenOptions::new().read(true).share_mode(3).open(&exe);
+        let hold = hold.ok().filter(|_| held);
+        let left = undo.run();
+        drop(hold);
+        assert_eq!(old.exists(), held);
+        if held {
+            assert!(left.len() == 1 && left[0].contains(name(&old)), "{left:?}");
+            assert_eq!(fs::read(&old).unwrap(), b"old");
+        } else {
+            assert!(left.is_empty() && fs::read(&exe).unwrap() == b"old");
+        }
+    }
+    // Before g there is nothing to put back.
+    fs::write(&old, "old").unwrap();
+    assert_eq!(old_version(name(&old), name(&exe)).0(), Ok(()));
+    assert!(!old.exists());
+    clear(&dir);
 }
 
 /// The table of S11, row by row.
@@ -1000,6 +1030,7 @@ fn admin_the_history_goes_back_with_the_program() {
             fs::remove_file(data(name)).unwrap();
         }
         assert!(code == 1 && !text.contains("Still to do"));
+        assert!(text.contains("history.damaged-"), "it is not named");
         until("the old copy runs", || !copies().is_empty());
         assert!(show_window(15));
         assert_eq!(seen(), before, "{files:?}");

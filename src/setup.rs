@@ -8,6 +8,7 @@ pub(crate) mod leftovers;
 pub mod task;
 pub mod taskmgr;
 
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write as _};
@@ -17,6 +18,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr::null_mut;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -519,17 +521,21 @@ pub(crate) fn tell(quiet: bool, good: bool, text: &str) -> bool {
 
 /// What takes back each change that was made.
 #[derive(Default)]
-struct Undo(Vec<Box<dyn FnOnce() -> Done>>);
+struct Undo {
+    steps: Vec<Box<dyn FnOnce() -> Done>>,
+    /// What the user has to know although it went well.
+    notes: Rc<RefCell<Vec<String>>>,
+}
 
 impl Undo {
     /// Called before the change, so that a change that fails halfway is taken back too.
     fn add(&mut self, f: impl FnOnce() -> Done + 'static) {
-        self.0.push(Box::new(f));
+        self.steps.push(Box::new(f));
     }
 
     /// Last change first. Goes on after a failure and returns what is left.
     fn run(self) -> Vec<String> {
-        let back = self.0.into_iter().rev();
+        let back = self.steps.into_iter().rev();
         back.filter_map(|f| f().err()).collect()
     }
 }
@@ -542,18 +548,38 @@ fn put_in(at: impl Fn(char) -> Done) -> Result<(), (i32, String)> {
     let Err(text) = steps(&mut undo, &at) else {
         return Ok(());
     };
-    if undo.0.is_empty() {
+    if undo.steps.is_empty() {
         return Err((2, text));
     }
+    let notes = undo.notes.clone();
     let left = undo.run();
-    Err((
-        1,
-        if left.is_empty() {
-            format!("{text}\n\nEverything is as it was before.")
-        } else {
-            format!("{text}\n\nStill to do: {}", left.join(" "))
-        },
-    ))
+    let mut text = if left.is_empty() {
+        format!("{text}\n\nEverything is as it was before.")
+    } else {
+        format!("{text}\n\nStill to do: {}", left.join(" "))
+    };
+    for note in notes.borrow().iter() {
+        text += &format!("\n\n{note}");
+    }
+    Err((1, text))
+}
+
+/// What takes back the steps e and g of an update, which has kept `exe` as `old`. If `exe` cannot
+/// become the old version again, that one stays: there is no other.
+fn old_version(
+    old: &'static str,
+    exe: &'static str,
+) -> (impl FnOnce() -> Done, impl FnOnce() -> Done) {
+    let stays = Rc::new(Cell::new(false));
+    let keep = stays.clone();
+    let e = move || if stays.get() { Ok(()) } else { remove(old) };
+    let g = move || {
+        replace(old, exe).map_err(|e| {
+            keep.set(true);
+            format!("{e} The old version is kept as {old}.")
+        })
+    };
+    (e, g)
 }
 
 /// A failure is undone. A power cut or a kill is not, and leaves this, in which nothing is half:
@@ -613,9 +639,12 @@ fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
 
     // e. Keep the old one.
     let update = Path::new(EXE).exists();
+    let (undo_e, undo_g) = old_version(OLD, EXE);
     if update {
-        undo.add(|| remove(OLD));
-        fs::copy(EXE, OLD).map_err(|e| format!("The old version could not be kept. {e}"))?;
+        undo.add(undo_e);
+        fs::copy(EXE, OLD)
+            .and_then(|_| OpenOptions::new().write(true).open(OLD)?.sync_all())
+            .map_err(|e| format!("The old version could not be kept. {e}"))?;
     }
     at('e')?;
 
@@ -639,7 +668,7 @@ fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
     // g. The new one takes the place of the old one in one step.
     undo.add(move || {
         if update {
-            replace(OLD, EXE)
+            undo_g()
         } else {
             for_5_s(|| remove(EXE))
         }
@@ -690,6 +719,7 @@ fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
 
     // j. Start it the way it will always start.
     let before = look_at_history()?;
+    let notes = undo.notes.clone();
     undo.add(move || {
         // In this order: the history is not given back while a copy uses it.
         // Again, as a copy that crashes at its end has started another one.
@@ -700,7 +730,13 @@ fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
         if reg::values(Root::Machine, STATE_KEY).is_ok_and(|v| v.is_empty()) {
             let _ = reg::delete_key(Root::Machine, STATE_KEY);
         }
-        give_history_back(before)
+        if let Some(kept) = give_history_back(before)? {
+            notes.borrow_mut().push(format!(
+                "What the new version has recorded is kept in {}. You can delete that file.",
+                kept.display()
+            ));
+        }
+        Ok(())
     });
     reg::create(Root::Machine, STATE_KEY, false)
         .and_then(|_| reg::set_number(Root::Machine, STATE_KEY, ALIVE, WAITS))
@@ -797,7 +833,8 @@ fn look_at_history() -> Done<db::Before> {
     Ok(before)
 }
 
-fn give_history_back(before: db::Before) -> Done {
+/// Returns where the history of the new version is now, if it is not the same one.
+fn give_history_back(before: db::Before) -> Done<Option<PathBuf>> {
     let failed = |e: String| {
         format!(
             "The history is complete, but the old version cannot open it. Install the new version \
@@ -806,11 +843,15 @@ fn give_history_back(before: db::Before) -> Done {
     };
     match hold_history().map_err(failed)? {
         // Each try leaves it whole.
-        Some((dir, _held)) => for_5_s(|| {
-            let back = db::go_back(&dir, before);
-            back.map(drop).map_err(|e| failed(e.to_string()))
-        }),
-        None => Ok(()),
+        Some((dir, _held)) => {
+            let mut kept = None;
+            for_5_s(|| {
+                kept = db::go_back(&dir, before).map_err(|e| failed(e.to_string()))?;
+                Ok(())
+            })?;
+            Ok(kept)
+        }
+        None => Ok(None),
     }
 }
 
