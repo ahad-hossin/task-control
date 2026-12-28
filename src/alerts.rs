@@ -22,7 +22,7 @@ mod watch;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ai::FlagState;
 use crate::ai::Level;
@@ -32,9 +32,6 @@ pub(crate) use news::{on_events, space};
 pub(crate) use store::adopt;
 pub(crate) use watch::{Now, Watch};
 
-/// The setting that is "0" when a new alert is not to be told in the tray.
-pub const NOTICES: &str = "alert_notices";
-
 const DAY: i64 = 86_400;
 
 /// What the threads tell each other. In `Shared::alerts`.
@@ -42,8 +39,6 @@ const DAY: i64 = 86_400;
 pub struct State {
     /// When each app was last in front, in Unix seconds. Of this run.
     front: Mutex<HashMap<u32, i64>>,
-    /// The last notice in the tray.
-    told: Mutex<Option<Instant>>,
 }
 
 fn unix_now() -> i64 {

@@ -1,31 +1,25 @@
 //! Alerts that come from what is known already: events, new startup items, services and drivers, and
-//! the free space of the drives. And the notice in the tray.
+//! the free space of the drives.
 
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, Result};
 use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
 };
-use windows::Win32::UI::Shell::{
-    SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
-};
 
 use super::rules::{file_facts, odd_place, place_name, spared, unsigned};
 use super::store::{put, put_one, Found};
-use super::{refresh, text, unix_now, Alert, Cause, DAY, NOTICES};
+use super::{refresh, text, unix_now, Cause, DAY};
 use crate::ai::Level;
 use crate::apps::{clean, windows_dir, AppMeta};
 use crate::db::Db;
 use crate::events::{Event, Kind};
 use crate::facts::{self, Facts};
-use crate::recorder::{lock, Notice, Reply, Shared};
+use crate::recorder::{lock, Reply, Shared};
 use crate::system::{disks, startup};
 
-/// Between two notices in the tray.
-const QUIET: Duration = Duration::from_secs(600);
 /// Crashes in a day of a program that nobody sees, until it is told.
 const OFTEN: u32 = 3;
 /// A file is new on this PC for so long.
@@ -215,7 +209,7 @@ fn hosts(db: &Connection, ev: &Event) -> Option<Found> {
             let bad = |name: &&str| {
                 let name = name.to_lowercase();
                 let of = |d: &&str| name == **d || name.ends_with(&format!(".{d}"));
-                elsewhere(&ip) || PROTECT.iter().any(|d| of(&d))
+                elsewhere(&ip) || PROTECT.iter().any(of)
             };
             Some((words.find(bad)?, ip))
         })
@@ -405,49 +399,6 @@ fn full(rows: &[(i64, u64, u64)], name: &str, now: i64, f: &mut Found) -> bool {
         }
         _ => false,
     }
-}
-
-// ----- The tray -----
-
-/// Tells a new alert in the tray, if nobody is disturbed by it.
-pub(super) fn notice(shared: &Shared, a: &Alert) {
-    // These two have notices of their own.
-    if matches!(a.cause, Cause::Hot | Cause::DiskHealth) {
-        return;
-    }
-    if lock(&shared.settings)
-        .get(NOTICES)
-        .is_some_and(|v| v == "0")
-        || full_screen()
-    {
-        return;
-    }
-    let mut told = lock(&shared.alerts.told);
-    if told.is_some_and(|t| t.elapsed() < QUIET) {
-        return;
-    }
-    *told = Some(Instant::now());
-    drop(told);
-    shared.notify(Notice::Say {
-        title: a.title(),
-        text: "Open Alerts to decide what to do.".into(),
-        warning: a.level != Level::Look,
-    });
-}
-
-fn full_screen() -> bool {
-    // SAFETY: plain call.
-    let state = unsafe { SHQueryUserNotificationState() };
-    // The desktop of the tests has no taskbar, which counts as busy.
-    !cfg!(test)
-        && state.is_ok_and(|s| {
-            [
-                QUNS_BUSY,
-                QUNS_RUNNING_D3D_FULL_SCREEN,
-                QUNS_PRESENTATION_MODE,
-            ]
-            .contains(&s)
-        })
 }
 
 #[cfg(test)]
