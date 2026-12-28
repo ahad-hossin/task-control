@@ -296,7 +296,10 @@ def compile_app():
     env = dict(
         os.environ,
         CARGO_TARGET_DIR=f'{WORK}/target',
-        CARGO_ENCODED_RUSTFLAGS='\x1f'.join(['-Clink-arg=--allow-undefined', f'-Clink-arg={WORK}/libc.o']),
+        CARGO_ENCODED_RUSTFLAGS='\x1f'.join([
+            '-Clink-arg=--allow-undefined', f'-Clink-arg={WORK}/libc.o',
+            # The file is public: no folders of this PC in it.
+            f'--remap-path-prefix={CARGO_HOME}=cargo', f'--remap-path-prefix={TREE}=app']),
         CC_wasm32_unknown_unknown=CLANG,
         AR_wasm32_unknown_unknown=os.path.join(os.path.dirname(CLANG), 'llvm-ar' + os.path.splitext(CLANG)[1]),
         CC_SHELL_ESCAPED_FLAGS='1',
