@@ -94,7 +94,10 @@ Behavior:
   processes per user, detected activities. The GPU tile appears only for some apps.
 - Kill and Disable are grayed out for protected apps such as Windows Explorer.
 - Event details: time and a sentence, App info card, About card.
-- Settings rows: icon, bold title, control at the right, gray description, divider.
+- Settings: a start page with a search, what is worth doing first, and six topics that each say how they
+  are set now; one topic is open at a time, with a way back in the title. What can be seen is chosen by
+  seeing it. Rows: icon, bold title, control at the right, gray description. `src/ui/settings/find.rs`
+  says what is in which topic and by which words it is found.
 
 ## Apps screen
 

@@ -331,6 +331,7 @@ macro_rules! icons {
 /// | refresh, keyboard, database | `refresh`, `keyboard`, `database` |
 pub const ICONS: &[(&str, &str)] = icons![
     "alt_arrow_down",
+    "alt_arrow_left",
     "alt_arrow_right",
     "bell",
     "blocks",
@@ -409,7 +410,7 @@ mod tests {
 
     #[test]
     fn every_shipped_icon_parses() {
-        assert_eq!(ICONS.len(), 56);
+        assert_eq!(ICONS.len(), 57);
         for (name, xml) in ICONS {
             let icon = parse(xml).unwrap_or_else(|e| panic!("{name}: {e:?}"));
             assert_eq!(icon.viewport, 24.0, "{name}");

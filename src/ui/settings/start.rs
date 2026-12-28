@@ -1,0 +1,279 @@
+//! The start page: search, what is worth doing first, the topics, and what stands apart.
+
+use super::find::Topic;
+use super::{
+    draw, Control, Row, Settings, CLEAR_FIND, FIND, NOTHING, RESULT, STEP, STEPS, STEPS_CLOSE,
+    STEP_DO, TEXT, TOPIC,
+};
+use crate::ui::dialog::Look;
+use crate::ui::gfx::{Align, Gfx, Rect};
+use crate::ui::kit::{self, edge, faded, font, lit, rect};
+use crate::ui::parts::{self, INDENT, NAME, SMALL};
+use crate::ui::theme::Theme;
+use crate::ui::widgets::{Role, Ui, Widget};
+use crate::ui::{graph, strip, window};
+
+const GAP: f32 = 8.0;
+const TILE_H: f32 = 116.0;
+/// Of a result and of "Your AI".
+const LINE_H: f32 = 52.0;
+
+impl Settings {
+    /// Returns how high it is.
+    pub(super) fn draw_start(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
+        let mut y = r.y + 12.0;
+        let at = rect(r.x, y, r.w, 36.0);
+        let words = (
+            "magnifier",
+            "Search, for example \"dark\"",
+            "Search settings",
+        );
+        parts::field(g, ui, FIND, at, &self.find, words, CLEAR_FIND, t);
+        if edge(t).is_none() {
+            // On a panel its ground alone is not seen.
+            g.rrect(at, 18.0, None, Some((faded(t.text, 0.16), 1.0)));
+        }
+        self.places.push((FIND, at));
+        y += at.h + 12.0;
+
+        self.results = self.found(&self.find.text, t);
+        if !self.find.text.trim().is_empty() {
+            return self.draw_results(g, ui, rect(r.x, y, r.w, r.h), t) - r.y;
+        }
+
+        y = self.draw_steps(g, ui, rect(r.x, y, r.w, 0.0), t);
+        let w = (r.w - GAP) / 2.0;
+        for (i, topic) in Topic::ALL.into_iter().enumerate() {
+            let (col, line) = ((i % 2) as f32, (i / 2) as f32);
+            let at = rect(r.x + col * (w + GAP), y + line * (TILE_H + GAP), w, TILE_H);
+            self.draw_tile(g, ui, at, topic, t);
+        }
+        y += 3.0 * (TILE_H + GAP) + 8.0;
+
+        // A side topic, and what is no setting.
+        let (icon, title, text) = self.words(Row::Ai, t);
+        let at = rect(r.x, y, r.w, LINE_H);
+        let id = Row::Ai.id(0);
+        self.draw_line(g, ui, at, id, (icon, title, &text), t);
+        self.mark(g, ui, Row::Ai, at, r.y, t);
+        y += LINE_H + 8.0;
+        self.draw_foot(g, ui, rect(r.x, y, r.w, 28.0), r.y, t) - r.y
+    }
+
+    fn draw_tile(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, topic: Topic, t: &Theme) {
+        let id = TOPIC + topic as u32;
+        let (text, alarm) = self.summary(topic, t);
+        g.rrect(r, 12.0, Some(t.card), edge(t));
+        if let Some(fill) = lit(ui, id, t) {
+            g.rrect(r, 12.0, Some(fill), None);
+        }
+        // Under the pointer an arrow comes in: there is more behind it.
+        let heat = ui.heat(id).min(1.0);
+        self.draw_badge(g, rect(r.x + 14.0, r.y + 12.0, 34.0, 34.0), topic, heat, t);
+        if heat > 0.0 {
+            let x = r.x + r.w - 34.0 + 4.0 * heat;
+            let ink = faded(t.text_secondary, heat);
+            g.icon("alt_arrow_right", rect(x, r.y + 21.0, 16.0, 16.0), ink);
+        }
+        let (x, w) = (r.x + 14.0, r.w - 28.0);
+        let at = rect(x, r.y + 52.0, w, 20.0);
+        g.text(topic.name(), at, font(15, 600), t.text, Align::Left);
+        let mut at = (x, r.y + 73.0);
+        let mut room = w;
+        if alarm {
+            g.icon("danger_triangle", rect(x, at.1 + 1.0, 14.0, 14.0), t.text);
+            at.0 += 20.0;
+            room -= 20.0;
+        }
+        let ink = if alarm { t.text } else { t.text_secondary };
+        g.paragraph(&text, at, room, font(12, 400), Some(ink));
+        ui.add(Widget {
+            action: id,
+            value: text.replace('\n', ". "),
+            ..Widget::new(id, Role::Button, r, topic.name())
+        });
+        self.places.push((id, r));
+    }
+
+    /// The sign of a topic. Two of them show how it is: the look, and how warm the CPU is.
+    fn draw_badge(&self, g: &mut Gfx, r: Rect, topic: Topic, heat: f32, t: &Theme) {
+        if topic == Topic::Look && edge(t).is_none() {
+            let wide = rect(r.x, r.y + 1.0, 48.0, 32.0);
+            draw::preview(g, wide, t, heat);
+            g.rrect(wide, 6.0, None, Some((faded(t.text, 0.2), 1.0)));
+            return;
+        }
+        g.rrect(r, 10.0, Some(faded(t.text, 0.07)), None);
+        let warm = self.warm()[0].filter(|_| topic == Topic::Heat);
+        let ink = warm.map_or(t.text, |v| {
+            graph::heat(v as f64, strip::LIMITS[0].1 * 10.0, t)
+        });
+        g.icon(topic.icon(t), rect(r.x + 7.0, r.y + 7.0, 20.0, 20.0), ink);
+    }
+
+    /// A row with an icon, a name and a line of text, which leads somewhere.
+    fn draw_line(
+        &mut self,
+        g: &mut Gfx,
+        ui: &mut Ui,
+        r: Rect,
+        id: u32,
+        (icon, title, text): (&str, &str, &str),
+        t: &Theme,
+    ) {
+        parts::ground(g, ui, id, r, false, t);
+        let mid = r.y + r.h / 2.0;
+        g.icon(icon, rect(r.x, mid - 10.0, 20.0, 20.0), t.text);
+        let (x, w) = (r.x + INDENT, (r.w - INDENT - 24.0).max(0.0));
+        g.text(
+            title,
+            rect(x, mid - 19.0, w, 20.0),
+            NAME,
+            t.text,
+            Align::Left,
+        );
+        let at = rect(x, mid + 1.0, w, 18.0);
+        g.text(text, at, font(12, 400), t.text_secondary, Align::Left);
+        let at = rect(r.x + r.w - 16.0, mid - 7.0, 14.0, 14.0);
+        g.icon("alt_arrow_right", at, t.text_secondary);
+        ui.add(Widget {
+            action: id,
+            value: text.into(),
+            ..Widget::new(id, Role::Button, r, title)
+        });
+        self.places.push((id, r));
+    }
+
+    /// Returns where it ends.
+    fn draw_results(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
+        let mut y = r.y;
+        for row in self.results.clone() {
+            let (icon, title, _) = self.words(row, t);
+            let place = row.topic().map_or("Settings", Topic::name);
+            let at = rect(r.x, y, r.w, LINE_H);
+            self.draw_line(g, ui, at, RESULT + row as u32, (icon, title, place), t);
+            y += LINE_H;
+        }
+        if self.results.is_empty() {
+            let words = (
+                "Nothing found",
+                "Try another word, such as color, price or delete.",
+            );
+            parts::say(
+                g,
+                ui,
+                NOTHING,
+                rect(r.x, y + 24.0, r.w, 120.0),
+                words,
+                None,
+                t,
+            );
+            y += 160.0;
+        }
+        y + 12.0
+    }
+
+    /// What is worth doing first, until it is done or put away. Returns where it ends.
+    fn draw_steps(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
+        let steps = self.steps();
+        if steps.is_empty() {
+            return r.y;
+        }
+        const PAD: f32 = 14.0;
+        let (x, w) = (r.x + PAD, r.w - 2.0 * PAD);
+        // Measured first, as the ground lies under it.
+        let small = font(12, 400);
+        let mut lines = Vec::new();
+        for (row, title, why) in steps {
+            let control = self.control(row);
+            let (label, ready) = match (&control, row) {
+                (Control::Word(word), _) => (*word, false),
+                (Control::Switch { enabled: false, .. }, _) => ("Working on it\u{2026}", false),
+                (_, Row::Start) => ("Install", true),
+                (_, Row::CpuTemp) => ("Turn on", true),
+                _ => ("Replace", true),
+            };
+            let note = self.notes.iter().find(|n| n.0 == row).map(|n| n.1.clone());
+            let why = note.unwrap_or(why.into());
+            let button = match ready {
+                true => kit::button_width(g, label),
+                false => g.text_width(label, SMALL).ceil() + 1.0,
+            };
+            let room = w - INDENT - button - 12.0;
+            let high = g.paragraph(&why, (0.0, 0.0), room, small, None);
+            lines.push((row, title, why, label, ready, button, room, high));
+        }
+        let all: f32 = lines.iter().map(|l| l.7 + 32.0).sum();
+        let card = rect(r.x, r.y, r.w, 40.0 + all + 2.0);
+        let line = edge(t).unwrap_or((faded(t.accent, 0.45), 1.0));
+        g.rrect(card, 12.0, Some(t.card), Some(line));
+        let head = rect(x, r.y + 10.0, w - 32.0, 20.0);
+        g.text(
+            "Worth doing first",
+            head,
+            parts::HEADING,
+            t.text,
+            Align::Left,
+        );
+        ui.add(Widget::new(STEPS, Role::Text, head, "Worth doing first"));
+        let at = rect(r.x + r.w - 36.0, r.y + 6.0, 28.0, 28.0);
+        kit::icon_button(g, ui, STEPS_CLOSE, at, ("close", 14.0), "Put this away", t);
+        self.places.push((STEPS_CLOSE, at));
+        let mut y = r.y + 40.0;
+        for (n, line) in lines.into_iter().enumerate() {
+            let (row, title, why, label, ready, button, room, high) = line;
+            let icon = self.words(row, t).0;
+            g.icon(icon, rect(x, y + 1.0, 20.0, 20.0), t.text);
+            let at = rect(x + INDENT, y, room, 20.0);
+            g.text(title, at, NAME, t.text, Align::Left);
+            let ink = Some(t.text_secondary);
+            g.paragraph(&why, (at.x, y + 20.0), room, small, ink);
+            let words = rect(at.x, y, room, 20.0 + high);
+            let id = STEP + row as u32;
+            let said = format!("{title}. {why}");
+            ui.add(Widget::new(id, Role::Text, words, said));
+            let at = rect(x + w - button, y + (20.0 + high - 28.0) / 2.0, button, 28.0);
+            let id = STEP_DO + row as u32;
+            if ready {
+                // One after the other.
+                let look = if n == 0 { Look::Main } else { Look::Plain };
+                kit::button(g, ui, id, at, label, look, true, t);
+                if let Some(w) = ui.widgets.last_mut() {
+                    w.name = title.into();
+                    w.action = row.id(0);
+                }
+                self.places.push((id, at));
+            } else {
+                g.text(label, at, SMALL, t.text_secondary, Align::Left);
+                ui.add(Widget::new(id, Role::Text, at, label));
+            }
+            y += high + 32.0;
+        }
+        card.y + card.h + 12.0
+    }
+
+    /// "About" and "Exit", quiet and always at the same place. Returns where it ends.
+    fn draw_foot(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, top: f32, t: &Theme) -> f32 {
+        for (row, action) in [(Row::About, window::ABOUT), (Row::Exit, window::EXIT)] {
+            let (_, title, _) = self.words(row, t);
+            let w = parts::plain_width(g, title);
+            let x = match row {
+                Row::About => r.x - 8.0,
+                _ => r.x + r.w - w + 8.0,
+            };
+            let at = rect(x, r.y, w, r.h);
+            let id = row.id(0);
+            parts::plain(g, ui, id, at, title, None, title, t);
+            if let Some(w) = ui.widgets.last_mut() {
+                w.action = action;
+            }
+            self.places.push((id, at));
+            self.mark(g, ui, row, at, top, t);
+        }
+        let text = self.words(Row::Exit, t).2;
+        let at = rect(r.x, r.y + r.h, r.w, 18.0);
+        g.text(&text, at, font(12, 400), t.text_secondary, Align::Right);
+        ui.add(Widget::new(Row::Exit.id(TEXT), Role::Text, at, text));
+        at.y + at.h + 12.0
+    }
+}
