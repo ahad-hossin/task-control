@@ -2,8 +2,8 @@
 
 use super::{
     Control, Field, Row, Settings, AGAIN, APPLY, BAR, CHOOSE, EXAMPLE, FIELDS, HEADING, LIGHT,
-    LIMITS, MORE, NOTE, NOW, REPAIR, SHORTCUT, SLIDE, SPANS, STANDARD, TAB_NAMES, TEXT, TITLE,
-    UNITS, WARN,
+    LIMITS, MORE, NOTE, NOW, REPAIR, SHORTCUT, SLIDE, STANDARD, TAB_NAMES, TEXT, TITLE, UNITS,
+    WARN,
 };
 use crate::model::S_CPU_TEMP;
 use crate::place::{self, Trouble};
@@ -324,7 +324,14 @@ impl Settings {
     fn draw_units(&self, g: &mut Gfx, ui: &mut Ui, end: f32, y: f32, t: &Theme) -> f32 {
         let chosen = usize::from(self.setting("temp_unit") == "f");
         let all = UNITS.map(|(_, name, sign)| (sign, name));
-        two(g, ui, Row::TempUnit, (all, chosen, 52.0), (end, y), t)
+        choices::two(
+            g,
+            ui,
+            Row::TempUnit.id(MORE),
+            (all, chosen, 52.0),
+            (end, y),
+            t,
+        )
     }
 
     // --- Power and cost ---
@@ -442,10 +449,7 @@ impl Settings {
         }
         let from = ui.widgets.len();
         if row == Row::Keep {
-            let unit = self.kept().1;
-            let chosen = SPANS.iter().position(|s| s.0 == unit).unwrap_or(0);
-            let names = SPANS.map(|(_, name)| (name, name));
-            left = two(g, ui, row, (names, chosen, 66.0), (end, band.y), t) - 8.0;
+            left = choices::draw_spans(g, ui, row.id(MORE), self.kept().1, (end, band.y), t) - 8.0;
             // The field, which is placed next, comes first with Tab.
             ui.widgets[from..].reverse();
         }
@@ -591,38 +595,4 @@ fn draw_keys(g: &mut Gfx, ui: &mut Ui, id: u32, r: Rect, text: &str, mods: u32, 
         action: id,
         ..Widget::new(id, Role::Button, at, text)
     });
-}
-
-/// Two choices side by side, `w` wide each, with the right end at `end`. Each is what it shows and
-/// what it is called. Returns where they begin.
-fn two(
-    g: &mut Gfx,
-    ui: &mut Ui,
-    row: Row,
-    (names, chosen, w): ([(&str, &str); 2], usize, f32),
-    (end, y): (f32, f32),
-    t: &Theme,
-) -> f32 {
-    let all = rect(end - 2.0 * w, y, 2.0 * w, 28.0);
-    g.rrect(all, 14.0, Some(t.period_button), edge(t));
-    let at = ui.eased(row.id(MORE + 3), chosen as f32);
-    let mark = rect(all.x + 2.0 + at * w, y + 2.0, w - 4.0, 24.0);
-    g.rrect(mark, 12.0, Some(t.accent), None);
-    for (i, (text, name)) in names.into_iter().enumerate() {
-        let id = row.id(MORE + i as u32);
-        let at = rect(all.x + i as f32 * w, y, w, 28.0);
-        let on = i == chosen;
-        if let Some(fill) = lit(ui, id, t).filter(|_| !on) {
-            let at = rect(at.x + 2.0, y + 2.0, w - 4.0, 24.0);
-            g.rrect(at, 12.0, Some(fill), None);
-        }
-        let ink = if on { t.on_accent } else { t.text };
-        g.text(text, at, font(13, 500), ink, Align::Center);
-        ui.add(Widget {
-            action: id,
-            selected: on,
-            ..Widget::new(id, Role::Radio, at, name)
-        });
-    }
-    all.x
 }

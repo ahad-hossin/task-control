@@ -188,9 +188,7 @@ pub const TAB_NAMES: [(&str, &str); 8] = [
 const UNITS: [(&str, &str, &str); 2] =
     [("c", "Celsius", "\u{b0}C"), ("f", "Fahrenheit", "\u{b0}F")];
 
-/// Of `Row::Keep`. The letters are those of the setting.
-const SPANS: [(char, &str); 2] = [('d', "Days"), ('m', "Months")];
-/// Plus the place in `SPANS`, and the button.
+/// Of `Row::Keep`, plus the place in `SPANS`; and the button.
 const APPLY: u32 = MORE + 2;
 
 const SHORTCUT: [(&str, &str, Option<Chord>); 2] = [
@@ -556,12 +554,12 @@ impl Settings {
                 return ("database", "Where the history is", self.history_text());
             }
             Row::Keep => {
-                let (n, unit) = split_keep(&self.setting(db::KEEP));
+                let (n, unit) = choices::split_keep(&self.setting(db::KEEP));
                 let text = match n.as_str() {
                     "" => "Nothing is deleted by itself. Enter how much shall be kept.".into(),
                     n => format!(
                         "What is older than {} is deleted, every day. To keep all of it, leave the number empty.",
-                        span(n, unit)
+                        choices::span(n, unit)
                     ),
                 };
                 return ("calendar", "Delete old history", text);
@@ -788,7 +786,7 @@ impl Settings {
             (Row::History, _) => self.choose(),
             (Row::Keep, MORE..APPLY) => {
                 let n = self.kept().0;
-                self.keep = Some((n, SPANS[(part - MORE) as usize].0));
+                self.keep = Some((n, choices::SPANS[(part - MORE) as usize].0));
             }
             (Row::Keep, APPLY) => self.apply_keep(),
             (Row::Clear, _) => self.ask(
@@ -893,23 +891,23 @@ impl Settings {
 
     /// What the row shows: what was entered, or else what holds.
     fn kept(&self) -> (String, char) {
-        let stored = || split_keep(&self.setting(db::KEEP));
+        let stored = || choices::split_keep(&self.setting(db::KEEP));
         self.keep.clone().unwrap_or_else(stored)
     }
 
     /// Something was entered that does not hold yet.
     fn keep_waits(&self) -> bool {
-        self.keep.is_some() && join_keep(&self.kept()) != self.setting(db::KEEP)
+        self.keep.is_some() && choices::join_keep(&self.kept()) != self.setting(db::KEEP)
     }
 
     /// Asks before anything is lost. To keep more needs no question.
     fn apply_keep(&mut self) {
         let new = self.kept();
         let seconds = |s: &str| db::keep_seconds(s).unwrap_or(i64::MAX);
-        if seconds(&join_keep(&new)) >= seconds(&self.setting(db::KEEP)) {
+        if seconds(&choices::join_keep(&new)) >= seconds(&self.setting(db::KEEP)) {
             return self.store_keep();
         }
-        let long = span(&new.0, new.1);
+        let long = choices::span(&new.0, new.1);
         self.ask(
             Row::Keep,
             &format!("Delete what is older than {long}?"),
@@ -921,7 +919,7 @@ impl Settings {
     }
 
     fn store_keep(&mut self) {
-        let new = join_keep(&self.kept());
+        let new = choices::join_keep(&self.kept());
         self.keep = None;
         self.store(db::KEEP, new);
         self.edit = None;
@@ -1338,33 +1336,6 @@ impl Settings {
             }
         }
         true
-    }
-}
-
-/// The number and the unit of `db::KEEP`. No number: everything is kept.
-fn split_keep(setting: &str) -> (String, char) {
-    match db::keep_seconds(setting) {
-        Some(_) => {
-            let (n, unit) = setting.split_at(setting.len() - 1);
-            (n.into(), if unit == "m" { 'm' } else { 'd' })
-        }
-        None => (String::new(), 'd'),
-    }
-}
-
-fn join_keep((n, unit): &(String, char)) -> String {
-    match n.as_str() {
-        "" => String::new(),
-        n => format!("{n}{unit}"),
-    }
-}
-
-/// "30 days".
-fn span(n: &str, unit: char) -> String {
-    let one = if unit == 'm' { "month" } else { "day" };
-    match n {
-        "1" => format!("1 {one}"),
-        n => format!("{n} {one}s"),
     }
 }
 

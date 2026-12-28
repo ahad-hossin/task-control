@@ -18,6 +18,8 @@ pub(super) enum Task {
     Price(String, String),
     /// Windows notifications for alerts.
     Notify(bool),
+    /// How long history is kept, as in `db::KEEP`.
+    Keep(String),
     /// Where the history goes.
     Folder(Plan),
     /// Read the temperature of the CPU, for which the driver is installed.
@@ -88,6 +90,8 @@ pub(super) fn store(shared: &Shared, task: &Task) -> Result<(), String> {
     let all = match task {
         Task::Price(price, sign) => vec![("price_kwh", price.clone()), ("currency", sign.clone())],
         Task::Notify(on) => vec![(NOTIFY, if *on { "1" } else { "0" }.into())],
+        // What is older then goes day by day while recording.
+        Task::Keep(long) => vec![(db::KEEP, long.clone())],
         _ => return Ok(()),
     };
     const FAILED: &str = "This could not be stored, so it holds only until Task Control ends.";
@@ -121,6 +125,7 @@ pub(super) fn hand_over(shared: &Shared, to: &Path, done: &[Task]) -> Result<(),
         keys.extend(match task {
             Task::Price(..) => &["price_kwh", "currency"][..],
             Task::Notify(_) => &[NOTIFY],
+            Task::Keep(_) => &[db::KEEP],
             Task::Temp(_) => &["cpu_temp"],
             _ => &[],
         });
@@ -172,7 +177,7 @@ impl Run {
     /// All of it is done, and it was nothing but settings.
     pub fn only_settings(&self) -> bool {
         let quick = |l: &(Task, State)| {
-            matches!(l.0, Task::Price(..) | Task::Notify(_)) && l.1 == State::Done
+            matches!(l.0, Task::Price(..) | Task::Notify(_) | Task::Keep(_)) && l.1 == State::Done
         };
         !self.working() && lock(&self.lines).iter().all(quick)
     }
@@ -213,7 +218,10 @@ impl Run {
         let done: Vec<Task> = lines.map(|l| l.0).collect();
         if let Err(why) = jobs.hand_over(shared, &to, &done) {
             for (task, state) in lock(&self.lines).iter_mut() {
-                let ours = matches!(task, Task::Price(..) | Task::Notify(_) | Task::Temp(_));
+                let ours = matches!(
+                    task,
+                    Task::Price(..) | Task::Notify(_) | Task::Keep(_) | Task::Temp(_)
+                );
                 if ours && *state == State::Done {
                     *state = State::Failed(why.clone());
                 }

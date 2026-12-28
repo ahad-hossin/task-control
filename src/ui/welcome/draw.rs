@@ -3,8 +3,8 @@
 
 use super::work::{State, Task};
 use super::{
-    Welcome, AGAIN, ALERTS, BACK, CANCEL, COST, CURRENCY, FOLDER, INSTALL, LATER, LINE, LOOK, NEXT,
-    PRICE, READY, REPLACE, SKIP, STEPS, TEMP, TEXTS, TRY, WATCH, WAY,
+    Welcome, AGAIN, ALERTS, BACK, CANCEL, COST, CURRENCY, FOLDER, INSTALL, KEEP, KEEPS, LATER,
+    LINE, LOOK, NEXT, PRICE, READY, REPLACE, SKIP, SPAN, STEPS, TEMP, TEXTS, TRY, WATCH, WAY,
 };
 use crate::place::{self, Plan};
 use crate::ui::cost::Price;
@@ -59,6 +59,17 @@ fn words(task: &Task, sign: &str) -> Words {
             "Show alerts only in Task Control".into(),
             String::new(),
         ),
+        Task::Keep(long) => match choices::split_keep(long) {
+            (n, _) if n.is_empty() => ("calendar", "Keep all history".into(), String::new()),
+            (n, unit) => (
+                "calendar",
+                format!(
+                    "Delete history older than {} for good",
+                    choices::span(&n, unit)
+                ),
+                String::new(),
+            ),
+        },
         Task::Folder(plan) => {
             let to = plan.to.display();
             let (name, text) = match (plan.there, plan.begin) {
@@ -115,7 +126,7 @@ fn later(task: &Task) -> &'static str {
     match task {
         Task::Price(..) => "Later: Settings, Power and cost.",
         Task::Notify(_) => "Later: at the end of the page Alerts.",
-        Task::Folder(_) => "Later: Settings, History.",
+        Task::Folder(_) | Task::Keep(_) => "Later: Settings, History.",
         Task::Temp(_) => "Later: Settings, Temperature.",
         Task::Replace(_) | Task::Install => "Later: Settings, Start and shortcuts.",
     }
@@ -400,7 +411,43 @@ impl Welcome {
             (on, can),
             t,
         ) + 14.0;
-        self.draw_place(g, ui, rect(r.x, y, r.w, 40.0), t)
+        let y = self.draw_place(g, ui, rect(r.x, y, r.w, 40.0), t) + 14.0;
+        self.draw_keep(g, ui, rect(r.x, y, r.w, 40.0), t)
+    }
+
+    /// The number in the box can be used, or there is none.
+    fn keep_fits(&self) -> bool {
+        choices::check(KEEPS, &self.keep.text).is_ok()
+    }
+
+    /// How long history is kept.
+    fn draw_keep(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
+        let from = ui.widgets.len();
+        let end = (r.x + r.w, r.y + 6.0);
+        let left = choices::draw_spans(g, ui, SPAN, self.unit, end, t) - 8.0;
+        ui.widgets[from..].reverse();
+        let field = rect(left - 60.0, end.1, 60.0, 28.0);
+        let name = ("Days or months that are kept", "All");
+        let on = ui.focus == Some(KEEP);
+        choices::field(g, ui, KEEP, field, name, &self.keep, on, t);
+        // Placed from the right, but Tab goes from the left.
+        ui.widgets[from..].reverse();
+        g.icon("calendar", rect(r.x, r.y + 10.0, 20.0, 20.0), t.text);
+        let (x, w) = (r.x + INDENT, field.x - r.x - INDENT - 12.0);
+        let (name, text) = ("Delete history older than", "Empty: all of it is kept.");
+        g.text(name, rect(x, r.y, w, 20.0), NAME, t.text, Align::Left);
+        let below = rect(x, r.y + 20.0, w, 20.0);
+        g.text(text, below, SMALL, t.text_secondary, Align::Left);
+        let all = rect(x, r.y, w, 40.0);
+        let said = format!("{name}. {text}");
+        ui.add(Widget::new(ABOUT + KEEP % 0x100, Role::Text, all, said));
+        match self.note.as_ref().filter(|_| !self.keep_fits()) {
+            Some(why) => {
+                let at = (x, r.y + 42.0, r.w - INDENT);
+                say(g, ui, (PROBLEM, why), at, (NOTE, t.text))
+            }
+            None => r.y + r.h,
+        }
     }
 
     /// One of two ways, as something to pick up.
@@ -480,7 +527,7 @@ impl Welcome {
         g.text(&dir, below, SMALL, t.text_secondary, Align::Left);
         let all = rect(x, r.y, w, 40.0);
         ui.add(Widget::new(PLACE, Role::Text, all, format!("{name} {dir}")));
-        match &self.note {
+        match self.note.as_ref().filter(|_| self.keep_fits()) {
             Some(why) => say(
                 g,
                 ui,
