@@ -1370,10 +1370,20 @@ impl Notifications {
             enabled: self.allowing.is_none(),
         };
         let signed = match (&c.signer, c.sha256) {
-            (Some(by), _) => (
-                format!("The program is signed by {}.", clean(by, 100)),
-                false,
-            ),
+            (Some(by), _) => {
+                let by = clean(by, 100);
+                // PowerShell, Python and the like: whoever wrote the script has no signature.
+                match c.path.as_deref().is_some_and(apps::runs_others) {
+                    true => (
+                        format!(
+                            "The program is signed by {by}. But it runs what others give it, so \
+                             that does not say who asks."
+                        ),
+                        true,
+                    ),
+                    false => (format!("The program is signed by {by}."), false),
+                }
+            }
             (None, Some(_)) => ("The program has no valid signature.".into(), true),
             (None, None) => ("The program could not be checked.".into(), true),
         };

@@ -267,6 +267,24 @@ fn a_client_is_allowed_only_as_it_was_shown() {
         &draw(&mut p, DEFAULT),
         "The program is signed by Anthropic, PBC.",
     );
+    let mut script = asks.clone();
+    script.signer = Some("Microsoft Windows".into());
+    for (path, warns) in [
+        (
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            true,
+        ),
+        (r"C:\Python\python3.12.exe", true),
+        (r"C:\Program Files\nodejs\node.exe", true),
+        (r"C:\Apps\nodes.exe", false),
+    ] {
+        script.path = Some(path.into());
+        let Part::Verdict(words, warn) = &p.client_card(&script)[0] else {
+            panic!("no verdict");
+        };
+        assert!(words.starts_with("The program is signed by Microsoft Windows."));
+        assert_eq!((*warn, words.contains("runs what others")), (warns, warns));
+    }
     press(&mut p, "Allow:");
     assert_eq!(decided(), []);
     answer(&mut p, Vec::new(), vec![asks.clone()]);
@@ -637,6 +655,11 @@ fn notifications_visual() {
         vec![client(1, ClientState::Asked)],
     );
     shot("client", &mut asks, DEFAULT, 100);
+    let mut script = client(1, ClientState::Asked);
+    script.path = Some(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".into());
+    script.signer = Some("Microsoft Windows".into());
+    let mut script = page(&shared, Vec::new(), vec![script]);
+    shot("client-script", &mut script, DEFAULT, 100);
     let mut one = ready(
         page(&shared, vec![suspicious(&shared)], known()),
         File::Same,
