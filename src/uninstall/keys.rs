@@ -547,7 +547,9 @@ pub(super) mod tests {
                 top: format!(r"{TOP}\{name} {}", std::process::id()),
             };
             let _ = delete(&lab.hive, &lab.top); // of a run that was ended
-            reg::create(Root::User, &lab.top, false).unwrap();
+                                                 // The end of another test can take the empty key above away in this moment.
+            let made = (0..20).any(|_| reg::create(Root::User, &lab.top, false).is_ok());
+            assert!(made, "no key for the test");
             lab
         }
 
@@ -593,10 +595,11 @@ pub(super) mod tests {
     impl Drop for Lab {
         fn drop(&mut self) {
             let _ = delete(&self.hive, &self.top);
-            // Only when no other test has something in it.
-            if reg::subkeys(Root::User, TOP).is_ok_and(|k| k.is_empty()) {
-                let _ = delete(&self.hive, TOP);
-            }
+            // Goes only when no other test has a key in it, which Windows checks as it deletes.
+            use windows::Win32::System::Registry::{RegDeleteKeyW, HKEY_CURRENT_USER};
+            let top = wide(TOP);
+            // SAFETY: `top` ends with NUL.
+            let _ = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(top.as_ptr())) };
         }
     }
 
@@ -712,6 +715,33 @@ pub(super) mod tests {
         assert!(read.map_or(true, |keys| keys.is_empty()));
     }
 
+    /// Tests share the key above their labs. The end of one takes nothing from another.
+    #[test]
+    fn labs_side_by_side_leave_each_other_alone() {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let on = || !stop.load(std::sync::atomic::Ordering::Relaxed);
+        std::thread::scope(|s| {
+            for i in 0..2 {
+                s.spawn(move || {
+                    while on() {
+                        drop(Lab::new(&format!("short {i}")));
+                    }
+                });
+            }
+            let mut lost = 0;
+            for _ in 0..150 {
+                let made = std::panic::catch_unwind(|| {
+                    let lab = Lab::new("long");
+                    (0..11).for_each(|i| _ = lab.key(&format!("{i}")));
+                    reg::subkeys(Root::User, &lab.top).unwrap().len()
+                });
+                lost += u32::from(made.ok() != Some(11));
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(lost, 0);
+        });
+    }
+
     /// PF 7: every type and odd names come back as they were.
     #[test]
     fn reg_exe_takes_what_save_wrote() {
@@ -753,7 +783,7 @@ pub(super) mod tests {
         set(&key, &"n".repeat(16_383), 4, &[1, 2, 3, 4]);
 
         let before = read(&lab.hive, &key).unwrap().unwrap();
-        assert!(before.values.len() > 90 && before.keys.len() == 11);
+        assert_eq!((before.values.len(), before.keys.len()), (101, 11));
         let what = [What::Key(lab.hive.clone(), key.clone())];
         let text = save("An App\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Foo]", &what).unwrap();
         assert_eq!(
