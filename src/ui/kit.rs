@@ -5,6 +5,7 @@
 
 use crate::ui::appicons::ICON;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
+use crate::ui::parts;
 use crate::ui::theme::{Color, Theme};
 use crate::ui::widgets::{high_contrast_theme, Role, Ui, Widget};
 
@@ -271,7 +272,7 @@ pub fn check(g: &mut Gfx, ui: &mut Ui, id: u32, r: Rect, text: &str, on: bool, t
     tick(g, ui, id, (r.x, y), Some(on), t);
     let w = (g.text_width(text, TEXT).ceil() + 1.0).min((r.w - 28.0).max(0.0));
     let at = rect(r.x + 28.0, r.y, w, r.h);
-    g.text(text, at, TEXT, t.text, Align::Left);
+    parts::lines(g, text, at, TEXT, t.text);
     let all = rect(r.x, r.y, 28.0 + w, r.h);
     ui.add(Widget {
         action: id,

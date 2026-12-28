@@ -666,7 +666,7 @@ fn draw_as(
                 h: 2.0 * PAD,
             };
             let text = match scale.kb {
-                Some(_) if v <= 0.0 => "0 GB".into(),
+                Some(_) if v <= 0.0 => "0 GB".into(), // lang: no
                 Some(kb) => size_text(v, kb),
                 None => label(measure, v),
             };

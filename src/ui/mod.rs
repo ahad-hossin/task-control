@@ -48,13 +48,14 @@ pub mod welcome;
 pub mod widgets;
 pub mod window;
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use windows::core::{w, Owned, Result, BOOL, PCWSTR};
+use windows::core::{w, Owned, Result, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
     HANDLE, HWND, LPARAM, LRESULT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
 };
@@ -74,6 +75,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ai;
 use crate::alerts::Cause;
+use crate::lang::{self, Lang};
 use crate::place;
 use crate::recorder::{lock, NewAlert, Notice, Query, Shared, WriterMsg};
 use crate::sample::{self, SamplerCmd};
@@ -279,6 +281,8 @@ struct Controller {
     in_menu: Cell<bool>,
     suspended: Cell<bool>,
     paused: Cell<bool>,
+    /// The language of the window and the tray.
+    spoken: Cell<Lang>,
     /// `alerts_gen` as it was last looked at.
     alerts: Cell<u32>,
     slots: RefCell<[Slot; 2]>,
@@ -314,6 +318,7 @@ impl Controller {
             in_menu: Cell::default(),
             suspended: Cell::default(),
             paused: Cell::default(),
+            spoken: Cell::new(lang::chosen()),
             alerts: Cell::default(),
             slots: RefCell::default(),
             said_alive: Cell::default(),
@@ -382,6 +387,7 @@ impl Controller {
                 self.shortcuts();
                 ai::follow(&self.shared);
                 self.pass_on(msg, w, l);
+                self.follow_language();
             }
             WM_KEYS if w.0 != 0 => self.release_keys(),
             WM_KEYS => self.shortcuts(),
@@ -494,15 +500,35 @@ impl Controller {
             Err(_) if !self.open_failed.get() => {
                 self.open_failed.set(true);
                 self.shared.notify(Notice::Say {
-                    title: "The window could not be opened".into(),
-                    text: "Task Control keeps running in the tray. You can try to open it again."
-                        .into(),
+                    title: t!("The window could not be opened").into(), // lang: max 63
+                    text: t!(
+                        "Task Control keeps running in the tray. You can try to open it again."
+                    )
+                    .into(), // lang: max 255
                     warning: true,
                 });
             }
             Err(_) => {}
         }
         self.opening.set(false);
+    }
+
+    /// After another language was chosen, the tray and the window begin again.
+    fn follow_language(&self) {
+        let now = lang::chosen();
+        if now == self.spoken.get() {
+            return;
+        }
+        // What cannot go now is tried again at the next change of the settings.
+        if let Some(main) = self.main() {
+            if !Window::remember(main) {
+                return;
+            }
+            Window::close(main);
+            self.show();
+        }
+        self.spoken.set(now);
+        self.add_icon(); // for its text
     }
 
     fn toggle(&self, from_tray: bool) {
@@ -617,9 +643,10 @@ impl Controller {
                     self.toggle(true);
                 }
             }
-            NIN_BALLOONUSERCLICK if self.tray.leads_to_alerts() => {
+            // Where a new version is offered is above every page.
+            NIN_BALLOONUSERCLICK => {
                 self.show();
-                if let Some(main) = self.main() {
+                if let Some(main) = self.main().filter(|_| self.tray.leads_to_alerts()) {
                     window::show_page(main, screens::Page::Notifications);
                 }
             }
@@ -639,13 +666,18 @@ impl Controller {
         let chosen = unsafe {
             CreatePopupMenu().map_or(0, |menu| {
                 let menu = Owned::new(menu);
-                let _ = AppendMenuW(*menu, MF_STRING, CMD_OPEN, w!("&Open"));
+                let _ = AppendMenuW(*menu, MF_STRING, CMD_OPEN, &HSTRING::from(t!("&Open")));
                 let check = match self.paused.get() {
                     true => MF_CHECKED,
                     false => MF_UNCHECKED,
                 };
-                let _ = AppendMenuW(*menu, check, CMD_PAUSE, w!("&Pause recording"));
-                let _ = AppendMenuW(*menu, MF_STRING, CMD_EXIT, w!("E&xit"));
+                let _ = AppendMenuW(
+                    *menu,
+                    check,
+                    CMD_PAUSE,
+                    &HSTRING::from(t!("&Pause recording")),
+                );
+                let _ = AppendMenuW(*menu, MF_STRING, CMD_EXIT, &HSTRING::from(t!("E&xit")));
                 // The menu closes on a click elsewhere only if its window is in front, and it
                 // opens again properly only if that window gets one more message afterwards.
                 let _ = SetForegroundWindow(self.hwnd);
@@ -795,90 +827,106 @@ fn notice_text(notice: &Notice) -> (&str, String) {
         Notice::DbRecovered(kept) => {
             let name = kept.file_name().unwrap_or_default().to_string_lossy();
             return (
-                "History file was damaged",
-                format!("A new history was started. The old file was kept as {name}."),
+                t!("History file was damaged"), // lang: max 63
+                tf!("A new history was started. The old file was kept as {name}.", name = name), // lang: max 255
             );
         }
         Notice::FolderRefused(dir) => {
             return (
-                "History is off",
-                format!(
+                t!("History is off"), // lang: max 63
+                tf!(
                     "The data folder is not safe to use, so nothing is saved. Live values still \
-                     work. Folder: {}",
-                    dir.display()
-                ),
+                     work. Folder: {folder}",
+                    folder = dir.display()
+                ), // lang: max 255
             );
         }
         Notice::FolderMissing(dir) => {
             return (
-                "History is off",
-                format!(
-                    "Its folder cannot be found: {}. Is the drive connected? Open Settings to try \
-                     again.",
-                    dir.display()
-                ),
+                t!("History is off"), // lang: max 63
+                tf!(
+                    "Its folder cannot be found: {folder}. Is the drive connected? Open Settings to \
+                     try again.",
+                    folder = dir.display()
+                ), // lang: max 255
             );
         }
         Notice::FolderRights(_) => (
-            "History is off",
-            "Other programs were let into the data folder, so nothing is saved. Open Settings to \
-             repair it.",
+            t!("History is off"), // lang: max 63
+            t!(
+                "Other programs were let into the data folder, so nothing is saved. Open Settings to \
+                 repair it."
+            ), // lang: max 255
         ),
         Notice::DbTooNew(_) => (
-            "History is off",
-            "The history was made by a newer version of Task Control. Live values still work, \
-             but nothing is saved.",
+            t!("History is off"), // lang: max 63
+            t!(
+                "The history was made by a newer version of Task Control. Live values still work, \
+                 but nothing is saved."
+            ), // lang: max 255
         ),
         Notice::DbOff => (
-            "History is off",
-            "The history file could not be opened. Live values still work, but nothing is saved.",
+            t!("History is off"), // lang: max 63
+            t!("The history file could not be opened. Live values still work, but nothing is saved."), // lang: max 255
         ),
         Notice::RowsDropped => (
-            "Some history is lost",
-            "The history file could not be written for an hour. New values are lost until it can \
-             be written again.",
+            t!("Some history is lost"), // lang: max 63
+            t!(
+                "The history file could not be written for an hour. New values are lost until it can \
+                 be written again."
+            ), // lang: max 255
         ),
         Notice::DiskLow => (
-            "Disk almost full",
-            "History is paused until there is more space.",
+            t!("Disk almost full"), // lang: max 63
+            t!("History is paused until there is more space."), // lang: max 255
         ),
         Notice::DiskOk => (
-            "History is on again",
-            "There is enough disk space, so values are saved again.",
+            t!("History is on again"), // lang: max 63
+            t!("There is enough disk space, so values are saved again."), // lang: max 255
         ),
         Notice::SourceOff("net") => (
-            "Network use per app is missing",
-            "Windows does not give these values right now. Task Control keeps trying. Everything \
-             else works.",
+            t!("Network use per app is missing"), // lang: max 63
+            t!(
+                "Windows does not give these values right now. Task Control keeps trying. Everything \
+                 else works."
+            ), // lang: max 255
         ),
         Notice::SourceOff(_) => (
-            "Some values are missing",
-            "Windows does not give them right now. Everything else works.",
+            t!("Some values are missing"), // lang: max 63
+            t!("Windows does not give them right now. Everything else works."), // lang: max 255
         ),
         Notice::Flags(n) => {
-            let text = match n {
-                1 => "One flag is waiting in Alerts.".into(),
-                n => format!("{n} flags are waiting in Alerts."),
-            };
-            return ("Your AI flagged something", text);
+            let text = tn!(
+                n = *n,
+                "One flag is waiting in Alerts.", // lang: max 255
+                "{n} flags are waiting in Alerts."
+            ); // lang: max 255
+            return (t!("Your AI flagged something"), text); // lang: max 63
         }
         Notice::Alert(new) => {
-            let more = match new.more {
-                0 => String::new(),
-                1 => " One more waits in Alerts.".into(),
-                n => format!(" {n} more wait in Alerts."),
+            let text = match new.more {
+                0 => new.text.clone(),
+                more => {
+                    let more = tn!(
+                        n = more,
+                        "One more waits in Alerts.",
+                        "{n} more wait in Alerts."
+                    ); // lang: max 255
+                    let rest = BALLOON.1.saturating_sub(more.encode_utf16().count() + 1);
+                    format!("{} {more}", within(&new.text, rest))
+                }
             };
-            return (&new.title, format!("{}{more}", new.text));
+            return (&new.title, text);
         }
         Notice::AiAsks(name) => {
             return (
-                "An AI wants to look at this PC",
-                format!("{name} asks. Allow it or not in Alerts."),
+                t!("An AI wants to look at this PC"), // lang: max 63
+                tf!("{name} asks. Allow it or not in Alerts.", name = name), // lang: max 255
             );
         }
         Notice::HotkeyTaken => (
-            "A keyboard shortcut does not work",
-            "It is already in use. Click the tray icon to open Task Control.",
+            t!("A keyboard shortcut does not work"), // lang: max 63
+            t!("It is already in use. Click the tray icon to open Task Control."), // lang: max 255
         ),
     };
     (title, text.into())
@@ -896,6 +944,41 @@ fn settle(list: &mut Vec<Notice>) {
             list.push(notice);
         }
     }
+}
+
+/// What Windows shows of the title and the text of a tray notification, in UTF-16.
+const BALLOON: (usize, usize) = (63, 255);
+
+/// `text`, or as much of it as `max` UTF-16 units hold: up to the end of a sentence, or else of a word.
+fn within(text: &str, max: usize) -> Cow<'_, str> {
+    if text.encode_utf16().count() <= max {
+        return text.into();
+    }
+    let mut units = 0;
+    let fits = text.char_indices().find(|(_, c)| {
+        units += c.len_utf16();
+        units > max
+    });
+    let head = &text[..fits.map_or(text.len(), |(at, _)| at)];
+    // "z. B." is no end of a sentence. One right at the start would leave too little.
+    let ends = text.match_indices([' ', '\n']).map(|(at, _)| at);
+    let mut ends = ends.take_while(|at| *at <= head.len()).collect::<Vec<_>>();
+    let sentence = |at: &&usize| {
+        let word = text[..**at].rsplit(' ').next().unwrap_or_default();
+        word.ends_with(['.', '!', '?']) && word.chars().count() > 3 && **at * 3 > head.len()
+    };
+    if let Some(at) = ends.iter().rev().find(sentence) {
+        return text[..*at].into();
+    }
+    // The sign that something is missing needs a place too.
+    ends.retain(|at| text[..*at].encode_utf16().count() < max);
+    let at = ends.last().copied();
+    let at = at.unwrap_or_else(|| head.char_indices().last().map_or(0, |(at, _)| at));
+    format!(
+        "{}\u{2026}",
+        text[..at].trim_end_matches([',', ';', ':', ' '])
+    )
+    .into()
 }
 
 /// Copies what fits and leaves at least one zero at the end. `buf` must be all zero.
@@ -1157,6 +1240,10 @@ mod tests {
             }
         }
 
+        pub(super) fn remember(_hwnd: HWND) -> bool {
+            true
+        }
+
         pub(super) fn close(hwnd: HWND) {
             let _ = unsafe { DestroyWindow(hwnd) };
         }
@@ -1365,6 +1452,30 @@ mod tests {
     }
 
     #[test]
+    fn a_long_notification_ends_with_a_sentence_or_a_word() {
+        assert_eq!(within("One. Two.", 9), "One. Two.");
+        assert_eq!(within("First one. And another", 15), "First one.");
+        assert_eq!(within("First one. And another", 10), "First one.");
+        assert_eq!(
+            within("Das sind z. B. viele Apps", 16),
+            "Das sind z. B.\u{2026}"
+        );
+        assert_eq!(within("Some words, no end", 13), "Some words\u{2026}");
+        assert_eq!(within("Abcdefgh", 5), "Abcd\u{2026}");
+        assert_eq!(
+            within("\u{1F600}\u{1F600}\u{1F600}", 5),
+            "\u{1F600}\u{2026}"
+        );
+        let mut all = every_notice();
+        if let Some(Notice::Alert(a)) = all.last_mut() {
+            a.text = "What was not saved there may be lost. ".repeat(9);
+        }
+        let (_, text) = notice_text(all.last().unwrap());
+        assert!(text.encode_utf16().count() <= BALLOON.1, "{text}");
+        assert!(text.ends_with("lost. 2 more wait in Alerts."), "{text}");
+    }
+
+    #[test]
     fn long_text_is_cut_between_characters() {
         let mut buf = [0u16; 5];
         put_text(&mut buf, "abcdef");
@@ -1546,6 +1657,17 @@ mod tests {
         });
         assert_eq!(out, 1);
         assert!(!in_tray(ctl), "the icon was left behind");
+    }
+
+    #[test]
+    fn a_click_on_a_notification_opens_the_window() {
+        let shared = Shared::new(None);
+        // It is not run, so there is no icon.
+        let ctl = Controller::new(shared, None, HWND::default(), Box::new(|| ()));
+        assert!(!ctl.tray.leads_to_alerts() && ctl.main().is_none());
+        ctl.tray_event(NIN_BALLOONUSERCLICK, WPARAM(0));
+        Window::close(ctl.main().expect("a window"));
+        ctl.tray.stop();
     }
 
     #[test]

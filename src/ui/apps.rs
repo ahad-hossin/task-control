@@ -21,6 +21,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use crate::apps::{self, AppKind, AppMeta};
 use crate::control::State;
 use crate::facts::Sign;
+use crate::lang;
 use crate::recorder::{lock, Shared};
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::kit::{self, edge, faded, rect};
@@ -68,10 +69,10 @@ const MENUS: u32 = 0x1800_0000;
 const MOST: u32 = MENUS - ROWS;
 
 const ONLY: [&str; 4] = [
-    "Disabled",
-    "Network blocked",
-    "CPU priority set",
-    "Has a rule",
+    n!("Disabled"),
+    n!("Network blocked"),
+    n!("CPU priority set"),
+    n!("Has a rule"),
 ];
 
 /// Apps that were not seen for longer are "older".
@@ -88,10 +89,10 @@ pub fn unix_now() -> i64 {
 
 /// By `control::Activity`: icon and name.
 pub const ACTIVITIES: [(&str, &str); 4] = [
-    ("global", "Network"),
-    ("microphone", "Microphone"),
-    ("camera", "Camera"),
-    ("map_point", "Location"),
+    ("global", n!("Network")),
+    ("microphone", n!("Microphone")),
+    ("camera", n!("Camera")),
+    ("map_point", n!("Location")),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
@@ -142,11 +143,11 @@ impl Group {
 
     fn name(&self) -> &str {
         match self {
-            Group::Unsigned => "Unsigned",
-            Group::Unknown => "Not checked yet",
-            Group::Package => "App packages",
+            Group::Unsigned => t!("Unsigned"),
+            Group::Unknown => t!("Not checked yet"),
+            Group::Package => t!("App packages"),
             Group::By(_, name) => name,
-            Group::Windows => "Windows",
+            Group::Windows => "Windows", // lang: no
         }
     }
 }
@@ -564,33 +565,33 @@ impl Apps {
     fn filter_menu(&self) -> Menu {
         let item = |i: u32, name: &str, on: bool| MenuItem::new(name, ACTIVITY_BY + i).checked(on);
         let mut items = vec![
-            item(0, "Any app", self.activity.is_none()),
-            item(1, "Any activity", self.activity == Some(None)),
+            item(0, t!("Any app"), self.activity.is_none()),
+            item(1, t!("Any activity"), self.activity == Some(None)),
         ];
         for (i, (icon, name)) in ACTIVITIES.into_iter().enumerate() {
             let on = self.activity == Some(Some(i));
-            items.push(item(2 + i as u32, name, on).icon(icon));
+            items.push(item(2 + i as u32, lang::get(name), on).icon(icon));
         }
         items.push(MenuItem::separator());
         for (i, name) in ONLY.into_iter().enumerate() {
-            let only = MenuItem::new(name, ONLY_IDS + i as u32);
+            let only = MenuItem::new(lang::get(name), ONLY_IDS + i as u32);
             items.push(only.checked(self.only[i]));
         }
-        let mut expand = MenuItem::new("Expand all", EXPAND);
+        let mut expand = MenuItem::new(t!("Expand all"), EXPAND);
         if self.cards.iter().all(|c| c.open) {
-            expand = expand.disabled("All groups are open");
+            expand = expand.disabled(t!("All groups are open"));
         }
-        let mut collapse = MenuItem::new("Collapse all", COLLAPSE);
+        let mut collapse = MenuItem::new(t!("Collapse all"), COLLAPSE);
         if self.cards.iter().all(|c| !c.open) {
-            collapse = collapse.disabled("All groups are closed");
+            collapse = collapse.disabled(t!("All groups are closed"));
         }
         items.extend([
             MenuItem::separator(),
             expand,
             collapse,
             MenuItem::separator(),
-            MenuItem::new("Show older apps", OLDER).checked(self.older),
-            MenuItem::note("Not seen in the last 30 days"),
+            MenuItem::new(t!("Show older apps"), OLDER).checked(self.older),
+            MenuItem::note(t!("Not seen in the last 30 days")),
         ]);
         Menu {
             owner: FILTER,
@@ -697,19 +698,18 @@ impl Screen for Apps {
             ui.keyboard |= id != SEARCH_ID;
         }
         let (x, w) = (r.x + MARGIN, (r.w - 2.0 * MARGIN).max(0.0));
-        let filter = kit::choice_width(g, "Filter");
+        let filter = kit::choice_width(g, t!("Filter"));
         let y = r.y + parts::TOP;
-        let at = (x + w - filter - 12.0, y + 2.0);
+        let at = (x + w - filter - 12.0, y + 2.0, w - filter - 124.0);
         let end = draw_hide(g, ui, HIDE, at, self.hide, t) - 12.0;
         let field = rect(x, y, (end - x).max(0.0), parts::SEARCH_H);
-        let words = ("magnifier", "Search", "Search apps");
+        let words = ("magnifier", t!("Search"), t!("Search apps"));
         parts::field(g, ui, SEARCH_ID, field, &self.search, words, CLEAR, t);
         self.anchor = rect(x + w - filter, field.y + 2.0, filter, 28.0);
-        kit::choice(g, ui, FILTER, self.anchor, "Filter", "Filter", t);
+        kit::choice(g, ui, FILTER, self.anchor, t!("Filter"), t!("Filter"), t);
         let mut top = parts::TOP + parts::SEARCH_H + 8.0;
         if self.activity.is_some() || self.only.contains(&true) {
-            self.draw_chips(g, ui, rect(x, r.y + top, w, 28.0), t);
-            top += 36.0;
+            top += self.draw_chips(g, ui, rect(x, r.y + top, w, 28.0), t);
         }
         self.list = rect(x, r.y + top, w, (r.h - top).max(0.0));
         self.scroll.set(self.list, self.height);
@@ -720,16 +720,19 @@ impl Screen for Apps {
         }
         if self.lines.is_empty() {
             let filtered = self.activity.is_some() || self.only.contains(&true);
-            let query = format!("No app matches \u{201C}{}\u{201D}", self.search.text.trim());
+            let query = tf!(
+                "No app matches \u{201C}{query}\u{201D}",
+                query = self.search.text.trim()
+            );
             let (what, button) = if !self.rows.is_empty() {
-                ((query.as_str(), ""), Some((RESET, "Clear search")))
+                ((query.as_str(), ""), Some((RESET, t!("Clear search"))))
             } else if filtered {
                 (
-                    ("No app matches this filter", ""),
-                    Some((RESET, "Show all apps")),
+                    (t!("No app matches this filter"), ""),
+                    Some((RESET, t!("Show all apps"))),
                 )
             } else {
-                (("Waiting for values from Windows", ""), None)
+                ((t!("Waiting for values from Windows"), ""), None)
             };
             parts::say(g, ui, NOTE, self.list, what, button, t);
             return;
@@ -800,18 +803,20 @@ impl Screen for Apps {
 
 impl Apps {
     /// A chip for each filter that is on. A click takes it away.
-    fn draw_chips(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
+    fn draw_chips(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
         let activity = self.activity.map(|a| {
-            let text = a.map_or("Any activity", |i| ACTIVITIES[i].1);
-            (CHIPS, ACTIVITY_BY, text)
+            let text = a.map_or(t!("Any activity"), |i| lang::get(ACTIVITIES[i].1));
+            (CHIPS, ACTIVITY_BY, text.to_string())
         });
         let only = (0..ONLY.len()).filter(|i| self.only[*i]);
-        let only = only.map(|i| (CHIPS + 1 + i as u32, ONLY_IDS + i as u32, ONLY[i]));
-        let mut x = r.x;
-        for (id, action, text) in activity.into_iter().chain(only) {
-            let at = (x, r.y, r.x + r.w);
-            x = parts::chip(g, ui, (id, action), at, text, t) + parts::GAP;
-        }
+        let only = only.map(|i| {
+            (
+                CHIPS + 1 + i as u32,
+                ONLY_IDS + i as u32,
+                lang::get(ONLY[i]).to_string(),
+            )
+        });
+        parts::chips(g, ui, r, activity.into_iter().chain(only), t)
     }
 
     fn draw_lines(&self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
@@ -852,17 +857,17 @@ impl Apps {
                     let windows = (c.group == Group::Windows).then(|| {
                         let hits = filter(&self.rows, self.search.text.trim()).into_iter();
                         let own = hits.filter(|r| r.kind == AppKind::Windows);
-                        match own.map(|r| r.procs).sum() {
-                            1 => "1 process".to_string(),
-                            n => format!("{n} processes"),
-                        }
+                        let n = own.map(|r| r.procs).sum::<u32>();
+                        tn!(n, "1 process", "{n} processes")
                     });
                     draw_head(g, all, c, windows.as_deref(), t);
-                    let many = if c.count == 1 { "" } else { "s" };
-                    let open = if c.open { "open" } else { "closed" };
+                    let open = match c.open {
+                        true => t!("open", "state"),
+                        false => t!("closed"),
+                    };
                     let (name, value) = match windows {
                         Some(procs) => (windows_text(c.count), procs),
-                        None => (c.group.name().into(), format!("{} app{many}", c.count)),
+                        None => (c.group.name().into(), tn!(n = c.count, "1 app", "{n} apps")),
                     };
                     ui.add(Widget {
                         name,
@@ -890,7 +895,12 @@ impl Apps {
                             action: id,
                             expanded: Some(false),
                             tab: false,
-                            ..Widget::new(id, Role::Button, at, format!("Menu of {}", row.name))
+                            ..Widget::new(
+                                id,
+                                Role::Button,
+                                at,
+                                tf!("Menu of {name}", name = row.name),
+                            )
                         });
                     }
                 }
@@ -949,11 +959,14 @@ fn draw_row(
     // Room for the button is kept, so that nothing jumps.
     let mut end = r.x + r.w - 40.0;
     let state = match row.procs {
-        _ if !row.running => "Not running".to_string(),
-        n if n > 1 => format!("{n} processes"),
+        _ if !row.running => t!("Not running").to_string(),
+        n if n > 1 => tf!("{n} processes", n = n),
         _ => String::new(),
     };
-    let room = if r.w < 600.0 { 84.0 } else { 100.0 };
+    let least: f32 = if r.w < 600.0 { 84.0 } else { 100.0 };
+    let longest = [t!("Not running"), &tf!("{n} processes", n = 88)];
+    let widths = longest.map(|text| g.text_width(text, SMALL).ceil() + 1.0);
+    let room = widths.into_iter().fold(least, f32::max);
     let at = rect(end - room, r.y, room, r.h);
     g.text(&state, at, SMALL, t.text_secondary, Align::Right);
     end -= room + 12.0;
@@ -979,9 +992,9 @@ fn draw_row(
 /// What a screen reader says after the name.
 fn spoken(row: &RowVm, uses: &[Use]) -> String {
     let out = match row.procs {
-        0 => "not running".to_string(),
-        1 => "running".into(),
-        n => format!("running, {n} processes"),
+        0 => t!("not running").to_string(),
+        1 => t!("running").into(),
+        n => tf!("running, {n} processes", n = n),
     };
     out + &spoken_marks(&row.state, uses)
 }

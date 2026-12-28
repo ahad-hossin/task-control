@@ -9,6 +9,7 @@ use super::{Part, Seen, CARD_IDS, CARD_ID_STEP, DASH, OWNER};
 use crate::alerts;
 use crate::apps::{self, AppKind};
 use crate::frames::{self, known, Live, Play, Pt, Sec, Sum};
+use crate::lang;
 use crate::model::A_GPU;
 use crate::recorder::{lock, Reply};
 use crate::ui::apps::unix_now;
@@ -24,7 +25,7 @@ const DRAWS: u64 = 1000;
 const EVERY: Duration = Duration::from_secs(75);
 const RETRY: Duration = Duration::from_secs(3);
 
-pub(in crate::ui) const WAITING: &str = "Waiting for the next frames.";
+pub(in crate::ui) const WAITING: &str = n!("Waiting for the next frames.");
 
 #[derive(Default)]
 pub(super) struct Card {
@@ -60,8 +61,8 @@ fn about(live: &Live, app: u32) -> bool {
 fn fps(frame_us: f64) -> String {
     match frame_us > 0.0 {
         // Below 10 a step of one is much.
-        true if frame_us > 100_000.0 => format!("{:.1} FPS", 1e6 / frame_us),
-        true => format!("{:.0} FPS", 1e6 / frame_us),
+        true if frame_us > 100_000.0 => tf!("{fps} FPS", fps = fmt::decimal(1e6 / frame_us, 1)),
+        true => tf!("{fps} FPS", fps = fmt::decimal(1e6 / frame_us, 0)),
         false => DASH.into(),
     }
 }
@@ -88,8 +89,8 @@ fn sum(past: &[Pt]) -> Sum {
 /// Why a game that is played has no frame rate.
 pub(in crate::ui) fn trouble(live: &Live) -> Option<String> {
     match live {
-        Live::NoFrames(_) => Some("This game does not tell its frame rate.".into()),
-        Live::Failed(_, why) => Some(format!("The frame rate cannot be read. {why}")),
+        Live::NoFrames(_) => Some(t!("This game does not tell its frame rate.").into()),
+        Live::Failed(_, why) => Some(tf!("The frame rate cannot be read. {why}", why = why)),
         _ => None,
     }
 }
@@ -97,11 +98,14 @@ pub(in crate::ui) fn trouble(live: &Live) -> Option<String> {
 /// "today" is left out: a time alone is of today.
 fn when(from: i64, to: i64) -> String {
     let time = |t| fmt::axis_time(t, 86_400);
-    let day = match fmt::day_start(from) == fmt::day_start(unix_now()) {
-        true => String::new(),
-        false => format!("{}, ", fmt::axis_time(from, i64::MAX)),
-    };
-    format!("{day}{} to {}", time(from), time(to + 60))
+    let (start, end) = (time(from), time(to + 60));
+    match fmt::day_start(from) == fmt::day_start(unix_now()) {
+        true => tf!("{from} to {to}", from = start, to = end),
+        false => {
+            let day = fmt::axis_time(from, i64::MAX);
+            tf!("{day}, {from} to {to}", day = day, from = start, to = end)
+        }
+    }
 }
 
 impl Card {
@@ -166,36 +170,37 @@ impl super::Card for Card {
         if !game && !self.draws && self.marked.is_none() {
             return Vec::new();
         }
-        let mut out = vec![Part::Head("Frame rate".into(), None)];
-        let numbers =
-            |name, [all, slow]: [String; 2]| Part::Numbers(vec![(name, all), ("Slowest 1%", slow)]);
+        let mut out = vec![Part::Head(t!("Frame rate").into(), None)];
+        let numbers = |name, [all, slow]: [String; 2]| {
+            Part::Numbers(vec![(name, all), (t!("Slowest 1%"), slow)])
+        };
         let note = |text: &str| Part::Words(text.into(), true);
         match &self.live {
-            Live::Now(s) => out.push(numbers("Now", now(s))),
+            Live::Now(s) => out.push(numbers(t!("Now"), now(s))),
             Live::Waiting(_) => {
-                out.push(numbers("Now", [DASH.into(), DASH.into()]));
-                out.push(note(WAITING));
+                out.push(numbers(t!("Now"), [DASH.into(), DASH.into()]));
+                out.push(note(lang::get(WAITING)));
             }
             live @ (Live::NoFrames(_) | Live::Failed(..)) => {
                 out.extend(trouble(live).map(|text| Part::Words(text, false)));
             }
             Live::Off if !self.past.is_empty() => {
-                out.push(numbers("Average", mean(&sum(&self.past))));
+                out.push(numbers(t!("Average"), mean(&sum(&self.past))));
             }
             Live::Off => match &self.play {
-                Some(play) if game => out.push(numbers("Average", mean(&play.sum))),
-                _ if game => out.push(note("Measured from the next time this is in front.")),
+                Some(play) if game => out.push(numbers(t!("Average"), mean(&play.sum))),
+                _ if game => out.push(note(t!("Measured from the next time this is in front."))),
                 _ => {}
             },
         }
         let stutters = self.play.map(|p| p.stutters);
         if let Some(play) = stutters.filter(|p| p.count > 0 && game) {
-            let mut text = format!(
-                "{} stutter{} in {}, the longest {} ms.",
-                play.count,
-                if play.count == 1 { "" } else { "s" },
-                span_text(play.secs.max(60).into()),
-                play.longest_ms
+            let mut text = tn!(
+                n = play.count,
+                "{n} stutter in {time}, the longest {ms} ms.",
+                "{n} stutters in {time}, the longest {ms} ms.",
+                time = span_text(play.secs.max(60).into()),
+                ms = play.longest_ms
             );
             if let Some(beside) = &self.beside {
                 text = format!("{text} {beside}");
@@ -213,14 +218,21 @@ impl super::Card for Card {
             });
             let time = when(first.t, last.t);
             let [all, slow] = mean(&sum(&self.past));
-            let said = format!("Frame rate from {time}: {all}, slowest 1% {slow}");
+            let said = tf!(
+                "Frame rate from {time}: {all}, slowest 1% {slow}",
+                time = time,
+                all = all,
+                slow = slow
+            );
             out.push(Part::Chart(pts.collect(), said));
             let most = self.past.iter().map(|p| p.fps).fold(0.0, f64::max);
-            out.push(note(&format!(
-                "{time}, up to {most:.0} FPS. Generated frames count too."
+            out.push(note(&tf!(
+                "{time}, up to {most} FPS. Generated frames count too.",
+                time = time,
+                most = fmt::decimal(most, 0)
             )));
         }
-        out.push(Part::Switch(MARK, "This is a game", game, true));
+        out.push(Part::Switch(MARK, t!("This is a game"), game, true));
         // The user needs no reason for what they have said themselves.
         if let (Some(why), true, None) = (self.why, game, self.marked) {
             out.push(note(why.text()));

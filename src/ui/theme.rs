@@ -23,7 +23,7 @@ pub enum Accent {
     Pink,
 }
 
-/// Resolved colors: one field per role in `docs/ui-notes.md`, plus text and focus.
+/// Resolved colors: one field per role, plus text and focus.
 ///
 /// An `on_*` color is the text and icon color for the fill of the same name.
 #[derive(Clone, PartialEq, Eq, Debug)]

@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use super::auto::{Auto, Held, Of, Then};
 use super::*;
 use crate::events::{self, store};
+use crate::lang::{self, Lang};
 
 const LOWER: Auto = Auto {
     of: Of::Cpu,
@@ -177,6 +178,28 @@ fn a_priority_of_the_user_comes_back_after_efficiency_mode() {
     do_job(&mut w, Job::Priority(app, None));
     do_job(&mut w, Job::Efficiency(app, false));
     assert_eq!(has(&p, key), USUAL);
+    stop();
+}
+
+#[test]
+fn a_rule_stores_the_same_in_every_language() {
+    let mut p = Program::new("speaks");
+    let key = start(&mut p);
+    let (mut w, stop) = begin(&p);
+    let app = see(&w.shared, &p.path, &[key]);
+    let mut all = Vec::new();
+    for lang in [Lang::English, Lang::German, Lang::Spanish, Lang::Long] {
+        lang::within(lang, || {
+            do_job(&mut w, Job::Auto(app, Some(LOWER)));
+            act(&mut w, app, true);
+            act(&mut w, app, false);
+        });
+        all.push(told(&w).remove(0).1);
+        store::clear(&w.shared);
+    }
+    assert!(all.iter().all(|a| *a == all[0]), "{all:?}");
+    assert_eq!(all[0], events::stored_lines(|| all[0].clone()));
+    assert_eq!(all[0].lines().count(), 5, "{}", all[0]);
     stop();
 }
 

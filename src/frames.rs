@@ -439,7 +439,7 @@ const NO_GAMES: [&str; 46] = [
     "mpv",
     "netflix",
     "plex",
-    "plex htpc",
+    "plex htpc", // lang: no
     "potplayermini",
     "potplayermini64",
     "powerdvd",
@@ -686,7 +686,7 @@ impl Watch {
             self.ended += 1;
             tell(s, Live::Waiting(game.app));
             if self.ended >= 3 {
-                let why = "Another program keeps ending the measurement.";
+                let why = t!("Another program keeps ending the measurement.");
                 self.give_up(s, game, Live::Failed(game.app, why.into()));
             }
             return None;
@@ -853,7 +853,7 @@ impl Watch {
             }
             Err(e) => {
                 let why = match e.code() == ERROR_ACCESS_DENIED.to_hresult() {
-                    true => "Task Control has to run as administrator for this.".into(),
+                    true => t!("Task Control has to run as administrator for this.").into(),
                     false => plain(e),
                 };
                 self.give_up(s, game, Live::Failed(game.app, why));

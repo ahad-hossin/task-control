@@ -30,6 +30,7 @@ use crate::events;
 use crate::facts::{self, Facts};
 use crate::frames;
 use crate::freeze;
+use crate::lang;
 use crate::links;
 use crate::model::{Entry, Level, Measure, ProcKey, ProcNow, Row, SysVals};
 use crate::place::Place;
@@ -375,12 +376,10 @@ impl Shared {
 
     /// The settings in `settings` are others than before.
     fn settings_changed(&self) {
-        let full = lock(&self.settings).get(steady::FULL).cloned();
-        self.steady
-            .full
-            .store(full.as_deref() == Some("1"), Relaxed);
-        let unit = lock(&self.settings).get("temp_unit").cloned();
-        fmt::set_fahrenheit(unit.as_deref() == Some("f"));
+        let of = |key| lock(&self.settings).get(key).cloned().unwrap_or_default();
+        fmt::set_fahrenheit(of("temp_unit") == "f");
+        self.steady.full.store(of(steady::FULL) == "1", Relaxed);
+        lang::choose(&of(lang::SETTING));
         self.post(WM_SETTINGS);
     }
 }

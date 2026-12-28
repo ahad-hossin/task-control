@@ -38,6 +38,7 @@ use windows::Win32::UI::Shell::{
 };
 
 use crate::apps::{clean, resolve_info, MAX_NAME};
+use crate::lang;
 use crate::open;
 use crate::reg::{self, Root};
 use crate::setup::{name, task::service, EXE};
@@ -68,9 +69,9 @@ const HOSTS: [&str; 12] = [
     "wt",
 ];
 
-pub(crate) const BAD_RECORD: &str = "Windows' on/off record of this entry cannot be read";
-pub(crate) const BAD_ENTRY: &str = "This entry cannot be read";
-const POLICY: &str = "Set by your organization";
+pub(crate) const BAD_RECORD: &str = n!("Windows' on/off record of this entry cannot be read");
+pub(crate) const BAD_ENTRY: &str = n!("This entry cannot be read");
+const POLICY: &str = n!("Set by your organization");
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Source {
@@ -107,7 +108,7 @@ pub struct Item {
     /// What the file claims. Proves nothing. Empty: not known.
     pub publisher: String,
     pub enabled: bool,
-    /// Why it cannot be switched.
+    /// Why it cannot be switched, in the language of the user.
     pub locked: Option<&'static str>,
 }
 
@@ -138,11 +139,11 @@ pub fn set(source: &Source, id: &str, on: bool) -> Result<()> {
     let _com = Com::start();
     let find = || -> Result<Raw> {
         let found = read(source)?.into_iter().find(|r| r.id == id);
-        found.ok_or_else(|| Error::new(ERROR_NOT_FOUND.to_hresult(), "This entry is gone"))
+        found.ok_or_else(|| Error::new(ERROR_NOT_FOUND.to_hresult(), t!("This entry is gone")))
     };
     let raw = find()?;
     if let Some(why) = raw.locked {
-        return Err(Error::new(ERROR_ACCESS_DENIED.to_hresult(), why));
+        return Err(Error::new(ERROR_ACCESS_DENIED.to_hresult(), lang::get(why)));
     }
     if raw.enabled == on {
         return Ok(());
@@ -159,14 +160,14 @@ pub fn set(source: &Source, id: &str, on: bool) -> Result<()> {
         }
         None => {
             let key = format!(r"{STORE}\{id}");
-            reg::set_number(Root::User, &key, "State", if on { 2 } else { 1 })?;
+            reg::set_number(Root::User, &key, "State", if on { 2 } else { 1 })?; // lang: no
             if !on {
                 set_disabled_time(&key, unix_now())?;
             }
         }
     }
     if find()?.enabled != on {
-        return Err(Error::new(E_FAIL, "Windows did not keep the change"));
+        return Err(Error::new(E_FAIL, t!("Windows did not keep the change")));
     }
     Ok(())
 }
@@ -195,7 +196,7 @@ fn item(source: &Source, raw: Raw) -> Item {
         }
     }
     if name.is_empty() {
-        name = "Unnamed".into();
+        name = t!("Unnamed").into();
     }
     Item {
         source: source.clone(),
@@ -205,7 +206,7 @@ fn item(source: &Source, raw: Raw) -> Item {
         file,
         publisher,
         enabled: raw.enabled,
-        locked: raw.locked,
+        locked: raw.locked.map(lang::get),
     }
 }
 
@@ -218,6 +219,7 @@ fn is_host(file: &Path) -> bool {
 
 /// Where Windows keeps the on/off records of a source, if it is one with such records.
 fn approved(source: &Source) -> Option<(Root, String)> {
+    // lang: no
     let (root, key) = match source {
         Source::RunUser => (Root::User, "Run"),
         Source::RunMachine => (Root::Machine, "Run"),
@@ -433,9 +435,9 @@ fn task(task: &IRegisteredTask) -> Result<Option<Raw>> {
             } else if let Ok(com) = action.cast::<IComHandlerAction>() {
                 com.ClassId(&mut a)?;
                 com.Data(&mut b)?;
-                format!("COM class {} {}", text(&a), text(&b))
+                format!("COM class {} {}", text(&a), text(&b)) // lang: no
             } else {
-                "Shows a message or sends one".into()
+                t!("Shows a message or sends one").into()
             });
         }
         let command = commands.join("; ");
@@ -471,7 +473,7 @@ fn store() -> Result<Vec<Raw>> {
         };
         for task in reg::subkeys(user, &format!(r"{STORE}\{family}"))? {
             let id = format!(r"{family}\{task}");
-            let state = readable(reg::number(user, &format!(r"{STORE}\{id}"), "State"))?;
+            let state = readable(reg::number(user, &format!(r"{STORE}\{id}"), "State"))?; // lang: no
             if state == Some(None) {
                 continue; // something else that Windows notes about the app
             }

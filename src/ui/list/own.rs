@@ -7,13 +7,14 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::lang;
 use crate::model::*;
 use crate::pack;
 use crate::recorder::lock;
 use crate::ui::fmt;
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::kit::rect;
-use crate::ui::monitor::{Monitor, View};
+use crate::ui::monitor::{without_middle, Monitor, View};
 use crate::ui::parts::{self, LABEL, SMALL};
 use crate::ui::theme::Theme;
 use crate::ui::timebar::{app_value, Range};
@@ -152,23 +153,26 @@ pub(super) fn nothing(own: &Own, view: &View) -> (&'static str, &'static str) {
     let disk = view.measure == Measure::Disk;
     let past = view.pinned.is_some() || matches!(view.range, Range::Fixed(..));
     match (own.known, disk) {
-        (true, true) => ("No app used this disk in this time", ""),
-        (true, false) => ("No app used this graphics card in this time", ""),
-        _ if own.busy && !past => (BUSY, "This is tried again every minute."),
-        (_, true) if past => ("Which app used this disk is not known for this time", ""),
-        (_, true) => (
-            "Which app uses this disk is not known now",
-            "Windows has not said it yet. This is tried again by itself.",
-        ),
-        (_, false) if past => (
-            "Which app used this graphics card is not known for this time",
+        (true, true) => (t!("No app used this disk in this time"), ""),
+        (true, false) => (t!("No app used this graphics card in this time"), ""),
+        _ if own.busy && !past => (lang::get(BUSY), t!("This is tried again every minute.")),
+        (_, true) if past => (
+            t!("Which app used this disk is not known for this time"),
             "",
         ),
-        (_, false) => ("Which app uses this graphics card is not known now", ""),
+        (_, true) => (
+            t!("Which app uses this disk is not known now"),
+            t!("Windows has not said it yet. This is tried again by itself."),
+        ),
+        (_, false) if past => (
+            t!("Which app used this graphics card is not known for this time"),
+            "",
+        ),
+        (_, false) => (t!("Which app uses this graphics card is not known now"), ""),
     }
 }
 
-const BUSY: &str = "Too much disk activity to tell the apps apart";
+const BUSY: &str = n!("Too much disk activity to tell the apps apart");
 
 /// The line above the list: what it is about, and the way back.
 pub(super) fn draw_head(m: &Monitor, g: &mut Gfx, ui: &mut Ui, list: Rect, t: &Theme) {
@@ -177,42 +181,58 @@ pub(super) fn draw_head(m: &Monitor, g: &mut Gfx, ui: &mut Ui, list: Rect, t: &T
     };
     let line = rect(list.x, list.y - ROOM, list.w, 28.0);
     let past = view.pinned.is_some() || matches!(view.range, Range::Fixed(..));
-    let verb = if past { "used" } else { "use" };
-    let name = m.device_name().unwrap_or("this device");
-    let what = format!("Apps that {verb} {name}");
+    let name = m.device_name().unwrap_or(t!("this device"));
+    let about = |name: &str| match past {
+        true => tf!("Apps that used {name}", name = name),
+        false => tf!("Apps that use {name}", name = name),
+    };
+    let what = about(name);
     let mut more = match (view.pinned, view.range) {
-        (Some(t), _) => format!("at {}", fmt::axis_time(t, 600)),
-        (None, Range::Live(secs)) if secs <= RING_SECS => "now or in the last 5 minutes".into(),
-        _ if own.sums => "in all of the time shown".into(),
-        _ => "on average in the time shown".into(),
+        (Some(t), _) => tf!("at {time}", time = fmt::axis_time(t, 600)),
+        (None, Range::Live(secs)) if secs <= RING_SECS => t!("now or in the last 5 minutes").into(),
+        _ if own.sums => t!("in all of the time shown").into(),
+        _ => t!("on average in the time shown").into(),
     };
     if own.busy && !past {
-        more = BUSY.into();
+        more = lang::get(BUSY).into();
     }
     let whole = m.list.whole.filter(|_| view.measure == Measure::Disk);
     let part = whole.map_or(0, |w| own.lost.saturating_mul(100) / w);
     if part > 0 {
-        more = format!("{more}, {part}% not assigned");
+        more = tf!("{more}, {part}% not assigned", more = more, part = part);
     }
 
     let text = match view.measure {
-        Measure::Disk => "Show all disks",
-        _ => "Show all GPUs",
+        Measure::Disk => t!("Show all disks"),
+        _ => t!("Show all GPUs"),
     };
     let w = parts::plain_width(g, text);
     // Its text ends where the values do.
     let button = rect(line.x + line.w - w, line.y, w, line.h);
     parts::plain(g, ui, SHOW_ALL, button, text, None, text, t);
     let end = button.x - 8.0;
-    let more_w = g.text_width(&more, SMALL).ceil() + 1.0;
+    let mut more_w = g.text_width(&more, SMALL).ceil() + 1.0;
+    let whole_w = g.text_width(&what, LABEL).ceil() + 1.0;
+    // Too little would be left of the name.
+    let alone = end - line.x - more_w - 8.0 < whole_w.min(200.0);
+    if alone {
+        more_w = 0.0;
+    }
     // The name gives way: it is also in the line above.
     let room = (end - line.x - more_w - 8.0).max(120.0);
-    let what_w = (g.text_width(&what, LABEL).ceil() + 1.0).min(room);
+    let mut short = what.clone();
+    if g.text_width(&what, LABEL).ceil() + 1.0 > room {
+        let rest = g.text_width(&what, LABEL) - g.text_width(name, LABEL) + 2.0;
+        short = about(&without_middle(g, name, LABEL, (room - rest).max(0.0)));
+    }
+    let what_w = (g.text_width(&short, LABEL).ceil() + 1.0).min(room);
     let at = rect(line.x, line.y, what_w, line.h);
-    g.text(&what, at, LABEL, t.text, Align::Left);
+    g.text(&short, at, LABEL, t.text, Align::Left);
     let x = at.x + what_w + 8.0;
-    let at = rect(x, line.y, (end - x).max(0.0), line.h);
-    g.text(&more, at, SMALL, t.text_secondary, Align::Left);
+    if !alone {
+        let at = rect(x, line.y, (end - x).max(0.0), line.h);
+        g.text(&more, at, SMALL, t.text_secondary, Align::Left);
+    }
     let all = rect(line.x, line.y, end - line.x, line.h);
     let said = format!("{what} {more}");
     ui.add(Widget::new(HEADLINE, Role::Text, all, said));

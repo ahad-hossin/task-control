@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use std::mem::take;
 use std::sync::{Arc, Mutex};
 
+use crate::lang;
 use crate::model::{Level, Measure, Row, D_TEMP, S_CPU_TEMP, S_E_CPU, S_E_EST, S_E_GPU, S_E_LOSS};
 use crate::pack;
 use crate::recorder::{lock, Reply, Shared, DEV_GPU};
@@ -39,8 +40,8 @@ const INSTALL: u32 = POWER_IDS.start + 2;
 const LAYERS: [(&str, usize); 4] = [
     ("CPU", S_E_CPU),
     ("GPU", S_E_GPU),
-    ("Other parts", S_E_EST),
-    ("Power supply", S_E_LOSS),
+    (n!("Other parts"), S_E_EST),
+    (n!("Power supply"), S_E_LOSS),
 ];
 const ESTIMATED: usize = 2;
 /// Seconds until the energy of today is asked for again.
@@ -171,16 +172,16 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             m.commands.push(Cmd::Ask(Dialog {
                 owner: Page::Monitor.owner(),
                 tag: INSTALL,
-                title: "Turn on CPU temperature?".into(),
+                title: t!("Turn on CPU temperature?").into(),
                 text:
-                    "To read the CPU temperature, Task Control needs a driver (PawnIO, by \
+                    t!("To read the CPU temperature, Task Control needs a driver (PawnIO, by \
                        namazso, signed by Microsoft). If it is not on this PC yet, it is installed \
-                       now.\nIt can be removed at any time in Settings or by removing Task Control."
+                       now.\nIt can be removed at any time in Settings or by removing Task Control.")
                         .into(),
                 check: None,
                 buttons: vec![
-                    ("Cancel".into(), Look::Plain),
-                    ("Turn on".into(), Look::Main),
+                    (t!("Cancel").into(), Look::Plain),
+                    (t!("Turn on").into(), Look::Main),
                 ],
             }));
             true
@@ -297,7 +298,7 @@ pub fn lines(m: &Monitor, t: i64) -> Vec<(&'static str, String)> {
         return Vec::new();
     };
     let all = layers_at(track, p).into_iter().enumerate();
-    all.filter_map(|(i, v)| Some((LAYERS[i].0, watts(i, v?))))
+    all.filter_map(|(i, v)| Some((lang::get(LAYERS[i].0), watts(i, v?))))
         .collect()
 }
 
@@ -328,7 +329,7 @@ pub fn items(m: &Monitor) -> Vec<Item> {
                 let value = v.map(|v| watts(layer, v as f64));
                 out.push(Item {
                     room: "~888 W",
-                    ..item(name.into(), value, Some(layer))
+                    ..item(lang::get(name).into(), value, Some(layer))
                 });
             }
         }
@@ -339,16 +340,16 @@ pub fn items(m: &Monitor) -> Vec<Item> {
             } else {
                 format!("~{text}")
             };
-            out.push(item("Today".into(), Some(text), None));
+            out.push(item(t!("Today").into(), Some(text), None));
         }
         return out;
     }
     let cpu = m.sys.v[S_CPU_TEMP].map(fmt::temp);
     let state = match &*lock(&m.shared.cpu_temp) {
         _ if cpu.is_some() => None,
-        _ if m.power.turning.is_some() => Some("Turning on\u{2026}".to_string()),
-        Driver::Working => Some("Turning on\u{2026}".into()),
-        Driver::Unsupported => Some("This processor is not supported".into()),
+        _ if m.power.turning.is_some() => Some(t!("Turning on\u{2026}").to_string()),
+        Driver::Working => Some(t!("Turning on\u{2026}").into()),
+        Driver::Unsupported => Some(t!("This processor is not supported").into()),
         Driver::NoAnswer(why) => Some(why.clone()),
         Driver::Ready { .. } => Some("\u{2013}".into()),
         Driver::Off | Driver::NotInstalled => lock(&m.power.failed).clone(),
@@ -358,7 +359,7 @@ pub fn items(m: &Monitor) -> Vec<Item> {
     }
     for &(id, temp) in &m.power.temps {
         let name = m.details.devices.iter().find(|d| d.id == id);
-        let name = name.map_or("Sensor".into(), |d| d.name.clone());
+        let name = name.map_or(t!("Sensor").into(), |d| d.name.clone());
         out.push(item(name.into(), Some(fmt::temp(temp)), None));
     }
     out
@@ -368,14 +369,14 @@ pub fn items(m: &Monitor) -> Vec<Item> {
 /// its main control, beside the headline.
 pub fn button(m: &Monitor) -> Option<(u32, &'static str)> {
     match m.view.measure {
-        Measure::Power => Some((COST, "Cost")),
+        Measure::Power => Some((COST, t!("Cost"))),
         Measure::Temp => {
             let off = matches!(
                 *lock(&m.shared.cpu_temp),
                 Driver::Off | Driver::NotInstalled | Driver::NoAnswer(_)
             );
             let can = off && m.power.turning.is_none() && m.sys.v[S_CPU_TEMP].is_none();
-            can.then_some((TURN_ON, "Turn on CPU temperature"))
+            can.then_some((TURN_ON, t!("Turn on CPU temperature")))
         }
         _ => None,
     }

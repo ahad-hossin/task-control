@@ -7,7 +7,7 @@ owns the SQLite database, and a Direct2D window exists only while it is open.
 
 **Stack:** Rust 1.97 (MSVC), `windows` 0.101.0, `rusqlite` 0.43 with bundled SQLite.
 
-Spec: [design](../specs/2026-12-26-task-control-design.md). UI: [notes](../../ui-notes.md).
+Spec: [design](../specs/2026-12-26-task-control-design.md).
 Each task is done by one coding agent run. Its proof must pass before the next task that depends on it starts.
 
 ## 0. Global rules

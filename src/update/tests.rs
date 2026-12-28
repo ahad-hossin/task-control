@@ -71,7 +71,7 @@ impl Drop for Signer {
     }
 }
 
-pub(super) fn text() -> String {
+pub(crate) fn text() -> String {
     let hash = "0f".repeat(32);
     format!(
         "Task Control update 1\nversion 0.2.0\nsize 4711\nsha256 {hash}\nmin_schema 5\n\
@@ -473,7 +473,8 @@ fn another_place_is_not_asked() {
 fn anything_but_the_file_is_refused() {
     let login = "WWW-Authenticate: NTLM\r\nWWW-Authenticate: Negotiate\r\nContent-Length: 2\r\n";
     for bad in [
-        answer("404 Not Found", "Content-Length: 2\r\n", "no"),
+        answer("403 Forbidden", "Content-Length: 2\r\n", "no"),
+        answer("410 Gone", "Content-Length: 2\r\n", "no"),
         answer("204 No Content", "", ""),
         answer("206 Partial Content", "Content-Length: 2\r\n", "no"),
         answer("500 Broken", "Content-Length: 2\r\n", "no"),
@@ -490,6 +491,10 @@ fn anything_but_the_file_is_refused() {
         );
         assert!(!asked[0].contains("Authorization"));
     }
+    // Only this one says that there is no such file.
+    let missing = answer("404 Not Found", "Content-Length: 2\r\n", "no");
+    let (result, out, _) = asked("a", 100, &[&missing]);
+    assert_eq!((result, out.as_str()), (Err(Failure::NotFound), ""));
 }
 
 #[test]
@@ -650,7 +655,7 @@ fn a_child_brings_the_file() {
 fn a_child_says_why_it_failed() {
     let (base, server) = serve(&[&answer("404 Not Found", "", "no")]);
     let (result, out) = received(&format!("get|{base}a"), 100);
-    assert_eq!((result, out.len()), (Err(Failure::BadAnswer), 0));
+    assert_eq!((result, out.len()), (Err(Failure::NotFound), 0));
     server.join().unwrap();
     use Failure::*;
     for (code, wanted) in [

@@ -143,43 +143,43 @@ impl Col {
     /// In the head.
     fn name(self) -> &'static str {
         match self {
-            Name => "Name",
-            Status => "Status",
+            Name => t!("Name"),
+            Status => t!("Status"),
             Cpu => "CPU",
-            Mem => "Memory",
-            Disk => "Disk",
-            Read => "Read",
-            Write => "Write",
-            Net => "Network",
-            Down => "Down",
-            Up => "Up",
+            Mem => t!("Memory"),
+            Disk => t!("Disk"),
+            Read => t!("Read"),
+            Write => t!("Write"),
+            Net => t!("Network"),
+            Down => t!("Down"),
+            Up => t!("Up"),
             Gpu => "GPU",
-            Vram => "GPU mem",
-            Power => "Power",
-            Threads => "Threads",
-            Handles => "Handles",
-            Prio => "Priority",
+            Vram => t!("GPU mem"),
+            Power => t!("Power"),
+            Threads => t!("Threads"),
+            Handles => t!("Handles"),
+            Prio => t!("Priority"),
             Pid => "PID",
-            User => "User",
-            Admin => "Admin",
-            Since => "Since",
-            Publisher => "Publisher",
-            Path => "Path",
-            Command => "Command line",
+            User => t!("User"),
+            Admin => t!("Admin"),
+            Since => t!("Since"),
+            Publisher => t!("Publisher"),
+            Path => t!("Path"),
+            Command => t!("Command line"),
         }
     }
 
     /// In the menu and for a screen reader.
     fn title(self) -> &'static str {
         match self {
-            Read => "Disk read",
-            Write => "Disk write",
-            Down => "Download",
-            Up => "Upload",
-            Vram => "Graphics memory",
-            Pid => "Process ID (PID)",
-            Admin => "Administrator rights",
-            Since => "Running since",
+            Read => t!("Disk read"),
+            Write => t!("Disk write"),
+            Down => t!("Download"),
+            Up => t!("Upload"),
+            Vram => t!("Graphics memory"),
+            Pid => t!("Process ID (PID)"),
+            Admin => t!("Administrator rights"),
+            Since => t!("Running since"),
             other => other.name(),
         }
     }
@@ -747,11 +747,11 @@ impl State {
         let slow = group.is_some_and(|g| g.procs.iter().any(|&i| self.is_slow(&self.procs[i])));
         let mut out = Vec::new();
         if self.live && group.is_none() {
-            return vec!["Ended"];
+            return vec![t!("Ended")];
         }
-        out.extend(hung.then_some("Not responding"));
+        out.extend(hung.then_some(t!("Not responding")));
         out.extend(super::state_marks(&row.state));
-        out.extend(slow.then_some("Efficiency"));
+        out.extend(slow.then_some(t!("Efficiency")));
         out
     }
 

@@ -2,8 +2,8 @@
 
 A light Windows 11 task manager with permanent history, written in Rust.
 
-**Status:** 0.1.0 is the first version that can be installed and used every day. It is in English.
-Spanish, German and updates from within the program come next.
+**Status:** 0.2.0 speaks English, German and Spanish and can update itself. A real update from one published
+version to the next has not been tried yet.
 
 ## What it does
 
@@ -13,9 +13,10 @@ Spanish, German and updates from within the program come next.
 - Estimate electricity use and cost per app
 - Replace Windows Task Manager, if you choose to
 
-It makes no network requests unless you turn on updates. History stays on your PC.
+It makes no network requests unless you let it look for updates; the setup asks. History stays on your PC.
 
-Updates are not available yet.
+You can also look once with "Check now", in Settings or in About, which leaves the daily look off. Only a
+version signed with one of the two keys of this project is installed.
 
 ## Targets
 
@@ -29,7 +30,6 @@ Updates are not available yet.
 ## Documents
 
 - [Design spec](docs/superpowers/specs/2026-12-26-task-control-design.md)
-- [UI notes](docs/ui-notes.md)
 
 ## Development
 
@@ -39,4 +39,11 @@ Work happens on short-lived branches and reaches `main` through pull requests. C
 ## Credits
 
 Icons: [Solar](https://www.figma.com/community/file/1166831539721848736) by 480 Design,
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Font: Roboto,
+[SIL Open Font License](assets/fonts/LICENSE.txt). Motion and glass: parts of
+[Smooth](https://github.com/fursonek/smooth), [MIT](assets/motion/LICENSE.txt). CPU temperature:
+[PawnIO](https://github.com/namazso/PawnIO) by namazso, [GPL 2 or later and LGPL 2.1](assets/pawnio/README.txt).
+
+## License
+
+[GNU General Public License 3.0](LICENSE). The parts named above keep their own licenses.

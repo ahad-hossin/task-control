@@ -23,24 +23,24 @@ impl Sort {
 
     pub fn name(self) -> &'static str {
         match self {
-            Sort::Name => "Name",
-            Sort::Installed => "Installed",
-            Sort::Used => "Last used",
-            Sort::Size => "Size",
+            Sort::Name => t!("Name"),
+            Sort::Installed => t!("Installed", "date"),
+            Sort::Used => t!("Last used"),
+            Sort::Size => t!("Size"),
         }
     }
 
     /// The order in words, as the first click gives it or the other way round.
     pub fn order(self, back: bool) -> &'static str {
         match (self, back) {
-            (Sort::Name, false) => "A to Z",
-            (Sort::Name, true) => "Z to A",
-            (Sort::Installed, false) => "newest first",
-            (Sort::Installed, true) => "oldest first",
-            (Sort::Used, false) => "longest ago first",
-            (Sort::Used, true) => "latest first",
-            (Sort::Size, false) => "largest first",
-            (Sort::Size, true) => "smallest first",
+            (Sort::Name, false) => t!("A to Z"),
+            (Sort::Name, true) => t!("Z to A"),
+            (Sort::Installed, false) => t!("newest first"),
+            (Sort::Installed, true) => t!("oldest first"),
+            (Sort::Used, false) => t!("longest ago first"),
+            (Sort::Used, true) => t!("latest first"),
+            (Sort::Size, false) => t!("largest first"),
+            (Sort::Size, true) => t!("smallest first"),
         }
     }
 
@@ -80,16 +80,12 @@ pub(super) fn ago(t: i64, now: i64) -> String {
     let day = |t| fmt::day_start(t).unwrap_or(t);
     // A day has 23 or 25 hours when the clocks change.
     let days = (day(now) - day(t) + DAY / 2).div_euclid(DAY).max(0);
-    let of = |n: i64, unit: &str| match n {
-        1 => format!("1 {unit} ago"),
-        n => format!("{n} {unit}s ago"),
-    };
     match days {
-        0 => "Today".into(),
-        1 => "Yesterday".into(),
-        2..=30 => of(days, "day"),
-        31..=364 => of(days / 30, "month"),
-        _ => of(days / 365, "year"),
+        0 => t!("Today").into(),
+        1 => t!("Yesterday").into(),
+        2..=30 => tn!(n = days, "{n} day ago", "{n} days ago"),
+        31..=364 => tn!(n = days / 30, "{n} month ago", "{n} months ago"),
+        _ => tn!(n = days / 365, "{n} year ago", "{n} years ago"),
     }
 }
 
@@ -100,8 +96,15 @@ fn date(t: i64, now: i64) -> String {
         return day;
     }
     let year = fmt::axis_time(t, 1000 * DAY);
-    let part = |s: &str, end: char| s.split(end).next().unwrap_or_default().to_string();
-    format!("{} {}", part(&day, ' '), part(&year, '-'))
+    // The day stands before the month in other languages.
+    let month = day
+        .split(' ')
+        .find(|p| !p.starts_with(|c: char| c.is_ascii_digit()));
+    tf!(
+        "{month} {year}",
+        month = month.unwrap_or_default(),
+        year = year.split('-').next().unwrap_or_default()
+    )
 }
 
 /// A cell of the list. What is not known is a dash.
@@ -111,31 +114,29 @@ pub(super) fn cell(a: &App, column: Sort, now: i64) -> String {
         Sort::Installed => a.date.map_or("\u{2013}".into(), |t| date(t, now)),
         Sort::Used => match a.last_used {
             Some(t) => ago(t, now),
-            None if watched(a) => "Not seen".into(),
+            None if watched(a) => t!("Not seen").into(),
             None => "\u{2013}".into(),
         },
         Sort::Size => a.size.map_or("\u{2013}".into(), fmt::bytes),
     }
 }
 
+/// The longest values that a cell can have, besides the date and the size.
+pub(super) fn longest(now: i64) -> [String; 4] {
+    let past = |days| ago(now - days * DAY, now);
+    [past(1), past(30), past(364), t!("Not seen").into()]
+}
+
 /// The same in a sentence of its own, for the open row and the screen reader.
 pub(super) fn fact(a: &App, column: Sort, now: i64) -> String {
     match column {
         Sort::Used if a.last_used.is_none() && watched(a) => {
-            "Not seen running since Task Control watches".into()
+            t!("Not seen running since Task Control watches").into()
         }
         _ => match cell(a, column, now) {
-            c if c == "\u{2013}" => "Not known".into(),
+            c if c == "\u{2013}" => t!("Not known").into(),
             c => c,
         },
-    }
-}
-
-/// `1 thing`, `14 things`.
-pub(super) fn count(n: usize, one: &str, many: &str) -> String {
-    match n {
-        1 => format!("1 {one}"),
-        n => format!("{n} {many}"),
     }
 }
 
@@ -175,15 +176,15 @@ impl Sum {
     pub fn size(&self) -> String {
         match (self.files, self.more, self.bytes) {
             (0, ..) => String::new(),
-            (_, true, 0) => "size not known".into(),
-            (_, true, b) => format!("more than {}", fmt::bytes(b)),
+            (_, true, 0) => t!("size not known").into(),
+            (_, true, b) => tf!("more than {size}", size = fmt::bytes(b)),
             (_, false, b) => fmt::bytes(b),
         }
     }
 
     /// `14 things, 312 MB`.
     pub fn words(&self) -> String {
-        let n = count(self.n(), "thing", "things");
+        let n = tn!(n = self.n(), "{n} thing", "{n} things");
         match self.size() {
             s if s.is_empty() => n,
             s => format!("{n}, {s}"),
@@ -225,7 +226,7 @@ fn short(folder: &Path) -> String {
     let all = folder.display().to_string();
     let lower = all.to_ascii_lowercase(); // as long as `all`
     if lower.contains(r"\windows\start menu") {
-        return "Start menu".into();
+        return t!("Start menu").into();
     }
     let users = format!(r"{}\users\", windows_dir()[..2].to_ascii_lowercase());
     match lower.strip_prefix(&users).and_then(|rest| rest.find('\\')) {
@@ -272,17 +273,22 @@ pub(super) fn describe(app: &App, what: &What) -> Named {
             entry(
                 "blocks",
                 name,
-                format!("Registry, {k}"),
+                tf!("Registry, {key}", key = k),
                 format!(r"{}\{k}", root(h)),
             )
         }
         What::Value(h, k, v) => {
-            let v = if v.is_empty() { "(Default)" } else { v };
-            let full = format!("{}\\{k}\nValue {v}", root(h));
-            entry("blocks", v, format!("Registry, {k}, {v}"), full)
+            let v = if v.is_empty() { t!("(Default)") } else { v };
+            let full = format!("{}\\{k}\n{}", root(h), tf!("Value {name}", name = v));
+            entry(
+                "blocks",
+                v,
+                tf!("Registry, {key}, {name}", key = k, name = v),
+                full,
+            )
         }
         What::Service(id) => {
-            let text = format!("Service {id}");
+            let text = tf!("Service {name}", name = id);
             entry("server_square", id, text.clone(), text)
         }
     }
@@ -299,30 +305,35 @@ pub(super) fn question(app: &App, finds: &[Find]) -> (String, String) {
         let more = unsure.len().saturating_sub(3);
         let mut names = unsure[..unsure.len().min(3)].join(", ");
         if more > 0 {
-            names = format!("{names} and {more} more");
+            names = tf!("{names} and {more} more", names = names, more = more);
         }
-        let n = match unsure.len() {
-            1 => "One".to_string(),
-            n => n.to_string(),
-        };
-        text.push(format!("{n} of them may belong to another app: {names}."));
+        text.push(tn!(
+            n = unsure.len(),
+            "One of them may belong to another app: {names}.",
+            "{n} of them may belong to another app: {names}.",
+            names = names
+        ));
     }
     if sum.files > 0 {
-        let what = count(sum.files, "file or folder goes", "files and folders go");
-        text.push(format!("{what} to the Recycle Bin ({}).", sum.size()));
+        text.push(tn!(
+            n = sum.files,
+            "{n} file or folder goes to the Recycle Bin ({size}).",
+            "{n} files and folders go to the Recycle Bin ({size}).",
+            size = sum.size()
+        ));
     }
     if sum.entries > 0 {
-        let what = count(
-            sum.entries,
-            "registry entry is saved first and then removed. You can put it back.",
-            "registry entries are saved first and then removed. You can put them back.",
-        );
-        text.push(what);
+        text.push(tn!(
+            n = sum.entries,
+            "{n} registry entry is saved first and then removed. You can put it back.",
+            "{n} registry entries are saved first and then removed. You can put them back."
+        ));
     }
-    let title = format!(
-        "Remove {} of {}?",
-        count(sum.n(), "thing", "things"),
-        app.name
+    let title = tn!(
+        n = sum.n(),
+        "Remove {n} thing of {app}?",
+        "Remove {n} things of {app}?",
+        app = app.name
     );
     (title, text.join("\n\n"))
 }
@@ -331,21 +342,23 @@ pub(super) fn question(app: &App, finds: &[Find]) -> (String, String) {
 pub(super) fn outcome(o: &Outcome) -> (String, String) {
     let n = (o.files + o.entries) as usize;
     if n == 0 {
-        return ("Nothing was removed".into(), String::new());
+        return (t!("Nothing was removed").into(), String::new());
     }
-    let mut title = format!("Removed {}", count(n, "thing", "things"));
+    let mut title = tn!(n, "Removed {n} thing", "Removed {n} things");
     if o.bytes > 0 {
         title = format!("{title}, {}", fmt::bytes(o.bytes));
     }
     let mut text = Vec::new();
     if o.files > 0 {
-        text.push("Files are in the Recycle Bin. To bring one back, choose Restore there.");
+        let restore = t!("Files are in the Recycle Bin. To bring one back, choose Restore there.");
+        text.push(restore.to_string());
     }
     if o.backup.is_some() {
-        text.push(
+        text.push(tf!(
             "The registry entries were saved. You can put them back here, or later under \
-             \"Removed earlier\" above the list.",
-        );
+             \"{button}\" above the list.",
+            button = t!("Removed earlier")
+        ));
     }
     (title, text.join(" "))
 }

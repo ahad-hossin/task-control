@@ -391,11 +391,33 @@ pub(super) fn talk(
     if describe_handle(*pipe, SE_KERNEL_OBJECT).is_none_or(|d| d.owner != owner) {
         return Err(absent());
     }
-    let answer = new_event().and_then(|event| {
-        send(*pipe, *event, None, end, bytes).ok()?;
-        receive(*pipe, *event, None, end, MAX_ANSWER).ok()
+    let answer = new_event().ok_or(Cut::Failed).and_then(|event| {
+        send(*pipe, *event, None, end, bytes)?;
+        receive(*pipe, *event, None, end, MAX_ANSWER)
     });
-    Ok(answer.unwrap_or_else(|| encode_answer(Status::Failed, "")))
+    drop(pipe); // or the name would stay as long as we have it
+    match answer {
+        Ok(answer) => Ok(answer),
+        // The question came just as the access was switched off or the program ended.
+        Err(Cut::Gone) if vanishes(name) => Err(absent()),
+        Err(_) => Ok(encode_answer(Status::Failed, "")),
+    }
+}
+
+/// Whether the server that has just hung up also takes its pipe away, within a second. One that goes
+/// on listens again at once.
+fn vanishes(name: PCWSTR) -> bool {
+    let end = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < end {
+        // SAFETY: `talk` keeps the name, which ends in a NUL.
+        if unsafe { WaitNamedPipeW(name, 50) }.as_bool() {
+            return false;
+        }
+        if last_error_is(ERROR_FILE_NOT_FOUND) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Why a transfer did not happen.
@@ -1066,6 +1088,40 @@ pub(super) mod tests {
         }
         assert_eq!(say(name, b"hello").unwrap(), b"hello");
         server.end();
+    }
+
+    #[test]
+    fn a_question_during_the_switch_off_hears_that_nobody_is_there() {
+        for goes in [true, false] {
+            let name = new_name();
+            let mut server = Server::open(&name, &test_rights()).unwrap();
+            let theirs = name.clone();
+            let asks = thread::spawn(move || {
+                let first = say(&theirs, b"x");
+                if !goes {
+                    let _ = say(&theirs, b"y"); // so that `next` below ends
+                }
+                first
+            });
+            let stop = Stop::new().unwrap();
+            // The first one hangs up without an answer.
+            let conn = server.next(stop.handle()).unwrap();
+            conn.read().unwrap();
+            drop(conn);
+            if goes {
+                sleep(MS(200));
+            } else {
+                drop(server.next(stop.handle()));
+            }
+            drop(server);
+            let failed = Ok(encode_answer(Status::Failed, ""));
+            let heard = asks.join().unwrap();
+            assert!(if goes {
+                heard.is_err()
+            } else {
+                heard == failed
+            });
+        }
     }
 
     #[test]

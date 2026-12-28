@@ -69,7 +69,7 @@ fn seen(p: &mut Settings) -> Vec<(u32, String)> {
 
 fn buttons(p: &mut Settings) -> Vec<String> {
     let all = seen(p).into_iter();
-    let all = all.filter(|w| [GO, COPY, WHAT, AWAY].contains(&w.0));
+    let all = all.filter(|w| [GO, COPY, WHAT, AWAY, LOOK].contains(&w.0));
     all.map(|w| w.1).collect()
 }
 
@@ -97,7 +97,9 @@ fn the_row_says_how_it_is() {
     let (mut p, case, _rx) = begin("row");
     p.open_topic(Topic::Start, FIND);
     assert_eq!(p.control(Row::Updates), Control::Choice("Off"));
-    assert_eq!(says(&p), "Off. Task Control stays offline.");
+    let off = format!("Off. Only \"Check now\" asks GitHub.\n{GITHUB}");
+    assert_eq!(says(&p), off);
+    assert_eq!(buttons(&mut p), ["Check now"]);
     assert_eq!(has(&mut p, 0).unwrap(), "Look for updates, Off");
 
     // The menu, and what it does.
@@ -120,12 +122,13 @@ fn the_row_says_how_it_is() {
     look(&mut p, &case);
     let offline = "GitHub cannot be reached. Is this PC connected to the internet?";
     assert_eq!(says(&p), format!("{offline}\n{GITHUB}"));
-    assert!(p.offer().is_none(), "no warning");
+    assert_eq!(buttons(&mut p), ["Check now"], "no warning");
+    assert_eq!(has(&mut p, HEAD), None);
 
     case.has("0.0.1");
     look(&mut p, &case);
     let ours = env!("CARGO_PKG_VERSION");
-    let newest = format!("Version {ours} is the newest. Looked today, ");
+    let newest = format!("Task Control {ours} is the newest. Looked today, ");
     assert!(says(&p).starts_with(&newest), "{}", says(&p));
     assert!(says(&p).ends_with(&format!(".\n{GITHUB}")));
     // Once more is not another look.
@@ -135,18 +138,59 @@ fn the_row_says_how_it_is() {
 
     press_on(&mut p, SET_OFF);
     assert_eq!(p.setting("updates"), "0");
-    assert_eq!(says(&p), "Off. Task Control stays offline.");
+    assert_eq!(says(&p), off);
 
     // Not installed: the way that is there already.
     let (mut p, _rx) = lively(false);
     p.update = Some(Shown::NotInstalled);
     assert_eq!(says(&p), "Install Task Control to get updates.");
+    p.open_topic(Topic::Start, FIND);
+    assert!(buttons(&mut p).is_empty());
     assert_eq!(p.control(Row::Updates), p.control(Row::Start));
     p.on_event(&Event::Action(id(0)));
     let Some(Cmd::Ask(d)) = p.commands().pop() else {
         panic!("does not ask");
     };
     assert_eq!(d.title, "Install Task Control?");
+}
+
+#[test]
+fn check_now_looks_once_while_updates_are_off() {
+    let (mut p, case, _rx) = begin("check");
+    p.open_topic(Topic::Start, FIND);
+    p.on_event(&Event::Focus(Some(id(LOOK))));
+    press_on(&mut p, LOOK);
+    let looking = format!("Looking for a new version\u{2026}\n{GITHUB}");
+    assert_eq!(says(&p), looking);
+    let ui = draw(&mut p, &light());
+    assert!(!ui.get(id(LOOK)).unwrap().enabled, "not twice");
+    case.has_nothing();
+    assert_eq!(case.at(cost::unix_now()), 1);
+    p.on_event(&Event::QueryDone);
+    let none = format!("No new version is published.\n{GITHUB}");
+    assert_eq!(says(&p), none);
+
+    press_on(&mut p, LOOK);
+    case.has_text(&news(5, &[]));
+    assert_eq!(case.at(cost::unix_now()), 1);
+    p.on_event(&Event::QueryDone);
+    assert_eq!(p.focus, Some(id(GO)), "the button is gone");
+    assert_eq!(has(&mut p, HEAD).unwrap(), "Version 900.0.0 is ready");
+    assert_eq!(buttons(&mut p), ["Update now", "Later"]);
+    // The daily look is as it was.
+    assert_eq!(p.setting("updates"), "");
+    assert_eq!(p.control(Row::Updates), Control::Choice("Off"));
+}
+
+#[test]
+fn the_start_page_says_the_version() {
+    let (mut p, _rx) = lively(true);
+    let ui = draw(&mut p, &light());
+    let version = ui.get(Row::About.id(TEXT)).unwrap();
+    let ours = env!("CARGO_PKG_VERSION");
+    assert_eq!(version.name, format!("Version {ours}"));
+    let exit = ui.get(Row::Exit.id(TEXT)).unwrap().rect;
+    assert!(version.rect.x + version.rect.w < exit.x);
 }
 
 #[test]
@@ -173,9 +217,9 @@ fn a_new_version_has_a_card_until_later() {
         assert_eq!(has(&mut p, HEAD).unwrap(), "Version 900.0.0 is ready");
         assert_eq!(
             has(&mut p, WORDS).unwrap(),
-            "Your history and settings stay. Task Control restarts once."
+            "Task Control restarts once, your history stays."
         );
-        assert_eq!(buttons(&mut p), ["Update", "What is new", "Later"]);
+        assert_eq!(buttons(&mut p), ["Update now", "What is new", "Later"]);
     }
     assert!(says(&p).starts_with("Looked today, "));
 
@@ -198,10 +242,9 @@ fn a_new_version_has_a_card_until_later() {
     assert_eq!(p.focus, Some(FIND));
     assert!(seen(&mut p).is_empty());
     p.open_topic(Topic::Start, FIND);
-    let text =
-        "Version 900.0.0 is ready. Your history and settings stay. Task Control restarts once.";
+    let text = "Version 900.0.0 is ready. Task Control restarts once, your history stays.";
     assert_eq!(says(&p), format!("{text}\n{GITHUB}"));
-    assert_eq!(buttons(&mut p), ["Update", "What is new"]);
+    assert_eq!(buttons(&mut p), ["Update now", "What is new", "Check now"]);
     assert_eq!(has(&mut p, HEAD), None);
 
     // Only for that version.
@@ -209,7 +252,7 @@ fn a_new_version_has_a_card_until_later() {
     case.has_text(&news(5, &[]).replace("900.0.0", "900.1.0"));
     look(&mut p, &case);
     assert_eq!(has(&mut p, HEAD).unwrap(), "Version 900.1.0 is ready");
-    assert_eq!(buttons(&mut p), ["Update", "Later"]);
+    assert_eq!(buttons(&mut p), ["Update now", "Later"]);
 }
 
 #[test]
@@ -229,7 +272,10 @@ fn a_version_for_the_hand_has_a_reason_and_an_address() {
     assert!(seen(&mut p).is_empty());
     p.open_topic(Topic::Start, FIND);
     assert!(says(&p).contains(BASE));
-    assert_eq!(buttons(&mut p), ["Copy address", "What is new"]);
+    assert_eq!(
+        buttons(&mut p),
+        ["Copy address", "What is new", "Check now"]
+    );
 }
 
 #[test]
@@ -256,7 +302,7 @@ fn a_download_is_seen_and_its_failure_too() {
     p.on_event(&Event::QueryDone);
     // The keyboard goes on where it was, and all is as before.
     assert_eq!(p.focus, Some(id(GO)));
-    assert_eq!(buttons(&mut p), ["Update", "Later"]);
+    assert_eq!(buttons(&mut p), ["Update now", "Later"]);
 
     case.loads(now);
     now.last = true;
@@ -305,6 +351,8 @@ fn it_is_reached_by_words_and_keys() {
         "updates",
         "new version",
         "version",
+        "check",
+        "check for updates",
         "offline",
         "internet",
         "github",
@@ -401,6 +449,11 @@ fn update_visual() {
             both("ready", &|| offered("p", &news(5, &lines)));
             only("off", &|_, _| ());
             only("looking", &|p, _| press_on(p, SET_DAILY));
+            only("unpublished", &|p, case| {
+                case.has_nothing();
+                press_on(p, LOOK);
+                case.at(cost::unix_now());
+            });
             only("nothing", &|p, case| {
                 press_on(p, SET_DAILY);
                 case.has("0.0.1");

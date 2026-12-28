@@ -103,7 +103,8 @@ pub(crate) fn identity(bytes: &[u8], index: u32) -> (String, String) {
         format!("{model}|{serial}")
     };
     let name = if model.is_empty() {
-        format!("Disk {index}")
+        // Its name in the history too.
+        format!("Disk {index}") // lang: no
     } else {
         model
     };

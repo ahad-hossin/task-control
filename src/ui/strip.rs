@@ -372,11 +372,11 @@ fn name(m: &Monitor, of: Source) -> Cow<'static, str> {
     match of {
         (Measure::Disk | Measure::Gpu, id) if parts_of(m).len() > 1 => {
             // Which of them it is.
-            part(id).map_or("Temperature".into(), |d| d.name.clone().into())
+            part(id).map_or(t!("Temperature").into(), |d| d.name.clone().into())
         }
-        (Measure::Disk, _) => "Disk temperature".into(),
-        (_, Some(_)) => "GPU temperature".into(),
-        (_, None) => "CPU temperature".into(),
+        (Measure::Disk, _) => t!("Disk temperature").into(),
+        (_, Some(_)) => t!("GPU temperature").into(),
+        (_, None) => t!("CPU temperature").into(),
     }
 }
 
@@ -481,9 +481,9 @@ pub fn draw_fact(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
         if !tells(m) {
             return r.x;
         }
-        let text = "CPU temperature is off";
+        let text = t!("CPU temperature is off");
         let at = rect(r.x - 8.0, r.y, parts::plain_width(g, text), r.h);
-        let name = "CPU temperature is off. Open the settings to turn it on";
+        let name = t!("CPU temperature is off. Open the settings to turn it on");
         parts::plain(g, ui, TURN_ON, at, text, None, name, t);
         return at.x + at.w + 8.0;
     };
@@ -510,12 +510,12 @@ pub fn draw_fact(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
     ui.add(Widget {
         action: LINE,
         selected: on,
-        value: now.unwrap_or("unknown".into()),
+        value: now.unwrap_or(t!("unknown").into()),
         ..Widget::new(
             LINE,
             Role::Switch,
             at,
-            format!("{} on the graph", name(m, of)),
+            tf!("{name} on the graph", name = name(m, of)),
         )
     });
     at.x + at.w + 8.0

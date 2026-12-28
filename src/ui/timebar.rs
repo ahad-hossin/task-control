@@ -34,6 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::db::pick_level;
+use crate::lang;
 use crate::model::*;
 use crate::recorder::{lock, Query, Reply};
 use crate::rollup::reconstruct;
@@ -102,15 +103,15 @@ pub enum Period {
 }
 
 const PERIODS: [(Period, &str); 9] = [
-    (Period::Min5, "5 minutes"),
-    (Period::Hour1, "1 hour"),
-    (Period::Hours3, "3 hours"),
-    (Period::Day1, "1 day"),
-    (Period::Days3, "3 days"),
-    (Period::Days30, "30 days"),
-    (Period::Year1, "1 year"),
-    (Period::AllTime, "All time"),
-    (Period::Custom, "Custom"),
+    (Period::Min5, n!("5 minutes")),
+    (Period::Hour1, n!("1 hour")),
+    (Period::Hours3, n!("3 hours")),
+    (Period::Day1, n!("1 day")),
+    (Period::Days3, n!("3 days")),
+    (Period::Days30, n!("30 days")),
+    (Period::Year1, n!("1 year")),
+    (Period::AllTime, n!("All time")),
+    (Period::Custom, n!("Custom")),
 ];
 
 impl Period {
@@ -129,7 +130,10 @@ impl Period {
     }
 
     fn label(self) -> &'static str {
-        PERIODS.iter().find(|p| p.0 == self).map_or("", |p| p.1)
+        PERIODS
+            .iter()
+            .find(|p| p.0 == self)
+            .map_or("", |p| lang::get(p.1))
     }
 }
 
@@ -527,11 +531,11 @@ fn failed(m: &mut Monitor) {
     let next = (st.retry.1 * 2).clamp(2, 64);
     st.retry = (next, next);
     st.note = Some(if !m.shared.recording.load(Relaxed) {
-        "History is off"
+        t!("History is off")
     } else if st.worked {
-        "History could not be read"
+        t!("History could not be read")
     } else {
-        "History is being opened"
+        t!("History is being opened")
     });
     no_mini(m);
     let st = &m.timebar;
@@ -982,13 +986,13 @@ fn custom_range(from: &str, to: &str, now: i64) -> Result<(i64, i64), (u32, &'st
         let t = fmt::parse_local(text).ok_or((id, wrong(text, fmt::parse_local)))?;
         let t = widest(text, t, id == FROM, local_text);
         if t > now {
-            return Err((id, "This time is still to come"));
+            return Err((id, t!("This time is still to come")));
         }
         Ok(t)
     };
     let (from, to) = (read(FROM, from)?, read(TO, to)?);
     if to <= from {
-        return Err((TO, "The end must be later than the start"));
+        return Err((TO, t!("The end must be later than the start")));
     }
     Ok((from, to))
 }
@@ -1005,16 +1009,16 @@ fn widest(text: &str, t: i64, start: bool, local: impl Fn(i64) -> String) -> i64
 fn wrong(text: &str, parse: impl Fn(&str) -> Option<i64>) -> &'static str {
     let shape = |c: char| if c.is_ascii_digit() { '0' } else { c };
     if text.chars().map(shape).collect::<String>() != "0000-00-00 00:00" {
-        return "Write it like 2026-12-26 14:30";
+        return t!("Write it like 2026-12-26 14:30");
     }
     let (day, time) = text.split_at(10);
     // At 12:00 no clock changes.
     if parse(&format!("{day} 12:00")).is_none() {
-        "There is no such date"
+        t!("There is no such date")
     } else if &time[1..3] > "23" || &time[4..] > "59" {
-        "There is no such time"
+        t!("There is no such time")
     } else {
-        "Clocks went forward and skipped this time"
+        t!("Clocks went forward and skipped this time")
     }
 }
 
@@ -1377,9 +1381,23 @@ fn range_text(m: &Monitor) -> String {
     let (from, to) = m.visible();
     let secs = to - from <= 600;
     let text = match m.view.range {
-        Range::Live(_) if m.timebar.period == Period::AllTime => "all time".into(),
-        Range::Live(_) => format!("last {}", m.timebar.period.label()),
-        Range::Fixed(..) => format!("{} to {}", when(m, from, secs), when(m, to, secs)),
+        Range::Live(_) if m.timebar.period == Period::AllTime => t!("all time").into(),
+        Range::Live(_) => match m.timebar.period {
+            Period::Hour1 => t!("last hour").into(),
+            Period::Day1 => t!("last day").into(),
+            Period::Year1 => t!("last 12 months").into(),
+            Period::Min5 => t!("last 5 minutes").into(),
+            Period::Hours3 => t!("last 3 hours").into(),
+            Period::Days3 => t!("last 3 days").into(),
+            Period::Days30 => t!("last 30 days").into(),
+            // A live range has one of the lengths above.
+            p => p.label().into(),
+        },
+        Range::Fixed(..) => tf!(
+            "{from} to {to}",
+            from = when(m, from, secs),
+            to = when(m, to, secs)
+        ),
     };
     match m.timebar.note {
         Some(note) => format!("{text}. {note}"),
@@ -1405,16 +1423,24 @@ fn pinned_text(m: &Monitor) -> Option<String> {
 pub fn spoken(m: &Monitor) -> String {
     let mut text = range_text(m);
     if let Some(pinned) = pinned_text(m) {
-        text = format!("{text}, pinned at {pinned}");
+        text = tf!("{text}, pinned at {pinned}", text = text, pinned = pinned);
     }
     for hole in m.axis().breaks() {
-        text = format!("{text}. Nothing recorded, {}", from_to(m, hole));
+        text = tf!(
+            "{text}. Nothing recorded, {range}",
+            text = text,
+            range = from_to(m, hole)
+        );
     }
     text
 }
 
 fn from_to(m: &Monitor, (from, to): (i64, i64)) -> String {
-    format!("{} to {}", when(m, from, false), when(m, to, false))
+    tf!(
+        "{from} to {to}",
+        from = when(m, from, false),
+        to = when(m, to, false)
+    )
 }
 
 /// From and to of the stretch without data that `t` lies in.
@@ -1431,7 +1457,10 @@ fn hole_at(m: &Monitor, t: i64) -> (i64, i64) {
 
 /// What the tooltip says under the time, besides the apps: names and values at the time `t`.
 fn lines(m: &Monitor, t: i64) -> Vec<(Cow<'static, str>, String)> {
-    let parts = power::lines(m, t).into_iter().chain(ways::lines(m, t));
+    let ways = ways::lines(m, t)
+        .into_iter()
+        .map(|(name, value)| (lang::get(name), value));
+    let parts = power::lines(m, t).into_iter().chain(ways);
     let parts = parts.map(|(name, value)| (name.into(), value));
     parts.chain(strip::line(m, t)).collect()
 }
@@ -1451,11 +1480,11 @@ const TEXT: Font = font(14, 500);
 const SMALL: Font = font(12, 500);
 /// The ranges that have a button of their own, and its text. The rest is under "More".
 const SHORT: [(Period, &str); 5] = [
-    (Period::Min5, "5 min"),
-    (Period::Hour1, "1 hour"),
-    (Period::Day1, "1 day"),
-    (Period::Days30, "1 month"),
-    (Period::AllTime, "All"),
+    (Period::Min5, n!("5 min")),
+    (Period::Hour1, n!("1 hour")),
+    (Period::Day1, n!("1 day")),
+    (Period::Days30, n!("1 month")),
+    (Period::AllTime, "All"), // lang: no
 ];
 const BOX_W: f32 = 136.0;
 
@@ -1521,22 +1550,49 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f3
     left
 }
 
+/// Which of `SHORT` move into the menu first when the line is too narrow.
+const GOES: [Period; 4] = [Period::Days30, Period::Hour1, Period::Day1, Period::AllTime];
+
 /// Plain text buttons, from the right: "More", the short ranges and, after a zoom, "Zoom Out".
 fn draw_ranges(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, zoomed: bool, t: &Theme) -> f32 {
     let period = m.timebar.period;
     let short = |p: Period| SHORT.iter().any(|s| s.0 == p);
     let more = if short(period) {
-        "More"
+        t!("More")
     } else {
         period.label()
     };
     let mut buttons = vec![(PERIOD, more, !short(period))];
     for (p, text) in SHORT.iter().rev() {
         let i = PERIODS.iter().position(|x| x.0 == *p).unwrap_or(0) as u32;
+        let text = match p {
+            Period::AllTime => t!("All", "time"),
+            _ => lang::get(text),
+        };
         buttons.push((PICK + i, text, *p == period));
     }
     if zoomed {
-        buttons.push((ZOOM_OUT, "Zoom out", false));
+        buttons.push((ZOOM_OUT, t!("Zoom out"), false));
+    }
+    // The facts beside them keep at least their button.
+    const FACTS: f32 = 32.0;
+    let pick = |p: Period| {
+        PERIODS
+            .iter()
+            .position(|x| x.0 == p)
+            .map(|i| PICK + i as u32)
+    };
+    let mut goes = GOES.into_iter().filter(|p| *p != period);
+    let mut gone = Vec::new();
+    while buttons
+        .iter()
+        .map(|b| parts::plain_width(g, b.1))
+        .sum::<f32>()
+        > r.w + 8.0 - FACTS
+    {
+        let Some(p) = goes.next() else { break };
+        buttons.retain(|b| Some(b.0) != pick(p));
+        gone.push(p);
     }
     // The text of the last one ends where everything else does.
     let mut x = r.x + r.w + 8.0;
@@ -1549,9 +1605,9 @@ fn draw_ranges(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, zoomed: bool,
     // Added from the left, so Tab goes the way the eye does.
     for (id, text, on, at) in placed.into_iter().rev() {
         let name = match id {
-            PERIOD => "Time period",
-            ZOOM_OUT => "Zoom out",
-            _ => PERIODS[(id - PICK) as usize].1,
+            PERIOD => t!("Time period"),
+            ZOOM_OUT => t!("Zoom out"),
+            _ => lang::get(PERIODS[(id - PICK) as usize].1),
         };
         parts::plain(g, ui, id, at, text, Some(on), name, t);
         if let Some(widget) = ui.widgets.last_mut().filter(|w| w.id == PERIOD) {
@@ -1559,15 +1615,15 @@ fn draw_ranges(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, zoomed: bool,
             widget.value = period.label().into();
         }
         if id == PERIOD && take(&mut m.timebar.menu) {
-            let item = |(i, (p, label)): (usize, &(Period, &str))| {
-                MenuItem::new(*label, PICK + i as u32).checked(*p == period)
+            let item = |(i, (p, label)): (usize, &(Period, &'static str))| {
+                MenuItem::new(lang::get(label), PICK + i as u32).checked(*p == period)
             };
             let all = PERIODS.iter().enumerate();
             ui.open_menu(Menu {
                 owner: PERIOD,
                 anchor: at,
                 items: all
-                    .filter(|p| !short(p.1 .0))
+                    .filter(|p| !short(p.1 .0) || gone.contains(&p.1 .0))
                     .map(item)
                     .chain(compare::menu_item(m))
                     .collect(),
@@ -1577,17 +1633,17 @@ fn draw_ranges(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, zoomed: bool,
     x
 }
 
-const BACK: &str = "Return to live";
+const BACK: &str = n!("Return to live");
 
 /// Width of the button that `draw_return` draws.
 pub fn return_width(g: &mut Gfx) -> f32 {
-    kit::button_width(g, BACK)
+    kit::button_width(g, lang::get(BACK))
 }
 
 /// In `r`, beside the headline, which says what time is shown.
 pub fn draw_return(g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     let at = rect(r.x, r.y + (r.h - CONTROL_H) / 2.0, r.w, CONTROL_H);
-    kit::button(g, ui, RETURN, at, BACK, Look::Main, true, t);
+    kit::button(g, ui, RETURN, at, lang::get(BACK), Look::Main, true, t);
 }
 
 /// Left and right edge of the frame around `part`, never too thin to be grabbed.
@@ -1679,14 +1735,14 @@ fn draw_slider(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     ui.add(Widget {
         action: SLIDER,
         value: range_text(m),
-        ..Widget::new(id, Role::Image, r, "Range slider")
+        ..Widget::new(id, Role::Image, r, t!("Range slider"))
     });
 }
 
 fn draw_form(m: &Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     let Some(form) = &m.timebar.form else { return };
     let mut x = r.x;
-    for (id, label, text) in [(FROM, "From", &form.from), (TO, "To", &form.to)] {
+    for (id, label, text) in [(FROM, t!("From"), &form.from), (TO, t!("To"), &form.to)] {
         let w = g.text_width(label, SMALL).ceil() + 7.0;
         g.text(
             label,
@@ -1701,12 +1757,12 @@ fn draw_form(m: &Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         let line = error.map(|_| (t.return_live, 1.5)).or(edge(t));
         g.rrect(field, 8.0, Some(t.search), line);
         let inner = rect(x + 10.0, r.y, BOX_W - 14.0, r.h);
-        let hint = "YYYY-MM-DD HH:MM";
+        let hint = t!("YYYY-MM-DD HH:MM");
         text.draw(g, inner, hint, ui.focus == Some(id), t);
         let name = match (id, error) {
             (_, Some(error)) => format!("{label}. {error}"),
-            (FROM, _) => "From, like 2026-12-26 14:30".into(),
-            _ => "To, like 2026-12-26 14:30".into(),
+            (FROM, _) => t!("From, like 2026-12-26 14:30").into(),
+            _ => t!("To, like 2026-12-26 14:30").into(),
         };
         ui.add(Widget {
             value: text.text.clone(),
@@ -1723,10 +1779,10 @@ fn draw_form(m: &Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     }
     let show = rect(x, r.y, 60.0, r.h);
     g.rrect(show, r.h / 2.0, Some(t.accent), None);
-    g.text("Show", show, TEXT, t.on_accent, Align::Center);
+    g.text(t!("Show"), show, TEXT, t.on_accent, Align::Center);
     ui.add(Widget {
         action: SHOW,
-        ..Widget::new(SHOW, Role::Button, show, "Show this range")
+        ..Widget::new(SHOW, Role::Button, show, t!("Show this range"))
     });
     let close = rect(show.x + 66.0, r.y + 2.5, 28.0, 28.0);
     if ui.hot == Some(CANCEL) {
@@ -1736,7 +1792,7 @@ fn draw_form(m: &Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     g.icon("close", icon, t.text);
     ui.add(Widget {
         action: CANCEL,
-        ..Widget::new(CANCEL, Role::Button, close, "Cancel")
+        ..Widget::new(CANCEL, Role::Button, close, t!("Cancel"))
     });
 }
 
@@ -1827,7 +1883,7 @@ pub fn draw_over(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
         ui.add(Widget {
             action: PIN,
             value: pinned_text(m).unwrap_or_default(),
-            ..Widget::new(moment_id(at), Role::Image, mark, "Pinned moment")
+            ..Widget::new(moment_id(at), Role::Image, mark, t!("Pinned moment"))
         });
         m.timebar.mark = mark;
     }
@@ -1903,18 +1959,18 @@ fn tip(m: &Monitor, row: &Row, apps: &[Entry]) -> Tip {
     let names = lock(&m.shared.apps);
     let name = |id: u32| {
         let none = if id == 0 {
-            "Not assigned"
+            t!("Not assigned")
         } else {
-            "Unknown app"
+            t!("Unknown app")
         };
         names.meta(id).map_or(none.into(), |a| a.name.clone())
     };
     Tip {
         total: total.map(|v| total_text(measure, v, &row.sys)),
         none: used.is_empty().then_some(if total == Some(0) {
-            "No app used it"
+            t!("No app used it")
         } else {
-            "Not known per app"
+            t!("Not known per app")
         }),
         others: Some((apps.len() - used.len(), rest))
             .filter(|o| o.0 > 0)
@@ -1956,7 +2012,7 @@ fn draw_tooltip(m: &Monitor, g: &mut Gfx, h: &Hover, x: f32, r: Rect, t: &Theme)
     let row = known.and_then(|k| k.row.as_ref());
     let tip = row.map(|(row, apps)| tip(m, row, apps));
     let tip = tip.unwrap_or_else(|| Tip {
-        none: current.map(|_| "Not known per app"),
+        none: current.map(|_| t!("Not known per app")),
         ..Tip::default()
     });
     // The apps of the moment before stay, paler, until those of this one are known.
@@ -1976,7 +2032,7 @@ fn draw_tooltip(m: &Monitor, g: &mut Gfx, h: &Hover, x: f32, r: Rect, t: &Theme)
         .view
         .device
         .filter(|_| rows > 0 && m.view.measure == Measure::Temp)
-        .map(|_| "Apps by CPU use");
+        .map(|_| t!("Apps by CPU use"));
     let footer = tip.others.is_some() || (rows == TOP && row.is_none());
     let lines = if h.gap {
         // Whether the PC was off or only this program is not known.
@@ -2007,7 +2063,7 @@ fn draw_tooltip(m: &Monitor, g: &mut Gfx, h: &Hover, x: f32, r: Rect, t: &Theme)
         g.text(a, left, font, ink.0, Align::Left);
     };
     let time = if h.gap {
-        "Nothing recorded".into()
+        t!("Nothing recorded").into()
     } else {
         when(m, h.t, m.timebar.level == Level::S1)
     };
@@ -2040,8 +2096,11 @@ fn draw_tooltip(m: &Monitor, g: &mut Gfx, h: &Hover, x: f32, r: Rect, t: &Theme)
         y += ROW;
     }
     if let Some((count, sum)) = &tip.others {
-        let others = if *count == 1 { "other" } else { "others" };
-        let text = format!("Click graph to see {count} {others}");
+        let text = tn!(
+            n = *count,
+            "Click graph to see {n} other",
+            "Click graph to see {n} others"
+        );
         let y = at.y + at.h - PAD - ROW + 4.0;
         pair(g, y, &text, sum, SMALL, (ink(0.75), ink(0.75)));
     }

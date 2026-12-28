@@ -92,7 +92,7 @@ impl Pulse {
         match next(self.missed, self.used() != self.used) {
             Do::Nothing => {}
             Do::Tell => {
-                let mut line = format!("no answer for {TELL} s, processors {:.0}%:", cpu * 100.0);
+                let mut line = format!("no answer for {TELL} s, processors {:.0}%:", cpu * 100.0); // lang: no
                 for at in stack(*self.ui) {
                     let _ = write!(line, " {}", place(at));
                 }

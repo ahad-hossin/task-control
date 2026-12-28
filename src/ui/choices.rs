@@ -2,19 +2,20 @@
 //! the choosing of a folder.
 
 use crate::db;
+use crate::lang;
 use crate::place::{self, Place, Plan};
 use crate::recorder::Shared;
 use crate::system::locks;
 use crate::ui::cost::Price;
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::kit::{edge, faded, font, lit, rect};
-use crate::ui::parts::{INDENT, NAME, SMALL, TEXT};
+use crate::ui::parts::{self, INDENT, NAME, SMALL, TEXT};
 use crate::ui::theme::{self, Mode, Theme};
 use crate::ui::widgets::{Role, TextBox, Ui, Widget};
 use crate::ui::window;
 
 /// The question before the driver is installed.
-pub const DRIVER: &str = "Windows does not tell programs the CPU temperature. To read it, Task Control installs PawnIO, a small signed driver that comes with Task Control.\n\nIt is removed again when you switch this off or uninstall Task Control. If another program has installed PawnIO already, that one is used and stays.";
+pub const DRIVER: &str = n!("Windows does not tell programs the CPU temperature. To read it, Task Control installs PawnIO, a small signed driver that comes with Task Control.\n\nIt is removed again when you switch this off or uninstall Task Control. If another program has installed PawnIO already, that one is used and stays.");
 
 /// What a text box takes. Empty is always right and means the default.
 #[derive(Clone, Copy)]
@@ -35,17 +36,20 @@ pub fn check(takes: Takes, text: &str) -> Result<String, String> {
     match takes {
         Takes::Whole(min, max) => {
             let v = text.parse().ok().filter(|v| (min..=max).contains(v));
-            v.map(|v: u32| v.to_string())
-                .ok_or(format!("Enter a whole number from {min} to {max}."))
+            v.map(|v: u32| v.to_string()).ok_or(tf!(
+                "Enter a whole number from {min} to {max}.",
+                min = min,
+                max = max
+            ))
         }
         Takes::Decimal(max) => {
             let v = text.replace(',', ".").parse().ok();
             v.filter(|v| (0.0..=f64::from(max)).contains(v))
                 .map(|v| v.to_string())
-                .ok_or(format!("Enter a number from 0 to {max}."))
+                .ok_or(tf!("Enter a number from 0 to {max}.", max = max))
         }
         Takes::Text(most) if text.chars().count() > most => {
-            Err(format!("Enter up to {most} characters."))
+            Err(tf!("Enter up to {most} characters.", most = most))
         }
         Takes::Text(_) => Ok(text.into()),
     }
@@ -90,9 +94,9 @@ pub fn themes(g: &mut Gfx, ui: &mut Ui, id: u32, r: Rect, t: &Theme) -> f32 {
         let ring = rect(at.x - out, at.y - out, w + 2.0 * out, h + 2.0 * out);
         g.rrect(ring, 8.0 + out, None, Some(line));
         let name = if *mode == Mode::System {
-            "Like Windows"
+            t!("Like Windows")
         } else {
-            name
+            lang::get(name)
         };
         let ink = if on { t.text } else { t.text_secondary };
         let label = rect(at.x, at.y + h + 7.0, w, 20.0);
@@ -102,7 +106,7 @@ pub fn themes(g: &mut Gfx, ui: &mut Ui, id: u32, r: Rect, t: &Theme) -> f32 {
         ui.add(Widget {
             action: window::THEME + i as u32,
             selected: on,
-            ..Widget::new(id, Role::Radio, all, format!("Theme: {name}"))
+            ..Widget::new(id, Role::Radio, all, tf!("Theme: {name}", name = name))
         });
     }
     r.y + h + 34.0
@@ -113,9 +117,17 @@ pub fn accents(g: &mut Gfx, ui: &mut Ui, id: u32, r: Rect, t: &Theme) -> f32 {
     let chosen = window::chosen(t).1;
     let shade = if t.dark { Mode::Dark } else { Mode::Light };
     let w = r.w / window::ACCENTS.len() as f32;
+    // A name of two words that is too long stands in two lines.
+    let words = window::ACCENTS.map(|(_, name, _)| {
+        let name = lang::get(name);
+        let long = g.text_width(name, font(12, 600)).ceil() > w;
+        name.split_once(' ').filter(|_| long).unwrap_or((name, ""))
+    });
+    let two = words.iter().any(|w| !w.1.is_empty());
+    let more = if two { 15.0 } else { 0.0 };
     for (i, (_, name, accent)) in window::ACCENTS.iter().enumerate() {
         let id = id + i as u32;
-        let all = rect(r.x + i as f32 * w, r.y, w, 62.0);
+        let all = rect(r.x + i as f32 * w, r.y, w, 62.0 + more);
         let of = theme::resolve(shade, *accent);
         let on = *accent == chosen;
         // The dot of the chosen one keeps its distance from the ring.
@@ -130,22 +142,27 @@ pub fn accents(g: &mut Gfx, ui: &mut Ui, id: u32, r: Rect, t: &Theme) -> f32 {
             let tick = rect(mid.0 - 8.0, mid.1 - 8.0, 16.0, 16.0);
             g.icon("check", tick, faded(of.on_accent, pick));
         }
+        let name = lang::get(name);
         let ink = if on { t.text } else { t.text_secondary };
+        let look = font(12, if on { 600 } else { 400 });
         let label = rect(all.x, all.y + 42.0, w, 18.0);
-        g.text(
-            name,
-            label,
-            font(12, if on { 600 } else { 400 }),
-            ink,
-            Align::Center,
-        );
+        g.text(words[i].0, label, look, ink, Align::Center);
+        if !words[i].1.is_empty() {
+            let label = rect(all.x, label.y + 15.0, w, 18.0);
+            g.text(words[i].1, label, look, ink, Align::Center);
+        }
         ui.add(Widget {
             action: window::ACCENT + i as u32,
             selected: on,
-            ..Widget::new(id, Role::Radio, all, format!("Accent color: {name}"))
+            ..Widget::new(
+                id,
+                Role::Radio,
+                all,
+                tf!("Accent color: {name}", name = name),
+            )
         });
     }
-    r.y + 64.0
+    r.y + 64.0 + more
 }
 
 /// A small window in the colors of a theme. Under the pointer its graph gets lively.
@@ -208,31 +225,41 @@ pub fn preview(g: &mut Gfx, r: Rect, t: &Theme, heat: f32) {
 pub fn example(price: Option<&Price>, hour: Option<(u64, u32)>) -> (String, String) {
     let Some(price) = price else {
         return (
-            "What does this PC cost?".into(),
-            "Enter the price of one kWh, and you see it here.".into(),
+            t!("What does this PC cost?").into(),
+            t!("Enter the price of one kWh, and you see it here.").into(),
         );
     };
     // 100 W for an hour, in 0.1 J.
     const USUAL: u64 = 100 * 3600 * 10;
-    let (dj, first) = match hour {
+    let first = match hour {
         Some((dj, secs)) => {
-            let dj = (dj as f64 * 3600.0 / f64::from(secs)) as u64;
-            let what = match secs {
-                3000.. => "At this price the last hour cost about",
-                _ => "At this price an hour like now costs about",
-            };
-            (dj, what)
+            let cost = price.of((dj as f64 * 3600.0 / f64::from(secs)) as u64);
+            match secs {
+                3000.. => tf!(
+                    "At this price the last hour cost about {cost}.",
+                    cost = cost
+                ),
+                _ => tf!(
+                    "At this price an hour like now costs about {cost}.",
+                    cost = cost
+                ),
+            }
         }
-        None => (USUAL, "A PC that takes 100 W costs about"),
+        None => tf!(
+            "A PC that takes 100 W costs about {cost} an hour.",
+            cost = price.of(USUAL)
+        ),
     };
-    let cost = match hour {
-        Some(_) => price.of(dj),
-        None => format!("{} an hour", price.of(dj)),
-    };
+    let dj = hour.map_or(USUAL, |(dj, secs)| {
+        (dj as f64 * 3600.0 / f64::from(secs)) as u64
+    });
     let month = price.of(dj * 8 * 30);
     (
-        format!("{first} {cost}."),
-        format!("On for 8 hours a day, that is about {month} a month."),
+        first,
+        tf!(
+            "On for 8 hours a day, that is about {month} a month.",
+            month = month
+        ),
     )
 }
 
@@ -269,7 +296,7 @@ pub fn draw_example(
 }
 
 /// How long history is kept. The letters are those of the setting `db::KEEP`.
-pub const SPANS: [(char, &str); 2] = [('d', "Days"), ('m', "Months")];
+pub const SPANS: [(char, &str); 2] = [('d', n!("Days")), ('m', n!("Months"))];
 
 /// The number and the unit of `db::KEEP`. No number: everything is kept.
 pub fn split_keep(setting: &str) -> (String, char) {
@@ -291,10 +318,10 @@ pub fn join_keep((n, unit): &(String, char)) -> String {
 
 /// "30 days".
 pub fn span(n: &str, unit: char) -> String {
-    let one = if unit == 'm' { "month" } else { "day" };
-    match n {
-        "1" => format!("1 {one}"),
-        n => format!("{n} {one}s"),
+    let count: u64 = if n == "1" { 1 } else { 2 };
+    match unit {
+        'm' => tn!(n = count, "{value} month", "{value} months", value = n),
+        _ => tn!(n = count, "{value} day", "{value} days", value = n),
     }
 }
 
@@ -308,28 +335,51 @@ pub fn draw_spans(
     t: &Theme,
 ) -> f32 {
     let chosen = SPANS.iter().position(|s| s.0 == unit).unwrap_or(0);
-    let names = SPANS.map(|(_, name)| (name, name));
-    two(g, ui, first, (names, chosen, 66.0), end, t)
+    let names = SPANS.map(|(_, name)| (lang::get(name), lang::get(name)));
+    segments(g, ui, first, (names, chosen, 66.0, f32::MAX), end, t)
 }
 
-/// Two choices side by side, `w` wide each, with the right end at `end`. Each is what it shows and
-/// what it is called, with the IDs from `first` on. Returns where they begin.
-pub fn two(
+/// Choices side by side, each `w` wide or more, with the right end at `end`. All are as wide as the
+/// widest, unless they would take more than `most` together. Each is what it shows and what it is
+/// called, with the IDs from `first` on. Returns where they begin.
+pub fn segments<const N: usize>(
     g: &mut Gfx,
     ui: &mut Ui,
     first: u32,
-    (names, chosen, w): ([(&str, &str); 2], usize, f32),
+    (names, chosen, w, most): ([(&str, &str); N], usize, f32, f32),
     (end, y): (f32, f32),
     t: &Theme,
 ) -> f32 {
-    let all = rect(end - 2.0 * w, y, 2.0 * w, 28.0);
+    let n = N as f32;
+    let needs = names.map(|(text, _)| g.text_width(text, font(13, 500)).ceil() + 17.0);
+    let widest = needs.into_iter().fold(w, f32::max);
+    let widths = match widest * n <= most {
+        true => [widest; N],
+        false => {
+            let free = (most - needs.iter().sum::<f32>()) / n;
+            needs.map(|need| need + free)
+        }
+    };
+    let total: f32 = widths.iter().sum();
+    let all = rect(end - total, y, total, 28.0);
     g.rrect(all, 14.0, Some(t.period_button), edge(t));
-    let at = ui.eased(first + 3, chosen as f32);
-    let mark = rect(all.x + 2.0 + at * w, y + 2.0, w - 4.0, 24.0);
+    let left = |i: usize| all.x + widths[..i].iter().sum::<f32>();
+    // On its way the mark is between two of them, and as wide as between them.
+    let at = ui.eased(first + N as u32 + 1, chosen as f32);
+    let from = (at.max(0.0) as usize).min(N - 1);
+    let (to, part) = ((from + 1).min(N - 1), at - from as f32);
+    let between = |a: f32, b: f32| a + (b - a) * part;
+    let mark = rect(
+        between(left(from), left(to)) + 2.0,
+        y + 2.0,
+        between(widths[from], widths[to]) - 4.0,
+        24.0,
+    );
     g.rrect(mark, 12.0, Some(t.accent), None);
     for (i, (text, name)) in names.into_iter().enumerate() {
         let id = first + i as u32;
-        let at = rect(all.x + i as f32 * w, y, w, 28.0);
+        let w = widths[i];
+        let at = rect(left(i), y, w, 28.0);
         let on = i == chosen;
         if let Some(fill) = lit(ui, id, t).filter(|_| !on) {
             let at = rect(at.x + 2.0, y + 2.0, w - 4.0, 24.0);
@@ -372,7 +422,7 @@ pub fn field(
             "" => (hint, t.text_secondary),
             words => (words, t.text),
         };
-        g.text(words, inner, TEXT, ink, Align::Left);
+        parts::lines(g, words, inner, TEXT, ink);
     }
     ui.add(Widget {
         value: text.text.clone(),

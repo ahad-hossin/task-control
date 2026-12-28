@@ -47,6 +47,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use crate::apps::{AppKind, COMPRESSED};
+use crate::lang;
 use crate::model::*;
 use crate::pack;
 use crate::recorder::{lock, DbJob, Details, Notice, Query, Reply, Shared, DEV_DISK, DEV_GPU};
@@ -101,14 +102,14 @@ pub const LIVE: Range = Range::Live(300);
 
 /// In tab order.
 pub const TABS: [(Measure, &str); 8] = [
-    (Measure::Procs, "Processes"),
+    (Measure::Procs, n!("Processes")),
     (Measure::Cpu, "CPU"),
-    (Measure::Mem, "Memory"),
-    (Measure::Disk, "Disk"),
+    (Measure::Mem, n!("Memory")),
+    (Measure::Disk, n!("Disk")),
     (Measure::Gpu, "GPU"),
-    (Measure::Net, "Net"),
-    (Measure::Temp, "Temp"),
-    (Measure::Power, "Power"),
+    (Measure::Net, n!("Net")),
+    (Measure::Temp, n!("Temp")),
+    (Measure::Power, n!("Power")),
 ];
 
 /// Seconds shown per processor.
@@ -933,7 +934,11 @@ impl Monitor {
         let r = rect(r.x, r.y + top, r.w, r.h - top);
         let banners = self.banners();
         let overview = timebar::overview_shown(self);
-        let mut l = layout(r.w, r.h, banners.len(), overview, game::shown(self));
+        let tabs = self.tabs(g, r.w - 2.0 * MARGIN);
+        // More rows of tabs take their room from all that is below them.
+        let more = (tabs.len().max(1) - 1) as f32 * TABS_STEP;
+        let l = layout(r.w, r.h - more, banners.len(), overview, game::shown(self));
+        let mut l = l.below_tabs(more);
         let folded = list::table::folded(self);
         if folded {
             l = list::table::without_graph(l, r.h);
@@ -952,7 +957,7 @@ impl Monitor {
         self.layout = l.at(r.x, r.y);
         let l = self.layout;
         draw_banners(g, ui, l.banner, &banners, t);
-        self.draw_tabs(g, ui, t);
+        self.draw_tabs(g, ui, &tabs, t);
         let tip = match list::table::is_on(&self.view) {
             true => list::table::draw_line(self, g, ui, t),
             false => self.draw_headline(g, ui, t),
@@ -1023,24 +1028,47 @@ impl Monitor {
         }
     }
 
-    fn draw_tabs(&mut self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
-        let r = self.layout.tabs;
-        let mut tabs: Vec<Tab> = Vec::new();
-        for compact in [false, true] {
-            // One that is hidden shows while it is open: an event can lead there.
-            let open = self.view.measure;
-            let all = TABS
-                .iter()
-                .filter(|(m, _)| *m == open || shown(*m) && !self.hidden(*m));
-            tabs = all
-                .map(|&(measure, name)| Tab::new(g, measure, name, &self.sys, compact))
+    /// The tabs in a row `w` wide: smaller where it is narrow, and on more rows where even that is
+    /// not enough.
+    fn tabs(&self, g: &mut Gfx, w: f32) -> Vec<Vec<Tab>> {
+        // One that is hidden shows while it is open: an event can lead there.
+        let open = self.view.measure;
+        let all = TABS
+            .iter()
+            .filter(|(m, _)| *m == open || shown(*m) && !self.hidden(*m));
+        let mut tabs = Vec::new();
+        for pad in [12.0, 6.0, 4.0] {
+            tabs = (all.clone())
+                .map(|&(measure, name)| Tab::new(g, measure, lang::get(name), &self.sys, pad))
                 .collect();
-            if row_width(&tabs) <= r.w {
-                break;
+            if row_width(&tabs) <= w {
+                return vec![tabs];
             }
         }
+        let mut rows: Vec<Vec<Tab>> = vec![Vec::new()];
+        for tab in tabs {
+            let row = rows
+                .last_mut()
+                .filter(|row| row.is_empty() || row_width(row) + tab_gap(&tab) + tab.w <= w);
+            match row {
+                Some(row) => row.push(tab),
+                None => rows.push(vec![tab]),
+            }
+        }
+        rows
+    }
+
+    fn draw_tabs(&mut self, g: &mut Gfx, ui: &mut Ui, rows: &[Vec<Tab>], t: &Theme) {
+        for (i, tabs) in rows.iter().enumerate() {
+            let r = self.layout.tabs;
+            let r = rect(r.x, r.y + i as f32 * TABS_STEP, r.w, r.h);
+            self.draw_tab_row(g, ui, r, tabs, t);
+        }
+    }
+
+    fn draw_tab_row(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, tabs: &[Tab], t: &Theme) {
         let mut x = r.x;
-        for tab in &tabs {
+        for tab in tabs {
             let id = TAB + tab.measure as u32;
             let on = tab.measure == self.view.measure;
             let at = rect(x, r.y, tab.w, r.h);
@@ -1054,10 +1082,10 @@ impl Monitor {
             ui.add(Widget {
                 action: id,
                 selected: on,
-                value: tab_value(tab.measure, &self.sys).unwrap_or("unknown".into()),
+                value: tab_value(tab.measure, &self.sys).unwrap_or(t!("unknown").into()),
                 ..Widget::new(id, Role::Tab, at, tab.name)
             });
-            x += at.w + parts::TAB_GAP;
+            x += at.w + tab_gap(tab);
         }
     }
 
@@ -1095,23 +1123,18 @@ impl Monitor {
         let (value, at, when) = if let Some(p) = self.view.pinned {
             let point = point_at(&self.pts, self.step, p);
             let v = point.map(|pt| pt.avg.round() as u64);
-            (v, Some(p), Some(format!("at {}", time(p))))
+            (v, Some(p), Some(tf!("at {time}", time = time(p))))
         } else if let Range::Fixed(from, to) = self.view.range {
             let (sum, n) = self.pts.iter().fold((0.0, 0u64), |a, p| {
                 (a.0 + p.avg * f64::from(p.n), a.1 + u64::from(p.n))
             });
             let v = (n > 0).then(|| (sum / n as f64).round() as u64);
             let long = (to - from).max(601);
-            let what = if v.is_some() {
-                "on average"
-            } else {
-                "Nothing recorded"
+            let (from, to) = (fmt::axis_time(from, long), fmt::axis_time(to, long));
+            let text = match v {
+                Some(_) => tf!("on average from {from} to {to}", from = from, to = to),
+                None => tf!("Nothing recorded from {from} to {to}", from = from, to = to),
             };
-            let text = format!(
-                "{what} from {} to {}",
-                fmt::axis_time(from, long),
-                fmt::axis_time(to, long)
-            );
             (v, None, Some(text))
         } else {
             (self.current(), self.seen, None)
@@ -1145,7 +1168,7 @@ impl Monitor {
                     let windows: u64 = each.filter(|e| own(e.0)).map(|e| e.1).sum();
                     let half = sum.unwrap_or(0).div_ceil(2);
                     if v < half && (windows >= half || windows > v && !own(most)) {
-                        top = Some(("Windows".into(), windows));
+                        top = Some(("Windows".into(), windows)); // lang: no
                     }
                 }
             }
@@ -1175,7 +1198,7 @@ impl Monitor {
         let text = sentence(&words);
         match value {
             Some(v) => (total_text(measure, v, &self.sys), text),
-            None if at.is_none() && when.is_some() => ("Not known".into(), text),
+            None if at.is_none() && when.is_some() => (t!("Not known").into(), text),
             None => (text, String::new()),
         }
     }
@@ -1215,7 +1238,7 @@ impl Monitor {
                 g.text(text, rect(x, r.y, w, r.h), big, t.text, Align::Left);
                 x += w + 16.0;
             }
-            value = format!("Sent {sent}, received {got}");
+            value = tf!("Sent {sent}, received {got}", sent = sent, got = got);
             x - 16.0 - r.x
         } else {
             let w = g.text_width(&value, big).ceil() + 1.0;
@@ -1239,17 +1262,12 @@ impl Monitor {
             r.h - 4.0,
         );
         let small = font(14, 400);
-        let two = match g.text_width(&text, small).ceil() > at.w {
-            true => g.paragraph(&text, (0.0, 0.0), at.w, small, None),
-            false => 0.0,
+        // Two lines where one is too short for it.
+        let place = match g.text_width(&text, small).ceil() > at.w {
+            true => rect(at.x, r.y, at.w, r.h),
+            false => at,
         };
-        // Two lines where one is too short for it, or else what fits into one.
-        if two > 0.0 && two <= r.h {
-            let y = parts::snap(g, r.y + (r.h - two) / 2.0);
-            g.paragraph(&text, (at.x, y), at.w, small, Some(t.text));
-        } else {
-            g.text(&text, at, small, t.text, Align::Left);
-        }
+        parts::lines(g, &text, place, small, t.text);
         let name = if text.is_empty() {
             value
         } else {
@@ -1257,7 +1275,7 @@ impl Monitor {
         };
         // The list goes on showing now, which has to be said where the graph does not.
         if self.view.pinned.is_none() && matches!(self.view.range, Range::Fixed(..)) {
-            let hint = "The list shows now. Click the graph for an earlier moment.";
+            let hint = t!("The list shows now. Click the graph for an earlier moment.");
             let used = g.text_width(&text, small).ceil() + 16.0;
             let at = rect(at.x + used, at.y, at.w - used, at.h);
             if g.text_width(hint, SMALL).ceil() <= at.w {
@@ -1330,41 +1348,46 @@ impl Monitor {
     /// In place of a graph without a value.
     fn nothing(&self, measure: Measure) -> String {
         if lock(&self.shared.live).ring.is_empty() {
-            return "Waiting for values from Windows".into();
+            return t!("Waiting for values from Windows").into();
         }
-        let what = match measure {
-            Measure::Cpu => "CPU",
-            Measure::Mem => "memory",
-            Measure::Disk => "disk",
-            Measure::Gpu => "GPU",
-            Measure::Net => "network",
-            Measure::Procs => "process",
-            Measure::Temp => "temperature",
-            Measure::Power => "power",
-        };
-        format!("No {what} values were recorded in this time")
+        match measure {
+            Measure::Cpu => t!("No CPU values were recorded in this time"),
+            Measure::Mem => t!("No memory values were recorded in this time"),
+            Measure::Disk => t!("No disk values were recorded in this time"),
+            Measure::Gpu => t!("No GPU values were recorded in this time"),
+            Measure::Net => t!("No network values were recorded in this time"),
+            Measure::Procs => t!("No process values were recorded in this time"),
+            Measure::Temp => t!("No temperature values were recorded in this time"),
+            Measure::Power => t!("No power values were recorded in this time"),
+        }
+        .into()
     }
 
     /// What a screen reader says for the graph.
     fn graph_name(&self) -> String {
         let measure = self.view.measure;
         let what = match measure {
-            Measure::Cpu => "CPU use",
-            Measure::Mem => "Memory use",
-            Measure::Disk => "Disk use",
-            Measure::Gpu => "GPU use",
-            Measure::Net => "Network use",
-            Measure::Procs => "Processes",
-            Measure::Temp => "Temperature",
-            Measure::Power => "Power use",
+            Measure::Cpu => t!("CPU use"),
+            Measure::Mem => t!("Memory use"),
+            Measure::Disk => t!("Disk use"),
+            Measure::Gpu => t!("GPU use"),
+            Measure::Net => t!("Network use"),
+            Measure::Procs => t!("Processes"),
+            Measure::Temp => t!("Temperature"),
+            Measure::Power => t!("Power use"),
         };
         let value = self.current().map(|v| total_text(measure, v, &self.sys));
-        let mut value = value.unwrap_or("unknown".into());
+        let mut value = value.unwrap_or(t!("unknown").into());
         if let Some(temp) = strip::text(self).filter(|_| strip::shown(self)) {
             value = format!("{value}, {temp}");
         }
         match self.device_name() {
-            Some(name) => format!("{what} of {name}: {value}"),
+            Some(name) => tf!(
+                "{what} of {name}: {value}",
+                what = what,
+                name = name,
+                value = value
+            ),
             None => format!("{what}: {value}"),
         }
     }
@@ -1379,7 +1402,7 @@ impl Monitor {
         let d = self.details.devices.iter().find(|d| d.id == id);
         match d.map(|d| d.kind) {
             Some(DEV_DISK) => "disk",
-            Some(DEV_GPU) => "graphics card",
+            Some(DEV_GPU) => "graphics card", // lang: no
             _ => "device",
         }
     }
@@ -1388,7 +1411,7 @@ impl Monitor {
     fn draw_cores(&self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
         let (r, labels) = (self.layout.graph, self.layout.time_labels);
         let Some((_, latest)) = self.cores.back() else {
-            let text = "Waiting for values from Windows";
+            let text = t!("Waiting for values from Windows");
             g.text(text, r, font(13, 400), t.text_secondary, Align::Center);
             ui.add(Widget::new(CORE, Role::Text, r, text));
             return;
@@ -1396,9 +1419,12 @@ impl Monitor {
         let (cols, gap, (w, h)) = grid(latest.len(), r.w, r.h);
         let graphs = w >= 64.0 && h >= 36.0;
         let note = if graphs {
-            format!("Use of each logical processor, last {CORE_SECS} seconds")
+            tf!(
+                "Use of each logical processor, last {seconds} seconds",
+                seconds = CORE_SECS
+            )
         } else {
-            "Use of each logical processor in percent, from processor 0".into()
+            t!("Use of each logical processor in percent, from processor 0").into()
         };
         g.text(&note, labels, SMALL, t.text_secondary, Align::Center);
         let full = Scale {
@@ -1454,7 +1480,7 @@ impl Monitor {
                     Align::Center,
                 );
             }
-            let name = format!("Processor {i}");
+            let name = tf!("Processor {number}", number = i);
             ui.add(Widget {
                 value: format!("{whole}%"),
                 ..Widget::new(CORE + i as u32, Role::Image, cell, name)
@@ -1477,8 +1503,8 @@ impl Monitor {
                 kb.map_or("\u{2013}".into(), fmt::bytes)
             };
             let item = Item {
-                label: "Graphics memory".into(),
-                value: format!("{} of {}", size(used), size(total)),
+                label: t!("Graphics memory").into(),
+                value: tf!("{used} of {total}", used = size(used), total = size(total)),
                 room: "",
                 tone: None,
             };
@@ -1570,7 +1596,7 @@ impl Monitor {
         // That of the Power tab is its main control.
         let temp = self.view.measure == Measure::Temp;
         if let Some((id, text)) = power::button(self).filter(|_| temp) {
-            let w = parts::plain_width(g, text).min((r.w * 0.45).max(120.0));
+            let w = parts::plain_width(g, text).min((r.w + 8.0).max(120.0));
             let at = rect(x - 8.0, r.y, w, r.h);
             parts::plain(g, ui, id, at, text, None, text, t);
             x = at.x + w + 8.0;
@@ -1585,13 +1611,17 @@ impl Monitor {
     /// Use and size of all page files together.
     fn page_file_text(&self) -> String {
         match &self.details.page_files {
-            None => "Page file \u{2013}".into(),
-            Some(files) if files.is_empty() => "No page file".into(),
+            None => t!("Page file \u{2013}").into(),
+            Some(files) if files.is_empty() => t!("No page file").into(),
             Some(files) => {
                 let (used, size) = files
                     .iter()
                     .fold((0, 0), |a, f| (a.0 + f.used, a.1 + f.size));
-                format!("Page file {} of {}", fmt::bytes(used), fmt::bytes(size))
+                tf!(
+                    "Page file {used} of {size}",
+                    used = fmt::bytes(used),
+                    size = fmt::bytes(size)
+                )
             }
         }
     }
@@ -1607,14 +1637,18 @@ impl Monitor {
         let measure = self.view.measure;
         let kind = match measure {
             Measure::Cpu if self.cores_on => {
-                return Some(button(CORES, "Whole CPU", "Show the whole CPU"));
+                return Some(button(CORES, t!("Whole CPU"), t!("Show the whole CPU")));
             }
             Measure::Cpu => {
-                return Some(button(CORES, "Per core", "Show each logical processor"));
+                return Some(button(
+                    CORES,
+                    t!("Per core"),
+                    t!("Show each logical processor"),
+                ));
             }
             Measure::Mem => {
                 let text = self.page_file_text();
-                let name = format!("{text}. Open virtual memory");
+                let name = tf!("{text}. Open virtual memory", text = text);
                 return Some(button(PAGE_FILE, &text, &name));
             }
             Measure::Power => {
@@ -1622,9 +1656,9 @@ impl Monitor {
                 return Some(button(id, text, text));
             }
             Measure::Net | Measure::Procs => return None,
-            Measure::Disk => "Disk",
-            Measure::Gpu => "Graphics card",
-            Measure::Temp => "Temperature",
+            Measure::Disk => t!("Disk"),
+            Measure::Gpu => t!("Graphics card"),
+            Measure::Temp => t!("Temperature"),
         };
         // One disk or card is no choice, but one sensor besides the CPU is.
         let one = usize::from(measure != Measure::Temp);
@@ -1637,7 +1671,7 @@ impl Monitor {
             .to_string();
         Some(Control {
             id: DEVICE,
-            name: format!("{kind}: {text}, choose another"),
+            name: tf!("{kind}: {text}, choose another", kind = kind, text = text),
             text,
             opens: true,
         })
@@ -1729,33 +1763,34 @@ impl Monitor {
         };
         match self.view.measure {
             Measure::Cpu => {
-                put("Processes", count(S_PROCS), "888");
-                put("Threads", count(S_THREADS), "8888");
-                put("Handles", count(S_HANDLES), "88888");
+                put(t!("Processes"), count(S_PROCS), "888");
+                put(t!("Threads"), count(S_THREADS), "8888");
+                put(t!("Handles"), count(S_HANDLES), "88888");
                 if let Some(s) = d.uptime_s {
-                    put("Up time", Some(span_text(s)), "");
+                    put(t!("Up time"), Some(span_text(s)), "");
                 }
                 if let Some(mhz) = d.cpu_mhz {
-                    put("Speed", Some(format!("{:.2} GHz", mhz as f64 / 1000.0)), "");
+                    let ghz = fmt::decimal(mhz as f64 / 1000.0, 2);
+                    put(t!("Speed"), Some(format!("{ghz} GHz")), ""); // lang: no
                 }
             }
             Measure::Mem => {
-                put("Promised to apps", v[S_COMMIT_KB].map(size), "8.8 GB");
+                put(t!("Promised to apps"), v[S_COMMIT_KB].map(size), "8.8 GB"); // lang: no
                 if let Some(kb) = d.mem_cached_kb {
-                    put("Cached", Some(size(kb)), "8.8 GB");
+                    put(t!("Cached"), Some(size(kb)), "8.8 GB"); // lang: no
                 }
                 if let Some(kb) = d.mem_reserved_kb {
-                    put("Hardware reserved", Some(size(kb)), "");
+                    put(t!("Hardware reserved"), Some(size(kb)), "");
                 }
             }
             Measure::Disk => {
-                put("Read", of(D_DISK_R, S_DISK_R).map(fmt::rate), RATE);
-                put("Write", of(D_DISK_W, S_DISK_W).map(fmt::rate), RATE);
-                put("Active", of(D_DISK_ACT, S_DISK_ACT).map(fmt::pct), PCT);
+                put(t!("Read"), of(D_DISK_R, S_DISK_R).map(fmt::rate), RATE);
+                put(t!("Write"), of(D_DISK_W, S_DISK_W).map(fmt::rate), RATE);
+                put(t!("Active"), of(D_DISK_ACT, S_DISK_ACT).map(fmt::pct), PCT);
                 // Known only for the slowest disk.
                 if self.view.device.is_none() {
-                    let ms = |us: u64| format!("{:.1} ms", us as f64 / 1000.0);
-                    put("Response", d.disk_response_us.map(ms), "88.8 ms");
+                    let ms = |us: u64| format!("{} ms", fmt::decimal(us as f64 / 1000.0, 1)); // lang: no
+                    put(t!("Response"), d.disk_response_us.map(ms), "88.8 ms"); // lang: no
                 }
             }
             Measure::Gpu => {
@@ -1774,12 +1809,12 @@ impl Monitor {
                         .clone()
                         .filter(|_| Some(name) == d.gpu_name.as_deref())
                     {
-                        put("Driver", Some(driver), "");
+                        put(t!("Driver"), Some(driver), "");
                     }
                 } else {
                     put(
-                        "Busiest of",
-                        many.then(|| format!("{} GPUs", self.devices().len())),
+                        t!("Busiest of"),
+                        many.then(|| tf!("{n} GPUs", n = self.devices().len())),
                         "",
                     );
                 }
@@ -1789,7 +1824,7 @@ impl Monitor {
                 let all = ways::NAMES.into_iter().enumerate();
                 return all
                     .map(|(i, name)| Item {
-                        label: name.into(),
+                        label: lang::get(name).into(),
                         value: String::new(),
                         room: "",
                         tone: Some(i),
@@ -1850,8 +1885,8 @@ impl Control {
 fn all_devices(measure: Measure) -> &'static str {
     match measure {
         Measure::Temp => "CPU",
-        Measure::Disk => "All disks",
-        _ => "All GPUs",
+        Measure::Disk => t!("All disks"),
+        _ => t!("All GPUs"),
     }
 }
 
@@ -1860,7 +1895,7 @@ pub const CONTROL_H: f32 = 32.0;
 
 /// `text`, at most `w` wide. Its middle goes when it is longer, because names of disks often
 /// differ only at the end.
-fn without_middle(g: &mut Gfx, text: &str, font: Font, w: f32) -> String {
+pub(super) fn without_middle(g: &mut Gfx, text: &str, font: Font, w: f32) -> String {
     if g.text_width(text, font).ceil() <= w {
         return text.into();
     }
@@ -1886,15 +1921,16 @@ struct Tab {
     pad: f32,
 }
 
-const RATE: &str = "888 MB/s";
+const RATE: &str = "888 MB/s"; // lang: no
 const PCT: &str = "88.8%";
 const SMALL: Font = font(12, 400);
 const FACT: Font = font(12, 500);
 const VALUE: Font = font(13, 500);
 
 impl Tab {
-    /// `compact` is for windows too narrow for the normal size.
-    fn new(g: &mut Gfx, measure: Measure, name: &'static str, sys: &SysVals, compact: bool) -> Tab {
+    /// `pad` is less than 12 in windows too narrow for the normal size.
+    fn new(g: &mut Gfx, measure: Measure, name: &'static str, sys: &SysVals, pad: f32) -> Tab {
+        let compact = pad < 12.0;
         let percent = matches!(measure, Measure::Cpu | Measure::Gpu);
         let value = match total(measure, sys) {
             Some(v) if percent && compact => format!("{}%", (v + 50) / 100),
@@ -1906,12 +1942,11 @@ impl Tab {
             _ if percent && compact => "88%",
             _ if percent => PCT,
             Measure::Procs => "888",
-            Measure::Mem => "888 GB",
+            Measure::Mem => "888 GB", // lang: no
             Measure::Temp => "88 \u{b0}C",
             Measure::Power => "~88.8 W",
             _ => RATE,
         };
-        let pad = if compact { 6.0 } else { 12.0 };
         let value_w = g.text_width(&value, VALUE).max(g.text_width(room, VALUE));
         let w = value_w.max(g.text_width(name, SMALL)).ceil() + 1.0 + 2.0 * pad;
         Tab {
@@ -1924,9 +1959,14 @@ impl Tab {
     }
 }
 
+/// The space behind it.
+fn tab_gap(tab: &Tab) -> f32 {
+    parts::TAB_GAP.min(tab.pad)
+}
+
 fn row_width(tabs: &[Tab]) -> f32 {
-    let gaps = tabs.len().saturating_sub(1) as f32 * parts::TAB_GAP;
-    tabs.iter().map(|t| t.w).sum::<f32>() + gaps
+    let all: f32 = tabs.iter().map(|t| t.w + tab_gap(t)).sum();
+    all - tabs.last().map_or(0.0, tab_gap)
 }
 
 /// What the sentence of the headline is made of. `None` is unknown.
@@ -1975,61 +2015,78 @@ pub fn worth(measure: Measure) -> u64 {
 
 fn what(w: &Words, past: bool) -> String {
     let Some(value) = w.value else {
-        return "Not known".into();
+        return t!("Not known").into();
     };
     if let Some(device) = w.device {
-        return format!("on this {device}");
-    }
-    let nothing = || "Nothing unusual".to_string();
-    match w.measure {
-        Measure::Mem => {
-            let of = w.memory.map_or(String::new(), |m| format!("of {m}, "));
-            match w.top {
-                Some((name, _)) if past => format!("{of}{name} held the most"),
-                Some((name, _)) => format!("{of}{name} holds the most"),
-                None => format!("{of}the largest app is not known"),
-            }
+        return match device {
+            "disk" => t!("on this disk"),
+            "graphics card" => t!("on this graphics card"), // lang: no
+            _ => t!("on this device"),
         }
+        .into();
+    }
+    let nothing = || t!("Nothing unusual").to_string();
+    match w.measure {
+        Measure::Mem => match (w.memory, w.top) {
+            (Some(m), Some((name, _))) if past => {
+                tf!("of {memory}, {name} held the most", memory = m, name = name)
+            }
+            (Some(m), Some((name, _))) => {
+                tf!(
+                    "of {memory}, {name} holds the most",
+                    memory = m,
+                    name = name
+                )
+            }
+            (Some(m), None) => tf!("of {memory}, the largest app is not known", memory = m),
+            (None, Some((name, _))) if past => tf!("{name} held the most", name = name),
+            (None, Some((name, _))) => tf!("{name} holds the most", name = name),
+            (None, None) => t!("the largest app is not known").into(),
+        },
         Measure::Cpu | Measure::Gpu | Measure::Disk | Measure::Net => {
             if value < worth(w.measure) {
                 return nothing();
             }
             let Some(sum) = w.sum else {
-                return "Use by app is not known".into();
+                return t!("Use by app is not known").into();
             };
             match w.top {
-                Some((name, v)) if v >= sum.div_ceil(2) => {
-                    format!("{name} {} most of it", if past { "used" } else { "uses" })
-                }
+                Some((name, v)) if v >= sum.div_ceil(2) => match past {
+                    true => tf!("{name} used most of it", name = name),
+                    false => tf!("{name} uses most of it", name = name),
+                },
                 // Something is going on, so "Nothing unusual" would not be true.
-                Some((name, _)) if past => format!("Several apps used it, {name} the most"),
-                Some((name, _)) => format!("Several apps use it, {name} the most"),
+                Some((name, _)) if past => {
+                    tf!("Several apps used it, {name} the most", name = name)
+                }
+                Some((name, _)) => tf!("Several apps use it, {name} the most", name = name),
                 None => nothing(),
             }
         }
-        Measure::Temp if value >= 900 => "Very hot".into(),
+        Measure::Temp if value >= 900 => t!("Very hot").into(),
         Measure::Procs | Measure::Temp => nothing(),
         Measure::Power => {
             let [cpu, gpu, parts, loss] = w.watts;
             // Unknown is not zero: without one part nobody knows which takes most.
             let (Some(cpu), Some(parts), Some(loss)) = (cpu, parts, loss) else {
-                return "Which part takes most is not known".into();
+                return t!("Which part takes most is not known").into();
             };
             if gpu.is_none() && w.card {
-                return "Which part takes most is not known".into();
+                return t!("Which part takes most is not known").into();
             }
             let all = [
-                ("The processor", cpu),
-                ("The graphics card", gpu.unwrap_or(0)),
-                ("The other parts", parts),
-                ("The power supply", loss),
+                (t!("The processor"), cpu),
+                (t!("The graphics card"), gpu.unwrap_or(0)),
+                (t!("The other parts"), parts),
+                (t!("The power supply"), loss),
             ];
             let sum: u64 = all.iter().map(|p| p.1).sum();
             let most = all.iter().max_by_key(|p| p.1).filter(|p| p.1 > 0);
             match most {
-                Some((name, v)) if *v >= sum.div_ceil(2) => {
-                    format!("{name} {} most of it", if past { "took" } else { "takes" })
-                }
+                Some((name, v)) if *v >= sum.div_ceil(2) => match past {
+                    true => tf!("{name} took most of it", name = name),
+                    false => tf!("{name} takes most of it", name = name),
+                },
                 _ => nothing(),
             }
         }
@@ -2157,14 +2214,16 @@ fn draw_way(g: &mut Gfx, at: (f32, f32), up: bool, color: Color) {
 pub(crate) fn span_text(secs: u64) -> String {
     let (d, h, m) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60);
     match (d, h) {
-        (0, 0) => format!("{m} min"),
-        (0, _) => format!("{h} h {m} min"),
-        _ => format!("{d} d {h} h"),
+        (0, 0) => tf!("{m} min", m = m),
+        (0, _) => tf!("{h} h {m} min", h = h, m = m),
+        _ => tf!("{d} d {h} h", d = d, h = h),
     }
 }
 
 // --- Banners ---
 
+/// A row of tabs and the space to the next one.
+const TABS_STEP: f32 = 48.0;
 const BANNER_H: f32 = 32.0;
 const BANNER_STEP: f32 = 38.0;
 
@@ -2195,35 +2254,38 @@ fn banner_text(n: &Notice) -> Option<String> {
     let text = match n {
         Notice::DbRecovered(kept) => {
             let name = kept.file_name().unwrap_or_default().to_string_lossy();
-            return Some(format!(
-                "A new history was started. The damaged file is kept as {name}"
+            return Some(tf!(
+                "A new history was started. The damaged file is kept as {name}",
+                name = name
             ));
         }
         Notice::FolderRefused(dir) => {
-            return Some(format!(
-                "History is off: this folder is not safe to use: {}",
-                dir.display()
+            return Some(tf!(
+                "History is off: this folder is not safe to use: {folder}",
+                folder = dir.display()
             ));
         }
         Notice::FolderMissing(dir) => {
-            return Some(format!(
-                "History is off: its folder cannot be found: {}",
-                dir.display()
+            return Some(tf!(
+                "History is off: its folder cannot be found: {folder}",
+                folder = dir.display()
             ));
         }
-        Notice::FolderRights(_) => "History is off: other programs were let into its folder",
-        Notice::DbTooNew(_) => "History is off: it was made by a newer version of Task Control",
-        Notice::DbOff => "History is off: its file could not be opened",
-        Notice::RowsDropped => "Some history is lost: its file could not be written",
-        Notice::DiskLow => "History is paused: the disk is almost full",
+        Notice::FolderRights(_) => t!("History is off: other programs were let into its folder"),
+        Notice::DbTooNew(_) => t!("History is off: it was made by a newer version of Task Control"),
+        Notice::DbOff => t!("History is off: its file could not be opened"),
+        Notice::RowsDropped => t!("Some history is lost: its file could not be written"),
+        Notice::DiskLow => t!("History is paused: the disk is almost full"),
         Notice::DiskOk
         | Notice::Say { .. }
         | Notice::Flags(_)
         | Notice::AiAsks(_)
         | Notice::Alert(_) => return None,
-        Notice::SourceOff("net") => "Network use per app is missing: Windows does not give it now",
-        Notice::SourceOff(_) => "Some values are missing: Windows does not give them now",
-        Notice::HotkeyTaken => "Win+Ctrl+A does not work: another program uses it",
+        Notice::SourceOff("net") => {
+            t!("Network use per app is missing: Windows does not give it now")
+        }
+        Notice::SourceOff(_) => t!("Some values are missing: Windows does not give them now"),
+        Notice::HotkeyTaken => t!("Win+Ctrl+A does not work: another program uses it"),
     };
     Some(text.into())
 }
@@ -2246,7 +2308,7 @@ fn draw_banners(g: &mut Gfx, ui: &mut Ui, r: Rect, all: &[(u32, String)], t: &Th
         let mut end = close.x - 8.0;
         let more = all.len() - fit.min(all.len());
         if more > 0 && i + 1 == fit {
-            let more = format!("{more} more");
+            let more = tf!("{more} more", more = more);
             let w = g.text_width(&more, SMALL).ceil() + 1.0;
             end -= w;
             let at = rect(end, row.y, w, row.h);
@@ -2255,22 +2317,23 @@ fn draw_banners(g: &mut Gfx, ui: &mut Ui, r: Rect, all: &[(u32, String)], t: &Th
         }
         // The three that say that the data folder is not used.
         if [2, 11, 12].contains(kind) {
-            let w = kit::button_width(g, "Settings");
+            let w = kit::button_width(g, t!("Settings"));
             end -= w;
             let at = rect(end, row.y + 2.0, w, 28.0);
             let id = BANNER_FIX + kind;
-            kit::button(g, ui, id, at, "Settings", kit::Look::Plain, true, t);
+            kit::button(g, ui, id, at, t!("Settings"), kit::Look::Plain, true, t);
             if let Some(w) = ui.widgets.last_mut() {
-                w.name = "Open Settings to repair the history".into();
+                w.name = t!("Open Settings to repair the history").into();
             }
             end -= 12.0;
         }
-        let at = rect(row.x + 34.0, row.y, end - row.x - 34.0, row.h);
-        g.text(text, at, font(13, 400), t.text, Align::Left);
+        // Two lines keep clear of the edges.
+        let at = rect(row.x + 34.0, row.y + 2.0, end - row.x - 34.0, row.h - 4.0);
+        parts::lines(g, text, at, font(13, 400), t.text);
         ui.add(Widget::new(BANNER + kind, Role::Text, at, text.clone()));
         ui.add(Widget {
             action: id,
-            ..Widget::new(id, Role::Button, close, format!("Close: {text}"))
+            ..Widget::new(id, Role::Button, close, tf!("Close: {text}", text = text))
         });
     }
 }
@@ -2286,6 +2349,25 @@ impl Layout {
             self.strip = rect(g.x, g.y, WIDE, g.h);
             g.x += WIDE;
             g.w = (g.w - WIDE).max(0.0);
+        }
+        self
+    }
+
+    /// Everything below the tabs `y` further down.
+    fn below_tabs(mut self, y: f32) -> Layout {
+        for r in [
+            &mut self.headline,
+            &mut self.graph,
+            &mut self.time_labels,
+            &mut self.details,
+            &mut self.time_controls,
+            &mut self.overview,
+            &mut self.game,
+            &mut self.search,
+            &mut self.list,
+            &mut self.strip,
+        ] {
+            r.y += y;
         }
         self
     }
@@ -3070,7 +3152,7 @@ pub(crate) mod tests {
             sys.v[i] = Some(v);
         }
         let all = TABS.iter();
-        let all = all.map(|&(m, name)| Tab::new(&mut g, m, name, &sys, true));
+        let all = all.map(|&(m, name)| Tab::new(&mut g, m, name, &sys, 6.0));
         let tabs: Vec<Tab> = all.collect();
         assert!(row_width(&tabs) <= 640.0 - 68.0 - 2.0 * MARGIN);
     }

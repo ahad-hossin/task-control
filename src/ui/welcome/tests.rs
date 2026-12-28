@@ -188,6 +188,7 @@ fn what_an_installed_copy_takes_over_is_there_before_it() {
     it.want = Choice {
         install: true,
         replace: true,
+        updates: true,
         temp: true,
         notify: true,
         price: "0.3".into(),
@@ -198,7 +199,7 @@ fn what_an_installed_copy_takes_over_is_there_before_it() {
     let tasks = it.tasks();
     let names: Vec<String> = tasks.iter().map(|t| format!("{t:?}")).collect();
     let begins = [
-        "Price", "Notify", "Keep", "Folder", "Temp", "Replace", "Install",
+        "Price", "Notify", "Keep", "Updates", "Folder", "Temp", "Replace", "Install",
     ];
     assert_eq!(names.len(), begins.len());
     for (name, begin) in names.iter().zip(begins) {
@@ -207,6 +208,54 @@ fn what_an_installed_copy_takes_over_is_there_before_it() {
     // Only an installed copy can stand in for Task Manager.
     it.want.install = false;
     assert!(!it.tasks().contains(&Task::Replace(true)));
+}
+
+#[test]
+fn new_versions_are_looked_for_only_after_the_last_step() {
+    let updates = |shared: &Shared| lock(&shared.settings).get(update::ON).cloned();
+    let yes = Task::Updates(true);
+    // Recommended, and not without the installation. Skipped, nothing is stored.
+    restart();
+    let new = shared(Some(SETUP_NEW));
+    let mut it = at_opening(&new).unwrap();
+    it.pretend(true, false);
+    assert!(it.tasks().contains(&yes));
+    it.on_event(&Event::Action(UPDATES));
+    assert!(!it.tasks().iter().any(|t| matches!(t, Task::Updates(_))));
+    it.on_event(&Event::Action(UPDATES));
+    it.on_event(&Event::Action(TRY));
+    assert!(!it.tasks().contains(&yes));
+    it.on_event(&Event::Action(INSTALL));
+    it.on_event(&Event::Action(SKIP));
+    assert!(it.over() && fake().done().is_empty());
+    assert_eq!(updates(&new), None);
+
+    // Again it begins with what is, and what was chosen before is kept.
+    for (was, on) in [(None, false), (Some("0"), false), (Some("1"), true)] {
+        let shared = shared(Some(DONE));
+        if let Some(was) = was {
+            lock(&shared.settings).insert(update::ON.into(), was.into());
+        }
+        let mut it = again(&shared);
+        it.pretend(true, true);
+        assert_eq!((it.want.updates, it.tasks()), (on, vec![]), "{was:?}");
+        it.on_event(&Event::Action(UPDATES));
+        assert_eq!(it.tasks(), [Task::Updates(!on)]);
+        // No writer runs here, so that is said; it holds all the same, as from Settings.
+        assert!(store(&shared, &Task::Updates(!on)).is_err());
+        assert_eq!(
+            updates(&shared).as_deref(),
+            Some(["1", "0"][usize::from(on)])
+        );
+        let wakes = shared.wait_look(Duration::ZERO);
+        assert_eq!(wakes, Some(!on), "looks at once");
+    }
+    // The first setup comes twice, and between them the user was in Settings.
+    restart();
+    let new = shared(Some(SETUP_NEW));
+    lock(&new.settings).insert(update::ON.into(), "0".into());
+    assert!(!at_opening(&new).unwrap().want.updates);
+    restart();
 }
 
 #[test]

@@ -17,6 +17,8 @@ mod start;
 mod tests;
 mod update;
 
+pub use update::{in_short, in_words, Offer, AWAY, COPY, GO, LOOK, WHAT};
+
 use std::mem::take;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -33,6 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::db;
 use crate::dump;
+use crate::lang;
 use crate::place::{self, Place, Plan, Trouble};
 use crate::recorder::{lock, Notice, Reply, Shared, WriterMsg};
 use crate::sensors::{self, pawnio};
@@ -50,8 +53,9 @@ use crate::ui::screens::{Cmd, Panel, Screen, Title, TitleIcon};
 use crate::ui::settings::find::Topic;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{high_contrast_theme, inside, Event, TextBox, Ui, Widget};
-use crate::ui::{ai_panel, cost, fmt, strip, WM_KEYS};
-use crate::update::{self as updates, Shown};
+use crate::ui::{ai_panel, cost, fmt, strip, WM_KEYS, WM_SETTINGS};
+use crate::uninstall::Step;
+use crate::update::{self as updates, Shown, Version};
 
 /// Everything that can be set or done here. Its number is part of widget IDs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -84,6 +88,7 @@ pub enum Row {
     /// Shown only while there is a history, as the next.
     Keep,
     Clear,
+    Language,
     Full,
 }
 
@@ -168,32 +173,42 @@ struct Field {
 
 #[rustfmt::skip]
 const FIELDS: [Field; 5] = [
-    Field { row: Row::Price, part: 0, key: "price_kwh", name: "Price of one kWh",
-        unit: "", hint: "None", takes: Takes::Decimal(1_000_000) },
-    Field { row: Row::Price, part: MORE, key: "currency", name: "Currency",
-        unit: "", hint: "Auto", takes: Takes::Text(8) },
-    Field { row: Row::Supply, part: 0, key: "psu_efficiency", name: "Power supply efficiency in percent",
+    Field { row: Row::Price, part: 0, key: "price_kwh", name: n!("Price of one kWh"),
+        unit: "", hint: n!("None"), takes: Takes::Decimal(1_000_000) },
+    Field { row: Row::Price, part: MORE, key: "currency", name: n!("Currency"),
+        unit: "", hint: n!("Auto"), takes: Takes::Text(8) },
+    Field { row: Row::Supply, part: 0, key: "psu_efficiency", name: n!("Power supply efficiency in percent"),
         unit: "%", hint: "90", takes: Takes::Whole(50, 100) },
-    Field { row: Row::Wall, part: 0, key: "wall_watts", name: "Wall meter reading in watts",
-        unit: "W", hint: "None", takes: Takes::Whole(1, 5000) },
-    Field { row: Row::Keep, part: 0, key: db::KEEP, name: "Days or months that are kept",
-        unit: "", hint: "All", takes: Takes::Whole(1, 999) },
+    Field { row: Row::Wall, part: 0, key: "wall_watts", name: n!("Wall meter reading in watts"),
+        unit: "W", hint: n!("None"), takes: Takes::Whole(1, 5000) },
+    Field { row: Row::Keep, part: 0, key: db::KEEP, name: n!("Days or months that are kept"),
+        unit: "", hint: "All", takes: Takes::Whole(1, 999) }, // lang: no
 ];
 
 /// Setting and name of what `tabs_hidden` can have.
 pub const TAB_NAMES: [(&str, &str); 8] = [
     ("cpu", "CPU"),
-    ("memory", "Memory"),
-    ("disk", "Disk"),
+    ("memory", n!("Memory")),
+    ("disk", n!("Disk")),
     ("gpu", "GPU"),
-    ("net", "Net"),
-    ("processes", "Processes"),
-    ("temp", "Temp"),
-    ("power", "Power"),
+    ("net", n!("Net")),
+    ("processes", n!("Processes")),
+    ("temp", n!("Temp")),
+    ("power", n!("Power")),
 ];
 
-const UNITS: [(&str, &str, &str); 2] =
-    [("c", "Celsius", "\u{b0}C"), ("f", "Fahrenheit", "\u{b0}F")];
+const UNITS: [(&str, &str, &str); 2] = [
+    ("c", n!("Celsius"), "\u{b0}C"),
+    ("f", n!("Fahrenheit"), "\u{b0}F"),
+];
+
+/// Setting and name. A language is called what it calls itself, so those are never translated.
+const LANGUAGES: [(&str, &str); 4] = [
+    ("", n!("Like Windows")),
+    ("en", "English"),      // lang: no
+    ("de", "Deutsch"),      // lang: no
+    ("es", "Espa\u{f1}ol"), // lang: no
+];
 
 /// Of `Row::Keep`, plus the place in `SPANS`; and the button.
 const APPLY: u32 = MORE + 2;
@@ -201,13 +216,13 @@ const APPLY: u32 = MORE + 2;
 const SHORTCUT: [(&str, &str, Option<Chord>); 2] = [
     (
         "hotkey_show",
-        "Show the window",
+        n!("Show the window"),
         Some(Chord {
             mods: MOD_WIN.0 | MOD_CONTROL.0,
             vk: b'A' as u16,
         }),
     ),
-    ("hotkey_pause", "Pause recording", None),
+    ("hotkey_pause", n!("Pause recording"), None),
 ];
 
 /// What a thread has found out.
@@ -489,138 +504,150 @@ impl Settings {
     fn words(&self, row: Row, t: &Theme) -> (&'static str, &'static str, String) {
         let (icon, title, text) = match row {
             Row::Start if self.installed => match &self.logon {
-                Some(Err(why)) => ("power", "Start with Windows", why.as_str()),
+                Some(Err(why)) => ("power", t!("Start with Windows"), why.as_str()),
                 _ => (
                     "power",
-                    "Start with Windows",
-                    "Records from the moment you sign in, without opening the window.",
+                    t!("Start with Windows"),
+                    t!("Records from the moment you sign in, without opening the window."),
                 ),
             },
             Row::Start => (
                 "power",
-                "Install Task Control",
-                "This copy does not start by itself. Installing puts it into Program Files and starts it with Windows.",
+                t!("Install Task Control"),
+                t!("This copy does not start by itself. Installing puts it into Program Files and starts it with Windows."),
             ),
-            Row::Updates => return ("refresh", "Look for updates", self.update_text()),
+            Row::Updates => return ("refresh", t!("Look for updates"), self.update_text()),
             Row::Taskmgr => (
                 "speedometer_middle",
-                "Replace Task Manager",
+                t!("Replace Task Manager"),
                 match self.redirect {
-                    Some(Redirect::NotInstalled) => "Install Task Control to use this.",
+                    Some(Redirect::NotInstalled) => t!("Install Task Control to use this."),
                     Some(Redirect::Other) => {
-                        "Another program already replaces Task Manager. Switch it off there first."
+                        t!("Another program already replaces Task Manager. Switch it off there first.")
                     }
-                    _ => "Ctrl+Shift+Esc opens Task Control while it is running.",
+                    _ => t!("Ctrl+Shift+Esc opens Task Control while it is running."),
                 },
             ),
             Row::Theme if high_contrast_theme(t) => {
-                ("sun", "Theme", "Seen once Windows' contrast theme is switched off.")
+                ("sun", t!("Theme"), t!("Seen once Windows' contrast theme is switched off."))
             }
-            Row::Theme => ("sun", "Theme", ""),
-            Row::Accent => ("sun", "Accent color", ""),
+            Row::Theme => ("sun", t!("Theme"), ""),
+            Row::Accent => ("sun", t!("Accent color"), ""),
+            Row::Language => (
+                "global",
+                t!("Language"),
+                t!("Changes at once. Windows' own error messages stay in the language of Windows, and some details in the history stay in English."),
+            ),
             Row::Tabs => (
                 "widget",
-                "Tabs on Monitor",
-                "Click one to hide or show it. What is hidden is still recorded.",
+                t!("Tabs on Monitor"),
+                t!("Click one to hide or show it. What is hidden is still recorded."),
             ),
             Row::Shortcuts => (
                 "keyboard",
-                "Keyboard shortcuts",
-                "They work in every program. Click one, then press the new keys. Esc keeps the old ones.",
+                t!("Keyboard shortcuts"),
+                t!("They work in every program. Click one, then press the new keys. Esc keeps the old ones."),
             ),
             Row::Ai => (
                 "user",
-                "Your AI",
+                t!("Your AI"),
                 match ai_panel::is_on(&self.shared) {
-                    true => "On. It can look at this PC, but only you can act.",
-                    false => "Off. Lets Claude or another AI look at this PC.",
+                    true => t!("On. It can look at this PC, but only you can act."),
+                    false => t!("Off. Lets Claude or another AI look at this PC."),
                 },
             ),
             Row::AskKill => (
                 "close_square",
-                "Ask before ending an app",
-                "A wrong click then loses nothing.",
+                t!("Ask before ending an app"),
+                t!("A wrong click then loses nothing."),
             ),
             Row::AskDisable => (
                 "forbidden_circle",
-                "Ask before disabling an app",
-                "A disabled app cannot start until you enable it again.",
+                t!("Ask before disabling an app"),
+                t!("A disabled app cannot start until you enable it again."),
             ),
             Row::CpuTemp => {
                 let state = lock(&self.shared.cpu_temp).clone();
-                return ("cpu", "CPU temperature", cpu_text(&state));
+                return ("cpu", t!("CPU temperature"), cpu_text(&state));
             }
-            Row::TempUnit => ("temperature", "Temperature unit", ""),
+            Row::TempUnit => ("temperature", t!("Temperature unit"), ""),
             Row::Limits => (
                 "danger_triangle",
-                "Warn when it gets too hot",
-                "You get a message, and it is noted in Events.",
+                t!("Warn when it gets too hot"),
+                t!("You get a message, and it is noted in Events."),
             ),
             Row::Price => (
                 "dollar_minimalistic",
-                "Electricity price",
-                "For one kWh, as on your electricity bill. Without it, only kWh are shown.",
+                t!("Electricity price"),
+                t!("For one kWh, as on your electricity bill. Without it, only kWh are shown."),
             ),
             Row::Supply => (
                 "plug_circle",
-                "Power supply efficiency",
-                "The part that reaches the PC. Leave it empty if you do not know it.",
+                t!("Power supply efficiency"),
+                t!("The part that reaches the PC. Leave it empty if you do not know it."),
             ),
             Row::Wall => (
                 "bolt",
-                "Wall meter reading",
-                "If you have a power meter, enter what it shows now. It makes the estimate for the whole PC better.",
+                t!("Wall meter reading"),
+                t!("If you have a power meter, enter what it shows now. It makes the estimate for the whole PC better."),
             ),
             Row::PauseRules => (
                 "shield",
-                "Keep app rules while paused",
-                "Priorities and disabled apps stay in force while recording is paused.",
+                t!("Keep app rules while paused"),
+                t!("Priorities and disabled apps stay in force while recording is paused."),
             ),
             Row::Full => (
                 "cpu",
-                "Full details while the PC is overloaded",
-                "Measurements always go on. With this, names, icons and signatures of new apps do not wait either. That is a little more work for the PC.",
+                t!("Full details while the PC is overloaded"),
+                t!("Measurements always go on. With this, names, icons and signatures of new apps do not wait either. That is a little more work for the PC."),
             ),
             Row::Pause => (
                 "pause",
-                "Pause recording",
-                "Closes the window. Opening it again ends the pause.",
+                t!("Pause recording"),
+                t!("Closes the window. Opening it again ends the pause."),
             ),
             Row::History => {
-                return ("database", "Where the history is", self.history_text());
+                return ("database", t!("Where the history is"), self.history_text());
             }
             Row::Keep => {
                 let (n, unit) = choices::split_keep(&self.setting(db::KEEP));
                 let text = match n.as_str() {
-                    "" => "Nothing is deleted by itself. Enter how much shall be kept.".into(),
-                    n => format!(
-                        "What is older than {} is deleted, every day. To keep all of it, leave the number empty.",
-                        choices::span(n, unit)
+                    "" => t!("Nothing is deleted by itself. Enter how much shall be kept.").into(),
+                    n => tf!(
+                        "What is older than {long} is deleted, every day. To keep all of it, leave the number empty.",
+                        long = choices::span(n, unit)
                     ),
                 };
-                return ("calendar", "Delete old history", text);
+                return ("calendar", t!("Delete old history"), text);
             }
             Row::Clear => (
                 "history",
-                "Clear the history",
-                "Asks first. What is cleared cannot be brought back.",
+                t!("Clear the history"),
+                t!("Asks first. What is cleared cannot be brought back."),
             ),
             Row::Dumps => {
                 let (files, bytes) = self.dumps;
-                let s = if files == 1 { "file" } else { "files" };
-                let text = format!("{files} {s}, {}", fmt::bytes(bytes));
-                return ("file", "Memory dumps", text);
+                let text = tn!(
+                    n = files,
+                    "{n} file, {size}",
+                    "{n} files, {size}",
+                    size = fmt::bytes(bytes)
+                );
+                return ("file", t!("Memory dumps"), text);
             }
             Row::Original => (
                 "monitor",
-                "Windows Task Manager",
-                "Opens the one that comes with Windows.",
+                t!("Windows Task Manager"),
+                t!("Opens the one that comes with Windows."),
             ),
-            Row::About => ("info_circle", "About Task Control", ""),
+            Row::About => {
+                let version = tf!("Version {version}", version = Version::ours());
+                return ("info_circle", t!("About Task Control"), version);
+            }
             Row::Exit => (
                 "close_circle",
-                "Exit Task Control",
-                "Recording stops until you start it again.",
+                t!("Exit Task Control"),
+                t!("Recording stops until you start it again."),
             ),
         };
         (icon, title, text.into())
@@ -639,20 +666,22 @@ impl Settings {
         }
         match row {
             Row::Start if self.installed => match self.logon {
-                None => Control::Word("Reading\u{2026}"),
+                None => Control::Word(t!("Reading\u{2026}")),
                 Some(Err(_)) => Control::None,
                 Some(Ok(on)) => Control::Switch { on, enabled },
             },
-            Row::Start if !enabled => Control::Word("Installing\u{2026}"),
-            Row::Start => button("Install", "Install Task Control"),
+            Row::Start if !enabled => Control::Word(t!("Installing\u{2026}")),
+            Row::Start => button(t!("Install"), t!("Install Task Control")),
             Row::Updates => match self.update {
                 None => Control::None,
                 Some(Shown::NotInstalled) => self.control(Row::Start),
-                Some(Shown::Off) => Control::Choice(update::OFF),
-                Some(_) => Control::Choice(update::DAILY),
+                Some(_) => Control::Choice(lang::get(match updates::is_on(&self.shared) {
+                    true => update::DAILY,
+                    false => update::OFF,
+                })),
             },
             Row::Taskmgr => match &self.redirect {
-                None => Control::Word("Reading\u{2026}"),
+                None => Control::Word(t!("Reading\u{2026}")),
                 Some(Redirect::NotInstalled | Redirect::Other) => Control::None,
                 Some(state) => Control::Switch {
                     on: *state == Redirect::On,
@@ -663,30 +692,30 @@ impl Settings {
                 on: self.setting("cpu_temp") == "1",
                 enabled: enabled && *lock(&self.shared.cpu_temp) != pawnio::State::Working,
             },
-            Row::Pause => button("Pause", "Pause recording"),
+            Row::Pause => button(t!("Pause", "verb"), t!("Pause recording")),
             Row::History => {
                 let moving = place::shown();
                 let place = self.place();
                 match self.placing {
-                    _ if moving.is_some_and(|m| m.last) => Control::Word("Almost done\u{2026}"),
-                    _ if moving.is_some() => button("Cancel", "Cancel the move"),
+                    _ if moving.is_some_and(|m| m.last) => Control::Word(t!("Almost done\u{2026}")),
+                    _ if moving.is_some() => button(t!("Cancel"), t!("Cancel the move")),
                     Some((_, word)) => Control::Word(word),
                     None if place.trouble.is_some() || place.given => Control::None,
                     None if self.shared.data_dir.is_none() => Control::None,
-                    None => button("Change\u{2026}", "Change the folder of the history"),
+                    None => button(t!("Change\u{2026}"), t!("Change the folder of the history")),
                 }
             }
-            Row::Clear if self.clearing.is_some() => Control::Word("Clearing\u{2026}"),
+            Row::Clear if self.clearing.is_some() => Control::Word(t!("Clearing\u{2026}")),
             Row::Clear => Control::Button {
-                text: "Clear",
-                name: "Clear the history",
+                text: t!("Clear", "verb"),
+                name: t!("Clear the history"),
                 // The question before it is the warning.
                 look: Look::Plain,
             },
-            Row::Dumps if !enabled => Control::Word("Deleting\u{2026}"),
+            Row::Dumps if !enabled => Control::Word(t!("Deleting\u{2026}")),
             Row::Dumps if self.dumps.0 == 0 => Control::None,
-            Row::Dumps => button("Delete all", "Delete all memory dumps"),
-            Row::Original => button("Open", "Open Windows Task Manager"),
+            Row::Dumps => button(t!("Delete all"), t!("Delete all memory dumps")),
+            Row::Original => button(t!("Open", "verb"), t!("Open Windows Task Manager")),
             _ => Control::None,
         }
     }
@@ -752,21 +781,22 @@ impl Settings {
             }
             (Row::Start, _) => self.ask(
                 row,
-                "Install Task Control?",
-                format!(
-                    "The program is put into {} and starts with Windows from then on. This window closes and the installed copy opens. Your history stays.",
-                    setup::DIR
+                t!("Install Task Control?"),
+                tf!(
+                    "The program is put into {folder} and starts with Windows from then on. This window closes and the installed copy opens. Your history stays.",
+                    folder = setup::DIR
                 ),
-                ("Install", Look::Main),
+                (t!("Install"), Look::Main),
             ),
             (Row::Updates, _) => self.act_update(part),
             (Row::Taskmgr, _) if self.redirect == Some(Redirect::On) => self.replace(false),
             (Row::Taskmgr, _) => self.ask(
                 row,
-                "Replace Task Manager?",
-                "Ctrl+Shift+Esc and every other way to Task Manager then open Task Control, while it is running.\n\nSome antivirus programs report this setting, because harmful programs use the same one. If yours does, switch this off again.\n\nYou do not need it: Win+Ctrl+A opens Task Control without it.",
-                ("Replace", Look::Main),
+                t!("Replace Task Manager?"),
+                t!("Ctrl+Shift+Esc and every other way to Task Manager then open Task Control, while it is running.\n\nSome antivirus programs report this setting, because harmful programs use the same one. If yours does, switch this off again.\n\nYou do not need it: Win+Ctrl+A opens Task Control without it."),
+                (t!("Replace"), Look::Main),
             ),
+            (Row::Language, MORE..) => self.speak(LANGUAGES[(part - MORE) as usize % 4].0),
             (Row::TempUnit, MORE..) => {
                 self.store("temp_unit", UNITS[(part - MORE) as usize % 2].0.into());
             }
@@ -776,7 +806,7 @@ impl Settings {
                 if new.split(',').count() < TAB_NAMES.len() {
                     self.store("tabs_hidden", new);
                 } else {
-                    self.note(row, "One tab has to stay.");
+                    self.note(row, t!("One tab has to stay."));
                 }
             }
             // Again: not after all.
@@ -785,9 +815,9 @@ impl Settings {
             (Row::CpuTemp, _) if self.setting("cpu_temp") == "1" => self.switch_cpu_temp(false),
             (Row::CpuTemp, _) => self.ask(
                 row,
-                "Turn on CPU temperature?",
-                choices::DRIVER,
-                ("Turn on", Look::Main),
+                t!("Turn on CPU temperature?"),
+                lang::get(choices::DRIVER),
+                (t!("Turn on"), Look::Main),
             ),
             (Row::Limits, WARN..NOW) => {
                 let i = (part - WARN) as usize;
@@ -802,13 +832,13 @@ impl Settings {
                 self.out.push(Cmd::Open(Panel::Ai));
             }
             (Row::Pause, _) => self.shared.paused.store(true, Relaxed),
-            (Row::History, AGAIN) => self.do_place("Trying\u{2026}", |shared, place| {
+            (Row::History, AGAIN) => self.do_place(t!("Trying\u{2026}"), |shared, place| {
                 place::try_again(shared, place)
             }),
             (Row::History, CHOOSE) => self.choose(),
             (Row::History, REPAIR) => {
                 let place = self.place();
-                self.placing("Looking\u{2026}", move |_| {
+                self.placing(t!("Looking\u{2026}"), move |_| {
                     vec![Got::Rules(place::rules_to_go(&place))]
                 });
             }
@@ -816,13 +846,13 @@ impl Settings {
                 let dir = self.place().dir;
                 self.ask_tag(
                     ASK_STANDARD,
-                    "Use the standard folder?",
-                    format!(
-                        "From now on the history is in {}. If there is none, a new one begins.\n\nThe history in {} stays there. To use it again, choose that place with \"Change\".",
-                        single::DATA_DIR,
-                        dir.display()
+                    t!("Use the standard folder?"),
+                    tf!(
+                        "From now on the history is in {to}. If there is none, a new one begins.\n\nThe history in {from} stays there. To use it again, choose that place with \"Change\".",
+                        to = single::DATA_DIR,
+                        from = dir.display()
                     ),
-                    ("Use it", Look::Main),
+                    (t!("Use it"), Look::Main),
                 );
             }
             (Row::History, _) if place::shown().is_some() => place::cancel(),
@@ -834,15 +864,15 @@ impl Settings {
             (Row::Keep, APPLY) => self.apply_keep(),
             (Row::Clear, _) => self.ask(
                 row,
-                "Clear the history?",
-                "All graphs, app times and totals recorded until now are deleted, and the free space history of your disks. This cannot be undone.\n\nEvents, disk health, settings and app rules stay. Recording goes on.",
-                ("Clear", Look::Danger),
+                t!("Clear the history?"),
+                t!("All graphs, app times and totals recorded until now are deleted, and the free space history of your disks. This cannot be undone.\n\nEvents, disk health, settings and app rules stay. Recording goes on."),
+                (t!("Clear", "verb"), Look::Danger),
             ),
             (Row::Dumps, _) => self.ask(
                 row,
-                "Delete all memory dumps?",
-                "Every memory dump that Task Control has saved is deleted. This cannot be undone.",
-                ("Delete all", Look::Danger),
+                t!("Delete all memory dumps?"),
+                t!("Every memory dump that Task Control has saved is deleted. This cannot be undone."),
+                (t!("Delete all"), Look::Danger),
             ),
             (Row::Original, _) => self.run(row, move |_| {
                 let done = taskmgr::open_original().map_err(setup::plain);
@@ -863,7 +893,7 @@ impl Settings {
             title: title.into(),
             text: text.into(),
             check: None,
-            buttons: vec![("Cancel".into(), Look::Plain), (yes.0.into(), yes.1)],
+            buttons: vec![(t!("Cancel").into(), Look::Plain), (yes.0.into(), yes.1)],
         }));
     }
 
@@ -891,12 +921,12 @@ impl Settings {
         } else if tag == MOVE {
             let Some(plan) = self.plan.take() else { return };
             let to = self.to.clone();
-            self.placing("Starting\u{2026}", move |shared| {
+            self.placing(t!("Starting\u{2026}"), move |shared| {
                 if let Err(why) = place::go(shared, &plan) {
                     // The panel may be closed by now.
                     if to.send(Got::Note(Row::History, why.clone())).is_err() {
                         shared.notify(Notice::Say {
-                            title: "The data was not moved".into(),
+                            title: t!("The data was not moved").into(), // lang: max 63
                             text: why,
                             warning: true,
                         });
@@ -905,9 +935,9 @@ impl Settings {
                 Vec::new()
             });
         } else if tag == ASK_REPAIR {
-            self.do_place("Repairing\u{2026}", place::repair);
+            self.do_place(t!("Repairing\u{2026}"), place::repair);
         } else if tag == ASK_STANDARD {
-            self.do_place("Working\u{2026}", place::use_standard);
+            self.do_place(t!("Working\u{2026}"), place::use_standard);
         } else if tag == Row::Keep as u32 {
             self.store_keep();
             let job: crate::recorder::DbJob = Box::new(|db| {
@@ -925,9 +955,57 @@ impl Settings {
             });
             self.clearing = self.shared.ask_db(Panel::Settings.owner(), job);
             if self.clearing.is_none() {
-                self.note(Row::Clear, NOT_CLEARED);
+                self.note(Row::Clear, lang::get(NOT_CLEARED));
             }
         }
+    }
+
+    // --- Language ---
+
+    /// The place in `LANGUAGES` of what is stored.
+    fn language(&self) -> usize {
+        let stored = self.setting(lang::SETTING);
+        LANGUAGES.iter().position(|l| l.0 == stored).unwrap_or(0)
+    }
+
+    /// Stores the language and has it spoken, for which the window begins again.
+    fn speak(&mut self, setting: &str) {
+        if setting == LANGUAGES[self.language()].0 {
+            return;
+        }
+        if let Some(why) = self.in_the_way() {
+            return self.note(Row::Language, why);
+        }
+        self.store(lang::SETTING, setting.into());
+        // Not only once the writer has got to it.
+        lang::choose(setting);
+        self.shared.post(WM_SETTINGS);
+    }
+
+    /// Why the window cannot begin again now without losing something.
+    fn in_the_way(&self) -> Option<&'static str> {
+        let done = |s: &Step| matches!(s, Step::Done(_) | Step::Failed(_));
+        let uninstalling = lock(&self.shared.uninstall)
+            .as_ref()
+            .is_some_and(|flow| !done(&flow.step));
+        let installing = !self.installed && self.busy.iter().any(|b| b.1 == Row::Start);
+        Some(if uninstalling {
+            t!("An app is being uninstalled. Finish that first, then try again.")
+        } else if dump::now().is_some() {
+            t!("A memory dump is being saved. Try again when it is finished.")
+        } else if self.placing.is_some() || place::shown().is_some() {
+            lang::get(dump::MOVING)
+        } else if *lock(&self.shared.cpu_temp) == pawnio::State::Working {
+            t!("The driver is being set up. Try again when that is done.")
+        } else if installing || updates::installing(&self.shared) {
+            lang::get(updates::INSTALLING)
+        } else if self.clearing.is_some() || self.trimming.is_some() {
+            t!("History is being deleted. Try again when that is done.")
+        } else if self.keep_waits() {
+            t!("First apply how long history is kept, or put the old number back.")
+        } else {
+            return None;
+        })
     }
 
     // --- How long history is kept ---
@@ -953,11 +1031,12 @@ impl Settings {
         let long = choices::span(&new.0, new.1);
         self.ask(
             Row::Keep,
-            &format!("Delete what is older than {long}?"),
-            format!(
-                "All graphs, app times and totals and the free space history of your disks that are older than {long} are deleted now, and from then on every day. This cannot be undone.\n\nEvents, disk health, settings and app rules stay."
+            &tf!("Delete what is older than {long}?", long = long),
+            tf!(
+                "All graphs, app times and totals and the free space history of your disks that are older than {long} are deleted now, and from then on every day. This cannot be undone.\n\nEvents, disk health, settings and app rules stay.",
+                long = long
             ),
-            ("Delete", Look::Danger),
+            (t!("Delete"), Look::Danger),
         );
     }
 
@@ -978,41 +1057,43 @@ impl Settings {
         let place = self.place();
         let dir = place.dir.display();
         if let Some(m) = place::shown() {
-            return format!(
-                "Copying to the new folder: {} of {}.",
-                fmt::bytes(m.done),
-                fmt::bytes(m.total)
+            return tf!(
+                "Copying to the new folder: {done} of {total}.",
+                done = fmt::bytes(m.done),
+                total = fmt::bytes(m.total)
             );
         }
         let why_not;
         let off = match &place.trouble {
             Some(Trouble::Link(at)) => {
-                why_not = format!("{} is a link to another place, and other programs could change where it leads. So nothing is recorded. Use a folder without a link.", at.display());
+                why_not = tf!("{folder} is a link to another place, and other programs could change where it leads. So nothing is recorded. Use a folder without a link.", folder = at.display());
                 &why_not
             }
-            Some(Trouble::Missing) => "This folder cannot be found, so nothing is recorded. Connect its drive and try again.",
+            Some(Trouble::Missing) => t!("This folder cannot be found, so nothing is recorded. Connect its drive and try again."),
             Some(Trouble::NotOurs(why)) => {
-                why_not = format!("Other programs can change this folder, and {why}. So nothing is recorded, and its rights are left as they are. Choose another folder.");
+                why_not = tf!("Other programs can change this folder, and {why}. So nothing is recorded, and its rights are left as they are. Choose another folder.", why = why);
                 &why_not
             }
-            Some(Trouble::Rights) => "Other programs were let into this folder, so nothing is recorded until it is repaired.",
-            _ if self.shared.data_dir.is_none() => "This folder is a link, belongs to somebody else or cannot be opened, so nothing is recorded.",
+            Some(Trouble::Rights) => t!("Other programs were let into this folder, so nothing is recorded until it is repaired."),
+            _ if self.shared.data_dir.is_none() => t!("This folder is a link, belongs to somebody else or cannot be opened, so nothing is recorded."),
             _ => "",
         };
         if !off.is_empty() {
             return format!("{dir}\n{off}");
         }
+        let mut text = dir.to_string();
         let size = match self.size {
-            None => "\nReading its size\u{2026}",
-            Some(None) => "\nIts size could not be read.",
-            Some(Some(_)) => "", // the title says it
+            None => Some(t!("Reading its size\u{2026}")),
+            Some(None) => Some(t!("Its size could not be read.")),
+            Some(Some(_)) => None, // the title says it
         };
-        let given = if place.given {
-            "\nThis folder was given with --data at the start, so it cannot be changed here."
-        } else {
-            ""
-        };
-        format!("{dir}{size}{given}")
+        let given = place.given.then(|| {
+            t!("This folder was given with --data at the start, so it cannot be changed here.")
+        });
+        for line in [size, given].into_iter().flatten() {
+            text = format!("{text}\n{line}");
+        }
+        text
     }
 
     /// Runs `job` for the data folder and shows `word` meanwhile.
@@ -1037,7 +1118,7 @@ impl Settings {
     /// Lets the user choose a folder and looks at it.
     fn choose(&mut self) {
         let place = self.place();
-        self.placing("Choosing\u{2026}", move |shared| {
+        self.placing(t!("Choosing\u{2026}"), move |shared| {
             vec![match choices::pick_folder(shared, &place) {
                 Ok(plan) => Got::Plan(plan),
                 Err(why) => Got::Note(Row::History, why),
@@ -1048,46 +1129,72 @@ impl Settings {
     fn ask_repair(&mut self, rules: &[String]) {
         // With more, the text is cut in the smallest window.
         const SHOWN: usize = 4;
-        let mut text = format!("{}\n\nOther programs were given rights to this folder, for example by \"Continue\" in Explorer. Since then they could have read or changed the history, and Task Control cannot tell whether they did.\n\nRepairing lets only administrators in again. Recording goes on with the history that is there.", self.place().dir.display());
+        let mut text = format!(
+            "{}\n\n{}",
+            self.place().dir.display(),
+            t!("Other programs were given rights to this folder, for example by \"Continue\" in Explorer. Since then they could have read or changed the history, and Task Control cannot tell whether they did.\n\nRepairing lets only administrators in again. Recording goes on with the history that is there.")
+        );
         if !rules.is_empty() {
-            text += "\n\nThese rules are removed, as another program could have made them. You can set them again:";
+            text = format!(
+                "{text}\n\n{}",
+                t!("These rules are removed, as another program could have made them. You can set them again:")
+            );
             for rule in rules.iter().take(SHOWN) {
                 text += &format!("\n{rule}");
             }
             if rules.len() > SHOWN {
-                text += &format!("\nand {} more", rules.len() - SHOWN);
+                let more = tn!(n = rules.len() - SHOWN, "and {n} more", "and {n} more");
+                text = format!("{text}\n{more}");
             }
         }
         self.ask_tag(
             ASK_REPAIR,
-            "Repair the data folder?",
+            t!("Repair the data folder?"),
             text,
-            ("Repair", Look::Main),
+            (t!("Repair"), Look::Main),
         );
     }
 
     fn ask_move(&mut self, plan: Plan) {
         let (from, to) = (plan.from.display(), plan.to.display());
         if plan.there {
-            let text = format!("{to} has a history of Task Control already.\n\nThe history in {from} stays there and is not shown any more. The window closes for a moment.");
+            let text = tf!("{to} has a history of Task Control already.\n\nThe history in {from} stays there and is not shown any more. The window closes for a moment.", to = to, from = from);
             self.ask_tag(
                 MOVE,
-                "Use the history that is there?",
+                t!("Use the history that is there?"),
                 text,
-                ("Use it", Look::Main),
+                (t!("Use it"), Look::Main),
             );
         } else if plan.begin {
-            let text = format!("A new history begins in {to}.\n\nThe folder {from} stays as it is and is not used any more. The window closes for a moment.");
-            self.ask_tag(MOVE, "Begin a new history?", text, ("Begin", Look::Main));
+            let text = tf!("A new history begins in {to}.\n\nThe folder {from} stays as it is and is not used any more. The window closes for a moment.", to = to, from = from);
+            self.ask_tag(
+                MOVE,
+                t!("Begin a new history?"),
+                text,
+                (t!("Begin"), Look::Main),
+            );
         } else {
-            let dumps = if plan.dumps {
-                ", with the memory dumps"
-            } else {
-                ""
-            };
             let size = fmt::bytes(plan.bytes);
-            let text = format!("From: {from}\nTo: {to}\nSize: {size}{dumps}\n\nRecording pauses while the history is copied. Then the window closes for a moment, and the old files are deleted. Until then you can cancel.");
-            self.ask_tag(MOVE, "Move the history?", text, ("Move", Look::Main));
+            let text = match plan.dumps {
+                true => tf!(
+                    "From: {from}\nTo: {to}\nSize: {size}, with the memory dumps\n\nRecording pauses while the history is copied. Then the window closes for a moment, and the old files are deleted. Until then you can cancel.",
+                    from = from,
+                    to = to,
+                    size = size
+                ),
+                false => tf!(
+                    "From: {from}\nTo: {to}\nSize: {size}\n\nRecording pauses while the history is copied. Then the window closes for a moment, and the old files are deleted. Until then you can cancel.",
+                    from = from,
+                    to = to,
+                    size = size
+                ),
+            };
+            self.ask_tag(
+                MOVE,
+                t!("Move the history?"),
+                text,
+                (t!("Move"), Look::Main),
+            );
         }
         self.plan = Some(plan);
     }
@@ -1287,7 +1394,7 @@ impl Settings {
                     self.run(Row::Wall, move |shared| {
                         let done = sensors::calibrate(shared, new.parse().ok());
                         let text =
-                            done.map(|w| format!("Motherboard and fans now count as {w} W."));
+                            done.map(|w| tf!("Motherboard and fans now count as {w} W.", w = w));
                         vec![Got::Note(Row::Wall, text.unwrap_or_else(|why| why))]
                     });
                 } else {
@@ -1319,7 +1426,10 @@ impl Settings {
                 let other = 1 - i;
                 match keys::allowed(chord) {
                     Ok(()) if self.chord(other) == Some(chord) => {
-                        let text = format!("{} already has these keys.", SHORTCUT[other].1);
+                        let text = tf!(
+                            "{name} already has these keys.",
+                            name = lang::get(SHORTCUT[other].1)
+                        );
                         self.note(Row::Shortcuts, text);
                     }
                     Ok(()) => self.store(SHORTCUT[i].0, keys::save(chord)),
@@ -1382,27 +1492,30 @@ impl Settings {
     }
 }
 
-const NOT_CLEARED: &str = "The history could not be cleared. Try again later.";
+const NOT_CLEARED: &str = n!("The history could not be cleared. Try again later.");
 
 fn cpu_text(state: &pawnio::State) -> String {
     use pawnio::State::*;
     match state {
-        Off => "Needs a small driver, because Windows does not tell programs this.".into(),
-        Working => "Working on it\u{2026}".into(),
-        Ready { version, ours } => format!(
-            "Read with PawnIO {version}, {}.",
-            if *ours {
-                "which goes when you switch this off"
-            } else {
-                "which another program has installed"
-            }
+        Off => t!("Needs a small driver, because Windows does not tell programs this.").into(),
+        Working => t!("Working on it\u{2026}").into(),
+        Ready {
+            version,
+            ours: true,
+        } => tf!(
+            "Read with PawnIO {version}, which goes when you switch this off.",
+            version = version
+        ),
+        Ready { version, .. } => tf!(
+            "Read with PawnIO {version}, which another program has installed.",
+            version = version
         ),
         NotInstalled => {
-            "Not available: the driver is not installed. Switch this off and on to install it."
+            t!("Not available: the driver is not installed. Switch this off and on to install it.")
                 .into()
         }
-        NoAnswer(why) => format!("Not available: {why}"),
-        Unsupported => "Not available: this processor is not supported.".into(),
+        NoAnswer(why) => tf!("Not available: {why}", why = why),
+        Unsupported => t!("Not available: this processor is not supported.").into(),
     }
 }
 
@@ -1451,7 +1564,9 @@ impl Screen for Settings {
                 self.to_y = Some((y + h / 2.0 - r.h / 2.0).min(y - 8.0).max(0.0));
             }
             let mine = |w: &&Widget| (row.id(0)..row.id(0x10)).contains(&w.id) && w.focusable();
-            let first = ui.widgets[from..].iter().find(mine);
+            // What is chosen, where something is.
+            let mut all = ui.widgets[from..].iter().filter(mine);
+            let first = all.clone().find(|w| w.selected).or_else(|| all.next());
             self.focus = first.map(|w| w.id).or(self.focus);
         }
         ui.keyboard |= take(&mut self.typed);
@@ -1512,12 +1627,12 @@ impl Screen for Settings {
         if self.trimming == Some(id) {
             self.trimming = None;
             if reply == Reply::Done {
-                self.note(Row::Keep, "What was older is deleted.");
+                self.note(Row::Keep, t!("What was older is deleted."));
                 self.run(Row::History, |s| vec![Got::Size(history_size(s))]);
             } else {
                 self.note(
                     Row::Keep,
-                    "Not everything could be deleted now. It is done bit by bit while recording.",
+                    t!("Not everything could be deleted now. It is done bit by bit while recording."),
                 );
             }
             return true;
@@ -1525,10 +1640,10 @@ impl Screen for Settings {
         if self.clearing == Some(id) {
             self.clearing = None;
             if reply == Reply::Done {
-                self.note(Row::Clear, "The history is cleared.");
+                self.note(Row::Clear, t!("The history is cleared."));
                 self.run(Row::History, |s| vec![Got::Size(history_size(s))]);
             } else {
-                self.note(Row::Clear, NOT_CLEARED);
+                self.note(Row::Clear, lang::get(NOT_CLEARED));
             }
             return true;
         }
@@ -1556,7 +1671,7 @@ impl Screen for Settings {
             }
         }
         if reply == Reply::Failed {
-            self.note(row, "This did not work. Try again.");
+            self.note(row, t!("This did not work. Try again."));
         }
         true
     }
@@ -1568,7 +1683,7 @@ impl Screen for Settings {
     fn title(&self) -> Title {
         let (icon, text) = match self.topic {
             Some(topic) => (TitleIcon::Back(BACK), topic.name()),
-            None => (TitleIcon::Icon("settings"), "Settings"),
+            None => (TitleIcon::Icon("settings"), t!("Settings")),
         };
         let text = text.into();
         Title { icon, text }

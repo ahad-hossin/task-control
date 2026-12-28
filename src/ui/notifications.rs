@@ -147,10 +147,16 @@ pub(super) struct Strip {
 
 pub(super) fn strip(notice: &Notice) -> Option<Strip> {
     let (text, key, act) = match notice {
-        Notice::Flags(0 | 1) => ("Your AI flagged something".into(), None, None),
-        Notice::Flags(n) => (format!("{n} flags of your AI wait for you"), None, None),
+        Notice::Flags(0 | 1) => (t!("Your AI flagged something").into(), None, None),
+        Notice::Flags(n) => {
+            let text = tf!("{n} flags of your AI wait for you", n = n);
+            (text, None, None)
+        }
         Notice::AiAsks(name) => {
-            let text = format!("{} wants to look at this PC", clean(name, 60));
+            let text = tf!(
+                "{name} wants to look at this PC",
+                name = ai_panel::client_name(name)
+            );
             (text, None, None)
         }
         Notice::Alert(new) => {
@@ -167,6 +173,19 @@ pub(super) fn strip(notice: &Notice) -> Option<Strip> {
 
 /// The highest ID of an alert that was told outside the page.
 const TOLD: &str = "alerts_told";
+
+/// The title of `a` as a tray notification can show it: a long name of an app gives way, and what
+/// happened stays.
+fn short_title(a: &Alert) -> String {
+    let title = |a: &Alert| clean(&a.title(), NAME_MAX);
+    let mut a = a.clone();
+    let (mut out, mut name) = (title(&a), a.name.clone());
+    while out.encode_utf16().count() > super::BALLOON.0 && name.pop().is_some() {
+        a.name = format!("{}\u{2026}", name.trim_end());
+        out = title(&a);
+    }
+    out
+}
 
 /// Tells the worst of the alerts that are new since the last time. Runs on the writer thread.
 pub(super) fn tell_new(shared: &Shared, db: &mut Db) -> rusqlite::Result<()> {
@@ -185,8 +204,9 @@ pub(super) fn tell_new(shared: &Shared, db: &mut Db) -> rusqlite::Result<()> {
         shared.notify(Notice::Alert(Box::new(crate::recorder::NewAlert {
             id: a.id,
             cause: a.cause,
-            title: clean(&a.title(), NAME_MAX),
-            text: clean(&a.why(), NAME_MAX),
+            title: short_title(a),
+            // The tray notification takes as much of it as Windows shows.
+            text: clean(&a.why(), 1000),
             app: a.app,
             act: a.acts().first().copied(),
             more: new.len() as u32 - 1,
@@ -280,7 +300,7 @@ impl Entry {
     /// What happened, in one line.
     fn title(&self) -> String {
         match self {
-            Entry::Flag(f) => format!("Your AI flagged {}", f.subject.name),
+            Entry::Flag(f) => tf!("Your AI flagged {name}", name = f.subject.name),
             Entry::Alert(a) => a.title(),
         }
     }
@@ -551,7 +571,7 @@ impl Notifications {
             f.evidence.retain(|s| !s.is_empty());
             f.subject.name = clean(&f.subject.name, NAME_MAX);
             if f.subject.name.is_empty() {
-                f.subject.name = "something without a name".into();
+                f.subject.name = t!("something without a name").into();
             }
         }
         if looks {
@@ -597,9 +617,11 @@ impl Notifications {
             match self.clients.iter().find(|c| c.id == shown.id) {
                 Some(now) if same_caller(now, &shown) => self.choose(Choice::Allow(shown.id)),
                 _ => {
-                    self.message = "Another program has come with this key meanwhile, so nothing \
-                                    was allowed. Look at it again."
-                        .into();
+                    self.message = t!(
+                        "Another program has come with this key meanwhile, so nothing was allowed. \
+                         Look at it again."
+                    )
+                    .into();
                 }
             }
         }
@@ -987,8 +1009,11 @@ impl Notifications {
         let text = match self.waiting() {
             // Said by the page itself.
             0 => String::new(),
-            1 => "One thing waits for your decision".into(),
-            n => format!("{n} things wait for your decision"),
+            n => tn!(
+                n,
+                "One thing waits for your decision",
+                "{n} things wait for your decision"
+            ),
         };
         let mut y = r.y;
         if !text.is_empty() {
@@ -1010,16 +1035,17 @@ impl Notifications {
     fn draw_settled(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, e: &Entry, t: &Theme) {
         let words = match e {
             Entry::Alert(a) => alert::settled(a),
-            Entry::Flag(f) if f.state == FlagState::Later => "Put aside",
+            Entry::Flag(f) if f.state == FlagState::Later => t!("Put aside"),
             Entry::Flag(_) => e.outcome(),
         };
         let mut end = r.x + r.w;
         if self.can_undo(e) {
-            let w = kit::button_width(g, "Undo");
+            let undo = t!("Undo");
+            let w = kit::button_width(g, undo);
             let at = rect(end - w, r.y + 8.0, w, 28.0);
-            kit::button(g, ui, UNDO, at, "Undo", Look::Plain, true, t);
+            kit::button(g, ui, UNDO, at, undo, Look::Plain, true, t);
             if let Some(w) = ui.widgets.last_mut() {
-                w.name = format!("Undo: {}, {words}", e.title());
+                w.name = format!("{undo}: {}, {words}", e.title());
             }
             end -= w + 12.0;
         }
@@ -1064,10 +1090,13 @@ impl Notifications {
         // When it was noticed, for how long it goes on, or what became of it.
         let time = match e {
             Entry::Alert(a) if a.live && !decided => {
-                format!("Now, for {}", alert::lasting(a, unix_now()))
+                tf!("Now, for {time}", time = alert::lasting(a, unix_now()))
             }
             Entry::Alert(a) if !decided && alert::passes(a.cause) => {
-                format!("Over, {}", alert::lower(&when(&self.clock, a.last)))
+                tf!(
+                    "Over, {time}",
+                    time = alert::lower(&when(&self.clock, a.last))
+                )
             }
             _ => when(
                 &self.clock,
@@ -1110,7 +1139,7 @@ impl Notifications {
             // Open, the block of the AI says it.
             Entry::Flag(_) if open => "",
             Entry::Flag(f) => flag::level_name(f.level),
-            Entry::Alert(a) if a.level == Level::Dangerous => "Serious",
+            Entry::Alert(a) if a.level == Level::Dangerous => t!("Serious"),
             Entry::Alert(_) => "",
         };
         if !level.is_empty() {
@@ -1129,20 +1158,20 @@ impl Notifications {
         let title = e.title();
         let room = rect(r.x, r.y, (end - r.x - kind_w).max(40.0), r.h);
         let look = (font(14, weight), t.text);
-        let x = match e.app() {
+        match e.app() {
             Some(app) => {
                 let path = e.path().unwrap_or_default();
-                parts::app(g, ui, room, (app, path, &title), look, t)
+                parts::app(g, ui, room, (app, path, ""), look, t);
             }
             None => {
                 let at = rect(room.x, parts::snap(g, mid - 8.0), 16.0, 16.0);
                 g.icon(icon, at, t.text);
-                let w = g.text_width(&title, look.0).ceil() + 1.0;
-                let at = rect(room.x + INDENT, room.y, w.min(room.w - INDENT), room.h);
-                g.text(&title, at, look.0, look.1, Align::Left);
-                at.x + at.w
             }
         };
+        let w = g.text_width(&title, look.0).ceil() + 1.0;
+        let at = rect(room.x + INDENT, room.y, w.min(room.w - INDENT), room.h);
+        parts::lines(g, &title, at, look.0, look.1);
+        let x = at.x + at.w;
         if kind_w > 0.0 {
             let at = rect(x + 8.0, r.y, kind_w - 8.0, r.h);
             g.text(kind, at, SMALL, t.text_secondary, Align::Left);
@@ -1172,7 +1201,10 @@ impl Notifications {
         g.text(&time, at, SMALL, t.text_secondary, Align::Right);
         let mid = r.y + r.h / 2.0;
         g.icon("user", rect(r.x, mid - 9.0, 18.0, 18.0), t.text);
-        let text = format!("{} wants to look at this PC", clean(&c.name, 60));
+        let text = tf!(
+            "{name} wants to look at this PC",
+            name = ai_panel::client_name(&c.name)
+        );
         let line = rect(r.x + INDENT, r.y, at.x - 12.0 - r.x - INDENT, r.h);
         g.text(&text, line, font(14, 600), t.text, Align::Left);
         let id = client_id(c.id, CLIENT_TEXTS);
@@ -1215,8 +1247,8 @@ impl Notifications {
                 }
                 Item::More(n) => {
                     let text = match self.every {
-                        true => "Show fewer".into(),
-                        false => format!("Show all {n}"),
+                        true => t!("Show fewer").into(),
+                        false => tf!("Show all {n}", n = n),
                     };
                     let w = parts::plain_width(g, &text);
                     let at = rect(row.x + INDENT - 8.0, row.y + 4.0, w, 28.0);
@@ -1225,9 +1257,9 @@ impl Notifications {
                 }
                 Item::Heading(section, n) => {
                     let name = match section {
-                        Section::Waiting => "Waiting",
-                        Section::Later => "Later",
-                        Section::Decided => "Decided",
+                        Section::Waiting => t!("Waiting", "for a decision"),
+                        Section::Later => t!("Later"),
+                        Section::Decided => t!("Decided"),
                     };
                     parts::group(g, row, name, &n.to_string(), t);
                     let id = GROUPS + section as u32;
@@ -1313,10 +1345,10 @@ impl Screen for Notifications {
         if self.loaded.is_none() && self.all.is_empty() && self.clients.is_empty() {
             let note = match self.failed {
                 true => (
-                    "Alerts cannot be read now",
-                    "The history file cannot be used. This page tries again by itself.",
+                    t!("Alerts cannot be read now"),
+                    t!("The history file cannot be used. This page tries again by itself."),
                 ),
-                false => ("Reading\u{2026}", ""),
+                false => (t!("Reading\u{2026}"), ""),
             };
             parts::say(g, ui, NOTE, self.view, note, None, t);
             return;
@@ -1410,12 +1442,13 @@ impl Screen for Notifications {
             Ask::Stored(_) => {
                 (self.failed, self.hold, self.stale) = (true, true, true);
                 if self.allowing.take().is_some() {
-                    self.message = "This did not work, so nothing was allowed. Try again.".into();
+                    self.message =
+                        t!("This did not work, so nothing was allowed. Try again.").into();
                 }
             }
             // Nothing is done with a file that could not be looked at.
             Ask::Look if self.acting.take().is_some() => {
-                self.message = "The file could not be read, so nothing was done.".into();
+                self.message = t!("The file could not be read, so nothing was done.").into();
             }
             Ask::Look => {}
             // Without a picture everything else still holds.

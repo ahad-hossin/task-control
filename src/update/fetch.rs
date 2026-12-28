@@ -58,7 +58,7 @@ pub enum Failure {
     NoConnection = 10,
     /// Sent on to a place that is not GitHub: "Get this version by hand."
     NewPlace,
-    /// Something else than the file, for example 404.
+    /// Something else than the file.
     BadAnswer,
     TooLong,
     /// What came could not be passed on.
@@ -68,6 +68,8 @@ pub enum Failure {
     Off,
     /// The child could not be started, or ended in another way.
     Broken,
+    /// 404: there is no such file. For the news it means that nothing was published yet.
+    NotFound,
 }
 
 impl From<windows::core::Error> for Failure {
@@ -177,6 +179,7 @@ fn ask(
             let location = request.header(WINHTTP_QUERY_LOCATION);
             return location.map(Some).ok_or(Failure::BadAnswer);
         }
+        Some("404") => return Err(Failure::NotFound),
         _ => return Err(Failure::BadAnswer),
     }
     let length = request.header(WINHTTP_QUERY_CONTENT_LENGTH);
@@ -307,7 +310,15 @@ pub(super) fn exit_code(done: Result<(), Failure>) -> i32 {
 /// What the child's exit code says. It may be any number.
 fn told(code: u32) -> Result<(), Failure> {
     use Failure::*;
-    let all = [NoConnection, NewPlace, BadAnswer, TooLong, NotWritten, Off];
+    let all = [
+        NoConnection,
+        NewPlace,
+        BadAnswer,
+        TooLong,
+        NotWritten,
+        Off,
+        NotFound,
+    ];
     match code {
         0 => Ok(()),
         _ => Err(all

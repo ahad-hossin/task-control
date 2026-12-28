@@ -20,6 +20,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use crate::apps::Registry;
 use crate::events::store::{self, Filter};
 use crate::events::{self, Group, Kind, Stored};
+use crate::facts::Sign;
+use crate::lang;
 use crate::recorder::{lock, Reply, Shared};
 use crate::ui::dialog::{Dialog, Look};
 use crate::ui::gfx::{Align, Gfx, Rect};
@@ -75,13 +77,13 @@ const GAP: f32 = 12.0;
 const TIME_W: f32 = 64.0;
 
 const GROUPS: [(Group, &str); 7] = [
-    (Group::Apps, "New and updated apps"),
-    (Group::Privacy, "Camera, microphone, location"),
-    (Group::Startup, "Startup and services"),
-    (Group::Browser, "Browser extensions"),
-    (Group::Slow, "Slowdowns"),
-    (Group::Crashes, "Crashes and restarts"),
-    (Group::Hardware, "Temperature and disks"),
+    (Group::Apps, n!("New and updated apps")),
+    (Group::Privacy, n!("Camera, microphone, location")),
+    (Group::Startup, n!("Startup and services")),
+    (Group::Browser, n!("Browser extensions")),
+    (Group::Slow, n!("Slowdowns")),
+    (Group::Crashes, n!("Crashes and restarts")),
+    (Group::Hardware, n!("Temperature and disks")),
 ];
 
 struct Asked {
@@ -432,9 +434,9 @@ impl Events {
                     MenuItem::new(name, action).checked(self.filter.group == group)
                 };
                 let groups = GROUPS.iter().zip(PICK + 1..);
-                let unread = MenuItem::new("Unread only", UNREAD).checked(self.filter.unread);
-                let items = std::iter::once(item(PICK, "All events", None))
-                    .chain(groups.map(|((g, name), id)| item(id, name, Some(*g))))
+                let unread = MenuItem::new(t!("Unread only"), UNREAD).checked(self.filter.unread);
+                let items = std::iter::once(item(PICK, t!("All events"), None))
+                    .chain(groups.map(|((g, name), id)| item(id, lang::get(name), Some(*g))))
                     .chain([MenuItem::separator(), unread]);
                 let menu = Menu {
                     owner: GROUP,
@@ -446,18 +448,18 @@ impl Events {
             UNREAD | UNREAD_CHIP => self.set_filter(|f| f.unread = !f.unread),
             GROUP_CHIP => self.set_filter(|f| f.group = None),
             MORE => {
-                let read = MenuItem::new("Mark all as read", READ_ALL);
+                let read = MenuItem::new(t!("Mark all as read"), READ_ALL);
                 let read = if events::unread(&self.shared) > 0 {
                     read
                 } else {
-                    read.disabled("Every event is read")
+                    read.disabled(t!("Every event is read"))
                 };
                 // With a filter nobody knows whether there are others.
-                let clear = MenuItem::new("Clear all\u{2026}", CLEAR);
+                let clear = MenuItem::new(t!("Clear all\u{2026}"), CLEAR);
                 let clear = if !self.rows.is_empty() || self.filter != Filter::default() {
                     clear
                 } else {
-                    clear.disabled("There are no events")
+                    clear.disabled(t!("There are no events"))
                 };
                 self.out.push(Cmd::Menu(Menu {
                     owner: MORE,
@@ -483,14 +485,16 @@ impl Events {
             CLEAR => self.out.push(Cmd::Ask(Dialog {
                 owner: OWNER,
                 tag: CLEAR,
-                title: "Clear all events?".into(),
-                text: "Every event is deleted, read or not, also those that a filter hides now. \
-                       This cannot be undone.\nThe graphs and the history of your apps stay."
-                    .into(),
+                title: t!("Clear all events?").into(),
+                text: t!(
+                    "Every event is deleted, read or not, also those that a filter hides now. \
+                     This cannot be undone.\nThe graphs and the history of your apps stay."
+                )
+                .into(),
                 check: None,
                 buttons: vec![
-                    ("Cancel".into(), Look::Plain),
-                    ("Clear all".into(), Look::Danger),
+                    (t!("Cancel").into(), Look::Plain),
+                    (t!("Clear all").into(), Look::Danger),
                 ],
             })),
             ROWS.. => {
@@ -523,11 +527,11 @@ impl Events {
     /// Search, filter and "More" in one line, and below it a chip for each filter that is on.
     /// Returns where it ends.
     fn draw_head(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
-        let filter_w = kit::choice_width(g, "Filter");
-        let more_w = kit::button_width(g, "More");
+        let filter_w = kit::choice_width(g, t!("Filter"));
+        let more_w = kit::button_width(g, t!("More"));
         let field_w = (r.w - filter_w - more_w - 2.0 * parts::GAP).max(0.0);
         let field = rect(r.x, r.y, field_w, parts::SEARCH_H);
-        let words = ("magnifier", "Search", "Search events");
+        let words = ("magnifier", t!("Search"), t!("Search events"));
         parts::field(
             g,
             ui,
@@ -540,51 +544,49 @@ impl Events {
         );
 
         let group = GROUPS.iter().find(|x| Some(x.0) == self.filter.group);
-        let group = group.map(|x| x.1);
+        let group = group.map(|x| lang::get(x.1));
         let x = field.x + field.w + parts::GAP;
         self.anchor = rect(x, r.y + 2.0, filter_w, 28.0);
-        let name = format!("Filter: {}", group.unwrap_or("All events"));
-        kit::choice(g, ui, GROUP, self.anchor, "Filter", name, t);
+        let name = tf!("Filter: {group}", group = group.unwrap_or(t!("All events")));
+        kit::choice(g, ui, GROUP, self.anchor, t!("Filter"), name, t);
         self.more_at = rect(r.x + r.w - more_w, r.y + 2.0, more_w, 28.0);
-        kit::button(g, ui, MORE, self.more_at, "More", Look::Plain, true, t);
+        kit::button(g, ui, MORE, self.more_at, t!("More"), Look::Plain, true, t);
 
         let app = self.filter.app.map(|app| {
             let name = lock(&self.shared.apps).meta(app).map(|m| m.name.clone());
-            name.unwrap_or("Unknown app".into())
+            name.unwrap_or(t!("Unknown app").into())
         });
         let chips = [
             (ALL_APPS, app),
             (GROUP_CHIP, group.map(String::from)),
-            (UNREAD_CHIP, self.filter.unread.then(|| "Unread".into())),
+            (UNREAD_CHIP, self.filter.unread.then(|| t!("Unread").into())),
         ];
-        let mut y = r.y + parts::SEARCH_H + 8.0;
-        let mut x = r.x;
-        for (id, text) in chips {
-            let Some(text) = text else { continue };
-            let at = (x, y, r.x + r.w);
-            x = parts::chip(g, ui, (id, id), at, &text, t) + parts::GAP;
-        }
-        if x > r.x {
-            y += 36.0;
-        }
-        y
+        let chips = chips
+            .into_iter()
+            .filter_map(|(id, text)| Some((id, id, text?)));
+        let y = r.y + parts::SEARCH_H + 8.0;
+        y + parts::chips(g, ui, rect(r.x, y, r.w, 28.0), chips, t)
     }
 
     /// What to say in place of the rows.
     fn note(&self) -> (&'static str, &'static str, Option<(u32, &'static str)>) {
         match &self.loaded {
             _ if self.failed => (
-                "Events cannot be read now",
-                "The history file cannot be used. This page tries again by itself.",
+                t!("Events cannot be read now"),
+                t!("The history file cannot be used. This page tries again by itself."),
                 None,
             ),
-            None => ("Reading events\u{2026}", "", None),
+            None => (t!("Reading events\u{2026}"), "", None),
             Some((f, _)) if *f == Filter::default() => (
-                "No events yet",
-                "New apps, use of the camera, crashes and other changes are listed here.",
+                t!("No events yet"),
+                t!("New apps, use of the camera, crashes and other changes are listed here."),
                 None,
             ),
-            Some(_) => ("No event matches", "", Some((RESET, "Show all events"))),
+            Some(_) => (
+                t!("No event matches"),
+                "",
+                Some((RESET, t!("Show all events"))),
+            ),
         }
     }
 
@@ -664,9 +666,9 @@ impl Clock {
     /// `date` is as `date_of` gives it.
     fn day_name(&self, date: &str) -> String {
         if date == self.today {
-            "Today".into()
+            t!("Today").into()
         } else if date == self.yesterday {
-            "Yesterday".into()
+            t!("Yesterday").into()
         } else if date.get(..5) == self.today.get(..5) {
             let noon = fmt::parse_local(&format!("{date} 12:00"));
             noon.map_or(date.into(), |t| fmt::axis_time(t, 366 * 86_400))
@@ -716,7 +718,7 @@ pub(super) fn subject(names: &Registry, s: &Stored) -> Subject {
     let known = s.app.and_then(|id| Some((id, names.meta(id)?)));
     let Some((id, meta)) = known else {
         return Subject {
-            name: s.ev.subject.clone(),
+            name: events::subject(s).into_owned(),
             by: String::new(),
             item: matches!(
                 s.ev.kind.group(),
@@ -729,11 +731,15 @@ pub(super) fn subject(names: &Registry, s: &Stored) -> Subject {
     // The app is the one that has added it, such as a browser.
     let item = matches!(s.ev.kind.group(), Group::Startup | Group::Browser);
     let item = item && !s.ev.subject.is_empty() && s.ev.subject != meta.name;
-    let unsigned = !item && meta.by() == "Unsigned";
-    let by = if item { &s.ev.subject } else { meta.by() };
+    let unsigned = !item && matches!(meta.sign, Sign::None | Sign::Bad);
+    let by = match item {
+        true => events::subject(s),
+        false if unsigned => t!("Unsigned").into(),
+        false => meta.by().into(),
+    };
     Subject {
         name: meta.name.clone(),
-        by: by.into(),
+        by: by.into_owned(),
         item,
         unsigned,
         app: Some((id, meta.path.clone())),
@@ -776,7 +782,7 @@ fn draw_row(
     let weight = if s.read { 400 } else { 600 };
     let mark = what
         .unsigned
-        .then(|| parts::mark_width(g, "Unsigned") + 8.0);
+        .then(|| parts::mark_width(g, t!("Unsigned")) + 8.0);
     let room = (who_w - 16.0 - mark.unwrap_or(0.0)).max(0.0);
     let room = rect(all.x, all.y, room, all.h);
     let look = (font(14, weight), t.text);
@@ -784,7 +790,7 @@ fn draw_row(
         Some((app, path)) => {
             let x = parts::app(g, ui, room, (*app, path, &what.name), look, t);
             if mark.is_some() {
-                parts::mark(g, (x + 8.0, mid), "Unsigned", t);
+                parts::mark(g, (x + 8.0, mid), t!("Unsigned"), t);
             }
         }
         // An app that is not known any more.
@@ -795,7 +801,7 @@ fn draw_row(
             let icon = rect(room.x + 2.0, mid - 8.0, 16.0, 16.0);
             g.icon("monitor", icon, t.text_secondary);
             let at = rect(room.x + INDENT, room.y, (room.w - INDENT).max(0.0), room.h);
-            g.text("This PC", at, TEXT, t.text_secondary, Align::Left);
+            g.text(t!("This PC"), at, TEXT, t.text_secondary, Align::Left);
         }
     }
 
@@ -803,7 +809,7 @@ fn draw_row(
     sign(g, s.ev.kind, rect(x, mid - 10.0, 20.0, 20.0), t);
     let mut at = rect(x + INDENT, all.y, (all.w - who_w - INDENT).max(0.0), all.h);
     if s.ev.n > 1 {
-        let count = format!("{} times", s.ev.n);
+        let count = tf!("{n} times", n = s.ev.n);
         let w = g.text_width(&count, SMALL).ceil() + 1.0;
         let end = rect(at.x + at.w - w, at.y, w, at.h);
         g.text(&count, end, SMALL, t.text_secondary, Align::Right);
@@ -824,12 +830,12 @@ fn draw_row(
         }
     }
     if s.ev.n > 1 {
-        spoken += &format!(", {} times", s.ev.n);
+        spoken = format!("{spoken}, {}", tf!("{n} times", n = s.ev.n));
     }
     ui.add(Widget {
         action: id,
         selected,
-        value: if s.read { "" } else { "unread" }.into(),
+        value: if s.read { "" } else { t!("unread") }.into(),
         ..Widget::new(id, Role::ListItem, parts::row(r), spoken)
     });
 }

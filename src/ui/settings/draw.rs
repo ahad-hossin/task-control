@@ -1,10 +1,12 @@
 //! The topics: what can be seen is chosen by seeing it.
 
 use super::{
-    Control, Field, Row, Settings, AGAIN, APPLY, BAR, CHOOSE, EXAMPLE, FIELDS, HEADING, LIGHT,
-    LIMITS, MORE, NOTE, NOW, REPAIR, SHORTCUT, SLIDE, STANDARD, TAB_NAMES, TEXT, TITLE, UNITS,
-    WARN,
+    Control, Field, Row, Settings, AGAIN, APPLY, BAR, CHOOSE, EXAMPLE, FIELDS, HEADING, LANGUAGES,
+    LIGHT, LIMITS, MORE, NOTE, NOW, REPAIR, SHORTCUT, SLIDE, STANDARD, TAB_NAMES, TEXT, TITLE,
+    UNITS, WARN,
 };
+use crate::db;
+use crate::lang;
 use crate::model::S_CPU_TEMP;
 use crate::place::{self, Trouble};
 use crate::recorder::{lock, DEV_DISK, DEV_GPU};
@@ -36,11 +38,12 @@ fn limit_x(r: Rect, v: f64) -> f32 {
 /// What stands above a row that begins something new.
 fn heading(row: Row) -> Option<&'static str> {
     match row {
-        Row::Theme => Some("Theme"),
-        Row::Accent => Some("Accent color"),
-        Row::Tabs => Some("Tabs on Monitor"),
-        Row::Limits => Some("Warn when it gets too hot"),
-        Row::Supply => Some("For a better estimate"),
+        Row::Theme => Some(t!("Theme")),
+        Row::Accent => Some(t!("Accent color")),
+        Row::Tabs => Some(t!("Tabs on Monitor")),
+        Row::Language => Some(t!("Language")),
+        Row::Limits => Some(t!("Warn when it gets too hot")),
+        Row::Supply => Some(t!("For a better estimate")),
         _ => None,
     }
 }
@@ -79,6 +82,7 @@ impl Settings {
                 Row::Theme => self.draw_themes(g, ui, at, t),
                 Row::Accent => choices::accents(g, ui, row.id(MORE), at, t),
                 Row::Tabs => self.draw_tabs(g, ui, at, t),
+                Row::Language => self.draw_languages(g, ui, at, t),
                 Row::Limits => self.draw_limits(g, ui, at, t),
                 Row::Shortcuts => self.draw_shortcuts(g, ui, at, t),
                 _ => self.draw_row(g, ui, at, row, t),
@@ -132,18 +136,42 @@ impl Settings {
         self.draw_words(g, ui, Row::Theme, (r.x, y, r.w), t)
     }
 
+    fn draw_languages(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
+        let names = LANGUAGES.map(|(_, name)| lang::get(name));
+        let said = names.map(|name| tf!("Language: {name}", name = name));
+        let all = std::array::from_fn(|i| (names[i], said[i].as_str()));
+        let w = (r.w / 4.0).floor();
+        choices::segments::<4>(
+            g,
+            ui,
+            Row::Language.id(MORE),
+            (all, self.language(), w, 4.0 * w),
+            (r.x + 4.0 * w, r.y),
+            t,
+        );
+        self.draw_words(g, ui, Row::Language, (r.x, r.y + 36.0, r.w), t)
+    }
+
     /// The tabs as Monitor has them, with what they say now.
     fn draw_tabs(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
         const GAP: f32 = 8.0;
         const H: f32 = 52.0;
         let sys = lock(&self.shared.live).ring.back().map(|r| r.sys.clone());
         let hidden = self.setting("tabs_hidden");
-        let w = (r.w - 3.0 * GAP) / 4.0;
+        let widest = TAB_NAMES.iter().fold(0.0f32, |w, (_, name)| {
+            w.max(g.text_width(lang::get(name), font(12, 400)).ceil())
+        });
+        let width = |n: usize| (r.w - (n - 1) as f32 * GAP) / n as f32;
+        // Four beside each other, or as many as have room for the longest name.
+        let n = [4, 3].into_iter().find(|n| widest <= width(*n) - 32.0);
+        let n = n.unwrap_or(2);
+        let w = width(n);
         // In the order of the tabs. Each is known by its measure, not by its place.
         for (i, (measure, _)) in monitor::TABS.into_iter().enumerate() {
             let (key, name) = TAB_NAMES[measure as usize];
+            let name = lang::get(name);
             let id = Row::Tabs.id(MORE + measure as u32);
-            let (col, line) = ((i % 4) as f32, (i / 4) as f32);
+            let (col, line) = ((i % n) as f32, (i / n) as f32);
             let at = rect(r.x + col * (w + GAP), r.y + line * (H + GAP), w, H);
             let on = !hidden.split(',').any(|h| h == key);
             let part = ui.eased(id, f32::from(u8::from(on))).clamp(0.0, 1.0);
@@ -157,7 +185,7 @@ impl Settings {
             g.text(name, words, font(12, 400), ink, Align::Left);
             let value = sys.as_ref().and_then(|s| monitor::tab_value(measure, s));
             let value = value.filter(|_| on);
-            let value = value.unwrap_or(if on { "\u{2013}" } else { "Hidden" }.into());
+            let value = value.unwrap_or(if on { "\u{2013}" } else { t!("Hidden") }.into());
             let words = rect(at.x + 10.0, at.y + 26.0, w - 16.0, 18.0);
             g.text(
                 &value,
@@ -178,10 +206,16 @@ impl Settings {
             ui.add(Widget {
                 action: id,
                 selected: on,
-                ..Widget::new(id, Role::Switch, at, format!("Show the tab {name}"))
+                ..Widget::new(
+                    id,
+                    Role::Switch,
+                    at,
+                    tf!("Show the tab {name}", name = name),
+                )
             });
         }
-        let y = r.y + 2.0 * H + GAP + 8.0;
+        let rows = monitor::TABS.len().div_ceil(n) as f32;
+        let y = r.y + rows * (H + GAP);
         self.draw_words(g, ui, Row::Tabs, (r.x, y, r.w), t)
     }
 
@@ -209,7 +243,7 @@ impl Settings {
         };
         let mut y = r.y;
         self.scales = Default::default();
-        for (i, name) in ["CPU", "GPU", "Disks"].into_iter().enumerate() {
+        for (i, name) in ["CPU", "GPU", t!("Disks")].into_iter().enumerate() {
             let limit = self.limit(i);
             // Without a graphics card there is nothing to warn of.
             if i == 1 && no_gpu && limit.is_none() {
@@ -231,19 +265,22 @@ impl Settings {
     ) {
         let part = |p: u32| Row::Limits.id(p + i as u32);
         let hot = strip::LIMITS[i].1 * 10.0;
-        let what = ["the CPU", "the GPU", "a disk"][i];
         // Name, limit and switch.
         let band = rect(r.x, r.y, r.w, 28.0);
         g.text(name, band, NAME, t.text, Align::Left);
-        let text = limit.map_or("No warning".into(), |v| fmt::temp(u64::from(v) * 10));
+        let text = limit.map_or(t!("No warning").into(), |v| fmt::temp(u64::from(v) * 10));
         let (font_, ink) = match limit {
             Some(v) => (font(16, 600), graph::heat(f64::from(v) * 10.0, hot, t)),
             None => (SMALL, t.text_secondary),
         };
         let at = rect(r.x + 60.0, r.y, r.w - 60.0 - 52.0, 28.0);
         g.text_right(&text, at, font_, ink);
-        let said = format!("Warn when {what} gets too hot");
-        kit::switch(g, ui, part(WARN), band, &said, limit.is_some(), true, t);
+        let said = match i {
+            0 => t!("Warn when the CPU gets too hot"),
+            1 => t!("Warn when the GPU gets too hot"),
+            _ => t!("Warn when a disk gets too hot"),
+        };
+        kit::switch(g, ui, part(WARN), band, said, limit.is_some(), true, t);
 
         // The scale, from cool to hot in the colors that the graphs have.
         let scale = rect(r.x, r.y + 30.0, r.w, 26.0);
@@ -279,8 +316,8 @@ impl Settings {
         }
         // What is measured now.
         let said = match now {
-            Some(v) => format!("{} now", fmt::temp(v)),
-            None => "Not measured now".into(),
+            Some(v) => tf!("{temp} now", temp = fmt::temp(v)),
+            None => t!("Not measured now").into(),
         };
         let x = now.map_or(r.x, |v| limit_x(scale, v as f64));
         if now.is_some() {
@@ -316,7 +353,11 @@ impl Settings {
                 part(SLIDE),
                 Role::Slider,
                 scale,
-                format!("Warn when {what} is hotter than"),
+                match i {
+                    0 => t!("Warn when the CPU is hotter than"),
+                    1 => t!("Warn when the GPU is hotter than"),
+                    _ => t!("Warn when a disk is hotter than"),
+                },
             )
         });
     }
@@ -324,12 +365,12 @@ impl Settings {
     /// The two units side by side, with the right end at `end`.
     fn draw_units(&self, g: &mut Gfx, ui: &mut Ui, end: f32, y: f32, t: &Theme) -> f32 {
         let chosen = usize::from(self.setting("temp_unit") == "f");
-        let all = UNITS.map(|(_, name, sign)| (sign, name));
-        choices::two(
+        let all = UNITS.map(|(_, name, sign)| (sign, lang::get(name)));
+        choices::segments(
             g,
             ui,
             Row::TempUnit.id(MORE),
-            (all, chosen, 52.0),
+            (all, chosen, 52.0, f32::MAX),
             (end, y),
             t,
         )
@@ -353,20 +394,21 @@ impl Settings {
         ui.add(Widget::new(row.id(TITLE), Role::Text, r, title));
         let mut y = r.y + 28.0;
         for (i, (_, name, _)) in SHORTCUT.iter().enumerate() {
+            let name = lang::get(name);
             let at = rect(r.x, y, r.w, 36.0);
             g.text(name, at, BODY, t.text, Align::Left);
             let id = Row::Shortcuts.id(MORE + i as u32);
             let (waits, chord) = (self.waits == Some(i), self.chord(i));
             let text = match chord {
-                _ if waits => "Press the new keys\u{2026}".into(),
+                _ if waits => t!("Press the new keys\u{2026}").into(),
                 Some(chord) => keys::show(chord),
-                None => "None".into(),
+                None => t!("None", "shortcut").into(),
             };
             match chord.filter(|_| !waits) {
                 Some(chord) => draw_keys(g, ui, id, at, &text, chord.mods.count_ones(), t),
                 None => {
                     let look = if waits { Look::Main } else { Look::Plain };
-                    let label = if waits { &text } else { "Choose keys" };
+                    let label = if waits { &text } else { t!("Choose keys") };
                     let w = kit::button_width(g, label);
                     let at = rect(r.x + r.w - w, y + 4.0, w, 28.0);
                     kit::button(g, ui, id, at, label, look, true, t);
@@ -468,7 +510,7 @@ impl Settings {
         ui.widgets[from..].reverse();
         let head = (left - 8.0 - x - INDENT).max(0.0);
         let head = rect(x + INDENT, band.y, head, band.h);
-        g.text(&title, head, NAME, t.text, Align::Left);
+        parts::lines(g, &title, head, NAME, t.text);
         if !matches!(control, Control::Switch { .. }) {
             ui.add(Widget::new(row.id(TITLE), Role::Text, head, title));
         }
@@ -483,13 +525,19 @@ impl Settings {
             Row::Updates => y = self.draw_offer(g, ui, (rect(at.x, y, at.w, 0.0), x), true, t),
             Row::Keep if self.trimming.is_some() => {
                 let at = rect(x, y + 6.0, w, 28.0);
-                g.text("Deleting\u{2026}", at, SMALL, t.text_secondary, Align::Left);
-                ui.add(Widget::new(row.id(APPLY), Role::Text, at, "Deleting"));
+                g.text(
+                    t!("Deleting\u{2026}"),
+                    at,
+                    SMALL,
+                    t.text_secondary,
+                    Align::Left,
+                );
+                ui.add(Widget::new(row.id(APPLY), Role::Text, at, t!("Deleting")));
                 y = at.y + at.h;
             }
             Row::Keep if self.keep_waits() => {
-                let at = rect(x, y + 6.0, kit::button_width(g, "Apply"), 28.0);
-                kit::button(g, ui, row.id(APPLY), at, "Apply", Look::Main, true, t);
+                let at = rect(x, y + 6.0, kit::button_width(g, t!("Apply")), 28.0);
+                kit::button(g, ui, row.id(APPLY), at, t!("Apply"), Look::Main, true, t);
                 y = at.y + at.h;
             }
             Row::Price => {
@@ -512,21 +560,21 @@ impl Settings {
             g.rrect(done, 2.0, Some(t.accent), None);
             ui.add(Widget {
                 value: format!("{:.0} %", part * 100.0),
-                ..Widget::new(id(BAR), Role::Text, bar, "Copied")
+                ..Widget::new(id(BAR), Role::Text, bar, t!("Copied"))
             });
             return bar.y + bar.h + 8.0;
         }
         let place = self.place();
-        let choose = (CHOOSE, "Choose another folder\u{2026}");
+        let choose = (CHOOSE, t!("Choose another folder\u{2026}"));
         let (first, second) = match place.trouble {
             None => return r.y,
             // Nothing can be done with this one.
-            Some(Trouble::NotOurs(_)) if !place.given => (choose, (AGAIN, "Try again")),
-            Some(Trouble::Rights) => ((REPAIR, "Repair\u{2026}"), choose),
-            Some(_) => ((AGAIN, "Try again"), choose),
+            Some(Trouble::NotOurs(_)) if !place.given => (choose, (AGAIN, t!("Try again"))),
+            Some(Trouble::Rights) => ((REPAIR, t!("Repair\u{2026}")), choose),
+            Some(_) => ((AGAIN, t!("Try again")), choose),
         };
         let second = (second.0 != CHOOSE || !place.given).then_some(second);
-        let standard = (STANDARD, "Use the standard folder\u{2026}");
+        let standard = (STANDARD, t!("Use the standard folder\u{2026}"));
         let standard = (!place.may_make()).then_some(standard);
         let (mut x, mut y) = (r.x, r.y + 4.0);
         for (part, text) in [Some(first), second, standard].into_iter().flatten() {
@@ -563,16 +611,18 @@ impl Settings {
         let w = 68.0;
         let r = rect(end - unit - w, y, w, 28.0);
         // What counts while it is empty.
-        let hint = match f.key {
+        let hint: &str = match f.key {
             "currency" if !self.sign.is_empty() => &self.sign,
-            _ => f.hint,
+            db::KEEP => t!("All", "kept"),
+            _ => lang::get(f.hint),
         };
+        let name = lang::get(f.name);
         let id = f.row.id(f.part);
         match &self.edit {
             Some((mine, text)) if mine.key == f.key => {
-                choices::field(g, ui, id, r, (f.name, hint), text, true, t)
+                choices::field(g, ui, id, r, (name, hint), text, true, t)
             }
-            _ => choices::field(g, ui, id, r, (f.name, hint), &self.box_for(f), false, t),
+            _ => choices::field(g, ui, id, r, (name, hint), &self.box_for(f), false, t),
         }
         r.x
     }

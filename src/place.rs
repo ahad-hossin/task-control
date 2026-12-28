@@ -34,6 +34,7 @@ use crate::apps::windows_dir;
 use crate::control::{self, auto::Auto, Prio, Rule, RuleKind};
 use crate::db::{self, Db, OpenOutcome};
 use crate::dump;
+use crate::lang;
 use crate::recorder::{lock, Notice, Reply, Shared, WriterMsg};
 use crate::reg::{self, Root};
 use crate::sensors::temps::property;
@@ -49,7 +50,7 @@ const FOLDER: &str = name!("Task Control", "");
 
 // Values in `STATE_KEY`.
 /// The chosen folder. Not there: `DATA_DIR`.
-const DATA: &str = "Data";
+const DATA: &str = "Data"; // lang: no
 /// Folders that a move writes or wrote to, and those that a move has left.
 const NEW: &str = "DataNew";
 const OLD: &str = "DataOld";
@@ -157,7 +158,7 @@ impl Book {
         }
         .map_err(|e| {
             let e = setup::plain(e);
-            format!("The new place could not be stored. {e}")
+            format!("{} {e}", t!("The new place could not be stored."))
         })
     }
 
@@ -361,7 +362,7 @@ fn alone() -> Done<MutexGuard<'static, ()>> {
         Ok(one) => Ok(one),
         Err(TryLockError::Poisoned(e)) => Ok(e.into_inner()),
         Err(TryLockError::WouldBlock) => {
-            Err("Old data is still being deleted. Try again in a moment.".into())
+            Err(t!("Old data is still being deleted. Try again in a moment.").into())
         }
     }
 }
@@ -392,7 +393,7 @@ pub(crate) fn tidy(shared: &Arc<Shared>) {
             let left = Book::real().tidy(&dir, moved, &leftovers::delete_left);
             if !left.is_empty() {
                 told.notify(Notice::Say {
-                    title: "Old data is left".into(),
+                    title: t!("Old data is left").into(), // lang: max 63
                     text: left.join(" "),
                     warning: true,
                 });
@@ -421,13 +422,13 @@ pub(crate) fn nothing_suspended(shared: &Shared) -> Done {
         return Ok(());
     };
     let apps = lock(&shared.apps);
-    let name = apps.meta(*first).map_or("An app", |m| m.name.as_str());
-    let (who, them) = match held.len() {
-        1 => (format!("{name} is suspended"), "it"),
-        n => (format!("{name} and {} more are suspended", n - 1), "them"),
-    };
-    Err(format!(
-        "{who} and would run again, because Task Control has to begin again for this. Resume {them} in Apps, then try again."
+    let name = apps.meta(*first).map_or(t!("An app"), |m| m.name.as_str());
+    Err(tn!(
+        n = held.len(),
+        "{name} is suspended and would run again, because Task Control has to begin again for this. Resume it in Apps, then try again.",
+        "{name} and {more} more are suspended and would run again, because Task Control has to begin again for this. Resume them in Apps, then try again.",
+        name = name,
+        more = held.len() - 1,
     ))
 }
 
@@ -490,7 +491,7 @@ pub struct Progress {
 
 static NOW: Mutex<Option<Progress>> = Mutex::new(None);
 static CANCEL: AtomicBool = AtomicBool::new(false);
-const CANCELLED: &str = "Cancelled. The data is where it was.";
+const CANCELLED: &str = n!("Cancelled. The data is where it was.");
 
 pub(crate) fn now() -> Option<Progress> {
     *lock(&NOW)
@@ -535,7 +536,7 @@ impl Claim {
     fn take(total: u64) -> Done<Claim> {
         let mut now = lock(&NOW);
         if now.is_some() {
-            return Err("The data is being moved already.".into());
+            return Err(t!("The data is being moved already.").into());
         }
         CANCEL.store(false, SeqCst);
         *now = Some(Progress {
@@ -553,7 +554,7 @@ fn step(bytes: u64) -> Done {
         p.done = (p.done + bytes).min(p.total);
     }
     if CANCEL.load(SeqCst) {
-        return Err(CANCELLED.into());
+        return Err(lang::get(CANCELLED).into());
     }
     Ok(())
 }
@@ -599,18 +600,18 @@ pub(crate) fn plan_without(chosen: &Path, from: &Path) -> Done<Plan> {
 fn look(chosen: &Path, from: &Path, copy: bool) -> Done<Plan> {
     let (_held, chosen) = parent(chosen)?;
     if inside(&chosen, from) {
-        return Err("This folder belongs to Task Control. Choose another one.".into());
+        return Err(t!("This folder belongs to Task Control. Choose another one.").into());
     }
     let to = chosen.join(FOLDER);
     if same(&to, from) {
-        return Err("The data is in this folder already.".into());
+        return Err(t!("The data is in this folder already.").into());
     }
     if to.to_str().is_none() {
-        return Err("The name of this folder cannot be used. Choose another one.".into());
+        return Err(t!("The name of this folder cannot be used. Choose another one.").into());
     }
     if leftovers::waits(&to).unwrap_or(true) {
         return Err(
-            "Windows still deletes old data in this folder at the next restart. Restart the PC first."
+            t!("Windows still deletes old data in this folder at the next restart. Restart the PC first.")
                 .into(),
         );
     }
@@ -640,8 +641,9 @@ fn there(to: &Path, unfinished: bool, ours: &dyn Fn(&Path) -> bool) -> Done<bool
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
         _ if ours(to) => {}
         _ => {
-            return Err(format!(
-                "There is already a folder \"{FOLDER}\" here that other programs can change. Choose another place."
+            return Err(tf!(
+                "There is already a folder \"{name}\" here that other programs can change. Choose another place.",
+                name = FOLDER
             ))
         }
     }
@@ -653,21 +655,24 @@ fn there(to: &Path, unfinished: bool, ours: &dyn Fn(&Path) -> bool) -> Done<bool
     }
     let mut entries = fs::read_dir(to).map_err(|e| e.to_string())?;
     if entries.any(|e| e.is_ok_and(|e| e.file_name() != "lock")) {
-        return Err(format!(
-            "There is already a folder \"{FOLDER}\" with other files here. Choose another place."
+        return Err(tf!(
+            "There is already a folder \"{name}\" with other files here. Choose another place.",
+            name = FOLDER
         ));
     }
     Ok(false)
 }
 
 fn room(bytes: u64, free: Option<u64>) -> Done {
-    let free = free.ok_or("Windows does not say how much space is free on this drive.")?;
+    let free = free.ok_or(t!(
+        "Windows does not say how much space is free on this drive."
+    ))?;
     let need = bytes.saturating_add(SPARE);
     if free < need {
-        return Err(format!(
-            "There is not enough space on this drive: {} are needed and {} are free.",
-            fmt::bytes(need),
-            fmt::bytes(free)
+        return Err(tf!(
+            "There is not enough space on this drive: {need} are needed and {free} are free.",
+            need = fmt::bytes(need),
+            free = fmt::bytes(free)
         ));
     }
     Ok(())
@@ -676,56 +681,57 @@ fn room(bytes: u64, free: Option<u64>) -> Done {
 /// Opens the folder that the user chose, if the data may go there, and returns where it really is.
 /// While the handle is open, nobody can put another folder in its place.
 fn parent(chosen: &Path) -> Done<(Owned<HANDLE>, PathBuf)> {
-    const NETWORK: &str = "This is a folder in the network. Choose a folder on a drive of this PC.";
+    const NETWORK: &str =
+        n!("This is a folder in the network. Choose a folder on a drive of this PC.");
     const CLOUD: &str =
-        "This folder is synchronised with a cloud. Choose one that stays on this PC only.";
+        n!("This folder is synchronised with a cloud. Choose one that stays on this PC only.");
     const TAKEN_OUT: &str =
-        "This drive can be taken out, and the history with it. Choose a drive that stays in the PC.";
+        n!("This drive can be taken out, and the history with it. Choose a drive that stays in the PC.");
     if chosen.as_os_str().to_string_lossy().starts_with(r"\\") {
-        return Err(NETWORK.into());
+        return Err(lang::get(NETWORK).into());
     }
     if !single::local_path(chosen) {
-        return Err("Choose a folder on a drive of this PC.".into());
+        return Err(t!("Choose a folder on a drive of this PC.").into());
     }
     let root = chosen.ancestors().last().map(wide).unwrap_or_default();
     // SAFETY: the name ends with NUL.
     match unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) } {
         DRIVE_FIXED => {}
-        DRIVE_REMOTE => return Err(NETWORK.into()),
-        _ => return Err(TAKEN_OUT.into()),
+        DRIVE_REMOTE => return Err(lang::get(NETWORK).into()),
+        _ => return Err(lang::get(TAKEN_OUT).into()),
     }
     // Before the links: a synchronised folder is one too.
     if in_cloud(chosen) {
-        return Err(CLOUD.into());
+        return Err(lang::get(CLOUD).into());
     }
     let held = single::hold(chosen).map_err(|why| match why {
-        Why::Link => format!(
-            "{} is a link to another place. Choose the other place itself.",
-            single::link_in(chosen)
+        Why::Link => tf!(
+            "{folder} is a link to another place. Choose the other place itself.",
+            folder = single::link_in(chosen)
                 .as_deref()
                 .unwrap_or(chosen)
                 .display()
         ),
-        Why::Path => NETWORK.into(),
-        _ => "This folder could not be opened. Choose another one.".into(),
+        Why::Path => lang::get(NETWORK).into(),
+        _ => t!("This folder could not be opened. Choose another one.").into(),
     })?;
     // In full, not in a short name or below a letter of `subst`, which can be gone tomorrow.
-    let chosen = &single::real_path(*held).ok_or("This folder could not be opened.")?;
+    let chosen = &single::real_path(*held).ok_or(t!("This folder could not be opened."))?;
     if in_cloud(chosen) {
-        return Err(CLOUD.into());
+        return Err(lang::get(CLOUD).into());
     }
     if can_be_taken_out(chosen) {
-        return Err(TAKEN_OUT.into());
+        return Err(lang::get(TAKEN_OUT).into());
     }
     let system = file_system(*held).unwrap_or_default();
     if !["NTFS", "ReFS"].contains(&system.as_str()) {
         return Err(
-            "Task Control cannot protect files on this drive. Choose one that is formatted with NTFS or ReFS."
+            t!("Task Control cannot protect files on this drive. Choose one that is formatted with NTFS or ReFS.")
                 .into(),
         );
     }
     if inside(chosen, Path::new(windows_dir())) {
-        return Err("This folder belongs to Windows. Choose another one.".into());
+        return Err(t!("This folder belongs to Windows. Choose another one.").into());
     }
     Ok((held, chosen.into()))
 }
@@ -797,9 +803,9 @@ type Held = Option<(PathBuf, Owned<HANDLE>, Owned<HANDLE>)>;
 pub(crate) fn go(shared: &Arc<Shared>, agreed: &Plan) -> Done {
     transfer(shared, agreed)?;
     let news = match agreed.there {
-        true => "This history is used now, and recording goes on.",
-        false if agreed.begin => "A new history begins here, and recording goes on.",
-        false => "The history has moved, and recording goes on.",
+        true => t!("This history is used now, and recording goes on."),
+        false if agreed.begin => t!("A new history begins here, and recording goes on."),
+        false => t!("The history has moved, and recording goes on."),
     };
     begin_again(shared, news);
     Ok(())
@@ -813,18 +819,18 @@ pub(crate) fn transfer(shared: &Arc<Shared>, agreed: &Plan) -> Done {
     let _claim = Claim::take(agreed.bytes)?;
     // The other way round `dump` looks here, so only one of the two goes on.
     if dump::now().is_some() {
-        return Err("A memory dump is being saved. Try again when it is finished.".into());
+        return Err(t!("A memory dump is being saved. Try again when it is finished.").into());
     }
     // `update` looks here in the same way.
     if update::installing(shared) {
-        return Err(update::INSTALLING.into());
+        return Err(lang::get(update::INSTALLING).into());
     }
-    let chosen = agreed.to.parent().ok_or("There is no such folder.")?;
+    let chosen = agreed.to.parent().ok_or(t!("There is no such folder."))?;
     // Held to the end, and all of it looked at again: the question may have been open for long.
     let (_parent, _) = parent(chosen)?;
     let now = look(chosen, &agreed.from, !agreed.begin)?;
     if now.there != agreed.there {
-        return Err("The folder has changed. Choose it again.".into());
+        return Err(t!("The folder has changed. Choose it again.").into());
     }
     let book = Book::real();
     if agreed.there {
@@ -834,8 +840,11 @@ pub(crate) fn transfer(shared: &Arc<Shared>, agreed: &Plan) -> Done {
             book,
             make: |dir| match single::claim(dir, true) {
                 Folder::Held(dir, folder, lock) => Ok(Some((dir, folder, lock))),
-                Folder::Busy => Err("Another program is using the new folder.".into()),
-                Folder::Refused(why) => Err(format!("The new folder could not be made ({why:?}).")),
+                Folder::Busy => Err(t!("Another program is using the new folder.").into()),
+                Folder::Refused(why) => Err(tf!(
+                    "The new folder could not be made ({why}).",
+                    why = format!("{why:?}")
+                )),
             },
             empty: leftovers::delete_left,
             at: Arc::new(|_| Ok(())),
@@ -906,7 +915,12 @@ fn other_files(from: &Path) -> Done<Vec<(PathBuf, PathBuf)>> {
 /// While the recording goes on.
 fn copy_files(way: &Way, from: &Path, to: &Path) -> Done {
     for (name, path) in other_files(from)? {
-        let failed = |e| format!("{} could not be copied. {e}", path.display());
+        let failed = |e| {
+            format!(
+                "{} {e}",
+                tf!("{file} could not be copied.", file = path.display())
+            )
+        };
         let target = to.join(name);
         fs::create_dir_all(target.parent().unwrap_or(to)).map_err(failed)?;
         let mut source = File::open(&path).map_err(failed)?;
@@ -937,7 +951,7 @@ fn copy_files(way: &Way, from: &Path, to: &Path) -> Done {
 /// The history and the switch, on the thread that writes it: until that is through nothing else is
 /// written, and what comes meanwhile goes into the new file.
 fn copy_history(way: &Way, shared: &Shared, plan: &Plan, dirs: Dirs) -> Done {
-    let failed = "The history is not open, so it cannot be moved.";
+    let failed = t!("The history is not open, so it cannot be moved.");
     let writer = shared.writer.get().ok_or(failed)?;
     writer.send(WriterMsg::Flush).map_err(|_| failed)?;
     let (say, said) = channel();
@@ -953,7 +967,8 @@ fn copy_history(way: &Way, shared: &Shared, plan: &Plan, dirs: Dirs) -> Done {
 fn move_history(way: &Way, db: &mut Db, plan: &Plan, dirs: &Dirs) -> Done {
     let Plan { from, to, .. } = plan;
     let file = dirs.to.join("history.db");
-    let moved = was_moved(db, from).map_err(|e| format!("The history could not be read. {e}"))?;
+    let moved =
+        was_moved(db, from).map_err(|e| format!("{} {e}", t!("The history could not be read.")))?;
     copy_pages(way, db.conn(), &file)?;
     (way.at)(At::Copied)?;
     check(&file)?;
@@ -962,7 +977,9 @@ fn move_history(way: &Way, db: &mut Db, plan: &Plan, dirs: &Dirs) -> Done {
         Ok(_) => return Err(unusable(String::new())),
         Err(e) => return Err(unusable(e.to_string())),
     };
-    let mark = to.to_str().ok_or("The name of the folder is not usable.")?;
+    let mark = to
+        .to_str()
+        .ok_or(t!("The name of the folder is not usable."))?;
     new.conn()
         .execute(
             "INSERT OR REPLACE INTO meta(key,value) VALUES(?1,?2)",
@@ -980,9 +997,9 @@ fn move_history(way: &Way, db: &mut Db, plan: &Plan, dirs: &Dirs) -> Done {
     // The writer sets a damaged history aside under another name. From here on it cannot.
     let mut added = other_files(&dirs.from)?.into_iter();
     if let Some((name, _)) = added.find(|f| !dirs.to.join(&f.0).exists()) {
-        return Err(format!(
-            "{} was added while the data was copied, so nothing was moved. Try again.",
-            name.display()
+        return Err(tf!(
+            "{file} was added while the data was copied, so nothing was moved. Try again.",
+            file = name.display()
         ));
     }
     last()?;
@@ -994,7 +1011,7 @@ fn move_history(way: &Way, db: &mut Db, plan: &Plan, dirs: &Dirs) -> Done {
 }
 
 fn unusable(why: String) -> String {
-    format!("The copy of the history is not usable. {why}")
+    format!("{} {why}", t!("The copy of the history is not usable."))
 }
 
 /// Reads the whole copy, and marks it as checked. `db::open` would do it too, but could not be
@@ -1004,7 +1021,7 @@ fn check(file: &Path) -> Done {
         CANCEL.load(SeqCst).into()
     }
     let failed = |e: rusqlite::Error| match CANCEL.load(SeqCst) {
-        true => CANCELLED.into(),
+        true => lang::get(CANCELLED).into(),
         false => unusable(e.to_string()),
     };
     let conn = Connection::open(file).map_err(failed)?;
@@ -1026,7 +1043,8 @@ fn copy_pages(way: &Way, from: &Connection, to: &Path) -> Done {
     /// So many steps, 32 MB, are left to write to the disk at the end, where nothing can cancel.
     const STEPS_KEPT: u32 = 64;
 
-    let failed = |why: &dyn std::fmt::Display| format!("The history could not be copied. {why}");
+    let failed =
+        |why: &dyn std::fmt::Display| format!("{} {why}", t!("The history could not be copied."));
     let dest = Connection::open(to).map_err(|e| failed(&e))?;
     let file = OpenOptions::new().write(true).open(to);
     let file = file.map_err(|e| failed(&e))?;
@@ -1036,7 +1054,7 @@ fn copy_pages(way: &Way, from: &Connection, to: &Path) -> Done {
         let main = c"main".as_ptr();
         let copy = ffi::sqlite3_backup_init(dest.handle(), main, from.handle(), main);
         if copy.is_null() {
-            return Err(failed(&"It did not start."));
+            return Err(failed(&t!("It did not start.")));
         }
         let page: i64 = from
             .query_row("PRAGMA page_size", [], |r| r.get(0))
@@ -1080,9 +1098,9 @@ fn copy_pages(way: &Way, from: &Connection, to: &Path) -> Done {
 pub(crate) fn try_again(shared: &Shared, place: &Place) -> Done {
     nothing_suspended(shared)?;
     if place.trouble == Some(Trouble::Missing) {
-        single::hold(&place.dir).map_err(|_| "It is still not there.".to_string())?;
+        single::hold(&place.dir).map_err(|_| t!("It is still not there.").to_string())?;
     }
-    begin_again(shared, "Recording goes on.");
+    begin_again(shared, t!("Recording goes on."));
     Ok(())
 }
 
@@ -1092,12 +1110,14 @@ pub(crate) fn use_standard(shared: &Shared, place: &Place) -> Done {
     let _one = alone()?;
     let book = Book::real();
     if leftovers::waits(&book.standard).unwrap_or(true) {
-        return Err("Restart the PC first: Windows still deletes old data in that folder.".into());
+        return Err(
+            t!("Restart the PC first: Windows still deletes old data in that folder.").into(),
+        );
     }
     book.leave(&place.dir, &book.standard)?;
     begin_again(
         shared,
-        "The standard folder is used now, and recording goes on.",
+        t!("The standard folder is used now, and recording goes on."),
     );
     Ok(())
 }
@@ -1113,14 +1133,18 @@ pub(crate) fn rules_to_go(place: &Place) -> Vec<String> {
     let words = |r: Rule| {
         let app = r.path.rsplit('\\').next().unwrap_or_default().to_string();
         match Prio::from_stored(r.value).filter(|_| r.kind == RuleKind::Priority) {
-            Some(prio) => format!("{app}: priority {}", prio_name(prio)),
+            Some(prio) => tf!(
+                "{app}: priority {level}",
+                app = app,
+                level = prio_name(prio)
+            ),
             None => match r.kind {
-                RuleKind::Efficiency => format!("{app}: efficiency mode"),
+                RuleKind::Efficiency => tf!("{app}: efficiency mode", app = app),
                 RuleKind::Auto => match Auto::unpack(r.value) {
                     Some(rule) => format!("{app}: {}", rule.text()),
-                    None => format!("{app}: automatic rule"),
+                    None => tf!("{app}: automatic rule", app = app),
                 },
-                _ => format!("{app}: processor cores"),
+                _ => tf!("{app}: processor cores", app = app),
             },
         }
     };
@@ -1168,8 +1192,9 @@ pub(crate) fn repair(shared: &Shared, place: &Place) -> Done {
     nothing_suspended(shared)?;
     // Again after nobody else can add anything.
     let ours = || match leftovers::not_ours(&place.dir, !place.standard) {
-        Some(why) => Err(format!(
-            "This folder is not repaired: {why}. Choose another one."
+        Some(why) => Err(tf!(
+            "This folder is not repaired: {why}. Choose another one.",
+            why = why
         )),
         None => Ok(()),
     };
@@ -1177,12 +1202,15 @@ pub(crate) fn repair(shared: &Shared, place: &Place) -> Done {
     single::repair(&place.dir, &|| {
         ours()?;
         take_rules(&place.dir).map_err(|e| {
-            format!("The rules in the history could not be removed, so it is not used. {e}")
+            format!(
+                "{} {e}",
+                t!("The rules in the history could not be removed, so it is not used.")
+            )
         })
     })?;
     begin_again(
         shared,
-        "Repaired. Only administrators can open the folder, and recording goes on.",
+        t!("Repaired. Only administrators can open the folder, and recording goes on."),
     );
     Ok(())
 }

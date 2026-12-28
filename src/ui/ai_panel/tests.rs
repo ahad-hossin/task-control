@@ -150,6 +150,37 @@ fn the_text_for_an_ai_is_right_for_every_path() {
     assert!(!line.contains(&format!("{} task-control", "0f".repeat(16))));
 }
 
+/// They are written twice, as `ai` is not marked.
+#[test]
+fn the_trouble_is_what_ai_says() {
+    for access in [
+        Access::Off,
+        Access::Starting,
+        Access::On,
+        Access::Taken,
+        Access::OtherUser,
+        Access::Failed,
+    ] {
+        assert_eq!(trouble(access), access.trouble());
+    }
+}
+
+#[test]
+fn only_our_own_name_of_a_client_is_translated() {
+    let long = |name: &str| lang::within(lang::Lang::Long, || client_name(name));
+    let other = long("Another AI");
+    assert_ne!(other, "Another AI");
+    assert_eq!(long("Another AI 2"), format!("{other} 2"));
+    for name in ["Claude Code 2", "Another AI\u{e9}", "Another AI of mine"] {
+        assert_eq!(long(name), name);
+    }
+    assert_eq!(client_name("Another AI 2"), "Another AI 2");
+    // What is stored stays English.
+    let taken = [client(1, "Another AI", ClientState::New)];
+    let free = || free_name(KINDS[2].1, &taken);
+    assert_eq!(lang::within(lang::Lang::Long, free), "Another AI 2");
+}
+
 #[test]
 fn an_ai_is_added_once_and_its_text_is_not_kept() {
     let mut p = panel(true);

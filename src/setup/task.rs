@@ -100,7 +100,7 @@ pub(super) fn register_xml(xml: &str) -> Result<()> {
             let _ = root.DeleteTask(&NAME.into(), 0);
             return Err(Error::new(
                 E_FAIL,
-                "Windows did not keep the rights of the task.",
+                t!("Windows did not keep the rights of the task."),
             ));
         }
     }
@@ -124,7 +124,7 @@ fn find(root: &ITaskFolder) -> Result<Option<IRegisteredTask>> {
 fn own(root: &ITaskFolder) -> Result<Option<IRegisteredTask>> {
     let task = find(root)?;
     if task.as_ref().is_some_and(|t| !is_ours(t)) {
-        let text = format!("The scheduled task \"{NAME}\" was not made by Task Control. Delete it in Task Scheduler and try again.");
+        let text = tf!("The scheduled task \"{name}\" was not made by Task Control. Delete it in Task Scheduler and try again.", name = NAME);
         return Err(Error::new(E_ACCESSDENIED, text));
     }
     Ok(task)
@@ -153,6 +153,7 @@ fn rights() -> Result<String> {
 /// Whoever may run the task could pass arguments to it, so its action has none and names none.
 /// Windows' own restart covers only a start that failed; after a crash, see `app::on_crash`.
 fn task_xml(sid: &str, at_logon: bool) -> String {
+    // lang: no
     format!(
         r#"<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
 <RegistrationInfo><Author>Task Control</Author><Description>Starts Task Control with administrator rights, without a prompt.</Description></RegistrationInfo>

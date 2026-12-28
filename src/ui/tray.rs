@@ -20,7 +20,7 @@ use windows::Win32::UI::Shell::{
 
 use super::{
     icon_px, make_icon, may_tell_alert, notice_text, put_text, settle, to_alerts, told_together,
-    ID, WM_TRAY,
+    within, BALLOON, ID, WM_TRAY,
 };
 use crate::recorder::{join_within, lock, Notice, Shared};
 
@@ -183,7 +183,7 @@ impl Icon {
             data.uCallbackMessage = WM_TRAY;
             data.hIcon = *icon;
             let tip = match self.paused {
-                true => "Task Control - Paused",
+                true => t!("Task Control - Paused"), // lang: max 127
                 false => "Task Control",
             };
             put_text(&mut data.szTip, tip);
@@ -256,8 +256,8 @@ impl Icon {
 
     fn balloon(&self, title: &str, text: &str, warning: bool) -> bool {
         let mut data = self.data(NIF_INFO | NIF_SHOWTIP);
-        put_text(&mut data.szInfoTitle, title);
-        put_text(&mut data.szInfo, text);
+        put_text(&mut data.szInfoTitle, &within(title, BALLOON.0));
+        put_text(&mut data.szInfo, &within(text, BALLOON.1));
         let icon = if warning { NIIF_WARNING } else { NIIF_INFO };
         data.dwInfoFlags = icon | NIIF_RESPECT_QUIET_TIME;
         self.call(NIM_MODIFY, &data)

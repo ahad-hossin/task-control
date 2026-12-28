@@ -1225,6 +1225,49 @@ fn each_alert_is_told_once_and_the_worst_of_several() {
 }
 
 #[test]
+fn a_long_name_leaves_room_for_what_happened() {
+    use crate::lang::{within, Lang};
+    let shared = desk(true);
+    let mut a = crash(&shared);
+    assert_eq!(short_title(&a), a.title());
+    a.name = "Remote Support Session Host for Enterprise Desktops and Laptops".into();
+    for lang in [Lang::English, Lang::German, Lang::Spanish, Lang::Long] {
+        within(lang, || {
+            for cause in [Cause::Crash, Cause::NotResponding, Cause::Cpu, Cause::Disk] {
+                (a.cause, a.count, a.live) = (cause, 12, false);
+                a.first = a.last - 6 * 86_400;
+                let title = short_title(&a);
+                assert!(title.encode_utf16().count() <= 63, "{title}");
+                assert!(title.starts_with("Rem"), "{title}");
+            }
+            // No name to shorten here.
+            (a.cause, a.count) = (Cause::Restarted, 12);
+            for days in [0, 1, 30] {
+                a.first = a.last - days * 86_400;
+                let title = short_title(&a);
+                assert!(title.encode_utf16().count() <= 63, "{title}");
+            }
+        });
+    }
+    (a.cause, a.count) = (Cause::Crash, 3);
+    let title = short_title(&a);
+    assert!(title.contains("\u{2026} crashed 3 times"), "{title}");
+}
+
+#[test]
+fn only_words_for_a_day_get_small_letters_in_a_sentence() {
+    for (when, inside) in [
+        ("Today, 14:30", "today, 14:30"),
+        ("Gestern, 14:30", "gestern, 14:30"),
+        ("Dec 26, 14:30", "Dec 26, 14:30"),
+        ("26. Dez, 14:30", "26. Dez, 14:30"),
+        ("2025-12-26, 14:30", "2025-12-26, 14:30"),
+    ] {
+        assert_eq!(alert::lower(when), inside);
+    }
+}
+
+#[test]
 fn the_calm_page_says_only_what_is_known() {
     let now = 1_800_000_000;
     let week = |since, crashes, hangs| {
@@ -1443,7 +1486,7 @@ fn alerts_visual() {
 
     // The last one was just decided.
     let mut p = told(&shared, [vec![busy(&shared)], older(&shared)].concat());
-    press(&mut p, "It is normal:");
+    press(&mut p, &format!("{}:", t!("It is normal")));
     looks_after(&mut p, 2 * HOUR);
     decided();
     shot("decided", &mut p, DEFAULT, 100);

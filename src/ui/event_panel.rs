@@ -9,7 +9,8 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
 use crate::events::store;
-use crate::events::{Kind, Stored};
+use crate::events::{self, Kind, Stored};
+use crate::facts::Sign;
 use crate::model::Measure;
 use crate::recorder::{lock, Reply, Shared};
 use crate::ui::events::{subject, Clock, Subject};
@@ -127,9 +128,9 @@ impl EventPanel {
         let h = g.paragraph(&when, (r.x, y), r.w, SMALL, ink);
         ui.add(Widget::new(WHEN, Role::Text, rect(r.x, y, r.w, h), when));
         y += h + 12.0;
-        let w = kit::button_width(g, "Show on graph");
+        let w = kit::button_width(g, t!("Show on graph"));
         let at = rect(r.x, y, w, 28.0);
-        kit::button(g, ui, GRAPH, at, "Show on graph", Look::Plain, true, t);
+        kit::button(g, ui, GRAPH, at, t!("Show on graph"), Look::Plain, true, t);
         y += 28.0 + GAP;
 
         let head = |g: &mut Gfx, ui: &mut Ui, id: u32, y: f32, text: &str| {
@@ -137,15 +138,18 @@ impl EventPanel {
             y + 28.0
         };
         // What it means is what most people want to know next.
-        let at = head(g, ui, ABOUT_HEAD, y, "What this means");
+        let at = head(g, ui, ABOUT_HEAD, y, t!("What this means"));
         let place = (rect(r.x, at, r.w, 0.0), TEXT);
         y = Self::say(g, ui, ABOUT, place, s.ev.kind.about(), t) + GAP;
 
         if let Some((app, path)) = &what.app {
             let names = lock(&self.shared.apps);
-            let by = names.meta(*app).map_or(String::new(), |m| m.by().into());
+            let by = names.meta(*app).map_or(String::new(), |m| match m.sign {
+                Sign::None | Sign::Bad => t!("Unsigned").into(),
+                _ => m.by().into(),
+            });
             drop(names);
-            let mut at = head(g, ui, APP_HEAD, y, "App");
+            let mut at = head(g, ui, APP_HEAD, y, t!("App"));
             // The ground of the row goes beyond the text.
             let row = rect(r.x, at, r.w, parts::ROW_H);
             if self.app_opens {
@@ -165,30 +169,45 @@ impl EventPanel {
             if self.app_opens {
                 widget.role = Role::Button;
                 widget.action = APP;
-                widget.name = format!("Details of {}", what.name);
+                widget.name = tf!("Details of {name}", name = what.name);
             }
             ui.add(widget);
             at += row.h + 4.0;
             let h = g.paragraph(path, (r.x, at), r.w, SMALL, Some(t.text_secondary));
             let file = rect(r.x, at, r.w, h);
-            ui.add(Widget::new(FILE, Role::Text, file, format!("File: {path}")));
+            ui.add(Widget::new(
+                FILE,
+                Role::Text,
+                file,
+                tf!("File: {path}", path = path),
+            ));
             y = at + h + GAP;
         }
         if !s.ev.detail.is_empty() {
-            y = self.draw_detail(g, ui, rect(r.x, y, r.w, 0.0), &s.ev.detail, t);
+            y = self.draw_detail(g, ui, rect(r.x, y, r.w, 0.0), &s.ev, t);
         }
         y
     }
 
     /// The lines of `Event::detail`: label at the left, value beside it. Returns where it ends.
-    fn draw_detail(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, detail: &str, t: &Theme) -> f32 {
+    fn draw_detail(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, ev: &events::Event, t: &Theme) -> f32 {
         let inner = r;
         // Whatever comes before the first ": " is a label, unless it is too long for one.
-        let lines: Vec<_> = detail
+        // Stored in English: whether a line has a label is decided there.
+        let shown: Vec<_> = ev
+            .detail
             .lines()
-            .map(|l| match l.split_once(": ") {
-                Some((label, value)) if label.chars().count() <= 24 => (label, value),
-                _ => ("", l),
+            .map(|l| {
+                let labeled = l.split_once(": ");
+                let labeled = labeled.is_some_and(|(label, _)| label.chars().count() <= 24);
+                (events::line(ev, l), labeled)
+            })
+            .collect();
+        let lines: Vec<_> = shown
+            .iter()
+            .map(|(l, labeled)| match l.split_once(": ") {
+                Some(split) if *labeled => split,
+                _ => ("", l.as_ref()),
             })
             .collect();
         let labels = lines.iter().map(|l| g.text_width(l.0, SMALL).ceil() + 1.0);
@@ -202,7 +221,7 @@ impl EventPanel {
             .map(|l| g.paragraph(l.1, (0.0, 0.0), place(l.0).1, SMALL, None))
             .collect();
         let at = rect(inner.x, r.y, inner.w, 20.0);
-        kit::heading(g, ui, DETAIL_HEAD, at, "Details", t);
+        kit::heading(g, ui, DETAIL_HEAD, at, t!("Details"), t);
         let mut y = r.y + 28.0;
         for (i, ((label, value), h)) in lines.iter().zip(&heights).enumerate() {
             // As high as the first line of the value.
@@ -229,12 +248,12 @@ impl Screen for EventPanel {
             State::Shown(s) => self.draw_event(g, ui, r, s, t),
             other => {
                 let state = match other {
-                    State::Gone => ("This event was deleted.", ""),
+                    State::Gone => (t!("This event was deleted."), ""),
                     State::Failed => (
-                        "This event cannot be read now",
-                        "It is tried again by itself.",
+                        t!("This event cannot be read now"),
+                        t!("It is tried again by itself."),
                     ),
-                    _ => ("Reading the event\u{2026}", ""),
+                    _ => (t!("Reading the event\u{2026}"), ""),
                 };
                 let at = rect(r.x, r.y, r.w, 160.0);
                 parts::say(g, ui, SAYS, at, state, None, t);
@@ -319,7 +338,7 @@ impl Screen for EventPanel {
             },
             _ => Title {
                 icon: TitleIcon::Icon("history"),
-                text: "Event".into(),
+                text: t!("Event").into(),
             },
         }
     }
@@ -336,15 +355,15 @@ fn when(clock: &Clock, s: &Stored) -> String {
     let (day, last) = (clock.day_of(t), clock.day_of(until));
     let mut out = format!("{day}, {}", time(t));
     if until > t {
-        out += " to ";
+        let mut to = time(until);
         if last != day {
-            out += &format!("{last}, ");
+            to = format!("{last}, {to}");
         }
-        out += &time(until);
+        out = tf!("{from} to {to}", from = out, to = to);
     }
     if s.ev.n > 1 {
         // The time between is not all use.
-        out += &format!(", {} times", s.ev.n);
+        out = format!("{out}, {}", tf!("{n} times", n = s.ev.n));
     } else if until > t {
         out += &format!(" ({})", span(until - t));
     }
@@ -354,6 +373,7 @@ fn when(clock: &Clock, s: &Stored) -> String {
 /// The two largest units.
 fn span(secs: i64) -> String {
     let (d, h, m, s) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60, secs % 60);
+    // lang: no
     match (d, h, m) {
         (0, 0, 0) => format!("{s} s"),
         (0, 0, _) if s == 0 || m >= 10 => format!("{m} min"),
@@ -370,7 +390,7 @@ fn sentence(s: &Stored, what: &Subject) -> String {
         item => item,
     };
     let name = match what.name.as_str() {
-        "" => "An unknown app",
+        "" => t!("An unknown app"),
         name => name,
     };
     // Of what was added by an app, both are named.
@@ -380,35 +400,38 @@ fn sentence(s: &Stored, what: &Subject) -> String {
         _ => format!("{text}: {item}."),
     };
     match s.ev.kind {
-        Kind::NewApp => format!("{name} ran for the first time."),
-        Kind::AppUpdated => format!("{name} was updated."),
-        Kind::Camera => format!("{name} used the camera."),
-        Kind::Mic => format!("{name} used the microphone."),
-        Kind::Location => format!("{name} asked for the location of this PC."),
-        Kind::StartupAdded => with("This starts with Windows from now on"),
-        Kind::StartupChanged => with("What starts with Windows was changed"),
-        Kind::ServiceAdded => with("A service was added"),
-        Kind::ServiceRemoved => with("A service was removed"),
-        Kind::DriverAdded => with("A driver was added"),
-        Kind::DriverRemoved => with("A driver was removed"),
-        Kind::Hosts => "The hosts file of Windows was changed.".into(),
-        Kind::ExtAdded => with("A browser extension was added"),
-        Kind::ExtPermissions => with("A browser extension asks for more permissions"),
-        Kind::TempHigh => with("A part of this PC got too hot"),
-        Kind::TempOk => with("A part of this PC is cool enough again"),
-        Kind::Slow if what.name.is_empty() => "The PC was almost fully busy.".into(),
-        Kind::Slow => format!("The PC was almost fully busy, most of all with {name}."),
-        Kind::Crash => format!("{name} ended because of an error."),
-        Kind::Hang => format!("{name} did not react any more and was closed."),
-        Kind::Start => "Windows was started.".into(),
-        Kind::Shutdown => "Windows was shut down or restarted.".into(),
-        Kind::Sleep => "The PC went to sleep.".into(),
-        Kind::Wake => "The PC woke up.".into(),
-        Kind::Unexpected => "Windows ended without shutting down.".into(),
-        Kind::DiskHealth => with("A drive reports a problem"),
-        Kind::AppRemoved => with("An app was uninstalled"),
-        Kind::RuleActed => with("A rule of yours acted"),
-        Kind::Stutter => with("The PC was checked for stutter"),
+        Kind::NewApp => tf!("{name} ran for the first time.", name = name),
+        Kind::AppUpdated => tf!("{name} was updated.", name = name),
+        Kind::Camera => tf!("{name} used the camera.", name = name),
+        Kind::Mic => tf!("{name} used the microphone.", name = name),
+        Kind::Location => tf!("{name} asked for the location of this PC.", name = name),
+        Kind::StartupAdded => with(t!("This starts with Windows from now on")),
+        Kind::StartupChanged => with(t!("What starts with Windows was changed")),
+        Kind::ServiceAdded => with(t!("A service was added")),
+        Kind::ServiceRemoved => with(t!("A service was removed")),
+        Kind::DriverAdded => with(t!("A driver was added")),
+        Kind::DriverRemoved => with(t!("A driver was removed")),
+        Kind::Hosts => t!("The hosts file of Windows was changed.").into(),
+        Kind::ExtAdded => with(t!("A browser extension was added")),
+        Kind::ExtPermissions => with(t!("A browser extension asks for more permissions")),
+        Kind::TempHigh => with(t!("A part of this PC got too hot")),
+        Kind::TempOk => with(t!("A part of this PC is cool enough again")),
+        Kind::Slow if what.name.is_empty() => t!("The PC was almost fully busy.").into(),
+        Kind::Slow => tf!(
+            "The PC was almost fully busy, most of all with {name}.",
+            name = name
+        ),
+        Kind::Crash => tf!("{name} ended because of an error.", name = name),
+        Kind::Hang => tf!("{name} did not react any more and was closed.", name = name),
+        Kind::Start => t!("Windows was started.").into(),
+        Kind::Shutdown => t!("Windows was shut down or restarted.").into(),
+        Kind::Sleep => t!("The PC went to sleep.").into(),
+        Kind::Wake => t!("The PC woke up.").into(),
+        Kind::Unexpected => t!("Windows ended without shutting down.").into(),
+        Kind::DiskHealth => with(t!("A drive reports a problem")),
+        Kind::AppRemoved => with(t!("An app was uninstalled")),
+        Kind::RuleActed => with(t!("A rule of yours acted")),
+        Kind::Stutter => with(t!("The PC was checked for stutter")),
     }
 }
 

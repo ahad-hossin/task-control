@@ -4,26 +4,28 @@
 use std::sync::atomic::Ordering::Relaxed;
 
 use crate::apps::COMPRESSED;
+use crate::lang;
 use crate::model::Measure;
 use crate::recorder::{lock, Shared};
 use crate::steady::{self, Cause};
 use crate::ui::actions::{why_not, Verb};
 use crate::ui::dialog::Look;
-use crate::ui::gfx::{Align, Gfx, Rect};
+use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::kit::{self, edge, font, rect};
 use crate::ui::list;
-use crate::ui::parts::MARGIN;
+use crate::ui::parts::{self, MARGIN};
 use crate::ui::screens::Cmd;
 use crate::ui::theme::Theme;
 use crate::ui::timebar::{app_text, app_value};
 use crate::ui::widgets::{Role, Ui, Widget};
 
 /// What is measured never waits.
-const WAITS: &str = "PC overloaded. Recording goes on, new icons wait.";
-const ALL: &str = "PC overloaded. Everything is recorded in full.";
+const WAITS: &str = n!("PC overloaded. Recording goes on, new icons wait.");
+const ALL: &str = n!("PC overloaded. Everything is recorded in full.");
 const H: f32 = 60.0;
-/// Height of the strip with the space below it.
-pub const STEP: f32 = 68.0;
+/// Height of the strip with the space below it. More where its text needs a second line.
+const STEP: f32 = 68.0;
+const LINE_FONT: Font = font(12, 400);
 /// Its widgets, in the numbers of Monitor.
 const LINE: u32 = 0x106;
 const NAME: u32 = 0x107;
@@ -65,42 +67,47 @@ impl State {
         let last = self.0.as_ref().filter(|c| c.cause == cause);
         self.0 = find(shared, cause, last.map(|c| c.app), held);
 
-        let row = rect(r.x + MARGIN, r.y + 8.0, r.w - 2.0 * MARGIN, H);
+        let ends = self.0.as_ref().is_some_and(|c| c.end);
+        let waits = !shared.steady.full.load(Relaxed);
+        let text = lang::get(if waits { WAITS } else { ALL });
+        // The ground first, as high as what is left of the buttons.
+        let mut room = r.w - 2.0 * MARGIN - 32.0;
+        for (_, label) in [(ends, t!("End", "verb")), (waits, t!("Keep full details"))]
+            .into_iter()
+            .filter(|b| b.0)
+        {
+            room -= kit::button_width(g, label) + 12.0;
+        }
+        let text_h = parts::lines_h(g, text, room, LINE_FONT, 18.0);
+        let more = text_h - 18.0;
+        let row = rect(r.x + MARGIN, r.y + 8.0, r.w - 2.0 * MARGIN, H + more);
         g.rrect(row, 8.0, Some(t.unread_row), edge(t));
         let left = row.x + 16.0;
         let mut end = row.x + row.w - 16.0;
-        if self.0.as_ref().is_some_and(|c| c.end) {
-            let w = kit::button_width(g, "End");
+        let button_y = row.y + (row.h - 30.0) / 2.0;
+        if ends {
+            let w = kit::button_width(g, t!("End", "verb"));
             end -= w;
-            let at = rect(end, row.y + 15.0, w, 30.0);
-            kit::button(g, ui, END, at, "End", Look::Main, true, t);
+            let at = rect(end, button_y, w, 30.0);
+            kit::button(g, ui, END, at, t!("End", "verb"), Look::Main, true, t);
             let name = self.0.as_ref().map_or("", |c| &c.name);
             if let Some(widget) = ui.widgets.last_mut() {
-                widget.name = format!("End: {name}");
+                widget.name = tf!("End: {name}", name = name);
             }
             end -= 12.0;
         }
-        let waits = !shared.steady.full.load(Relaxed);
         if waits {
-            let text = "Keep full details";
-            let w = kit::button_width(g, text);
+            let label = t!("Keep full details");
+            let w = kit::button_width(g, label);
             end -= w;
-            kit::button(
-                g,
-                ui,
-                FULL,
-                rect(end, row.y + 15.0, w, 30.0),
-                text,
-                Look::Plain,
-                true,
-                t,
-            );
+            let at = rect(end, button_y, w, 30.0);
+            kit::button(g, ui, FULL, at, label, Look::Plain, true, t);
             end -= 12.0;
         }
         let line = |y: f32, h: f32| rect(left, row.y + y, (end - left).max(0.0), h);
         let (who, does) = match &self.0 {
             Some(c) => (c.name.as_str(), c.does.as_str()),
-            None => ("The cause is not known yet", ""),
+            None => (t!("The cause is not known yet"), ""),
         };
         let (at, big) = (line(9.0, 22.0), font(15, 600));
         let w = g.text_width(who, big).ceil() + 1.0;
@@ -112,11 +119,10 @@ impl State {
         let room = rect(x, at.y, (at.x + at.w - x).max(0.0), at.h);
         g.text(does, room, font(13, 400), t.text, Align::Left);
         ui.add(Widget::new(NAME, Role::Text, at, format!("{who} {does}")));
-        let at = line(32.0, 18.0);
-        let text = if waits { WAITS } else { ALL };
-        g.text(text, at, font(12, 400), t.text_secondary, Align::Left);
+        let at = line(32.0, text_h);
+        parts::lines(g, text, at, LINE_FONT, t.text_secondary);
         ui.add(Widget::new(LINE, Role::Text, at, text));
-        STEP
+        STEP + more
     }
 }
 
@@ -156,9 +162,9 @@ fn find(shared: &Shared, cause: Cause, last: Option<u32>, held: bool) -> Option<
     let (app, v) = kept.unwrap_or(top);
     let text = app_text(measure, v);
     let does = match cause {
-        Cause::Cpu => format!("uses {text} of the processor"),
-        Cause::Memory => format!("uses {text} of memory"),
-        Cause::Disk => format!("reads and writes {text}"),
+        Cause::Cpu => tf!("uses {text} of the processor", text = text),
+        Cause::Memory => tf!("uses {text} of memory", text = text),
+        Cause::Disk => tf!("reads and writes {text}", text = text),
     };
     let name = lock(&shared.apps).meta(app).map(|m| m.name.clone())?;
     Some(Culprit {

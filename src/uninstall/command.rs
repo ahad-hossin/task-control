@@ -81,6 +81,7 @@ impl Env {
     pub fn other(&self, sid: &str) -> Env {
         let mut env = self.clone();
         // The first has the folders of the profile, which the second can use.
+        // lang: no
         for key in ["Volatile Environment", "Environment"] {
             env.add(Root::Users, &format!(r"{sid}\{key}"));
         }

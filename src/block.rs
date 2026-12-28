@@ -19,6 +19,7 @@ use windows::Win32::System::Variant::VARIANT;
 use crate::apps::{fold, is_file_path, windows_dir, AppMeta};
 use crate::control::{guard_of, Guard, Rule, RuleKind};
 use crate::facts::same_maker;
+use crate::lang;
 use crate::reg::{self, Root::Machine};
 use crate::setup::{self, name, plain, Com};
 
@@ -142,8 +143,8 @@ pub fn remove_all() -> Vec<(String, Result<(), String>)> {
         rules => rules,
     };
     for (what, rules, undo) in [
-        ("Disabled apps", disabled(), enable as Undo),
-        ("Blocked networks", blocked, uncut),
+        (t!("Disabled apps"), disabled(), enable as Undo),
+        (t!("Blocked networks"), blocked, uncut),
     ] {
         match rules {
             Ok(rules) => done.extend(rules.into_iter().map(|(path, _)| {
@@ -179,9 +180,11 @@ fn of_group(rule: &str) -> bool {
 /// Why our rules could not be read. Windows keeps those of the firewall while its service is off.
 fn not_listed(e: Error) -> String {
     if e.code() == SERVICE_IS_OFF.to_hresult() {
-        return "The service \"Windows Defender Firewall\" is not running, so its rules cannot be \
-                removed. Start the service and run this again."
-            .into();
+        return t!(
+            "The service \"Windows Defender Firewall\" is not running, so its rules cannot be \
+             removed. Start the service and run this again."
+        )
+        .into();
     }
     plain(e)
 }
@@ -280,7 +283,7 @@ fn version(folder: &str) -> Option<(&'static str, Vec<u64>)> {
     (numbers.len() > 1).then_some((before, numbers))
 }
 
-const IN_WINDOWS: &str = "Programs in the Windows folder cannot be disabled";
+const IN_WINDOWS: &str = n!("Programs in the Windows folder cannot be disabled");
 
 /// The last check before a rule is made, whoever asks: a rule for the wrong program could leave a
 /// PC that does not start.
@@ -298,7 +301,7 @@ fn guarded(path: &str) -> Result<(), String> {
     }
     // The stand-in for Task Manager has its place under this name, whatever the folder.
     if place(path).0.eq_ignore_ascii_case("taskmgr.exe") {
-        return Err("Windows needs programs of this name to open Task Manager".into());
+        return Err(t!("Windows needs programs of this name to open Task Manager").into());
     }
     Ok(())
 }
@@ -329,19 +332,19 @@ fn at(_step: &'static str) {
 // With `UseFilter`, a key below that name counts for one full path only, without case. A start by a
 // short name, a junction or a `subst` drive gets past this: the control thread ends those.
 
-const PLACE: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options";
+const PLACE: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"; // lang: no
 /// Our keys below the file name, followed by `hash`.
 const SUB: &str = name!("TaskControl", "-");
 /// Added to the file name while we build a key or take it away. No file can have such a name, so
 /// Windows never looks there, and `reg::rename` makes it the real one in one step.
 const AWAY: &str = name!("?TaskControl", "");
 /// What we made around our own key, as the bits below.
-const MADE: &str = name!("TaskControl", "Made");
+const MADE: &str = name!("TaskControl", "Made"); // lang: no
 const KEY: u32 = 1;
 /// `UseFilter` was missing, or it was 0.
 const ADDED: u32 = 2;
 const WAS_0: u32 = 4;
-const NEWER: &str = "A newer version of Task Control made a rule for this file name";
+const NEWER: &str = n!("A newer version of Task Control made a rule for this file name");
 
 /// The mark says something that only a newer version knows.
 fn is_newer(made: u32) -> bool {
@@ -349,7 +352,7 @@ fn is_newer(made: u32) -> bool {
 }
 const FILTER: &str = "FilterFullPath";
 const USE: &str = "UseFilter";
-const DEBUGGER: &str = "Debugger";
+const DEBUGGER: &str = "Debugger"; // lang: no
 
 /// The names of the keys for a path: that of its file, and ours below it.
 fn place(path: &str) -> (&str, String) {
@@ -378,7 +381,7 @@ fn readable<T>(value: Win<Option<T>>) -> Win<Option<T>> {
 fn put(path: &str) -> Win<()> {
     let (file, sub) = place(path);
     if file.is_empty() || !is_file_path(path) {
-        return fail("Only a program with a full path can be disabled");
+        return fail(t!("Only a program with a full path can be disabled"));
     }
     settle(file)?;
     let key = key_of(file);
@@ -398,7 +401,7 @@ fn put(path: &str) -> Win<()> {
         // Another program may have been here since we looked.
         refuse(&key, path, false)?;
         if !read(file, &sub)?.1 {
-            return fail("Windows did not keep the rule");
+            return fail(t!("Windows did not keep the rule"));
         }
         Ok(())
     };
@@ -432,7 +435,7 @@ fn build(file: &str, sub: &str, path: &str) -> Win<bool> {
 fn add(key: &str, sub: &str, path: &str) -> Win<()> {
     let made = reg::number(Machine, key, MADE)?.unwrap_or(0);
     if is_newer(made) {
-        return fail(NEWER);
+        return fail(lang::get(NEWER));
     }
     write(&format!(r"{key}\{sub}"), path)?;
     if is_off(key)? {
@@ -453,7 +456,7 @@ fn write(own: &str, path: &str) -> Win<()> {
         None => path.into(),
     };
     reg::create(Machine, own, false)?;
-    at("own key");
+    at("own key"); // lang: no
     reg::set_text(Machine, own, FILTER, &filter)?;
     at("path");
     reg::set_text(Machine, own, DEBUGGER, &nothing())?;
@@ -466,7 +469,9 @@ fn is_off(key: &str) -> Win<bool> {
     match reg::number(Machine, key, USE)? {
         None | Some(0) => Ok(true),
         Some(1) => Ok(false),
-        Some(_) => fail("Another program has a setting for this file name that is not known"),
+        Some(_) => fail(t!(
+            "Another program has a setting for this file name that is not known"
+        )),
     }
 }
 
@@ -478,7 +483,9 @@ fn refuse(key: &str, path: &str, off: bool) -> Win<()> {
         let filter = readable(reg::text(Machine, &format!(r"{key}\{sub}"), FILTER))?;
         let Some(filter) = filter else { continue };
         if off || fold(&to_path(filter)) == fold(path) {
-            return fail("Another program has already changed how Windows starts this app");
+            return fail(t!(
+                "Another program has already changed how Windows starts this app"
+            ));
         }
     }
     Ok(())
@@ -534,7 +541,7 @@ fn disabled() -> Win<Vec<(String, bool)>> {
 fn remove(file: &str, sub: &str) -> Win<()> {
     let key = key_of(file);
     reg::delete_key(Machine, &format!(r"{key}\{sub}"))?;
-    at("rule gone");
+    at("rule gone"); // lang: no
     let Some(made) = reg::number(Machine, &key, MADE)? else {
         return Ok(());
     };
@@ -544,14 +551,14 @@ fn remove(file: &str, sub: &str) -> Win<()> {
     }
     // What it means is not known here, so that version has to take it away.
     if is_newer(made) {
-        return fail(NEWER);
+        return fail(lang::get(NEWER));
     }
     if made & KEY != 0 && only_ours(&key)? {
         at("looked");
         // Whoever opens it by name from now on finds none and makes a new one. Whoever has it open
         // gets a moment to finish, and only then is it looked at again and deleted.
         if !reg::rename(Machine, &key, &format!("{file}{AWAY}"))? {
-            return fail("Windows is still busy with this file name. Try again");
+            return fail(t!("Windows is still busy with this file name. Try again"));
         }
         at("away");
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -576,7 +583,7 @@ fn clean(key: &str, made: u32) -> Win<()> {
         } else {
             reg::set_number(Machine, key, USE, 0)?;
         }
-        at("filter off");
+        at("filter off"); // lang: no
         if others()? {
             reg::set_number(Machine, key, USE, 1)?; // one that has just come and counts on it
         }
@@ -594,7 +601,9 @@ fn settle(file: &str) -> Win<()> {
     let made = reg::number(Machine, &away, MADE)?.unwrap_or(0);
     clean(&away, made)?;
     if !reg::rename(Machine, &away, file)? {
-        return fail("Another program is changing how Windows starts this app. Try again");
+        return fail(t!(
+            "Another program is changing how Windows starts this app. Try again"
+        ));
     }
     Ok(())
 }
@@ -687,14 +696,14 @@ impl Wall {
         for m in self.of(path)? {
             // Windows removes by name, and names may be there twice: this one is not.
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-            let app = format!("removing {}", now.map_or(0, |d| d.as_nanos()));
+            let app = format!("removing {}", now.map_or(0, |d| d.as_nanos())); // lang: no
             let name = BSTR::from(wall_name(&app, &m.path, m.out));
             // SAFETY: COM calls.
             unsafe {
                 m.rule.SetName(&name)?;
                 self.rules.Remove(&name)?;
             }
-            at("wall gone");
+            at("wall gone"); // lang: no
         }
         Ok(())
     }
@@ -704,7 +713,9 @@ impl Wall {
         unsafe {
             let rule: INetFwRule = CoCreateInstance(&NetFwRule, None, CLSCTX_INPROC_SERVER)?;
             rule.SetName(&wall_name(app, path, out).as_str().into())?;
-            rule.SetDescription(&"To remove this rule, allow the network in Task Control.".into())?;
+            rule.SetDescription(
+                &t!("To remove this rule, allow the network in Task Control.").into(),
+            )?;
             rule.SetApplicationName(&path.into())?;
             rule.SetGrouping(&GROUP.into())?;
             rule.SetDirection(if out {
@@ -763,7 +774,7 @@ fn mine(rule: INetFwRule) -> Win<Option<Mine>> {
             && rule.Profiles()? == NET_FW_PROFILE2_ALL.0
             && rule.LocalAddresses()? == "*"
             && rule.RemoteAddresses()? == "*"
-            && rule.InterfaceTypes()? == "All"
+            && rule.InterfaceTypes()? == "All" // lang: no
             && rule.ServiceName()?.is_empty();
         Ok(Some(Mine {
             rule,
@@ -804,7 +815,7 @@ fn block(path: &str, app: &str) -> Win<Firewall> {
             wall.add(path, app, false)?;
             at("in");
             if !is_whole(&wall.of(path)?) {
-                return fail("Windows Firewall did not keep the rule");
+                return fail(t!("Windows Firewall did not keep the rule"));
             }
             Ok(())
         };

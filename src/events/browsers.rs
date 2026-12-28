@@ -105,6 +105,7 @@ fn roots() -> Vec<Root> {
         })
     };
     use Layout::*;
+    // lang: no
     [
         root("Chrome", &local, r"Google\Chrome\User Data", Chromium),
         root("Edge", &local, r"Microsoft\Edge\User Data", Chromium),
@@ -195,9 +196,9 @@ fn profiles(roots: &[Root]) -> Vec<Profile> {
             let firefox = root.layout == Layout::Firefox;
             let name = name_of(&dir);
             // Guests cannot have extensions, and the system profile has no user.
-            let used = !matches!(name.as_str(), "Guest Profile" | "System Profile")
-                && (symlink_metadata(dir.join("Preferences")).is_ok_and(|m| m.is_file())
-                    || is_folder(&dir.join("Extensions")));
+            let used = !matches!(name.as_str(), "Guest Profile" | "System Profile") // lang: no
+                && (symlink_metadata(dir.join("Preferences")).is_ok_and(|m| m.is_file()) // lang: no
+                    || is_folder(&dir.join("Extensions"))); // lang: no
             let below = dir.strip_prefix(&root.dir).map(|below| real.join(below));
             if let Some(real) = below.ok().filter(|_| firefox || used) {
                 out.push(Profile {
@@ -214,9 +215,10 @@ fn profiles(roots: &[Root]) -> Vec<Profile> {
                 continue;
             }
             let name = name_of(&dir);
-            if name.starts_with("Opera") {
+            let opera = name.starts_with("Opera"); // lang: no
+            if opera {
                 let gx = name.contains("GX");
-                let browser = if gx { "Opera GX" } else { root.browser };
+                let browser = if gx { "Opera GX" } else { root.browser }; // lang: no
                 let below = folders(&dir).unwrap_or_default();
                 add(browser, dir);
                 below.into_iter().for_each(|dir| add(browser, dir));
@@ -230,7 +232,7 @@ fn profiles(roots: &[Root]) -> Vec<Profile> {
 impl Profile {
     /// The folder to watch. The profile itself as long as it has no folder for extensions.
     fn watched(&self) -> (PathBuf, bool, FILE_NOTIFY_CHANGE) {
-        let dir = self.dir.join("Extensions");
+        let dir = self.dir.join("Extensions"); // lang: no
         if !is_folder(&dir) {
             (self.dir.clone(), false, FILE_NOTIFY_CHANGE_DIR_NAME)
         } else if self.firefox {
@@ -336,7 +338,7 @@ impl Source for Browsers {
                 compare(ctx, &profile, found, now, &mut added, &mut more);
             }
         }
-        let title = |evs: &[Event]| format!("{} extensions", evs.len());
+        let title = |evs: &[Event]| format!("{} extensions", evs.len()); // lang: no
         let titles = [title(&added), title(&more)];
         let mut evs = few(added, &titles[0]);
         evs.extend(few(more, &titles[1]));
@@ -369,6 +371,7 @@ fn compare(
         .map(|f| (f.id.clone(), f.name.clone()))
         .collect();
     let diff = ctx.diff(&src, found.into_iter().map(|f| (f.id, f.value)).collect());
+    // lang: no
     let mut event = |kind, id: &str, version: &str, lines: Vec<String>| {
         let name = clean(&names.remove(id).unwrap_or_default(), MAX_NAME);
         let head = format!(
@@ -480,7 +483,7 @@ impl Profile {
                 Err(_) => None,
             };
         }
-        let dir = self.dir.join("Extensions");
+        let dir = self.dir.join("Extensions"); // lang: no
         let ids = match symlink_metadata(&dir) {
             Ok(m) if m.is_dir() => folders(&dir).ok()?,
             Err(e) if e.kind() == ErrorKind::NotFound && is_folder(&self.dir) => Vec::new(),
@@ -756,6 +759,8 @@ fn permissions(raw: &[String]) -> Option<BTreeSet<String>> {
     (all.len() <= MAX_PERMISSIONS && size <= MAX_PERMISSION_TEXT).then_some(all)
 }
 
+// Stored, so in English: `lang::stored` has a line for each, once after `May` and once after `New`.
+// lang: no
 const ALL: &str = "Read and change everything on all websites";
 const HISTORY: &str = "Read your browsing history";
 const HISTORY_CHANGE: &str = "Read and change your browsing history";
@@ -768,6 +773,7 @@ const OVERRIDES: [&str; 4] = ["newtab", "homepage", "search_provider", "startup_
 /// Firefox asks for these, the others do not.
 const FIREFOX_ONLY: [&str; 3] = ["browsingData", "sessions", "userScripts"];
 
+// lang: no
 /// What the browsers ask the user about, in our words. From Chromium's
 /// `chrome_permission_message_rules.cc` and the lists of permissions of Chrome and Firefox.
 const ASKS: [(&str, &str); 51] = [
@@ -912,7 +918,7 @@ fn asks<'a>(perms: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
         Some((_, text)) => Some((*text).to_owned()),
         None if p.starts_with("//") => Some(p.to_owned()),
         None if QUIET.contains(&p) => None,
-        None => Some(format!("Use \"{p}\"")),
+        None => Some(format!("Use \"{p}\"")), // lang: no
     };
     perms.into_iter().filter_map(one).collect()
 }
@@ -944,6 +950,7 @@ fn new_asks(label: &str, is: &BTreeSet<String>, was: &BTreeSet<String>) -> Vec<S
         .iter()
         .filter(|a| !was.contains(*a) && !covered(a, was) && !covered(a, is));
     let (sites, texts): (Vec<_>, Vec<_>) = new.partition(|a| a.starts_with("//"));
+    // lang: no
     let mut out: Vec<_> = texts.iter().map(|t| format!("{label}: {t}")).collect();
     let site = |s: &&String| match s.strip_prefix("//*.") {
         Some(host) => format!("{label}: Read and change your data on all of {host}"),
@@ -1599,6 +1606,28 @@ mod tests {
         shared.writer.get().unwrap().send(stop).unwrap();
         writer.join().unwrap();
         let _ = remove_dir_all(dir);
+    }
+
+    #[test]
+    fn every_ask_can_be_translated() {
+        let none = BTreeSet::new();
+        for label in ["May", "New"] {
+            let one = |perm: &str| new_asks(label, &asks([perm]), &none).join("\n");
+            for perm in ASKS
+                .iter()
+                .map(|a| a.0)
+                .chain(["new thing", "//*.a.com", "//b.com"])
+            {
+                assert!(
+                    !crate::events::stored_lines(|| one(perm)).is_empty(),
+                    "{perm}"
+                );
+            }
+            let sites: Vec<_> = (0..MAX_SITES + 3).map(|i| format!("//{i}.com")).collect();
+            let sites = asks(sites.iter().map(String::as_str));
+            let lines = crate::events::stored_lines(|| new_asks(label, &sites, &none).join("\n"));
+            assert!(lines.ends_with("The same on 3 more websites"), "{lines}");
+        }
     }
 
     #[test]

@@ -321,6 +321,7 @@ fn names_first(db: &Connection, f: &Found) -> Result<bool> {
 fn room(db: &Connection, f: &Found, now: i64) -> Result<bool> {
     let always = Cause::ALL.iter().filter(|c| c.always());
     let always: Vec<_> = always.map(|&c| (c as i64).to_string()).collect();
+    // lang: no
     let limited = format!("cause NOT IN ({})", always.join(","));
     // `first` is when it began, so what was found together after a night counts together.
     let today = "first>?1-86400 AND first<=?1";

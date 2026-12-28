@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+pub(crate) mod tests;
+
 use crate::control::{Job, Look, ProcLook, Report};
 use crate::dump;
 use crate::facts::{Facts, Sign};

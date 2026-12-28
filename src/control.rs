@@ -45,6 +45,7 @@ use crate::db::{self, Db};
 use crate::dump;
 use crate::facts::{self, Sign};
 use crate::frames::known;
+use crate::lang;
 use crate::launch::{self, Rights};
 use crate::model::{self, Entry, ProcKey, ProcNow, A_NET_RX, A_NET_TX};
 use crate::place;
@@ -71,8 +72,8 @@ const NET_QUIET: i64 = 5;
 /// How long Windows gets to start the shell again by itself, and then a shell we started.
 const SHELL_BACK: Duration = Duration::from_secs(2);
 const SHELL_UP: Duration = Duration::from_secs(10);
-const BELOW_GUARDED: &str = "It was started by a program that is left alone";
-const NO_SHELL: &str = "Explorer did not start. Open Run and type explorer";
+const BELOW_GUARDED: &str = n!("It was started by a program that is left alone");
+const NO_SHELL: &str = n!("Explorer did not start. Open Run and type explorer");
 
 /// Windows does not run without these, in the Windows folder or in System32.
 const CORE: [&str; 17] = [
@@ -253,12 +254,12 @@ impl fmt::Display for Guard {
     /// The reason, as shown to the user.
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(match self {
-            Guard::Own => "This is Task Control itself",
-            Guard::Core => "This is a core part of Windows",
-            Guard::Critical => "Windows stops working without this",
-            Guard::Security => "This protects your PC",
-            Guard::NoPath => "This is part of Windows and has no file",
-            Guard::Refused => "Windows does not allow this",
+            Guard::Own => t!("This is Task Control itself"),
+            Guard::Core => t!("This is a core part of Windows"),
+            Guard::Critical => t!("Windows stops working without this"),
+            Guard::Security => t!("This protects your PC"),
+            Guard::NoPath => t!("This is part of Windows and has no file"),
+            Guard::Refused => t!("Windows does not allow this"),
         })
     }
 }
@@ -274,6 +275,7 @@ pub(crate) fn defender() -> &'static [String] {
     static DIRS: OnceLock<Vec<String>> = OnceLock::new();
     DIRS.get_or_init(|| {
         let places = [
+            // lang: no
             (&FOLDERID_ProgramFiles, "Windows Defender"),
             (
                 &FOLDERID_ProgramFiles,
@@ -330,7 +332,7 @@ pub fn guard_of(meta: &AppMeta, lasting: bool) -> Option<Guard> {
         return Some(Guard::Core);
     }
     if meta.sign == Sign::Valid
-        && meta.signer.starts_with("Microsoft ")
+        && meta.signer.starts_with("Microsoft ") // lang: no
         && defender().iter().any(|d| under(path, d))
     {
         return Some(Guard::Core);
@@ -637,7 +639,9 @@ fn rounds(
             return;
         }
     }
-    let left = keys.iter().map(|k| (k.pid, "It started again".to_string()));
+    let left = keys
+        .iter()
+        .map(|k| (k.pid, t!("It started again").to_string()));
     r.failed.extend(left);
 }
 
@@ -662,7 +666,7 @@ fn end_held(targets: &[Target], r: &mut Report) {
         if t.ended(until.saturating_duration_since(Instant::now())) {
             r.done += 1;
         } else {
-            let why = "It has not ended yet".to_string();
+            let why = t!("It has not ended yet").to_string();
             r.failed.push((t.pid(), why));
         }
     }
@@ -679,15 +683,15 @@ fn live_guard(meta: &AppMeta, keys: &[ProcKey]) -> Option<Guard> {
     })
 }
 
-const MANY_CORES: &str = "Not available on PCs with more than 64 logical processors";
+const MANY_CORES: &str = n!("Not available on PCs with more than 64 logical processors");
 
 /// The mask to set. `all` is that of the PC and `groups` its processor groups.
 fn core_mask(want: Option<u64>, all: u64, groups: u16) -> Result<u64, &'static str> {
     if groups != 1 || all == 0 {
-        return Err(MANY_CORES);
+        return Err(lang::get(MANY_CORES));
     }
     match want.unwrap_or(all) & all {
-        0 => Err("Choose at least one core"),
+        0 => Err(t!("Choose at least one core")),
         mask => Ok(mask),
     }
 }
@@ -702,7 +706,7 @@ fn pc_cores() -> (u64, u16) {
     }
 }
 
-const NO_FOLDER: &str = "There is no safe folder to save it in";
+const NO_FOLDER: &str = n!("There is no safe folder to save it in");
 
 /// The answer to `Job::Dump`, or to `Job::Estimate`. May take minutes.
 fn dump_of(
@@ -712,18 +716,19 @@ fn dump_of(
     estimate: bool,
 ) -> Result<String, String> {
     let meta = meta.ok_or_else(|| No::Gone.to_string())?;
-    let dir = dir.ok_or(NO_FOLDER)?;
+    let dir = dir.ok_or(lang::get(NO_FOLDER))?;
     let right = PROCESS_QUERY_INFORMATION | PROCESS_VM_READ;
     let t = Target::open(key, &meta, true, right).map_err(|e| e.to_string())?;
     if estimate {
         let needed = t.dump_size()?;
-        let free = db::free_bytes(dir).ok_or("Windows does not say how much space is free")?;
+        let free = db::free_bytes(dir).ok_or(t!("Windows does not say how much space is free"))?;
         Ok(format!("{needed}|{free}"))
     } else {
         let saved = t.dump(dir, &meta.name)?;
         let mut note = saved.file.display().to_string();
         if saved.without_dotnet {
-            note += "\nIt has no details about its .NET code.";
+            note.push('\n');
+            note += t!("It has no details about its .NET code.");
         }
         Ok(note)
     }
@@ -748,15 +753,16 @@ fn in_data_folder(path: &str, data: Option<&Path>) -> bool {
 pub(crate) fn reveal(path: &str, data: Option<&Path>) -> Result<(), String> {
     // A quotation mark would end the argument early. No file name has one.
     if !is_file_path(path) || path.contains('"') {
-        return Err("This has no file".into());
+        return Err(t!("This has no file").into());
     }
     if in_data_folder(path, data) {
-        return Err(
-            "It is in the folder of Task Control's data, which only administrators may open".into(),
-        );
+        return Err(t!(
+            "It is in the folder of Task Control's data, which only administrators may open"
+        )
+        .into());
     }
     if !Path::new(path).exists() {
-        return Err("The file is not there any more".into());
+        return Err(t!("The file is not there any more").into());
     }
     // No test opens a window.
     if cfg!(test) {
@@ -773,7 +779,7 @@ fn end_shell(pid: u32) -> Result<(), String> {
     let end = |t: Target| {
         t.end()?;
         if !t.ended(END_WAIT) {
-            return Err(No::Said("It has not ended yet"));
+            return Err(No::Said(t!("It has not ended yet")));
         }
         Ok(())
     };
@@ -819,13 +825,18 @@ fn restart_with(
         }
     }
     match start() {
-        Err(e) => Report::failed(0, format!("{NO_SHELL} ({e})")),
-        Ok(_) if !back(up_wait) => Report::failed(0, NO_SHELL),
-        Ok(Rights::Reduced(account)) => {
-            done(Some(format!("Started with reduced rights of {account}")))
-        }
+        Err(e) => Report::failed(0, format!("{} ({e})", lang::get(NO_SHELL))),
+        Ok(_) if !back(up_wait) => Report::failed(0, lang::get(NO_SHELL)),
+        Ok(Rights::Reduced(account)) => done(Some(reduced(&account))),
         Ok(_) => done(None),
     }
+}
+
+fn reduced(account: &str) -> String {
+    tf!(
+        "Started with reduced rights of {account}",
+        account = account
+    )
 }
 
 /// The steps of `Job::Open` and `Job::Restart`. `known` is the SHA-256 of the file that ran.
@@ -840,21 +851,21 @@ fn open_again(
         return Report::failed(app, guard);
     }
     if !meta.package.is_empty() {
-        return Report::failed(app, "Open this app from the Start menu");
+        return Report::failed(app, t!("Open this app from the Start menu"));
     }
     // Held until it has started: while we have it, nobody can write to it or put another in its place.
     const READ_ONLY: u32 = 1; // FILE_SHARE_READ
     let Ok((mut file, _)) = crate::open::local(&meta.path, READ_ONLY) else {
         return Report::failed(
             app,
-            "Its file cannot be read. It may be gone or on another PC",
+            t!("Its file cannot be read. It may be gone or on another PC"),
         );
     };
     match (known, facts::sha256(&mut file)) {
         (Some(was), Some(is)) if was == is => {}
-        (None, _) => return Report::failed(app, "Its file has not been checked yet"),
+        (None, _) => return Report::failed(app, t!("Its file has not been checked yet")),
         _ => {
-            let why = "Its file has changed since it ran. Open it yourself if you trust it";
+            let why = t!("Its file has changed since it ran. Open it yourself if you trust it");
             return Report::failed(app, why);
         }
     }
@@ -877,12 +888,12 @@ fn open_again(
         Ok(rights) => {
             report.done = report.done.max(1);
             if let Rights::Reduced(account) = rights {
-                report.note = Some(format!("Started with reduced rights of {account}"));
+                report.note = Some(reduced(&account));
             }
         }
         Err(e) => report
             .failed
-            .push((0, format!("It could not be started: {e}"))),
+            .push((0, tf!("It could not be started: {why}", why = e))),
     }
     drop(file);
     report
@@ -1009,7 +1020,7 @@ impl Worker {
             self.idle();
         }
         // First, because `Threads::stop` does not wait long.
-        self.rest_all("Task Control was closed");
+        self.rest_all("Task Control was closed"); // lang: no
         self.keep_net();
         let waiting = self.waiting.take().unwrap_or_default();
         for job in waiting.into_iter().chain(jobs.try_iter()) {
@@ -1064,11 +1075,11 @@ impl Worker {
             Job::KillRow { app, procs } => self.kill_row(app, procs),
             // The program begins again after it, and they would run.
             Job::Suspend(app) | Job::SuspendOne(app, _) if place::shown().is_some() => {
-                Report::failed(app, dump::MOVING)
+                Report::failed(app, lang::get(dump::MOVING))
             }
             // The same with what an update closes.
             Job::Suspend(app) | Job::SuspendOne(app, _) if update::installing(&self.shared) => {
-                Report::failed(app, update::INSTALLING)
+                Report::failed(app, lang::get(update::INSTALLING))
             }
             Job::SuspendOne(app, key) => self.suspend_one(app, key),
             Job::ResumeOne(app, key) => self.resume_one(app, key),
@@ -1152,7 +1163,7 @@ impl Worker {
             self.publish();
         }
         if !self.acting.is_empty() && self.shared.paused.load(SeqCst) {
-            self.rest_all("Recording was paused");
+            self.rest_all("Recording was paused"); // lang: no
             self.publish();
         }
         if !self.held.is_empty() && self.tidied.elapsed() >= NAP {
@@ -1287,7 +1298,7 @@ impl Worker {
             };
             if spared.contains(&p.parent) {
                 spared.insert(key.pid);
-                r.failed.push((key.pid, BELOW_GUARDED.into()));
+                r.failed.push((key.pid, lang::get(BELOW_GUARDED).into()));
                 continue;
             }
             // With the facts of its own app.
@@ -1324,7 +1335,9 @@ impl Worker {
                 break;
             }
             if round == ROUNDS {
-                let left = new.iter().map(|k| (k.pid, "It started again".to_string()));
+                let left = new
+                    .iter()
+                    .map(|k| (k.pid, t!("It started again").to_string()));
                 r.failed.extend(left);
                 break;
             }
@@ -1353,7 +1366,7 @@ impl Worker {
         };
         let held = self.frozen.get(&app);
         if held.is_some_and(|l| l.iter().any(|(t, _)| t.key() == key)) {
-            r.note = Some("It is suspended already".into());
+            r.note = Some(t!("It is suspended already").into());
             return r;
         }
         let right = PROCESS_SUSPEND_RESUME | PROCESS_SET_INFORMATION;
@@ -1386,7 +1399,7 @@ impl Worker {
             }
         }
         if r.done == 0 {
-            r.note = Some("It was not suspended".into());
+            r.note = Some(t!("It was not suspended").into());
         }
         r
     }
@@ -1426,7 +1439,7 @@ impl Worker {
             rounds(&meta, keys, HashSet::new(), PROCESS_TERMINATE, &mut r, end);
         }
         if r.done == 0 && r.failed.is_empty() {
-            r.note = Some("It was not running any more".into());
+            r.note = Some(t!("It was not running any more").into());
         }
         r
     }
@@ -1458,9 +1471,9 @@ impl Worker {
         });
         if r.done == 0 && r.failed.is_empty() {
             let why = if list.is_empty() {
-                "It is not running"
+                t!("It is not running")
             } else {
-                "It is suspended already"
+                t!("It is suspended already")
             };
             r.note = Some(why.into());
         }
@@ -1480,7 +1493,7 @@ impl Worker {
             app,
             done,
             failed: Vec::new(),
-            note: (done == 0).then(|| "It was not suspended".into()),
+            note: (done == 0).then(|| t!("It was not suspended").into()),
         }
     }
 
@@ -1491,9 +1504,11 @@ impl Worker {
         }
         let note = match (self.block.cut)(&meta.path, &meta.name)? {
             Firewall::On => return Ok(None),
-            Firewall::Off => "Windows Firewall is off. The network is blocked once you turn it on.",
+            Firewall::Off => {
+                t!("Windows Firewall is off. The network is blocked once you turn it on.")
+            }
             Firewall::Managed => {
-                "Windows Firewall is managed by your organization, so this may have no effect."
+                t!("Windows Firewall is managed by your organization, so this may have no effect.")
             }
         };
         Ok(Some(note.into()))
@@ -1570,7 +1585,7 @@ impl Worker {
             ..Report::default()
         };
         let Some(rule) = self.rule(app, kind).cloned() else {
-            r.note = Some("There was nothing to turn off".into());
+            r.note = Some(t!("There was nothing to turn off").into());
             return r;
         };
         if let Err(e) = self.unmake(kind, &rule.path) {
@@ -1649,7 +1664,7 @@ impl Worker {
                 .and_then(Prio::from_stored)
                 .unwrap_or(Prio::Normal),
             (None, None) => {
-                r.note = Some("There was nothing to turn off".into());
+                r.note = Some(t!("There was nothing to turn off").into());
                 return r;
             }
         };
@@ -1661,10 +1676,10 @@ impl Worker {
         let waits = self.state(app).want().changes();
         if waits && want.is_some() {
             let what = match self.state(app).efficiency {
-                true => "efficiency mode is on",
-                false => "its automatic rule is acting",
+                true => t!("This waits for as long as efficiency mode is on."),
+                false => t!("This waits for as long as its automatic rule is acting."),
             };
-            r.note = Some(format!("This waits for as long as {what}."));
+            r.note = Some(what.into());
         } else if let (true, Some(rule)) = (waits, &old) {
             self.own_again(app, rule.value, class);
         }
@@ -1769,7 +1784,7 @@ impl Worker {
             unsaved(&mut r.note);
         }
         if r.done == 0 && !keep {
-            r.note = Some("It was not running any more".into());
+            r.note = Some(t!("It was not running any more").into());
         }
         r
     }
@@ -1894,12 +1909,23 @@ impl Worker {
             return;
         }
         let made = self.make(kind, meta);
-        let warning = made.is_err();
+        let (warning, app_name) = (made.is_err(), &meta.name);
         let text = match (made, kind) {
-            (Err(e), _) => format!("{} was updated and runs again: {e}", meta.name),
-            (Ok(_), RuleKind::Disable) => format!("{} was updated. It stays disabled.", meta.name),
-            (Ok(_), _) => format!("{} was updated. Its network stays blocked.", meta.name),
+            // lang: max 255
+            (Err(e), _) => tf!(
+                "{app} was updated and runs again: {why}",
+                app = app_name,
+                why = e
+            ),
+            (Ok(_), RuleKind::Disable) => {
+                tf!("{app} was updated. It stays disabled.", app = app_name)
+            }
+            (Ok(_), _) => tf!(
+                "{app} was updated. Its network stays blocked.",
+                app = app_name
+            ),
         };
+
         if !warning {
             let mut new = new_rule(kind, &meta.path);
             new.origin = rule.origin;
@@ -1909,7 +1935,7 @@ impl Worker {
             }
         }
         self.shared.notify(Notice::Say {
-            title: "App moved".into(),
+            title: t!("App moved").into(), // lang: max 63
             text,
             warning,
         });
@@ -2019,7 +2045,7 @@ impl Worker {
                 ..Report::default()
             };
             let saved = match update::installing(&shared) {
-                true => Err(update::INSTALLING.into()),
+                true => Err(lang::get(update::INSTALLING).into()),
                 false => dump_of(meta, key, shared.data_dir.as_deref(), estimate),
             };
             match saved {
@@ -2033,7 +2059,10 @@ impl Worker {
     fn delete_dump(&self, id: u64, file: PathBuf) {
         let shared = self.shared.clone();
         self.shared.work(id, move || {
-            let dir = shared.data_dir.as_deref().ok_or(NO_FOLDER.to_string());
+            let dir = shared
+                .data_dir
+                .as_deref()
+                .ok_or(lang::get(NO_FOLDER).to_string());
             Reply::Action(
                 match dir.and_then(|d| crate::dump::delete_saved(d, &file)) {
                     Ok(()) => Report {
@@ -2049,7 +2078,7 @@ impl Worker {
     fn restart_shell(&self, id: u64) {
         static BUSY: AtomicBool = AtomicBool::new(false);
         if BUSY.swap(true, SeqCst) {
-            let why = "Explorer is being restarted already";
+            let why = t!("Explorer is being restarted already");
             return self.answer(id, Reply::Action(Report::failed(0, why)));
         }
         let donors = self.donors();
@@ -2126,7 +2155,9 @@ fn unsaved(note: &mut Option<String>) {
     if !text.is_empty() {
         text.push(' ');
     }
-    text.push_str("This could not be saved, so it may be different after a restart.");
+    text.push_str(t!(
+        "This could not be saved, so it may be different after a restart."
+    ));
 }
 
 /// The sampler's part: finds what the control thread has to look at. At most 20 us a tick.
@@ -2281,7 +2312,7 @@ mod target {
     const PROCESS_STATE_CHANGE_STATE: u32 = 1;
     const PROCESS_STATE_CHANGE_SUSPEND: u32 = 0;
     const SPEED: u32 = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
-    pub const NO_DUMP: &str = "Dumps of Windows' own processes are not saved";
+    pub const NO_DUMP: &str = n!("Dumps of Windows' own processes are not saved");
 
     /// Whether the memory of a process is left alone: of SYSTEM and the service accounts, and of
     /// session 0, where the services run. A session that is not known counts as that.
@@ -2318,8 +2349,8 @@ mod target {
     impl fmt::Display for No {
         fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
             match self {
-                No::Gone => f.write_str("It is not running any more"),
-                No::Other => f.write_str("This belongs to another app"),
+                No::Gone => f.write_str(t!("It is not running any more")),
+                No::Other => f.write_str(t!("This belongs to another app")),
                 No::Guarded(guard) => guard.fmt(f),
                 No::Windows(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => {
                     Guard::Refused.fmt(f)
@@ -2493,7 +2524,7 @@ mod target {
         /// The Explorer that is the taskbar and desktop of our session, to end it: `explorer` is
         /// protected from `open`. Nothing else passes.
         pub fn open_shell(pid: u32) -> Result<Target, No> {
-            let other = No::Said("The taskbar is not Windows' Explorer");
+            let other = No::Said(t!("The taskbar is not Windows' Explorer"));
             if pid == std::process::id() {
                 return Err(No::Guarded(Guard::Own));
             }
@@ -2645,7 +2676,7 @@ mod target {
             // A job the process is in can keep it lower, and Windows does not call that an error.
             match self.class() {
                 Some(now) if now == prio => Ok(()),
-                _ => Err(No::Said("Windows did not take the new priority")),
+                _ => Err(No::Said(t!("Windows did not take the new priority"))),
             }
         }
 
@@ -2670,7 +2701,7 @@ mod target {
         /// `None` leaves it to Windows. What else is set there stays.
         pub fn set_throttle(&self, on: Option<bool>) -> Result<(), No> {
             let Some(mut state) = self.power() else {
-                return Err(No::Said("Windows does not say whether it saves power"));
+                return Err(No::Said(t!("Windows does not say whether it saves power")));
             };
             let bit = |set: bool| if set { SPEED } else { 0 };
             state.ControlMask = state.ControlMask & !SPEED | bit(on.is_some());
@@ -2685,7 +2716,7 @@ mod target {
             }
             match self.throttle() {
                 now if now == on => Ok(()),
-                _ => Err(No::Said("Windows did not take efficiency mode")),
+                _ => Err(No::Said(t!("Windows did not take efficiency mode"))),
             }
         }
 
@@ -2718,7 +2749,7 @@ mod target {
             let h = self.act()?;
             let service = self.service_account().unwrap_or(true);
             if no_dump(service, session(self.pid())) {
-                return Err(No::Said(NO_DUMP));
+                return Err(No::Said(crate::lang::get(NO_DUMP)));
             }
             Ok(h)
         }
@@ -2760,7 +2791,7 @@ mod target {
             // A job the process is in can keep it from some, as with the priority.
             match self.cores() {
                 Some(now) if now == mask => Ok(()),
-                _ => Err(No::Said("Windows did not take the new cores")),
+                _ => Err(No::Said(t!("Windows did not take the new cores"))),
             }
         }
 

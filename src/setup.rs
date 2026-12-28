@@ -58,13 +58,14 @@ use windows::Win32::UI::Shell::{
     FOLDERID_CommonPrograms, IShellLinkW, SHGetKnownFolderPath, ShellLink, KF_FLAG_DEFAULT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetWindowThreadProcessId, MessageBoxW, PostMessageW, MB_ICONERROR,
+    FindWindowExW, FindWindowW, GetWindowThreadProcessId, MessageBoxW, PostMessageW, MB_ICONERROR,
     MB_ICONINFORMATION, MB_SETFOREGROUND, WM_CLOSE,
 };
 
 use crate::block;
 use crate::db;
 use crate::etw;
+use crate::lang::{self, Lang};
 use crate::place;
 use crate::recorder::Shared;
 use crate::reg::{self, Root};
@@ -77,7 +78,7 @@ use taskmgr::Redirect;
 macro_rules! name {
     ($name:literal, $rest:literal) => {
         if cfg!(test) {
-            concat!($name, " Test", $rest)
+            concat!($name, " Test", $rest) // lang: no
         } else {
             concat!($name, $rest)
         }
@@ -111,6 +112,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Administrators and SYSTEM change the folder, users may read and start what is in it.
 const DIR_SDDL: &str = "O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)";
 /// Takes away the value that sends Task Manager to us, and nothing else.
+// lang: no
 const RESTORE_TEXT: &str = "Windows Registry Editor Version 5.00\r\n\r\n\
     [HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\taskmgr.exe]\r\n\
     \"Debugger\"=-\r\n";
@@ -131,32 +133,35 @@ pub fn install(quiet: bool) -> i32 {
     if !single::is_elevated() {
         return with_rights();
     }
-    match put_in(|_| Ok(())) {
+    match put_in_with(|_| Ok(()), !quiet || shows_window()) {
         Ok(()) => {
             tell(
                 quiet,
                 true,
-                "Task Control is installed. It starts when you sign in.",
+                t!("Task Control is installed. It starts when you sign in."),
             );
             0
         }
         Err((code, text)) => {
-            let text = format!("{NOT_INSTALLED}\n\n{text}");
+            let text = |first: &str| format!("{first}\n\n{text}");
+            // `install_from` looks for the first sentence, so there it is always English.
+            let heard = quiet && tell(quiet, false, &text(NOT_INSTALLED));
             // Who asked for this can have been closed for it, and then nobody would say it.
-            if !tell(quiet, false, &text) && quiet {
-                tell(false, false, &text);
+            if !heard {
+                tell(false, false, &text(t!("Task Control was not installed.")));
             }
             code
         }
     }
 }
 
-const NOT_INSTALLED: &str = "Task Control was not installed.";
-const NOT_STARTED: &str = "The installation did not start.";
+/// How the installer begins to say why. Not translated: see `install_from`.
+const NOT_INSTALLED: &str = "Task Control was not installed."; // lang: no
+const NOT_STARTED: &str = n!("The installation did not start.");
 
 /// Installs from the running copy: see `install_from`.
 pub(crate) fn install_here() -> Done {
-    let exe = std::env::current_exe().map_err(|e| format!("{NOT_STARTED} {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| format!("{} {e}", lang::get(NOT_STARTED)))?;
     install_from(&exe)
 }
 
@@ -170,13 +175,15 @@ pub(crate) fn install_from(exe: &Path) -> Done {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output();
-    let out = started.map_err(|e| format!("{NOT_STARTED} {e}"))?;
+    let out = started.map_err(|e| format!("{} {e}", lang::get(NOT_STARTED)))?;
     if out.status.success() {
         return Ok(());
     }
     let said = String::from_utf8_lossy(&out.stderr);
-    let said = said.find(NOT_INSTALLED).map(|at| said[at..].trim());
-    Err(said.unwrap_or(NOT_INSTALLED).replace("\n\n", " "))
+    let why = said.find(NOT_INSTALLED);
+    let why = why.map_or("", |at| said[at + NOT_INSTALLED.len()..].trim());
+    let said = format!("{} {why}", t!("Task Control was not installed."));
+    Err(said.trim_end().replace("\n\n", " "))
 }
 
 /// Removes the program and all it changed in Windows, and its data if the user says so, or with
@@ -184,6 +191,9 @@ pub(crate) fn install_from(exe: &Path) -> Done {
 /// cancelled, nothing changed. What was undone before a failure stays undone, and every step can be
 /// run again.
 pub fn uninstall(quiet: bool, everything: bool) -> i32 {
+    if quiet && lang::now() != Lang::English {
+        return lang::english(|| uninstall(quiet, everything)); // for scripts
+    }
     if !single::is_elevated() {
         return with_rights();
     }
@@ -191,7 +201,7 @@ pub fn uninstall(quiet: bool, everything: bool) -> i32 {
         tell(
             quiet,
             false,
-            &format!("Task Control was not removed.\n\n{text}"),
+            &format!("{}\n\n{text}", t!("Task Control was not removed.")),
         );
         2
     };
@@ -202,10 +212,12 @@ pub fn uninstall(quiet: bool, everything: bool) -> i32 {
             Ok(Some(everything)) => everything,
             Ok(None) => return 2,
             Err(e) => {
+                const COMMAND: &str = "taskcontrol --uninstall --quiet"; // lang: no
                 return refused(&format!(
-                    "Windows could not show the question. {e} This asks nothing and keeps your history:\n\
-                     taskcontrol --uninstall --quiet"
-                ))
+                    "{} {e} {}\n{COMMAND}",
+                    t!("Windows could not show the question."),
+                    t!("This asks nothing and keeps your history:")
+                ));
             }
         }
     };
@@ -221,7 +233,10 @@ pub fn uninstall(quiet: bool, everything: bool) -> i32 {
             tell(
                 quiet,
                 false,
-                &format!("Delete the folder {DIR} yourself. {e}"),
+                &format!(
+                    "{} {e}",
+                    tf!("Delete the folder {folder} yourself.", folder = DIR)
+                ),
             );
             return 1;
         }
@@ -233,20 +248,26 @@ const KEEP: i32 = 101;
 const EVERYTHING: i32 = 102;
 
 /// Whether to remove everything. `None`: the user wants to keep the program.
-fn ask(found: &[(&str, u64)]) -> Done<Option<bool>> {
+fn ask(found: &[(&'static str, u64)]) -> Done<Option<bool>> {
     let list = found
         .iter()
-        .map(|(what, bytes)| format!("\n{what}: {}", fmt::bytes(*bytes)))
+        .map(|(what, bytes)| format!("\n{}: {}", lang::get(what), fmt::bytes(*bytes)))
         .collect::<String>();
     let text = if found.is_empty() {
-        "Task Control has stored no data on this PC.".into()
+        t!("Task Control has stored no data on this PC.").into()
     } else {
-        format!("Task Control has stored on this PC:\n{list}")
+        format!("{}\n{list}", t!("Task Control has stored on this PC:"))
     };
+    let title = wide(t!("Uninstall Task Control?"));
+    // The first line is the button, the second what it does.
+    let button = |title: &str, text: &str| wide(format!("{title}\n{text}"));
     let (text, keep, all) = (
         wide(text),
-        wide("Uninstall\nKeeps your history and settings."),
-        wide("Uninstall and remove everything\nDeletes the data above too. It cannot be brought back."),
+        button(t!("Uninstall"), t!("Keeps your history and settings.")),
+        button(
+            t!("Uninstall and remove everything"),
+            t!("Deletes the data above too. It cannot be brought back."),
+        ),
     );
     let buttons = [(KEEP, &keep), (EVERYTHING, &all)].map(|(id, text)| TASKDIALOG_BUTTON {
         nButtonID: id,
@@ -257,7 +278,7 @@ fn ask(found: &[(&str, u64)]) -> Done<Option<bool>> {
         dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_USE_COMMAND_LINKS | TDF_SIZE_TO_CONTENT,
         dwCommonButtons: TDCBF_CANCEL_BUTTON,
         pszWindowTitle: w!("Task Control"),
-        pszMainInstruction: w!("Uninstall Task Control?"),
+        pszMainInstruction: PCWSTR(title.as_ptr()),
         pszContent: PCWSTR(text.as_ptr()),
         cButtons: buttons.len() as u32,
         pButtons: buttons.as_ptr(),
@@ -277,7 +298,7 @@ fn ask(found: &[(&str, u64)]) -> Done<Option<bool>> {
     unsafe {
         let library = LoadLibraryExW(w!("comctl32.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32);
         let show = GetProcAddress(library.map_err(plain)?, s!("TaskDialogIndirect"))
-            .ok_or("A part of it is missing.")?;
+            .ok_or(t!("A part of it is missing."))?;
         let show = std::mem::transmute::<unsafe extern "system" fn() -> isize, Show>(show);
         show(&config, &mut chosen, null_mut(), null_mut())
             .ok()
@@ -293,9 +314,9 @@ fn ask(found: &[(&str, u64)]) -> Done<Option<bool>> {
 /// What the user reads at the end.
 fn report(out: &Outcome, everything: bool) -> String {
     let mut text = String::from(match (out.removed, out.failed.is_empty()) {
-        (true, true) => "Task Control was removed.",
-        (true, false) => "Task Control was removed, but this is left:",
-        (false, _) => "Task Control was not removed. This failed:",
+        (true, true) => t!("Task Control was removed."),
+        (true, false) => t!("Task Control was removed, but this is left:"),
+        (false, _) => t!("Task Control was not removed. This failed:"),
     });
     for what in &out.failed {
         text += &format!("\n- {what}");
@@ -305,20 +326,25 @@ fn report(out: &Outcome, everything: bool) -> String {
     }
     if !out.waiting.is_empty() {
         text += &format!(
-            "\n\nThis is in use and goes when the PC restarts. Restart before you install Task \
-             Control again:\n{}",
+            "\n\n{}\n{}",
+            t!("This is in use and goes when the PC restarts. Restart before you install Task Control again:"),
             out.waiting.join("\n")
         );
     }
     if !out.removed {
-        return text + "\n\nThe program is still there. You can run the uninstall again.";
+        let again = t!("The program is still there. You can run the uninstall again.");
+        return format!("{text}\n\n{again}");
     }
     if !everything {
         let dir = place::current();
-        text += &format!("\n\nYour history is still in {}.", dir.display());
+        let stays = tf!("Your history is still in {folder}.", folder = dir.display());
+        text += &format!("\n\n{stays}");
     }
-    text + "\n\nStartup apps that you switched off stay off. You can switch them on in the \
-            Settings of Windows."
+    let startup = t!(
+        "Startup apps that you switched off stay off. You can switch them on in the Settings of \
+         Windows."
+    );
+    format!("{text}\n\n{startup}")
 }
 
 /// Takes away every rule that Task Control made in Windows, without the history file. 0: done, 1:
@@ -327,6 +353,9 @@ fn report(out: &Outcome, everything: bool) -> String {
 /// shortcut: a copy from another place without a window in this session is not found and goes on
 /// running; look for who holds the file `lock` in the data folder, if that is ever seen.
 pub fn restore(quiet: bool) -> i32 {
+    if quiet && lang::now() != Lang::English {
+        return lang::english(|| restore(quiet)); // for scripts
+    }
     if !single::is_elevated() {
         return with_rights();
     }
@@ -337,7 +366,11 @@ pub fn restore(quiet: bool) -> i32 {
     let noted = reg::create(Root::Machine, STATE_KEY, false)
         .and_then(|_| reg::set_number(Root::Machine, STATE_KEY, RESTORED, 1));
     if let Err(e) = noted {
-        left.push(format!("The history could not be told. {}", plain(e)));
+        left.push(format!(
+            "{} {}",
+            t!("The history could not be told."),
+            plain(e)
+        ));
     }
     // First, and before the copies end: they leave alone what is switched off.
     let replaced = taskmgr::state() == Redirect::On;
@@ -346,7 +379,7 @@ pub fn restore(quiet: bool) -> i32 {
     left.extend(close(copies()).err());
     // Again, as a copy may have switched it on until it was closed.
     match redirect_off() {
-        Ok(()) if replaced => done.push("Windows Task Manager".into()),
+        Ok(()) if replaced => done.push(t!("Windows Task Manager").into()),
         Ok(()) => {}
         Err(e) => left.push(e),
     }
@@ -357,19 +390,19 @@ pub fn restore(quiet: bool) -> i32 {
         }
     }
     let (list, still) = (done.join("\n"), left.join("\n"));
+    let work = t!("These work as before again:");
+    let not_all = t!("Not everything was restored.");
     let text = match (left.is_empty(), done.is_empty()) {
-        (true, true) => "There was nothing to restore.".into(),
-        (true, false) => format!("These work as before again:\n\n{list}"),
-        (false, true) => format!("Not everything was restored.\n\n{still}"),
-        (false, false) => format!(
-            "Not everything was restored.\n\n{still}\n\nThese work as before again:\n\n{list}"
-        ),
+        (true, true) => t!("There was nothing to restore.").into(),
+        (true, false) => format!("{work}\n\n{list}"),
+        (false, true) => format!("{not_all}\n\n{still}"),
+        (false, false) => format!("{not_all}\n\n{still}\n\n{work}\n\n{list}"),
     };
     tell(quiet, left.is_empty(), &text);
     i32::from(!left.is_empty())
 }
 
-const RESTORED: &str = "Restored";
+const RESTORED: &str = "Restored"; // lang: no
 
 /// `restore` ran since the last call, so the stored rules are void. True only once.
 pub fn take_restored() -> bool {
@@ -378,7 +411,7 @@ pub fn take_restored() -> bool {
 }
 
 /// In `STATE_KEY`, only while an installation waits for the copy it has started.
-const ALIVE: &str = "Alive";
+const ALIVE: &str = "Alive"; // lang: no
 const WAITS: u32 = 0;
 const OPEN: u32 = 1;
 const OFF: u32 = 2;
@@ -540,12 +573,27 @@ impl Undo {
     }
 }
 
-/// `at` is asked after each step, by its letter in the plan. Tests let it fail.
+/// Before an update: whether the new copy opens its window. It does unless the user has closed that
+/// of the old one, which goes on in the tray.
+fn shows_window() -> bool {
+    let class = wide(taskmgr::MAIN);
+    // SAFETY: `class` ends with NUL.
+    let window = unsafe { FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) };
+    window.is_ok() || copies().is_empty()
+}
+
+#[cfg(test)]
 fn put_in(at: impl Fn(char) -> Done) -> Result<(), (i32, String)> {
+    put_in_with(at, true)
+}
+
+/// `at` is asked after each step, by its letter in the plan. Tests let it fail. `show`: the new copy
+/// opens its window.
+fn put_in_with(at: impl Fn(char) -> Done, show: bool) -> Result<(), (i32, String)> {
     let _com = Com::new();
     let _one = only_one().map_err(|text| (2, text))?;
     let mut undo = Undo::default();
-    let Err(text) = steps(&mut undo, &at) else {
+    let Err(text) = steps(&mut undo, &at, show) else {
         return Ok(());
     };
     if undo.steps.is_empty() {
@@ -554,9 +602,9 @@ fn put_in(at: impl Fn(char) -> Done) -> Result<(), (i32, String)> {
     let notes = undo.notes.clone();
     let left = undo.run();
     let mut text = if left.is_empty() {
-        format!("{text}\n\nEverything is as it was before.")
+        format!("{text}\n\n{}", t!("Everything is as it was before."))
     } else {
-        format!("{text}\n\nStill to do: {}", left.join(" "))
+        format!("{text}\n\n{} {}", t!("Still to do:"), left.join(" "))
     };
     for note in notes.borrow().iter() {
         text += &format!("\n\n{note}");
@@ -576,7 +624,11 @@ fn old_version(
     let g = move || {
         replace(old, exe).map_err(|e| {
             keep.set(true);
-            format!("{e} The old version is kept as {old}. To go back to it, copy that file to another folder and start it there.")
+            let kept = tf!(
+                "The old version is kept as {file}. To go back to it, copy that file to another folder and start it there.",
+                file = old
+            );
+            format!("{e} {kept}")
         })
     };
     (e, g)
@@ -593,21 +645,23 @@ fn old_version(
 ///   stays at `WAITS` or `OPENING` and the next start answers it, which nobody reads.
 ///
 /// So after a power cut from g on, nothing goes back to the old version by itself.
-fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
+fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done, show: bool) -> Done {
     // a. May we, and is this a good idea?
     if installed() {
-        return Err("This is the installed copy already. To update, start the new file.".into());
+        return Err(
+            t!("This is the installed copy already. To update, start the new file.").into(),
+        );
     }
     let _ = single::enable_debug_privilege(); // to see and end copies of other users
     if !session_is_ours() {
-        return Err("Sign in with the administrator account that will use Task Control, and install it there.".into());
+        return Err(t!("Sign in with the administrator account that will use Task Control, and install it there.").into());
     }
     let version = reg::text(Root::Machine, ENTRY, "DisplayVersion").map_err(plain)?;
     if version.as_deref().is_some_and(|v| newer(v, VERSION)) {
-        return Err("A newer version is installed. Uninstall it first.".into());
+        return Err(t!("A newer version is installed. Uninstall it first.").into());
     }
     if leftovers::data_waits()? {
-        return Err("Restart the PC first. It still has to delete the old data of Task Control, and would delete the new data too.".into());
+        return Err(t!("Restart the PC first. It still has to delete the old data of Task Control, and would delete the new data too.").into());
     }
     let old_task = task::xml().map_err(plain)?;
     let old_state = task::state().map_err(plain)?;
@@ -618,7 +672,8 @@ fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
     undo.add(move || {
         drop(folder);
         if new {
-            fs::remove_dir(DIR).map_err(|e| format!("Delete the folder {DIR}. {e}"))?;
+            fs::remove_dir(DIR)
+                .map_err(|e| format!("{} {e}", tf!("Delete the folder {folder}.", folder = DIR)))?;
         }
         Ok(())
     });
@@ -629,7 +684,8 @@ fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
     remove(OLD)?;
     let mut own = own_file()?;
     undo.add(|| remove(NEW));
-    let size = copy_own(&mut own).map_err(|e| format!("The program could not be copied. {e}"))?;
+    let size = copy_own(&mut own)
+        .map_err(|e| format!("{} {e}", t!("The program could not be copied.")))?;
     drop(own);
     at('c')?;
 
@@ -644,7 +700,7 @@ fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
         undo.add(undo_e);
         fs::copy(EXE, OLD)
             .and_then(|_| OpenOptions::new().write(true).open(OLD)?.sync_all())
-            .map_err(|e| format!("The old version could not be kept. {e}"))?;
+            .map_err(|e| format!("{} {e}", t!("The old version could not be kept.")))?;
     }
     at('e')?;
 
@@ -655,10 +711,10 @@ fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
     });
     undo.add(move || {
         if own {
-            task::run().map_err(|_| "Start Task Control again.".to_string())?;
+            task::run().map_err(|_| t!("Start Task Control again.").to_string())?;
         }
         if other {
-            return Err("Task Control was running and was closed. Start it again.".into());
+            return Err(t!("Task Control was running and was closed. Start it again.").into());
         }
         Ok(())
     });
@@ -682,10 +738,21 @@ fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
             Some((xml, _)) => task::register_xml(&xml),
             None => task::remove(),
         };
-        back.map_err(|e| format!("The scheduled task could not be put back. {}", plain(e)))
+        back.map_err(|e| {
+            format!(
+                "{} {}",
+                t!("The scheduled task could not be put back."),
+                plain(e)
+            )
+        })
     });
-    task::register(old_state.is_none_or(|s| s.at_logon))
-        .map_err(|e| format!("The scheduled task could not be made. {}", plain(e)))?;
+    task::register(old_state.is_none_or(|s| s.at_logon)).map_err(|e| {
+        format!(
+            "{} {}",
+            t!("The scheduled task could not be made."),
+            plain(e)
+        )
+    })?;
     at('h')?;
 
     // i. What the user sees of it in Windows.
@@ -704,17 +771,34 @@ fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
             Some(v) => write_entry(&v, old_size.unwrap_or(0)),
             None => reg::delete_key(Root::Machine, ENTRY),
         };
-        entry.map_err(|e| format!("The entry in Installed apps is wrong. {}", plain(e)))
+        entry.map_err(|e| {
+            format!(
+                "{} {}",
+                t!("The entry in Installed apps is wrong."),
+                plain(e)
+            )
+        })
     });
     write_entry(VERSION, (size / 1024) as u32).map_err(|e| {
         format!(
-            "The entry in Installed apps could not be made. {}",
+            "{} {}",
+            t!("The entry in Installed apps could not be made."),
             plain(e)
         )
     })?;
-    write_link(&link)
-        .map_err(|e| format!("The start menu entry could not be made. {}", plain(e)))?;
-    fs::write(RESTORE, RESTORE_TEXT).map_err(|e| format!("{RESTORE} could not be written. {e}"))?;
+    write_link(&link).map_err(|e| {
+        format!(
+            "{} {}",
+            t!("The start menu entry could not be made."),
+            plain(e)
+        )
+    })?;
+    fs::write(RESTORE, RESTORE_TEXT).map_err(|e| {
+        format!(
+            "{} {e}",
+            tf!("{file} could not be written.", file = RESTORE)
+        )
+    })?;
     at('i')?;
 
     // j. Start it the way it will always start.
@@ -731,19 +815,23 @@ fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
             let _ = reg::delete_key(Root::Machine, STATE_KEY);
         }
         if let Some(kept) = give_history_back(before)? {
-            notes.borrow_mut().push(format!(
-                "What the new version has recorded is kept in {}. You can delete that file.",
-                kept.display()
+            notes.borrow_mut().push(tf!(
+                "What the new version has recorded is kept in {file}. You can delete that file.",
+                file = kept.display()
             ));
         }
         Ok(())
     });
     reg::create(Root::Machine, STATE_KEY, false)
         .and_then(|_| reg::set_number(Root::Machine, STATE_KEY, ALIVE, WAITS))
-        .map_err(|e| format!("The registry could not be written. {}", plain(e)))?;
-    task::run().map_err(|e| format!("The installed copy did not start. {}", plain(e)))?;
-    if !show_window(15) {
-        return Err("The installed copy started but did not answer.".into());
+        .map_err(|e| format!("{} {}", t!("The registry could not be written."), plain(e)))?;
+    task::run().map_err(|e| format!("{} {}", t!("The installed copy did not start."), plain(e)))?;
+    let answers = match show {
+        true => show_window(15),
+        false => within(15, single::running),
+    };
+    if !answers {
+        return Err(t!("The installed copy started but did not answer.").into());
     }
     let said = || reg::number(Root::Machine, STATE_KEY, ALIVE).ok().flatten();
     let runs = || copies().iter().any(|c| c.installed);
@@ -751,7 +839,7 @@ fn steps(undo: &mut Undo, at: &dyn Fn(char) -> Done) -> Done {
     // A history that is off for another reason was so before. One that was not open yet when the user
     // closed the copy is whole: the next start goes on with it.
     if end == OFF && before.goes_up() {
-        return Err("The installed copy could not take over the history.".into());
+        return Err(t!("The installed copy could not take over the history.").into());
     }
     at('j')?;
     let _ = reg::delete_value(Root::Machine, STATE_KEY, ALIVE);
@@ -776,16 +864,24 @@ fn wait_alive(
         // Looking at every process each time costs too much for hours.
         let (limit, round, why) = match last {
             Some(end @ (OPEN | OFF | LEFT)) => return Ok(end),
-            Some(OPENING) => (limits[1], 1000, "did not get the history open"),
-            _ => (limits[0], 200, "was not ready"),
+            Some(OPENING) => (
+                limits[1],
+                1000,
+                t!("The installed copy started but did not get the history open in time."),
+            ),
+            _ => (
+                limits[0],
+                200,
+                t!("The installed copy started but was not ready in time."),
+            ),
         };
         if runs() {
             gone = Duration::ZERO;
         } else if gone >= alone {
-            return Err("The installed copy ended again right after its start.".into());
+            return Err(t!("The installed copy ended again right after its start.").into());
         }
         if waited >= limit {
-            return Err(format!("The installed copy started but {why} in time."));
+            return Err(why.into());
         }
         let round = Duration::from_millis(round);
         std::thread::sleep(round);
@@ -803,7 +899,7 @@ fn hold_history() -> Done<Option<(PathBuf, [Owned<HANDLE>; 2])>> {
             held = Some((dir, [folder, lock]));
             Ok(())
         }
-        Folder::Busy => Err("Another program is using the data folder of Task Control.".into()),
+        Folder::Busy => Err(t!("Another program is using the data folder of Task Control.").into()),
         Folder::Refused(why) => not_used(&place::current(), why),
     })?;
     Ok(held)
@@ -816,7 +912,7 @@ fn not_used(dir: &Path, why: Why) -> Done {
     match why {
         Why::Open if gone() => Ok(()),
         Why::Path | Why::Open | Why::Lock => {
-            Err("The data folder of Task Control cannot be opened now.".into())
+            Err(t!("The data folder of Task Control cannot be opened now.").into())
         }
         Why::Link | Why::NotFolder | Why::Owner | Why::Rule | Why::Inherits => Ok(()),
     }
@@ -829,8 +925,12 @@ fn look_at_history() -> Done<db::Before> {
     };
     let mut before = db::Before::default();
     for_5_s(|| {
-        before = db::Before::look(&dir)
-            .map_err(|e| format!("The history cannot be read now. Try again later. {e}"))?;
+        before = db::Before::look(&dir).map_err(|e| {
+            format!(
+                "{} {e}",
+                t!("The history cannot be read now. Try again later.")
+            )
+        })?;
         Ok(())
     })?;
     Ok(before)
@@ -839,10 +939,11 @@ fn look_at_history() -> Done<db::Before> {
 /// Returns where the history of the new version is now, if it is not the same one.
 fn give_history_back(before: db::Before) -> Done<Option<PathBuf>> {
     let failed = |e: String| {
-        format!(
+        let text = t!(
             "The history is complete, but the old version cannot open it. Install the new version \
-             again to use it. {e}"
-        )
+             again to use it."
+        );
+        format!("{text} {e}")
     };
     match hold_history().map_err(failed)? {
         // Each try leaves it whole.
@@ -861,11 +962,20 @@ fn give_history_back(before: db::Before) -> Done<Option<PathBuf>> {
 /// Creates the folder or opens the one that is there. Someone else's folder is refused: whoever
 /// may change it could change the program too. True: it is new.
 pub(crate) fn open_dir() -> Done<(Owned<HANDLE>, bool)> {
-    let refused = |why: &str| format!("The folder {DIR} {why}. Delete it and try again.");
     let (folder, new) = single::open_folder(Path::new(DIR), DIR_SDDL).map_err(|why| match why {
-        Why::Link => refused("is a link to another place"),
-        Why::NotFolder => refused("is a file"),
-        why => format!("The folder {DIR} could not be opened ({why:?})."),
+        Why::Link => tf!(
+            "The folder {folder} is a link to another place. Delete it and try again.",
+            folder = DIR
+        ),
+        Why::NotFolder => tf!(
+            "The folder {folder} is a file. Delete it and try again.",
+            folder = DIR
+        ),
+        why => tf!(
+            "The folder {folder} could not be opened ({why}).",
+            folder = DIR,
+            why = format!("{why:?}")
+        ),
     })?;
     let want = Sd::parse(DIR_SDDL).and_then(|sd| sd.describe());
     if want.is_none() || single::describe_handle(*folder, SE_FILE_OBJECT) != want {
@@ -873,7 +983,10 @@ pub(crate) fn open_dir() -> Done<(Owned<HANDLE>, bool)> {
         if new {
             let _ = fs::remove_dir(DIR);
         }
-        return Err(refused("was not made by Task Control or has other rights"));
+        return Err(tf!(
+            "The folder {folder} was not made by Task Control or has other rights. Delete it and try again.",
+            folder = DIR
+        ));
     }
     Ok((folder, new))
 }
@@ -889,9 +1002,9 @@ fn own_file() -> Done<File> {
         .read(true)
         .share_mode(FILE_SHARE_READ.0)
         .open(format!(r"\\?\GLOBALROOT{name}"))
-        .map_err(|e| format!("The program file could not be read. {e}"))?;
+        .map_err(|e| format!("{} {e}", t!("The program file could not be read.")))?;
     if running_file()? != name {
-        return Err("The program file was moved. Start it again.".into());
+        return Err(t!("The program file was moved. Start it again.").into());
     }
     Ok(file)
 }
@@ -905,7 +1018,7 @@ fn running_file() -> Done<String> {
         GetMappedFileNameW(GetCurrentProcess(), base.0 as *const c_void, &mut buf) as usize
     };
     if len == 0 || len >= buf.len() {
-        return Err("Windows did not say where the program file is.".into());
+        return Err(t!("Windows did not say where the program file is.").into());
     }
     String::from_utf16(&buf[..len]).map_err(|e| e.to_string())
 }
@@ -924,7 +1037,12 @@ fn copy_own(own: &mut File) -> io::Result<u64> {
 
 /// Starts the new file once, before anything depends on it.
 fn check_new() -> Done {
-    let blocked = |e: String| format!("Windows or a virus scanner does not let it run. {e}");
+    let blocked = |e: String| {
+        format!(
+            "{} {e}",
+            t!("Windows or a virus scanner does not let it run.")
+        )
+    };
     let mut child = Command::new(NEW)
         .arg("--version")
         .current_dir(DIR)
@@ -939,7 +1057,7 @@ fn check_new() -> Done {
         if Instant::now() >= end {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(blocked("It did not answer.".into()));
+            return Err(blocked(t!("It did not answer.").into()));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -947,12 +1065,13 @@ fn check_new() -> Done {
         .wait_with_output()
         .map_err(|e| blocked(e.to_string()))?;
     if !out.status.success() || String::from_utf8_lossy(&out.stdout).trim() != VERSION {
-        return Err(blocked(format!("It ended with {}.", out.status)));
+        return Err(blocked(tf!("It ended with {code}.", code = out.status)));
     }
     Ok(())
 }
 
 fn write_entry(version: &str, size_kb: u32) -> windows::core::Result<()> {
+    // lang: no
     let m = Root::Machine;
     reg::create(m, ENTRY, false)?;
     for (name, value) in [
@@ -976,8 +1095,13 @@ fn write_entry(version: &str, size_kb: u32) -> windows::core::Result<()> {
 
 /// The start menu of all users: only administrators can write there.
 fn programs_dir() -> Done<PathBuf> {
-    known_folder(&FOLDERID_CommonPrograms)
-        .map_err(|e| format!("Windows did not say where the start menu is. {}", plain(e)))
+    known_folder(&FOLDERID_CommonPrograms).map_err(|e| {
+        format!(
+            "{} {}",
+            t!("Windows did not say where the start menu is."),
+            plain(e)
+        )
+    })
 }
 
 fn known_folder(id: &GUID) -> windows::core::Result<PathBuf> {
@@ -1079,7 +1203,7 @@ fn take_out(
     if !there {
         // After a crash it may still be there, and nothing would open for Task Manager.
         redirect_off()?;
-        return Err("It is not installed.".into());
+        return Err(t!("It is not installed.").into());
     }
     let own = copies().iter().any(|c| c.installed);
     let mut waiting = Vec::new();
@@ -1087,29 +1211,31 @@ fn take_out(
         let note = do_step(step, everything, &mut waiting).and_then(|note| at(step).map(|()| note));
         // Nothing was removed yet, so the user gets the program back.
         if step == Step::Close && own && note.is_err() && task::run().is_err() {
-            return note.map_err(|e| format!("{e} Start Task Control again."));
+            return note.map_err(|e| format!("{e} {}", t!("Start Task Control again.")));
         }
         note
     });
     if out.removed {
         let mut others = Vec::new();
         for found in leftovers::look_again(everything) {
+            // Both have it word for word, in any language: a path, or `leftovers::DRIVER`.
             let named = |list: &[String]| list.iter().any(|text| text.contains(&found.what));
             if named(&waiting) || named(&out.failed) {
                 continue;
             }
             if found.ours {
-                out.failed.push(format!("{} is still there.", found.what));
+                out.failed
+                    .push(tf!("{what} is still there.", what = found.what));
             } else {
                 others.push(found.what);
             }
         }
         if !others.is_empty() {
-            out.notes.push(format!(
+            let text = t!(
                 "Windows made these files when a program with our name crashed. They belong to \
-                 another user or do not say which program it was, so they were not deleted:\n{}",
-                others.join("\n")
-            ));
+                 another user or do not say which program it was, so they were not deleted:"
+            );
+            out.notes.push(format!("{text}\n{}", others.join("\n")));
         }
     }
     out.waiting = waiting;
@@ -1129,16 +1255,22 @@ fn do_step(step: Step, everything: bool, waiting: &mut Vec<String>) -> Done<Opti
         Step::Rules => {
             let rules = block::remove_all().into_iter();
             let left = rules.filter_map(|(what, r)| Some(format!("{what}: {}", r.err()?)));
-            all_done(left).map_err(|e| format!("Apps are still disabled or blocked. {e}"))?;
+            all_done(left)
+                .map_err(|e| format!("{} {e}", t!("Apps are still disabled or blocked.")))?;
         }
         Step::Driver => {
             if driver_waits(driver::remove())? {
-                waiting.push(leftovers::DRIVER.into());
+                waiting.push(lang::get(leftovers::DRIVER).into());
             }
         }
         Step::Entries => {
-            let task = task::remove()
-                .map_err(|e| format!("The scheduled task could not be removed. {}", plain(e)));
+            let task = task::remove().map_err(|e| {
+                format!(
+                    "{} {}",
+                    t!("The scheduled task could not be removed."),
+                    plain(e)
+                )
+            });
             let link = programs_dir().and_then(|dir| remove(dir.join(LINK)));
             all_done([task, link].into_iter().filter_map(Result::err))?;
         }
@@ -1169,7 +1301,7 @@ fn all_done(left: impl Iterator<Item = String>) -> Done {
 
 /// Off, and looked at again.
 fn redirect_off() -> Done {
-    let failed = "Windows Task Manager is still replaced.";
+    let failed = t!("Windows Task Manager is still replaced.");
     taskmgr::set(false).map_err(|e| format!("{failed} {e}"))?;
     if taskmgr::state() == Redirect::On {
         return Err(failed.into());
@@ -1180,12 +1312,15 @@ fn redirect_off() -> Done {
 /// `driver::remove` touches only a driver that is surely ours and that nobody else uses. True: it
 /// is gone after a restart.
 fn driver_waits(done: Done<Removal>) -> Done<bool> {
-    let failed = |why| format!("{} was not removed. {why}", leftovers::DRIVER);
+    let failed = |why: String| {
+        let driver = lang::get(leftovers::DRIVER);
+        format!("{} {why}", tf!("{what} was not removed.", what = driver))
+    };
     match done.map_err(failed)? {
         Removal::Removed | Removal::NotOurs => Ok(false),
         Removal::AfterRestart => Ok(true),
         Removal::InUse => Err(failed(
-            "Another program is using it. Close that program.".into(),
+            t!("Another program is using it. Close that program.").into(),
         )),
     }
 }
@@ -1209,7 +1344,11 @@ fn remove_program(everything: bool) -> Done<Option<String>> {
     // A driver that waits for a restart may keep its mark: by it, a new installation or another
     // uninstall knows that the rest is ours.
     let failed = |e: String| {
-        format!("The registry key HKEY_LOCAL_MACHINE\\{STATE_KEY} could not be deleted. {e}")
+        let key = format!(r"HKEY_LOCAL_MACHINE\{STATE_KEY}");
+        format!(
+            "{} {e}",
+            tf!("The registry key {key} could not be deleted.", key = key)
+        )
     };
     if everything {
         place::forget().map_err(failed)?;
@@ -1233,7 +1372,10 @@ fn remove_program(everything: bool) -> Done<Option<String>> {
     }
     reg::delete_key(Root::Machine, ENTRY).map_err(|e| {
         let e = plain(e);
-        format!("The entry in Installed apps could not be removed. {e}")
+        format!(
+            "{} {e}",
+            t!("The entry in Installed apps could not be removed.")
+        )
     })?;
     drop(folder);
     if installed() {
@@ -1241,15 +1383,21 @@ fn remove_program(everything: bool) -> Done<Option<String>> {
     }
     let _ = fs::remove_dir(DIR);
     let stays = fs::symlink_metadata(DIR).is_ok();
-    Ok(stays.then(|| format!("The folder {DIR} stays, because other files are in it.")))
+    Ok(stays.then(|| {
+        tf!(
+            "The folder {folder} stays, because other files are in it.",
+            folder = DIR
+        )
+    }))
 }
 
 /// A running program cannot delete its own file, so `cmd` does it once we are gone: exactly this
 /// file, then the folder if it is empty. Not at the next restart, when it would hit a new
 /// installation. `/d`: no commands that the user's registry has for every `cmd`.
 fn delete_after_us(dir: &str, exe: &str) -> Done {
-    let system = system_dir().ok_or("Windows did not say where it is.")?;
+    let system = system_dir().ok_or(t!("Windows did not say where it is."))?;
     let ping = system.join("PING.EXE");
+    // lang: no
     let line = format!(
         "for /l %i in (1,1,20) do (del /f /q \"{exe}\" & if not exist \"{exe}\" (rd \"{dir}\" & exit) \
          else \"{}\" -n 2 127.0.0.1)",
@@ -1364,20 +1512,27 @@ fn close(copies: Vec<Running>) -> Done {
         }
     }
     if stays {
-        return Err("A running copy of Task Control does not close. End it and try again.".into());
+        return Err(
+            t!("A running copy of Task Control does not close. End it and try again.").into(),
+        );
     }
     Ok(())
 }
 
-/// Waits for a running copy and asks it for its window. Rounds are counted, as in `wait_alive`.
+/// Waits for a running copy and asks it for its window.
 fn show_window(seconds: u64) -> bool {
+    within(seconds, single::signal)
+}
+
+/// Waits until a running copy is found by `asks`. Rounds are counted, as in `wait_alive`.
+fn within(seconds: u64, asks: fn(&str) -> bool) -> bool {
     for _ in 0..seconds * 10 {
-        if single::signal(SHOW_EVENT) {
+        if asks(SHOW_EVENT) {
             return true;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    single::signal(SHOW_EVENT)
+    asks(SHOW_EVENT)
 }
 
 // ----- Helpers -----
@@ -1386,8 +1541,11 @@ fn show_window(seconds: u64) -> bool {
 pub(crate) fn remove(path: impl AsRef<Path>) -> Done {
     match fs::remove_file(&path) {
         Err(e) if !matches!(e.kind(), ErrorKind::NotFound) => Err(format!(
-            "{} could not be deleted. {e}",
-            path.as_ref().display()
+            "{} {e}",
+            tf!(
+                "{file} could not be deleted.",
+                file = path.as_ref().display()
+            )
         )),
         _ => Ok(()),
     }
@@ -1398,8 +1556,13 @@ fn replace(from: &str, to: &str) -> Done {
     for_5_s(|| {
         let how = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
         // SAFETY: both names end with NUL.
-        unsafe { MoveFileExW(PCWSTR(a.as_ptr()), PCWSTR(b.as_ptr()), how) }
-            .map_err(|e| format!("{to} could not be replaced. {}", plain(e)))
+        unsafe { MoveFileExW(PCWSTR(a.as_ptr()), PCWSTR(b.as_ptr()), how) }.map_err(|e| {
+            format!(
+                "{} {}",
+                tf!("{file} could not be replaced.", file = to),
+                plain(e)
+            )
+        })
     })
 }
 
@@ -1418,7 +1581,7 @@ pub(crate) fn for_5_s(mut f: impl FnMut() -> Done) -> Done {
 /// `delete_after_us`.
 fn only_one() -> Done<Owned<HANDLE>> {
     let name = wide(MUTEX);
-    let sd = Sd::parse("D:P(A;;GA;;;BA)(A;;GA;;;SY)").ok_or("Windows refused our rights.")?;
+    let sd = Sd::parse("D:P(A;;GA;;;BA)(A;;GA;;;SY)").ok_or(t!("Windows refused our rights."))?;
     let mut sa = sd.attributes();
     sa.bInheritHandle = true.into();
     // SAFETY: `sa` points into `sd`, which outlives the call. The handle is closed once.
@@ -1427,7 +1590,7 @@ fn only_one() -> Done<Owned<HANDLE>> {
         let made = CreateMutexW(Some(&sa), false, PCWSTR(name.as_ptr())).map(|h| Owned::new(h));
         match made {
             Ok(h) if GetLastError() != ERROR_ALREADY_EXISTS => Ok(h),
-            _ => Err("Task Control is being installed or removed already.".into()),
+            _ => Err(t!("Task Control is being installed or removed already.").into()),
         }
     }
 }
@@ -1463,7 +1626,7 @@ fn newer(a: &str, b: &str) -> bool {
 pub(crate) fn plain(e: windows::core::Error) -> String {
     let text = e.message();
     if text.is_empty() {
-        format!("Error {:#x}.", e.code().0)
+        tf!("Error {code}.", code = format!("{:#x}", e.code().0))
     } else {
         text
     }

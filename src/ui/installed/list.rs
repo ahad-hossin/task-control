@@ -11,18 +11,34 @@ use crate::uninstall::How;
 
 use super::*;
 
-/// Width of a column, and the space before it.
+/// The least width of a column.
 const COLUMN: f32 = 88.0;
 const HEAD_H: f32 = 28.0;
-/// In less, the day of the installation is only in the open row.
-const WIDE: f32 = 620.0;
+/// What the names keep when all columns are there.
+const NAMES: f32 = 332.0;
 
-/// The columns with values, with their right ends for a list as wide as `r`.
-fn columns(r: Rect) -> Vec<(Sort, f32)> {
+/// The columns with values, each `w` wide, with their right ends for a list as wide as `r`.
+fn columns(r: Rect, w: f32) -> Vec<(Sort, f32)> {
     let all = [Sort::Size, Sort::Used, Sort::Installed];
-    let n = if r.w < WIDE { 2 } else { 3 };
-    let end = |(i, c)| (c, r.x + r.w - i as f32 * (COLUMN + 8.0));
+    let n = if narrow(r.w, w) { 2 } else { 3 };
+    let end = |(i, c)| (c, r.x + r.w - i as f32 * (w + 8.0));
     all.into_iter().take(n).enumerate().map(end).collect()
+}
+
+/// The day of the installation is only in the open row.
+fn narrow(list: f32, column: f32) -> bool {
+    list < NAMES + 3.0 * (column + 8.0)
+}
+
+/// Room for each head with its arrow and for the longest values.
+fn column_width(g: &mut Gfx) -> f32 {
+    let heads = [Sort::Size, Sort::Used, Sort::Installed];
+    let heads = heads.map(|s| g.text_width(s.name(), COUNT) + 23.0);
+    let cells = words::longest(unix_now()).map(|c| g.text_width(&c, SMALL) + 1.0);
+    heads
+        .into_iter()
+        .chain(cells)
+        .fold(COLUMN, |a, w| a.max(w.ceil()))
 }
 
 impl Installed {
@@ -89,13 +105,13 @@ impl Installed {
             EARLIER => {
                 let anchor = self.earlier;
                 let now = unix_now();
-                let mut items = vec![MenuItem::note("Put registry entries back")];
+                let mut items = vec![MenuItem::note(t!("Put registry entries back"))];
                 let all = self.backups.iter().take(EARLIER_MAX).enumerate();
                 items.extend(all.map(|(i, b)| {
                     MenuItem::new(&b.app, PUT + i as u32).value(words::ago(b.time, now))
                 }));
                 items.push(MenuItem::separator());
-                items.push(MenuItem::note("Files are in the Recycle Bin"));
+                items.push(MenuItem::note(t!("Files are in the Recycle Bin")));
                 self.out.push(Cmd::Menu(Menu {
                     owner: EARLIER,
                     anchor,
@@ -106,13 +122,15 @@ impl Installed {
                 let Some(b) = self.backups.get((a - PUT) as usize).cloned() else {
                     return;
                 };
-                let text = "Its settings in the registry are then as they were before you removed \
-                            them. This does not install the app again.";
+                let text = t!(
+                    "Its settings in the registry are then as they were before you removed \
+                     them. This does not install the app again."
+                );
                 self.ask(
                     ASK_PUT_BACK,
-                    format!("Put the registry entries of {} back?", b.app),
+                    tf!("Put the registry entries of {app} back?", app = b.app),
                     text.into(),
-                    &[("Put back", Look::Main)],
+                    &[(t!("Put back"), Look::Main)],
                 );
                 self.putting = Some(b);
             }
@@ -156,7 +174,7 @@ impl Installed {
             title,
             text,
             check: None,
-            buttons: [("Cancel".to_string(), Look::Plain)]
+            buttons: [(t!("Cancel").to_string(), Look::Plain)]
                 .into_iter()
                 .chain(yes)
                 .collect(),
@@ -186,11 +204,13 @@ impl Installed {
         self.message.clear();
         let running = self.running(&app);
         let store = matches!(app.how, How::Package(_));
-        let lost = "Windows removes it together with its settings and what it saved on this PC. \
-                    That does not go to the Recycle Bin.";
+        let lost = t!(
+            "Windows removes it together with its settings and what it saved on this PC. \
+             That does not go to the Recycle Bin."
+        );
         if !running.is_empty() {
             let mut text =
-                "Save your work in it first. When it is ended, what is not saved is lost."
+                t!("Save your work in it first. When it is ended, what is not saved is lost.")
                     .to_string();
             let others: Vec<&str> = running
                 .iter()
@@ -198,24 +218,27 @@ impl Installed {
                 .filter(|n| *n != app.name)
                 .collect();
             if !others.is_empty() {
-                text = format!("{text}\n\nRunning now: {}.", others.join(", "));
+                text = format!(
+                    "{text}\n\n{}",
+                    tf!("Running now: {apps}.", apps = others.join(", "))
+                );
             }
             if store {
                 text = format!("{text}\n\n{lost}");
             }
-            let title = format!("{} is running", app.name);
+            let title = tf!("{app} is running", app = app.name);
             let yes = [
-                ("Uninstall anyway", Look::Plain),
-                ("End and uninstall", Look::Danger),
+                (t!("Uninstall anyway"), Look::Plain),
+                (t!("End and uninstall"), Look::Danger),
             ];
             self.ask(ASK_RUNNING, title, text, &yes);
         } else if store {
-            let title = format!("Uninstall {}?", app.name);
+            let title = tf!("Uninstall {app}?", app = app.name);
             self.ask(
                 ASK_STORE,
                 title,
                 lost.into(),
-                &[("Uninstall", Look::Danger)],
+                &[(t!("Uninstall"), Look::Danger)],
             );
         } else {
             self.send(Order::Begin(app.into(), forced));
@@ -263,12 +286,15 @@ impl Installed {
     pub(super) fn ended(&mut self, name: &str, reply: Reply) {
         let why = match reply {
             Reply::Action(r) => r.failed.into_iter().next().map(|f| f.1),
-            _ => Some("this did not work".into()),
+            _ => Some(t!("this did not work").into()),
         };
         if let Some(why) = why {
-            self.message = format!(
-                "{name} could not be ended: {why}. Close it yourself, or choose \"Uninstall anyway\"."
+            let failed = tf!("{app} could not be ended: {why}.", app = name, why = why);
+            let then = tf!(
+                "Close it yourself, or choose \"{button}\".",
+                button = t!("Uninstall anyway")
             );
+            self.message = format!("{failed} {then}");
             self.wish = None;
         } else if !self.asked.iter().any(|a| matches!(a.1, Ask::End(_))) {
             self.go();
@@ -284,7 +310,7 @@ impl Installed {
         }
         let at = rect(r.x + r.w - 32.0, r.y, 32.0, 32.0);
         if !self.backups.is_empty() {
-            let text = "Removed earlier";
+            let text = t!("Removed earlier");
             let w = parts::plain_width(g, text);
             self.earlier = rect(at.x - w - 4.0, r.y + 2.0, w, 28.0);
             parts::plain(g, ui, EARLIER, self.earlier, text, None, text, t);
@@ -292,14 +318,14 @@ impl Installed {
                 w.expanded = Some(ui.menu.as_ref().is_some_and(|m| m.owner == EARLIER));
             }
         }
-        kit::icon_button(g, ui, REFRESH, at, ("refresh", 18.0), "Read again", t);
+        kit::icon_button(g, ui, REFRESH, at, ("refresh", 18.0), t!("Read again"), t);
     }
 
     pub(super) fn list_items(&self) -> Vec<(Item, Vec<Part>)> {
         let card = |i: &usize| {
             let a = &self.all[*i];
             match self.open.as_ref() == Some(&a.id) {
-                true => card(a, unix_now(), self.view.w < WIDE),
+                true => card(a, unix_now(), narrow(self.view.w, self.column)),
                 false => Vec::new(),
             }
         };
@@ -313,14 +339,14 @@ impl Installed {
         let mut y = r.y + parts::TOP;
         let line = rect(r.x, y, r.w, parts::SEARCH_H);
         let hint = match self.all.len() {
-            0 => "Search".into(),
-            n => format!("Search {}", words::count(n, "app", "apps")),
+            0 => t!("Search").into(),
+            n => tn!(n, "Search {n} app", "Search {n} apps"),
         };
-        let words = ("magnifier", hint.as_str(), "Search installed apps");
+        let words = ("magnifier", hint.as_str(), t!("Search installed apps"));
         parts::field(g, ui, SEARCH_ID, line, &self.search, words, CLEAR, t);
         y += line.h + 8.0;
         if !self.lines.is_empty() {
-            let text = "Click an app to uninstall it or to see more about it.";
+            let text = t!("Click an app to uninstall it or to see more about it.");
             let at = rect(r.x, y, r.w, 20.0);
             g.text(text, at, SMALL, t.text_secondary, Align::Left);
             ui.add(Widget::new(HELP, Role::Text, at, text));
@@ -328,28 +354,28 @@ impl Installed {
         }
         y = self.draw_message(g, ui, (r.x, y, r.w), t);
         if let (Some(Ok(_)), Some(Err(_))) = (&self.registry, &self.store) {
-            let text = "Apps from the Store could not be read. Press F5 to try again.";
+            let text = t!("Apps from the Store could not be read. Press F5 to try again.");
             let at = rect(r.x, y, r.w, 20.0);
             g.text(text, at, SMALL, t.text_secondary, Align::Left);
             ui.add(Widget::new(STORE, Role::Text, at, text));
             y += 24.0;
         }
         self.view = rect(r.x, y, r.w, (r.y + r.h - y).max(0.0));
-        let query = format!(
-            "Nothing matches \u{201C}{}\u{201D}",
-            self.search.text.trim()
+        let query = tf!(
+            "Nothing matches \u{201C}{query}\u{201D}",
+            query = self.search.text.trim()
         );
         let note = match &self.registry {
-            None => Some(("Reading installed apps\u{2026}", "", None)),
+            None => Some((t!("Reading installed apps\u{2026}"), "", None)),
             Some(Err(why)) => {
-                let title = "Installed apps cannot be read now";
-                Some((title, why.as_str(), Some((RETRY, "Try again"))))
+                let title = t!("Installed apps cannot be read now");
+                Some((title, why.as_str(), Some((RETRY, t!("Try again")))))
             }
             Some(Ok(_)) if self.all.is_empty() => {
-                Some(("Windows lists no installed apps", "", None))
+                Some((t!("Windows lists no installed apps"), "", None))
             }
             Some(Ok(_)) if self.lines.is_empty() => {
-                Some((query.as_str(), "", Some((RESET, "Clear search"))))
+                Some((query.as_str(), "", Some((RESET, t!("Clear search")))))
             }
             _ => None,
         };
@@ -358,6 +384,7 @@ impl Installed {
             parts::say(g, ui, NOTE, self.view, (title, text), button, t);
             return;
         }
+        self.column = column_width(g);
         self.draw_heads(g, ui, rect(r.x, y, r.w, HEAD_H), t);
         self.view.y += HEAD_H;
         self.view.h = (self.view.h - HEAD_H).max(0.0);
@@ -366,7 +393,7 @@ impl Installed {
 
     /// The names of the columns. A click sorts, another one the other way round.
     fn draw_heads(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
-        let all = columns(r);
+        let all = columns(r, self.column);
         for (i, sort) in Sort::ALL.into_iter().enumerate() {
             let end = all.iter().find(|c| c.0 == sort).map(|c| c.1);
             if end.is_none() && sort != Sort::Name {
@@ -415,7 +442,11 @@ impl Installed {
                     id,
                     Role::Button,
                     at,
-                    format!("Sort by {}, {next}", sort.name()),
+                    tf!(
+                        "Sort by {column}, {order}",
+                        column = sort.name(),
+                        order = next
+                    ),
                 )
             });
         }
@@ -438,14 +469,14 @@ impl Installed {
         let now = unix_now();
         let mut end = r.x + r.w;
         let mut said = Vec::new();
-        for (column, right) in columns(r) {
+        for (column, right) in columns(r, self.column) {
             // What it is sorted by is what one compares.
             let ink = if self.sort.0 == column {
                 t.text
             } else {
                 t.text_secondary
             };
-            let at = rect(right - COLUMN, r.y, COLUMN, r.h);
+            let at = rect(right - self.column, r.y, self.column, r.h);
             g.text(&words::cell(a, column, now), at, SMALL, ink, Align::Right);
             end = at.x - 8.0;
             said.insert(
@@ -454,7 +485,7 @@ impl Installed {
             );
         }
         let mark = match a.how {
-            How::Missing => "Uninstaller gone",
+            How::Missing => t!("Uninstaller gone"),
             _ => "",
         };
         let mark_w = if mark.is_empty() {
@@ -492,32 +523,40 @@ fn card(a: &App, now: i64, narrow: bool) -> Vec<Part> {
     let hint = match &a.how {
         How::Refused(why) => {
             out.push(Part::Verdict(
-                format!("It cannot be uninstalled here. {why}."),
+                format!(
+                    "{} {}.",
+                    t!("It cannot be uninstalled here."),
+                    lang::get(why)
+                ),
                 false,
             ));
             ""
         }
         How::Missing => {
             out.push(Part::Verdict(
-                "Its uninstaller is gone, so Windows cannot remove it.".into(),
+                t!("Its uninstaller is gone, so Windows cannot remove it.").into(),
                 false,
             ));
-            buttons.push(vec![button(FORCE, "Remove without uninstaller", true)]);
-            "Looks for its files and settings and shows them to you. Nothing is removed before you \
-             have seen it and said yes."
+            buttons.push(vec![button(FORCE, t!("Remove without uninstaller"), true)]);
+            t!(
+                "Looks for its files and settings and shows them to you. Nothing is removed before you \
+                 have seen it and said yes."
+            )
         }
         How::Package(_) => {
-            buttons.push(vec![button(UNINSTALL, "Uninstall", true)]);
-            "Asks first. Then you see what is left of it, and decide what goes."
+            buttons.push(vec![button(UNINSTALL, t!("Uninstall"), true)]);
+            t!("Asks first. Then you see what is left of it, and decide what goes.")
         }
         How::Msi(_) | How::Command(_) => {
-            buttons.push(vec![button(UNINSTALL, "Uninstall", true)]);
-            "Opens its own uninstaller; Windows may ask for permission. Then you see what it left \
-             behind, and decide what goes."
+            buttons.push(vec![button(UNINSTALL, t!("Uninstall"), true)]);
+            t!(
+                "Opens its own uninstaller; Windows may ask for permission. Then you see what it left \
+                 behind, and decide what goes."
+            )
         }
     };
     if a.folder.is_some() {
-        buttons.push(vec![button(FOLDER, "Show folder", false)]);
+        buttons.push(vec![button(FOLDER, t!("Show folder"), false)]);
     }
     if !buttons.is_empty() {
         out.push(Part::Buttons(buttons, Line::Full));
@@ -526,7 +565,7 @@ fn card(a: &App, now: i64, narrow: bool) -> Vec<Part> {
         out.push(Part::Hint(hint.into()));
     }
     out.push(Part::Space(12.0));
-    for (label, value) in [("Publisher", &a.publisher), ("Version", &a.version)] {
+    for (label, value) in [(t!("Publisher"), &a.publisher), (t!("Version"), &a.version)] {
         if !value.is_empty() {
             out.push(fact(label, value, None));
         }
@@ -544,7 +583,7 @@ fn card(a: &App, now: i64, narrow: bool) -> Vec<Part> {
         ));
     }
     if let Some(folder) = &a.folder {
-        out.push(fact("Folder", folder.display().to_string(), None));
+        out.push(fact(t!("Folder"), folder.display().to_string(), None));
     }
     out
 }

@@ -72,12 +72,17 @@ pub fn arrange(m: &mut Monitor, g: &mut Gfx, r: Rect) -> Rect {
         .map(|&c| (c, t.cols.widths.get(&c).copied()))
         .map(|(c, w)| (c, w.unwrap_or_else(|| standard_width(g, c, sys))))
         .collect();
+    // The names of the groups stand in the first column too.
+    let groups = [AppKind::App, AppKind::Background, AppKind::Windows].map(|k| type_text(k, 88));
+    let groups = groups.map(|text| g.text_width(&text, TYPE).ceil() + 1.0);
+    let names = groups.into_iter().fold(0.0, f32::max) + TWIST + PAD;
+    let names = names.max(NAME_MIN);
     let own = t.cols.widths.get(&Name).copied();
     let sum = |all: &[(Col, f32)]| all.iter().map(|c| c.1).sum::<f32>();
     let mut free = NAME_BESIDE.min(r.w * 0.4);
     if t.cols.standard() {
-        free = NAME_MIN;
-        let least = own.unwrap_or(NAME_MIN);
+        free = names;
+        let least = own.unwrap_or(names);
         for col in LEAVE {
             if least + sum(&all) <= r.w {
                 break;
@@ -150,18 +155,18 @@ pub fn arrange(m: &mut Monitor, g: &mut Gfx, r: Rect) -> Rect {
 /// A long value that is common, or a width.
 fn sample(col: Col) -> Result<&'static str, f32> {
     Ok(match col {
-        Status => "Not responding",
+        Status => t!("Not responding"),
         Cpu | Gpu => "88.8%",
-        Mem | Vram => "8888 MB",
-        Disk | Read | Write | Net | Down | Up => "888 MB/s",
+        Mem | Vram => "8888 MB",                             // lang: no
+        Disk | Read | Write | Net | Down | Up => "888 MB/s", // lang: no
         Power => "88.8 W",
         Threads => "88,888",
         Handles => "888,888",
-        Prio => "Above normal",
+        Prio => t!("Above normal"),
         Pid => "888888",
-        User => "Administrator",
-        Admin => "Yes",
-        Since => "Dec 28 88:88",
+        User => t!("Administrator"),
+        Admin => t!("Yes"),
+        Since => t!("Dec 28 88:88"),
         Name => return Err(NAME_MIN),
         Publisher => return Err(170.0),
         Path => return Err(260.0),
@@ -258,7 +263,7 @@ fn prio_text(prio: i32) -> &'static str {
         7..=9 => Prio::Normal,
         10..=12 => Prio::AboveNormal,
         13..=15 => Prio::High,
-        _ => return "Realtime",
+        _ => return t!("Realtime"),
     })
 }
 
@@ -278,7 +283,7 @@ impl State {
             Name => r.name.clone(),
             Status => {
                 let mut all = self.status(r);
-                all.extend(r.unsigned.then_some("Unsigned"));
+                all.extend(r.unsigned.then_some(t!("Unsigned")));
                 all.join(", ")
             }
             Prio => row.prio.map_or("", prio_text).into(),
@@ -299,16 +304,16 @@ impl State {
             Name => self.apps.get(&p.app).map_or(String::new(), |a| a.0.clone()),
             Status => {
                 let hung = self.windows.get(&p.key.pid).is_some_and(|w| w.hung);
-                let slow = self.is_slow(p).then_some("Efficiency");
-                let all = hung.then_some("Not responding").into_iter().chain(slow);
+                let slow = self.is_slow(p).then_some(t!("Efficiency"));
+                let all = hung.then_some(t!("Not responding")).into_iter().chain(slow);
                 all.collect::<Vec<_>>().join(", ")
             }
             Prio => p.more.map_or("", |m| prio_text(m.prio)).into(),
             Pid => p.key.pid.to_string(),
             User => fact.map_or(String::new(), |f| f.user.clone()),
             Admin => match fact.and_then(|f| f.admin) {
-                Some(true) => "Yes".into(),
-                Some(false) => "No".into(),
+                Some(true) => t!("Yes").into(),
+                Some(false) => t!("No").into(),
                 None => String::new(),
             },
             Command => fact.map_or(String::new(), |f| f.line.clone()),
@@ -374,7 +379,15 @@ impl State {
 
     /// The button for the columns, in the line of the search.
     pub(in super::super) fn draw_choice(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
-        kit::choice(g, ui, COLUMNS, r, "Columns", "Choose the columns", t);
+        kit::choice(
+            g,
+            ui,
+            COLUMNS,
+            r,
+            t!("Columns"),
+            t!("Choose the columns"),
+            t,
+        );
         let Some((col, at)) = self.menu.take() else {
             return;
         };
@@ -385,11 +398,11 @@ impl State {
             .collect();
         items.push(MenuItem::separator());
         if let Some(col) = col {
-            items.push(MenuItem::new(format!("Fit {}", col.name()), FIT));
+            items.push(MenuItem::new(tf!("Fit {column}", column = col.name()), FIT));
         }
-        items.push(MenuItem::new("Standard columns", STANDARD));
+        items.push(MenuItem::new(t!("Standard columns"), STANDARD));
         items.push(MenuItem::separator());
-        let text = "Count what an app started as part of it";
+        let text = t!("Count what an app started as part of it");
         items.push(MenuItem::new(text, GROUP).checked(self.grouped));
         ui.open_menu(Menu {
             owner: col.map_or(COLUMNS, |c| HEAD + c as u32),
@@ -489,10 +502,10 @@ pub fn draw_head(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
         let mut value = total.unwrap_or_default();
         if on {
             let order = match (col.high_first(), s.sort.down) {
-                (true, true) => "highest first",
-                (true, false) => "lowest first",
-                (false, true) => "from A to Z",
-                (false, false) => "from Z to A",
+                (true, true) => t!("highest first"),
+                (true, false) => t!("lowest first"),
+                (false, true) => t!("from A to Z"),
+                (false, false) => t!("from Z to A"),
             };
             let comma = if value.is_empty() { "" } else { ", " };
             value = format!("{value}{comma}{order}");
@@ -501,7 +514,12 @@ pub fn draw_head(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
             action: id,
             selected: on,
             value,
-            ..Widget::new(id, Role::Radio, seen, format!("Sort by {}", col.title()))
+            ..Widget::new(
+                id,
+                Role::Radio,
+                seen,
+                tf!("Sort by {column}", column = col.title()),
+            )
         });
     };
     let name = rect(head.x, head.y, s.name_w, head.h);
@@ -541,7 +559,12 @@ pub fn draw_head(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
         ui.add(Widget {
             value: format!("{}", s.width_of(col).round()),
             tab: false,
-            ..Widget::new(id, Role::Slider, at, format!("Width of {}", col.title()))
+            ..Widget::new(
+                id,
+                Role::Slider,
+                at,
+                tf!("Width of {column}", column = col.title()),
+            )
         });
     }
     let y = parts::snap(g, r.y - 1.0);
@@ -562,7 +585,7 @@ pub fn draw_head(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
         let part = (s.side / s.side_most * 100.0).round();
         ui.add(Widget {
             value: format!("{part}%"),
-            ..Widget::new(SIDE, Role::Text, s.bar, "Columns scrolled sideways")
+            ..Widget::new(SIDE, Role::Text, s.bar, t!("Columns scrolled sideways"))
         });
     }
 }
@@ -590,7 +613,7 @@ impl State {
             if !col.is_value() {
                 let text = (c.text)(col);
                 let ink = match col {
-                    Status if text == "Not responding" => t.text,
+                    Status if text == t!("Not responding") => t.text,
                     _ => t.text_secondary,
                 };
                 let align = if col.is_number() {
@@ -627,7 +650,7 @@ impl State {
                 _ if c.ended && col != Status => continue,
                 true => self
                     .value(col, c.vals, c.app)
-                    .map_or("unknown".into(), |v| value_of(col, v)),
+                    .map_or(t!("unknown").into(), |v| value_of(col, v)),
                 false => (c.text)(col),
             };
             if !text.is_empty() {
@@ -652,9 +675,9 @@ impl State {
 /// The heading of a group.
 fn type_text(kind: AppKind, n: usize) -> String {
     let name = match kind {
-        AppKind::App => "Apps",
-        AppKind::Background => "Background processes",
-        AppKind::Windows => "Windows processes",
+        AppKind::App => t!("Apps"),
+        AppKind::Background => t!("Background processes"),
+        AppKind::Windows => t!("Windows processes"),
     };
     format!("{name} ({n})")
 }
@@ -742,7 +765,7 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
                     && row.kind == crate::apps::AppKind::Windows
                     && (!s.show_windows || !query.is_empty());
                 let word = match (row.unsigned && !status, marked) {
-                    (true, _) => Some("Unsigned"),
+                    (true, _) => Some(t!("Unsigned")),
                     (_, true) => Some(group_name(row.kind)),
                     _ => None,
                 };
@@ -793,7 +816,7 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
                 }
 
                 let text = |c: Col| match ended {
-                    true if c == Status => "Ended".into(),
+                    true if c == Status => t!("Ended").into(),
                     true => String::new(),
                     false => tb.row_text(c, row, group),
                 };
@@ -806,16 +829,17 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
                 };
                 let mut value = match count {
                     0 => String::new(),
-                    1 => "1 process".into(),
-                    n => format!("{n} processes, {}", if open { "open" } else { "closed" }),
+                    1 => t!("1 process").into(),
+                    n if open => tf!("{n} processes, open", n = n),
+                    n => tf!("{n} processes, closed", n = n),
                 };
                 value += &tb.spoken(&of);
                 value += &super::super::spoken_marks(&Default::default(), &uses);
                 for word in words.iter().chain(&word) {
-                    value += &format!(", {}", word.to_lowercase());
+                    value += &format!(", {}", super::super::lower(word));
                 }
                 if let Some(found) = found {
-                    value += &format!(", with {found}");
+                    value += &tf!(", with {found}", found = found);
                 }
                 let twist = TWISTS.start + row.app;
                 let turns = count > 1 && TWISTS.contains(&twist);
@@ -838,8 +862,18 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
                         );
                     }
                     draw_twist(g, (r.x, mid), open, t);
-                    let verb = if open { "Hide" } else { "Show" };
-                    let name = format!("{verb} the {count} processes of {}", row.name);
+                    let name = match open {
+                        true => tf!(
+                            "Hide the {count} processes of {app}",
+                            count = count,
+                            app = row.name
+                        ),
+                        false => tf!(
+                            "Show the {count} processes of {app}",
+                            count = count,
+                            app = row.name
+                        ),
+                    };
                     ui.add(Widget {
                         action: twist,
                         tab: false,
@@ -858,11 +892,11 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
                 ground(g, ui, id, chosen);
                 let at = tb.at(p.key);
                 let x = r.x + TWIST + INDENT + indent(depth);
-                let word = (!status && tb.unsigned.contains(&p.key)).then_some("Unsigned");
+                let word = (!status && tb.unsigned.contains(&p.key)).then_some(t!("Unsigned"));
                 let mut words: Vec<&str> = Vec::new();
                 if !status {
-                    words.extend(p.suspended().then_some("Suspended"));
-                    words.extend(p.ended().then_some("Ended"));
+                    words.extend(p.suspended().then_some(t!("Suspended")));
+                    words.extend(p.ended().then_some(t!("Ended")));
                 }
                 words.extend(word);
                 let marks = marks_width(g, &words) + if words.is_empty() { 0.0 } else { 8.0 };
@@ -894,7 +928,7 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
                     value = format!(", {title}{value}");
                 }
                 for word in &words {
-                    value += &format!(", {}", word.to_lowercase());
+                    value += &format!(", {}", super::super::lower(word));
                 }
                 ui.add(Widget {
                     action: if p.ended() { 0 } else { id },
@@ -905,7 +939,7 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
                         id,
                         Role::ListItem,
                         seen,
-                        format!("{}, ID {}", p.name, p.key.pid),
+                        format!("{}, ID {}", p.name, p.key.pid), // lang: no
                     )
                 });
                 cells.push((y, n));
@@ -914,7 +948,7 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
                 let of = |l: &&Line| matches!(l, Line::Row(i) if s.rows[*i].kind == kind);
                 let text = type_text(kind, s.lines.iter().filter(of).count());
                 let at = rect(r.x + TWIST, y, name_end - r.x - TWIST, ROW_H);
-                g.text(&text, at, TYPE, t.text_secondary, Align::Left);
+                parts::lines(g, &text, at, TYPE, t.text_secondary);
                 let id = super::super::HEAD + kind as u32;
                 ui.add(Widget::new(id, Role::Text, seen, text));
             }
@@ -927,7 +961,7 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
                     false => (windows_text(count), APP),
                 };
                 let at = rect(r.x + TWIST, y, name_end - r.x - TWIST, ROW_H);
-                g.text(&text, at, font, t.text_secondary, Align::Left);
+                parts::lines(g, &text, at, font, t.text_secondary);
                 let vals = tb.sum(s.rows.iter().filter(|r| s.is_left_out(r)).map(|r| r.app));
                 let of = Cells {
                     vals: &vals,
@@ -968,7 +1002,7 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
                 let group = tb.rows.get(&row.app).unwrap_or(&none);
                 let ended = tb.live && group.procs.is_empty();
                 let text = |c: Col| match ended {
-                    true if c == Status => "Ended".into(),
+                    true if c == Status => t!("Ended").into(),
                     true => String::new(),
                     false => tb.row_text(c, row, group),
                 };
@@ -1016,14 +1050,14 @@ impl State {
     /// `proc_text` for a line, which can be of a process that has ended.
     pub(super) fn line_text(&self, col: Col, p: &procs::Proc, at: Option<usize>) -> String {
         match (col, at.filter(|_| !p.ended())) {
-            (Status, None) => "Ended".into(),
+            (Status, None) => t!("Ended").into(),
             (Pid, None) => p.key.pid.to_string(),
             (_, None) => String::new(),
             (Status, Some(i)) => {
                 let all = [
-                    p.suspended().then(|| "Suspended".to_string()),
+                    p.suspended().then(|| t!("Suspended").to_string()),
                     Some(self.proc_text(Status, i)).filter(|s| !s.is_empty()),
-                    (self.unsigned.contains(&p.key)).then(|| "Unsigned".to_string()),
+                    (self.unsigned.contains(&p.key)).then(|| t!("Unsigned").to_string()),
                 ];
                 all.into_iter().flatten().collect::<Vec<_>>().join(", ")
             }
@@ -1053,8 +1087,14 @@ pub fn draw_line(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, t: &Theme) -> Option
     let mut end = r.x + r.w;
     let mut tip = None;
     // At its right end, always at the same place.
-    let names = ["End", "Suspend", "Priority", "Details"];
-    let widths = names.map(|n| kit::button_width(g, n));
+    let names = [
+        t!("End", "verb"),
+        t!("Suspend"),
+        t!("Priority"),
+        t!("Details"),
+    ];
+    let mut widths = names.map(|n| kit::button_width(g, n));
+    widths[1] = widths[1].max(kit::button_width(g, t!("Resume")));
     let buttons = widths.iter().sum::<f32>() + 3.0 * 6.0;
     if m.view.pinned.is_none() {
         end -= buttons + 12.0;
@@ -1067,16 +1107,16 @@ pub fn draw_line(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, t: &Theme) -> Option
 
     let v = |i: usize| m.sys.v[i].map(fmt::count);
     let many = |n: Option<String>| match n.as_deref() {
-        Some("1") => "1 process".to_string(),
-        Some(n) => format!("{n} processes"),
-        None => "Processes".into(),
+        Some("1") => t!("1 process").to_string(),
+        Some(n) => tf!("{n} processes", n = n),
+        None => t!("Processes").into(),
     };
     let (first, mut more) = if past {
         let (value, when) = m.headline();
         (many(Some(value)), vec![when])
     } else {
-        let threads = v(S_THREADS).map(|n| format!("{n} threads"));
-        let handles = v(S_HANDLES).map(|n| format!("{n} handles"));
+        let threads = v(S_THREADS).map(|n| tf!("{n} threads", n = n));
+        let handles = v(S_HANDLES).map(|n| tf!("{n} handles", n = n));
         (
             many(v(S_PROCS)),
             threads.into_iter().chain(handles).collect(),
@@ -1156,9 +1196,9 @@ pub fn draw_line(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, t: &Theme) -> Option
     ui.add(Widget {
         action: FOLD,
         value: if folded {
-            "Show the graph"
+            t!("Show the graph")
         } else {
-            "Hide the graph"
+            t!("Hide the graph")
         }
         .into(),
         ..Widget::new(HEADLINE, Role::Button, all, said)
@@ -1185,24 +1225,25 @@ impl List {
         t: &Theme,
     ) -> Option<(String, Rect)> {
         let on = self.about(shared);
-        let nothing = Some("Select a row first".to_string());
+        let nothing = Some(t!("Select a row first").to_string());
         let none = [nothing.clone(), nothing.clone(), nothing.clone(), nothing];
         let (name, why, paused, note) = match &on {
             Some((name, why, paused, note)) => (name.as_str(), why.clone(), *paused, note),
             None => ("", none, false, &None),
         };
-        if !name.is_empty() {
-            let w = (g.text_width(name, APP).ceil() + 1.0).min(x - 10.0 - from - 9.0);
+        let room = x - 10.0 - from - 9.0;
+        if !name.is_empty() && room >= 24.0 {
+            let w = (g.text_width(name, APP).ceil() + 1.0).min(room);
             let left = x - 10.0 - w;
             let mark = rect(left - 9.0, y + 6.0, MARK, 16.0);
             g.rrect(mark, MARK / 2.0, Some(t.accent), None);
             g.text(name, rect(left, y, w, 28.0), APP, t.text, Align::Left);
         }
         let names = [
-            "End",
-            if paused { "Resume" } else { "Suspend" },
-            "Priority",
-            "Details",
+            t!("End", "verb"),
+            if paused { t!("Resume") } else { t!("Suspend") },
+            t!("Priority"),
+            t!("Details"),
         ];
         let ids = [END, SUSPEND, PRIORITY, DETAILS];
         let mut x = x;
@@ -1239,7 +1280,7 @@ impl List {
     ) -> Option<(String, [Option<String>; 4], bool, Option<String>)> {
         let tb = &self.table;
         let app = self.selected.filter(|_| tb.live)?;
-        let ended = || Some("It has ended".to_string());
+        let ended = || Some(t!("It has ended").to_string());
         if let Some(key) = tb.picked {
             let p = self.procs.lines.iter().find(|p| p.key == key)?;
             let pause = match p.suspended() {
@@ -1250,9 +1291,9 @@ impl List {
                 true => ended(),
                 false => why_not(shared, p.app, verb),
             };
-            let prio = Some("A priority is for all processes of an app".to_string());
+            let prio = Some(t!("A priority is for all processes of an app").to_string());
             let why = [can(Verb::KillOne(key)), can(pause), prio, None];
-            let name = format!("{}, ID {}", p.name, key.pid);
+            let name = format!("{}, ID {}", p.name, key.pid); // lang: no
             return Some((name, why, p.suspended(), None));
         }
         let row = self.rows.iter().find(|r| r.app == app)?;
@@ -1269,7 +1310,7 @@ impl List {
         let prio = why_not(shared, app, set).filter(|_| row.state.prio.is_none());
         let why = [end, why_not(shared, app, pause), prio, None];
         let others = group.is_some_and(|g| g.others > 0);
-        let note = others.then(|| format!("Only {}, not what it started", row.name));
+        let note = others.then(|| tf!("Only {name}, not what it started", name = row.name));
         Some((row.name.clone(), why, row.state.paused, note))
     }
 }

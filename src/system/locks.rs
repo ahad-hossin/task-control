@@ -49,6 +49,7 @@ use windows::Win32::UI::Shell::{
 };
 
 use crate::apps::clean;
+use crate::lang::{self, Lang};
 use crate::model::ProcKey;
 use crate::sample::nt::Snapshot;
 
@@ -62,9 +63,9 @@ const LIMIT: Duration = Duration::from_secs(30);
 const BLOCK: usize = 100;
 
 const NETWORK: &str =
-    "This is on another PC or a network drive. Task Control can only check drives of this PC.";
+    n!("This is on another PC or a network drive. Task Control can only check drives of this PC.");
 /// What this cannot see.
-const NOT_SEEN: &str = "It can still be in use: Windows itself, drivers such as a virus scanner, other PCs, WSL and virtual machines are not shown here.";
+const NOT_SEEN: &str = n!("It can still be in use: Windows itself, drivers such as a virus scanner, other PCs, WSL and virtual machines are not shown here.");
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Holder {
@@ -86,21 +87,20 @@ pub struct Found {
 impl Found {
     /// The result in words. Show it also when there are holders: it says when not all was checked.
     pub fn words(&self) -> String {
-        let mut text = match self.holders.len() {
-            0 => "No program was found that has it open.".into(),
-            1 => "1 program has it open.".to_string(),
-            n => format!("{n} programs have it open."),
-        };
+        let mut text = vec![match self.holders.len() {
+            0 => t!("No program was found that has it open.").into(),
+            n => tn!(n, "{n} program has it open.", "{n} programs have it open."),
+        }];
         if !self.complete {
-            text += &format!(
-                " Only {} files were checked: there are too many, or some could not be read.",
-                self.files
-            );
+            text.push(tf!(
+                "Only {n} files were checked: there are too many, or some could not be read.",
+                n = self.files
+            ));
         }
         if self.holders.is_empty() {
-            text = format!("{text} {NOT_SEEN}");
+            text.push(lang::get(NOT_SEEN).into());
         }
-        text
+        text.join(" ")
     }
 }
 
@@ -449,15 +449,15 @@ fn words(e: Error) -> String {
     const LOCKED_VOLUME: i32 = 0x8031_0000u32 as i32; // FVE_E_LOCKED_VOLUME
     let is = |w: WIN32_ERROR| e.code() == w.to_hresult();
     if gone(&e) || is(ERROR_INVALID_NAME) {
-        "This file or folder does not exist.".into()
+        t!("This file or folder does not exist.").into()
     } else if is(ERROR_ACCESS_DENIED) {
-        "Windows does not let Task Control look at this file or folder.".into()
+        t!("Windows does not let Task Control look at this file or folder.").into()
     } else if is(ERROR_NOT_READY) {
-        "There is no disk in this drive.".into()
+        t!("There is no disk in this drive.").into()
     } else if e.code().0 == LOCKED_VOLUME {
-        "This drive is locked. Unlock it first.".into()
+        t!("This drive is locked. Unlock it first.").into()
     } else {
-        format!("Windows could not look at it: {}", e.message())
+        tf!("Windows could not look at it: {why}", why = e.message())
     }
 }
 
@@ -480,15 +480,15 @@ fn on_network(path: &Path) -> bool {
 
 fn search(path: &Path, max_files: u32, max_time: Duration) -> Result<Found, String> {
     if !path.is_absolute() {
-        return Err(r"Type the whole path, such as C:\Folder\File.txt.".into());
+        return Err(t!(r"Type the whole path, such as C:\Folder\File.txt.").into());
     }
     if on_network(path) {
-        return Err(NETWORK.into());
+        return Err(lang::get(NETWORK).into());
     }
     // Takes out `..` and the like, which Windows does not do for the long form.
     let path = std::path::absolute(path).map_err(|e| words(e.into()))?;
     if path.as_os_str().as_encoded_bytes().starts_with(br"\\.\") {
-        return Err("This is not a file or folder.".into()); // a device, also by a name such as NUL
+        return Err(t!("This is not a file or folder.").into()); // a device, also by a name such as NUL
     }
     let path = verbatim(&path);
     let t = now();
@@ -502,7 +502,7 @@ fn search(path: &Path, max_files: u32, max_time: Duration) -> Result<Found, Stri
         _ => path,
     };
     if on_network(&real) {
-        return Err(NETWORK.into());
+        return Err(lang::get(NETWORK).into());
     }
     let folder = std::fs::metadata(&real)
         .map_err(|e| words(e.into()))?
@@ -548,17 +548,23 @@ pub fn find(path: &Path) -> Result<Found, String> {
         .spawn(run)
         .is_err()
     {
-        return Err("Windows has no room for another thread. Try again.".into());
+        return Err(t!("Windows has no room for another thread. Try again.").into());
     }
     let answer = rx.recv_timeout(LIMIT);
-    answer.unwrap_or_else(|_| Err("This drive does not answer. Try again later.".into()))
+    answer.unwrap_or_else(|_| Err(t!("This drive does not answer. Try again later.").into()))
 }
 
 /// Lets the user choose a file or a folder, in a process of its own: the window loads other
 /// programs' extensions, which must stay out of this one. Blocks until it is closed.
 pub fn pick(folder: bool) -> Option<PathBuf> {
     let mut cmd = Command::new(std::env::current_exe().ok()?);
-    cmd.args(["--pick", if folder { "folder" } else { "file" }]);
+    // It does not open our settings, so it is told the language.
+    let said = match lang::chosen() {
+        Lang::German => "de",
+        Lang::Spanish => "es",
+        _ => "en",
+    };
+    cmd.args(["--pick", if folder { "folder" } else { "file" }, said]);
     picked(cmd)
 }
 
@@ -606,9 +612,9 @@ pub fn pick_child(folder: bool) -> i32 {
             };
             dialog.SetOptions(options)?;
             dialog.SetTitle(&HSTRING::from(if folder {
-                "Choose a folder"
+                t!("Choose a folder")
             } else {
-                "Choose a file"
+                t!("Choose a file")
             }))?;
             dialog.Show(None)?;
             let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;

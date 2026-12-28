@@ -7,10 +7,12 @@ use std::sync::{Arc, Mutex};
 
 use super::OWNER;
 use crate::db;
+use crate::lang;
 use crate::place::Plan;
 use crate::recorder::{lock, Reply, Shared, WriterMsg, SETUP};
 use crate::ui::notifications::NOTIFY;
 use crate::ui::window::{ACCENT_KEYS, THEME_KEY};
+use crate::update;
 
 #[derive(Clone, PartialEq, Debug)]
 pub(super) enum Task {
@@ -20,6 +22,8 @@ pub(super) enum Task {
     Notify(bool),
     /// How long history is kept, as in `db::KEEP`.
     Keep(String),
+    /// Look for new versions.
+    Updates(bool),
     /// Where the history goes.
     Folder(Plan),
     /// Read the temperature of the CPU, for which the driver is installed.
@@ -92,13 +96,17 @@ pub(super) fn store(shared: &Shared, task: &Task) -> Result<(), String> {
         Task::Notify(on) => vec![(NOTIFY, if *on { "1" } else { "0" }.into())],
         // What is older then goes day by day while recording.
         Task::Keep(long) => vec![(db::KEEP, long.clone())],
+        Task::Updates(on) => {
+            update::switch(shared, *on); // as in Settings, with all that belongs to it
+            vec![(update::ON, if *on { "1" } else { "0" }.into())]
+        }
         _ => return Ok(()),
     };
-    const FAILED: &str = "This could not be stored, so it holds only until Task Control ends.";
-    let writer = shared.writer.get().ok_or(FAILED)?;
+    const FAILED: &str = n!("This could not be stored, so it holds only until Task Control ends.");
+    let writer = shared.writer.get().ok_or(lang::get(FAILED))?;
     for (key, value) in &all {
         let msg = WriterMsg::Setting((*key).into(), value.clone());
-        writer.send(msg).map_err(|_| FAILED)?;
+        writer.send(msg).map_err(|_| lang::get(FAILED))?;
     }
     let (say, said) = channel();
     shared.write_db(Box::new(move |db| {
@@ -112,7 +120,7 @@ pub(super) fn store(shared: &Shared, task: &Task) -> Result<(), String> {
     // Without a history file the job is dropped, and this ends.
     match said.recv() {
         Ok(true) => Ok(()),
-        _ => Err(FAILED.into()),
+        _ => Err(lang::get(FAILED).into()),
     }
 }
 
@@ -126,6 +134,7 @@ pub(super) fn hand_over(shared: &Shared, to: &Path, done: &[Task]) -> Result<(),
             Task::Price(..) => &["price_kwh", "currency"][..],
             Task::Notify(_) => &[NOTIFY],
             Task::Keep(_) => &[db::KEEP],
+            Task::Updates(_) => &[update::ON],
             Task::Temp(_) => &["cpu_temp"],
             _ => &[],
         });
@@ -141,7 +150,7 @@ pub(super) fn hand_over(shared: &Shared, to: &Path, done: &[Task]) -> Result<(),
         db.close_clean();
         Some(())
     };
-    write().ok_or("The history that is there did not take this over.".into())
+    write().ok_or(t!("The history that is there did not take this over.").into())
 }
 
 /// The list of the last step.
@@ -150,7 +159,7 @@ pub(super) struct Run {
     working: AtomicBool,
 }
 
-const NOT_INSTALLED: &str = "This needs Task Control to be installed.";
+const NOT_INSTALLED: &str = n!("This needs Task Control to be installed.");
 
 impl Run {
     pub fn new(tasks: Vec<Task>) -> Arc<Run> {
@@ -177,7 +186,10 @@ impl Run {
     /// All of it is done, and it was nothing but settings.
     pub fn only_settings(&self) -> bool {
         let quick = |l: &(Task, State)| {
-            matches!(l.0, Task::Price(..) | Task::Notify(_) | Task::Keep(_)) && l.1 == State::Done
+            matches!(
+                l.0,
+                Task::Price(..) | Task::Notify(_) | Task::Keep(_) | Task::Updates(_)
+            ) && l.1 == State::Done
         };
         !self.working() && lock(&self.lines).iter().all(quick)
     }
@@ -220,7 +232,11 @@ impl Run {
             for (task, state) in lock(&self.lines).iter_mut() {
                 let ours = matches!(
                     task,
-                    Task::Price(..) | Task::Notify(_) | Task::Keep(_) | Task::Temp(_)
+                    Task::Price(..)
+                        | Task::Notify(_)
+                        | Task::Keep(_)
+                        | Task::Updates(_)
+                        | Task::Temp(_)
                 );
                 if ours && *state == State::Done {
                     *state = State::Failed(why.clone());
@@ -251,7 +267,7 @@ impl Run {
                 for (n, (other, _)) in all.iter().enumerate() {
                     if *other == Task::Replace(true) {
                         let _ = jobs.run(shared, &Task::Replace(false), installed);
-                        self.set(n, State::Failed(NOT_INSTALLED.into()));
+                        self.set(n, State::Failed(lang::get(NOT_INSTALLED).into()));
                     }
                 }
             }

@@ -211,6 +211,31 @@ fn every_ask(app: u32) -> Vec<Ask> {
     all
 }
 
+/// The user's language changes nothing for an AI.
+#[test]
+fn every_answer_is_in_english() {
+    use crate::lang::{within, Lang};
+    let rig = Rig::new("english");
+    let app = rig.app();
+    let (key, _) = rig.client(Some(somebody()));
+    rig.db(|db| {
+        db.execute_batch(
+            "INSERT INTO event(t,until,kind,key,subject,detail,n,read)
+             VALUES(strftime('%s')-60,strftime('%s')-60,3,'a','Chatter','File: C:\\a.exe',1,0)",
+        )
+    });
+    let view = View::new(rig.shared.clone());
+    let asks = every_ask(app);
+    let events = asks.iter().find(|a| matches!(a, Ask::Events { .. }));
+    let answer = |ask| ask_for(&view, &mut Limits::default(), &key, ask).1;
+    let english = answer(events.unwrap());
+    assert!(
+        english.contains(crate::events::Kind::Camera.title()),
+        "{english}"
+    );
+    assert_eq!(within(Lang::German, || answer(events.unwrap())), english);
+}
+
 /// The user's rule: "it must not do any action by himself."
 #[test]
 fn no_question_does_anything() {
@@ -576,11 +601,13 @@ impl Translator {
         (error, answer.replace("\\\"", "\""))
     }
 
+    #[track_caller]
     fn fails(&mut self, tool: &str, args: &str, why: &str) {
         let (error, text) = self.call(tool, args);
         assert!(error && text.contains(why), "{text}");
     }
 
+    #[track_caller]
     fn works(&mut self, tool: &str, args: &str, what: &str) {
         let (error, text) = self.call(tool, args);
         assert!(!error && text.contains(what), "{text}");

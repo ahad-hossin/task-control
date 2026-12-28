@@ -43,10 +43,11 @@ use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows::Win32::UI::Shell::SHEvaluateSystemCommandTemplate;
 use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
 
+use crate::lang;
 use crate::reg::{self, Root};
 use crate::single::{own_token, process_sid, token_value, user_name, user_sid, wide, Sd};
 
-const NOT_A_PROGRAM: &str = "Type the name or path of a program";
+const NOT_A_PROGRAM: &str = n!("Type the name or path of a program");
 const HIGH_INTEGRITY: u32 = 0x3000;
 
 /// What a command means, to be shown before it is started. `run` starts exactly this.
@@ -113,7 +114,7 @@ pub fn browse() -> Option<String> {
 /// Says what a typed command starts: a program of Windows, one with that name in "App Paths", or
 /// the file at a full path. Blocks while a slow drive answers.
 pub fn find(command: &str) -> Result<Found, String> {
-    let refused = || NOT_A_PROGRAM.to_string();
+    let refused = || lang::get(NOT_A_PROGRAM).to_string();
     let command = command.trim();
     let (name, rest) = match command.strip_prefix('"') {
         Some(quoted) => quoted.split_once('"').ok_or_else(refused)?,
@@ -391,9 +392,9 @@ fn start_limited(
         if !limited(*process) || !user || ResumeThread(*thread) == u32::MAX {
             let _ = TerminateProcess(*process, 1);
             return Err(if user {
-                "Could not start it without administrator rights".into()
+                t!("Could not start it without administrator rights").into()
             } else {
-                "Could not start it as the user of this desktop".into()
+                t!("Could not start it as the user of this desktop").into()
             });
         }
         process
@@ -542,7 +543,7 @@ pub(crate) fn environment(process: HANDLE) -> Result<Vec<u16>, String> {
     // SAFETY: the handle is closed by `Owned`.
     let token = unsafe {
         OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token)
-            .map_err(|_| "Windows did not give the user's settings")?;
+            .map_err(|_| t!("Windows did not give the user's settings"))?;
         Owned::new(token)
     };
     environment_of(*token)
@@ -552,7 +553,7 @@ pub(crate) fn environment(process: HANDLE) -> Result<Vec<u16>, String> {
 pub(crate) fn environment_of(token: HANDLE) -> Result<Vec<u16>, String> {
     type Create = unsafe extern "system" fn(*mut *mut c_void, HANDLE, BOOL) -> BOOL;
     type Destroy = unsafe extern "system" fn(*const c_void) -> BOOL;
-    let failed = || "Windows did not give the user's settings".to_string();
+    let failed = || t!("Windows did not give the user's settings").to_string();
     // SAFETY: the types are those of the functions; only the system folder is searched. The block is
     // copied before it is destroyed.
     unsafe {

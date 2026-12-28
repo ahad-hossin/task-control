@@ -38,6 +38,7 @@ use crate::apps::{self, AppKind, AppMeta, Registry};
 use crate::control::{self, Activity, Prio};
 use crate::dump;
 use crate::facts::Sign;
+use crate::lang;
 use crate::model::*;
 use crate::pack;
 use crate::recorder::{lock, Query, Reply, Shared, Unknown, WriterMsg};
@@ -116,7 +117,7 @@ const RETRY: Duration = Duration::from_secs(10);
 const RECENT: i64 = 3600;
 /// Setting for all lists: "0" once the programs of Windows are listed like all others.
 const HIDE_KEY: &str = "hide_windows";
-const HIDE_TEXT: &str = "Hide Windows programs";
+const HIDE_TEXT: &str = n!("Hide Windows programs");
 
 /// One list row.
 #[derive(Clone, PartialEq, Debug)]
@@ -1695,25 +1696,29 @@ pub(super) fn store(shared: &Shared, key: &str, value: &str) {
     }
 }
 
-/// The check box for it, 28 high, with its right end at `right`. Returns its left end.
+/// The check box for it, 28 high, with its right end at `right`. Its text takes two lines where `room`
+/// is too small. Returns its left end.
 pub fn draw_hide(
     g: &mut Gfx,
     ui: &mut Ui,
     id: u32,
-    (right, y): (f32, f32),
+    (right, y, room): (f32, f32, f32),
     on: bool,
     t: &Theme,
 ) -> f32 {
-    let w = g.text_width(HIDE_TEXT, TEXT).ceil() + 29.0;
+    let text = lang::get(HIDE_TEXT);
+    let mut w = g.text_width(text, TEXT).ceil() + 29.0;
+    if w > room {
+        w = parts::half_width(g, text, font(12, 400)) + 29.0;
+    }
     let at = rect(right - w, y, w, 28.0);
-    kit::check(g, ui, id, at, HIDE_TEXT, on, t);
+    kit::check(g, ui, id, at, text, on, t);
     at.x
 }
 
 /// What stands for `n` of them.
 pub fn windows_text(n: usize) -> String {
-    let many = if n == 1 { "" } else { "s" };
-    format!("Windows, {n} program{many}")
+    tn!(n, "Windows, {n} program", "Windows, {n} programs")
 }
 
 // --- Drawing ---
@@ -1721,29 +1726,29 @@ pub fn windows_text(n: usize) -> String {
 fn measure_name(measure: Measure) -> &'static str {
     match measure {
         Measure::Cpu | Measure::Temp => "CPU", // see `app_value`
-        Measure::Mem => "Memory",
-        Measure::Disk => "Disk",
+        Measure::Mem => t!("Memory"),
+        Measure::Disk => t!("Disk"),
         Measure::Gpu => "GPU",
-        Measure::Net => "Net",
-        Measure::Procs => "Processes",
-        Measure::Power => "Power",
+        Measure::Net => t!("Net"),
+        Measure::Procs => t!("Processes"),
+        Measure::Power => t!("Power"),
     }
 }
 
 fn sort_name(by: SortBy, measure: Measure) -> &'static str {
     match by {
         SortBy::Measure => measure_name(measure),
-        SortBy::Publisher => "Publisher",
-        SortBy::AppType => "App type",
-        SortBy::Priority => "CPU priority",
+        SortBy::Publisher => t!("Publisher"),
+        SortBy::AppType => t!("App type"),
+        SortBy::Priority => t!("CPU priority"),
     }
 }
 
 fn group_name(kind: AppKind) -> &'static str {
     match kind {
-        AppKind::App => "Apps",
-        AppKind::Background => "Background processes",
-        AppKind::Windows => "Windows",
+        AppKind::App => t!("Apps"),
+        AppKind::Background => t!("Background processes"),
+        AppKind::Windows => "Windows", // lang: no
     }
 }
 
@@ -1807,11 +1812,11 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     let s = &mut m.list;
     if s.lines.is_empty() {
         let query = s.search.text.trim();
-        let found_none = format!("No app matches \u{201C}{query}\u{201D}");
+        let found_none = tf!("No app matches \u{201C}{query}\u{201D}", query = query);
         let (what, button) = if !s.rows.is_empty() {
-            ((found_none.as_str(), ""), Some((RESET, "Clear search")))
+            ((found_none.as_str(), ""), Some((RESET, t!("Clear search"))))
         } else if waiting || s.own.is_some() && s.asked.is_some() {
-            (("Reading history", ""), None)
+            ((t!("Reading history"), ""), None)
         } else if let Some(own) = s
             .own
             .as_ref()
@@ -1819,13 +1824,13 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         {
             (own::nothing(own, &view), None)
         } else if view.pinned.is_some() && s.failed.is_some() {
-            let more = "Its file cannot be used now. This tries again by itself.";
-            (("The history cannot be read", more), None)
+            let more = t!("Its file cannot be used now. This tries again by itself.");
+            ((t!("The history cannot be read"), more), None)
         } else if view.pinned.is_some() {
-            let more = "The PC may have been off, or recording was paused.";
-            (("No apps were recorded at this time", more), None)
+            let more = t!("The PC may have been off, or recording was paused.");
+            ((t!("No apps were recorded at this time"), more), None)
         } else {
-            (("Waiting for values from Windows", ""), None)
+            ((t!("Waiting for values from Windows"), ""), None)
         };
         parts::say(g, ui, NOTE, r, what, button, t);
         return;
@@ -1854,8 +1859,8 @@ fn columns(g: &mut Gfx, r: Rect, measure: Measure) -> Columns {
     // The widest value that is common: the bars stay in one column when values change.
     let room = match measure {
         Measure::Cpu | Measure::Gpu | Measure::Temp => "88.8%",
-        Measure::Mem => "888 MB",
-        Measure::Disk | Measure::Net => "888 MB/s",
+        Measure::Mem => "888 MB",                   // lang: no
+        Measure::Disk | Measure::Net => "888 MB/s", // lang: no
         Measure::Procs => "888",
         Measure::Power => "~88.8 W",
     };
@@ -1870,37 +1875,60 @@ fn columns(g: &mut Gfx, r: Rect, measure: Measure) -> Columns {
 
 impl State {
     fn draw_search(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, measure: Measure, t: &Theme) {
-        let text = match self.table.on {
-            true => "Columns".into(),
-            false => format!("Sort by: {}", sort_name(self.by, measure)),
+        let name = match self.table.on {
+            true => t!("Columns").into(),
+            false => tf!("Sort by: {name}", name = sort_name(self.by, measure)),
         };
-        let w = kit::choice_width(g, &text);
+        let paused_w = g.text_width(t!("Paused"), COUNT).ceil() + 35.0;
+        // What the field needs at least, and the pill beside it.
+        let search = g.text_width(t!("Search"), parts::TEXT).ceil() + 49.0;
+        let least = search
+            + if self.paused {
+                paused_w + parts::GAP
+            } else {
+                0.0
+            };
+        let hide_w = parts::half_width(g, lang::get(HIDE_TEXT), font(12, 400)) + 29.0;
+        // The words before the order go when there is no room, and the check box takes two lines.
+        let mut text = name.as_str();
+        if !self.table.on && r.w - kit::choice_width(g, text) - 24.0 - hide_w < least {
+            text = sort_name(self.by, measure);
+        }
+        let w = kit::choice_width(g, text);
         let sort = rect(r.x + r.w - w, r.y + 2.0, w, 28.0);
-        let mut end = draw_hide(g, ui, HIDE, (sort.x - 12.0, sort.y), self.hide, t) - 12.0;
+        let place = (sort.x - 12.0, sort.y, sort.x - 24.0 - r.x - least);
+        let mut end = draw_hide(g, ui, HIDE, place, self.hide, t) - 12.0;
         let paused = self.paused.then(|| {
-            let w = g.text_width("Paused", COUNT).ceil() + 35.0;
+            let w = paused_w;
             let pill = rect(end - w, r.y + 4.0, w, 24.0);
             g.rrect(pill, 12.0, Some(t.accent), None);
             let icon = rect(pill.x + 9.0, pill.y + 6.0, 12.0, 12.0);
             g.icon("pause", icon, t.on_accent);
             let at = rect(icon.x + 16.0, pill.y, w - 25.0, pill.h);
-            g.text("Paused", at, COUNT, t.on_accent, Align::Left);
+            g.text(t!("Paused"), at, COUNT, t.on_accent, Align::Left);
             end = pill.x - parts::GAP;
             pill
         });
         let field = rect(r.x, r.y, (end - r.x).max(0.0), r.h);
-        let words = match self.table.on {
-            true => ("magnifier", "Search name, publisher or PID", "Search apps"),
-            false => ("magnifier", "Search", "Search apps"),
-        };
+        let mut hint = t!("Search");
+        let long = t!("Search name, publisher or PID");
+        if self.table.on && g.text_width(long, parts::TEXT) <= field.w - 48.0 {
+            hint = long;
+        }
+        let words = ("magnifier", hint, t!("Search apps"));
         parts::field(g, ui, SEARCH_ID, field, &self.search, words, CLEAR, t);
         if let Some(at) = paused {
-            ui.add(Widget::new(PAUSED, Role::Text, at, "The list is paused"));
+            ui.add(Widget::new(
+                PAUSED,
+                Role::Text,
+                at,
+                t!("The list is paused"),
+            ));
         }
         if self.table.on {
             return self.table.draw_choice(g, ui, sort, t);
         }
-        kit::choice(g, ui, SORT, sort, &text, text.clone(), t);
+        kit::choice(g, ui, SORT, sort, text, name.as_str(), t);
         if take(&mut self.menu) {
             let item = |(i, by): (usize, &SortBy)| {
                 let action = SORT_BY + i as u32;
@@ -1908,7 +1936,7 @@ impl State {
             };
             let mut items: Vec<MenuItem> = SORTS.iter().enumerate().map(item).collect();
             items.push(MenuItem::separator());
-            items.push(MenuItem::note("Hold Ctrl to pause the list"));
+            items.push(MenuItem::note(t!("Hold Ctrl to pause the list")));
             ui.open_menu(Menu {
                 owner: SORT,
                 anchor: sort,
@@ -2001,18 +2029,22 @@ impl State {
                 Line::Actions(i) => {
                     let row = &self.rows[i];
                     let pause = if row.state.paused {
-                        ("Resume", Verb::Resume)
+                        (t!("Resume"), Verb::Resume)
                     } else {
-                        ("Suspend", Verb::Suspend)
+                        (t!("Suspend"), Verb::Suspend)
                     };
                     let set = Verb::Priority(Some(Prio::Normal));
                     // One that is set can be taken away.
                     let fixed = |why: Option<String>| why.filter(|_| row.state.prio.is_none());
                     let buttons = [
-                        (END, "End", why_not(shared, row.app, Verb::Kill)),
+                        (END, t!("End", "verb"), why_not(shared, row.app, Verb::Kill)),
                         (SUSPEND, pause.0, why_not(shared, row.app, pause.1)),
-                        (PRIORITY, "Priority", fixed(why_not(shared, row.app, set))),
-                        (DETAILS, "Details", None),
+                        (
+                            PRIORITY,
+                            t!("Priority"),
+                            fixed(why_not(shared, row.app, set)),
+                        ),
+                        (DETAILS, t!("Details"), None),
                     ];
                     let mut x = indent;
                     let mut reason = None;
@@ -2035,8 +2067,8 @@ impl State {
                     // Why a button is gray, or else how the app did in the time shown.
                     let room = rect(x + 8.0, y, (columns.right - x - 8.0).max(0.0), ROW_H);
                     if let Some(why) = reason {
-                        g.text(&why, room, SMALL, t.text_secondary, Align::Left);
-                    } else if room.w >= columns.bar.1 {
+                        parts::lines(g, &why, room, SMALL, t.text_secondary);
+                    } else if x <= columns.bar.0 {
                         let blind = self.snap.unknown.gpu_apps.contains(&row.app);
                         if measure != Measure::Gpu || !blind {
                             let area = rect(columns.bar.0, y + 6.0, columns.bar.1, 23.0);
@@ -2064,9 +2096,9 @@ impl State {
                 }
                 Line::MoreProcs(n) => {
                     let text = if self.all_procs {
-                        "Show fewer".to_string()
+                        t!("Show fewer").to_string()
                     } else {
-                        format!("Show all {n} processes")
+                        tf!("Show all {n} processes", n = n)
                     };
                     let w = parts::plain_width(g, &text);
                     // Its text begins where those above it do.
@@ -2077,11 +2109,13 @@ impl State {
                     }
                 }
                 Line::Quiet(n) => {
-                    let many = if n == 1 { "app" } else { "apps" };
-                    let verb = if self.show_quiet { "Hide" } else { "Show" };
-                    let text = format!("{verb} {n} quiet {many}");
+                    let text = match self.show_quiet {
+                        true => tn!(n, "Hide {n} quiet app", "Hide {n} quiet apps"),
+                        false => tn!(n, "Show {n} quiet app", "Show {n} quiet apps"),
+                    };
                     let look = (TEXT, t.text_secondary);
-                    draw_fold(g, ui, (QUIET, self.show_quiet), all, &text, look, t);
+                    let end = r.x + r.w;
+                    draw_fold(g, ui, (QUIET, self.show_quiet), all, (&text, end), look, t);
                     ui.add(Widget {
                         action: QUIET,
                         ..Widget::new(QUIET, Role::Button, seen, text)
@@ -2097,9 +2131,10 @@ impl State {
                         false => (TEXT, t.text_secondary),
                     };
                     let text = windows_text(n);
-                    draw_fold(g, ui, (WINDOWS, self.show_windows), all, &text, look, t);
+                    let words = (text.as_str(), columns.bar.0 - 8.0);
+                    draw_fold(g, ui, (WINDOWS, self.show_windows), all, words, look, t);
                     draw_value(g, all, &columns, sum, (unit, self.whole), look.1, t);
-                    let value = sum.map_or("unknown".into(), |v| unit_text(unit, v));
+                    let value = sum.map_or(t!("unknown").into(), |v| unit_text(unit, v));
                     ui.add(Widget {
                         action: WINDOWS,
                         value: format!("{} {value}", measure_name(measure)),
@@ -2113,13 +2148,14 @@ impl State {
     }
 }
 
-/// A line that stands for other rows: an arrow that says whether they are shown, and its text.
+/// A line that stands for other rows: an arrow that says whether they are shown, and its text, which
+/// has room up to `end`.
 fn draw_fold(
     g: &mut Gfx,
     ui: &Ui,
     (id, open): (u32, bool),
     r: Rect,
-    text: &str,
+    (text, end): (&str, f32),
     (font, ink): (Font, Color),
     t: &Theme,
 ) {
@@ -2134,8 +2170,9 @@ fn draw_fold(
         rect(r.x + 3.0, r.y + r.h / 2.0 - 7.0, 14.0, 14.0),
         ink,
     );
-    let at = rect(r.x + INDENT, r.y, (r.w - INDENT).max(0.0), r.h);
-    g.text(text, at, font, ink, Align::Left);
+    let x = r.x + INDENT;
+    let at = rect(x, r.y, (end - x).max(0.0), r.h);
+    parts::lines(g, text, at, font, ink);
 }
 
 /// Whether the last widget is open in place. `Ui::add` takes `expanded` for that of a menu.
@@ -2145,26 +2182,35 @@ fn set_expanded(ui: &mut Ui, open: bool) {
     }
 }
 
+/// A word within what a screen reader says: in small letters in English, where no noun needs a
+/// capital.
+pub fn lower(word: &str) -> String {
+    match lang::now() {
+        lang::Lang::English => word.to_lowercase(),
+        _ => word.into(),
+    }
+}
+
 /// What is in force for an app, in words for `draw_marks` and for a screen reader.
 pub fn state_marks(state: &control::State) -> Vec<&'static str> {
     let prio = state.prio.map(|p| match p {
-        Prio::Low => "Low priority",
-        Prio::BelowNormal => "Below normal priority",
-        Prio::Normal => "Normal priority",
-        Prio::AboveNormal => "Above normal priority",
-        Prio::High => "High priority",
+        Prio::Low => t!("Low priority"),
+        Prio::BelowNormal => t!("Below normal priority"),
+        Prio::Normal => t!("Normal priority"),
+        Prio::AboveNormal => t!("Above normal priority"),
+        Prio::High => t!("High priority"),
     });
     [
         state.paused.then_some(match state.partly {
-            true => "Partly suspended",
-            false => "Suspended",
+            true => t!("Partly suspended"),
+            false => t!("Suspended"),
         }),
         // `Some(false)` is only wanted: another program took it out of Windows.
-        (state.disabled == Some(true)).then_some("Disabled"),
-        (state.blocked == Some(true)).then_some("No network"),
+        (state.disabled == Some(true)).then_some(t!("Disabled")),
+        (state.blocked == Some(true)).then_some(t!("No network")),
         [state.disabled, state.blocked]
             .contains(&Some(false))
-            .then_some("Rule removed"),
+            .then_some(t!("Rule removed")),
         prio,
     ]
     .into_iter()
@@ -2190,17 +2236,17 @@ pub fn activity_icons(last: &[i64; 4], now: i64) -> Vec<Use> {
         (
             Activity::Mic,
             "microphone",
-            ["uses the microphone", "used the microphone"],
+            [t!("uses the microphone"), t!("used the microphone")],
         ),
         (
             Activity::Camera,
             "camera",
-            ["uses the camera", "used the camera"],
+            [t!("uses the camera"), t!("used the camera")],
         ),
         (
             Activity::Location,
             "map_point",
-            ["uses your location", "used your location"],
+            [t!("uses your location"), t!("used your location")],
         ),
     ];
     let one = |(kind, icon, text): (Activity, &'static str, [&'static str; 2])| {
@@ -2276,11 +2322,13 @@ pub fn marks_width(g: &mut Gfx, words: &[&str]) -> f32 {
 pub fn spoken_marks(state: &control::State, uses: &[Use]) -> String {
     let mut out = String::new();
     for mark in state_marks(state) {
-        out = format!("{out}, {}", mark.to_lowercase());
+        out = format!("{out}, {}", lower(mark));
     }
     for one in uses {
-        let when = if one.now { "now" } else { "in the last hour" };
-        out = format!("{out}, {} {when}", one.text);
+        out = match one.now {
+            true => tf!("{out}, {what} now", out = out, what = one.text),
+            false => tf!("{out}, {what} in the last hour", out = out, what = one.text),
+        };
     }
     out
 }
@@ -2297,20 +2345,26 @@ fn unit_text((measure, sums): (Measure, bool), v: u64) -> String {
 /// What a screen reader says after the name.
 fn spoken(row: &RowVm, uses: &[Use], unit: (Measure, bool)) -> String {
     let measure = unit.0;
-    let value = row.value.map_or("unknown".into(), |v| unit_text(unit, v));
+    let value = row
+        .value
+        .map_or(t!("unknown").into(), |v| unit_text(unit, v));
     let mut out = format!("{} {value}", measure_name(measure));
     if !row.publisher.is_empty() {
         out = format!("{out}, {}", row.publisher);
     }
     if row.kind == AppKind::Windows {
-        out += ", part of Windows";
+        out += t!(", part of Windows");
     }
     if measure != Measure::Procs && row.procs > 0 {
-        let many = if row.procs == 1 { "" } else { "es" };
-        out = format!("{out}, {} process{many}", row.procs);
+        out = tn!(
+            n = row.procs,
+            "{out}, {n} process",
+            "{out}, {n} processes",
+            out = out
+        );
     }
     if !row.running {
-        out += ", not running now";
+        out += t!(", not running now");
     }
     out + &spoken_marks(&row.state, uses)
 }
@@ -2419,7 +2473,7 @@ fn draw_row(
         _ => (marks_width(g, &words) + 10.0).min((end - x) * 0.5),
     };
     let word = match (row.unsigned, marked) {
-        (true, _) => Some("Unsigned"),
+        (true, _) => Some(t!("Unsigned")),
         (_, true) => Some(group_name(AppKind::Windows)),
         _ => None,
     };

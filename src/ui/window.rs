@@ -28,6 +28,7 @@ use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETAUTOHIDEBAREX, APPBARDAT
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::events;
+use crate::lang;
 use crate::place;
 use crate::recorder::{lock, Notice, Query, Reply, Shared, WriterMsg};
 use crate::steady;
@@ -45,11 +46,13 @@ use crate::ui::widgets::{
     high_contrast_theme, inside, popup, rule, Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID,
     WINDOW_IDS,
 };
-use crate::ui::{ai_panel, make_icon, notifications, settings, uia};
+use crate::ui::{actions, ai_panel, make_icon, notifications, settings, uia};
 use crate::ui::{WM_QUERY_DONE, WM_SETTINGS, WM_TICK};
+use crate::update::{self, Shown, Version};
 use ground::Ground;
 
 mod ground;
+mod offer;
 
 /// Runs (`lparam` 0) or focuses (`lparam` 1) the widget whose ID is `wparam`. For `uia`.
 pub const WM_WIDGET: u32 = WM_APP + 16;
@@ -130,6 +133,12 @@ pub const ABOUT: u32 = WINDOW_IDS + 0x40;
 pub const EXIT: u32 = WINDOW_IDS + 0x41;
 /// Action of "Run the setup again" in the About card.
 const SETUP: u32 = WINDOW_IDS + 0x42;
+/// "Check now" in the About card, and what stands there instead when there is something to do. See
+/// `offer.rs`.
+const CHECK: u32 = WINDOW_IDS + 0x43;
+/// What the About card says of updates, and how much of a download is here.
+const UPDATE_TEXT: u32 = WINDOW_IDS + 0x44;
+const UPDATE_LOADED: u32 = WINDOW_IDS + 0x45;
 /// Plus the place in `MODES`.
 pub const THEME: u32 = WINDOW_IDS + 0x50;
 /// Plus the place in `ACCENTS`. Changes the accent of the theme that is shown.
@@ -149,17 +158,17 @@ const BARS_WAIT: Duration = Duration::from_millis(100);
 
 /// Setting, name for the user, mode.
 pub const MODES: [(&str, &str, Mode); 3] = [
-    ("light", "Light", Mode::Light),
-    ("dark", "Dark", Mode::Dark),
-    ("system", "System", Mode::System),
+    ("light", n!("Light"), Mode::Light),
+    ("dark", n!("Dark"), Mode::Dark),
+    ("system", n!("System"), Mode::System),
 ];
 pub const ACCENTS: [(&str, &str, Accent); 6] = [
-    ("teal", "Teal", Accent::Teal),
-    ("purple", "Purple", Accent::Purple),
-    ("blue", "Blue", Accent::Blue),
-    ("green", "Green", Accent::Green),
-    ("orange", "Orange", Accent::Orange),
-    ("pink", "Pink", Accent::Pink),
+    ("teal", n!("Teal"), Accent::Teal),
+    ("purple", n!("Purple"), Accent::Purple),
+    ("blue", n!("Blue"), Accent::Blue),
+    ("green", n!("Green"), Accent::Green),
+    ("orange", n!("Orange"), Accent::Orange),
+    ("pink", n!("Pink"), Accent::Pink),
 ];
 /// Setting keys. The accent of the light theme is at `ACCENT_KEYS[0]`, of the dark one at 1.
 const PLACE_KEY: &str = "window";
@@ -226,6 +235,9 @@ struct Saved {
 type Open = (HWND, Rc<RefCell<Window>>);
 
 thread_local! {
+    /// For the window that opens next, as it begins again in another language: page, whether
+    /// Settings is open, and whether the keyboard is in use.
+    static RESUME: Cell<Option<(Page, bool, bool)>> = const { Cell::new(None) };
     static SAVED: Cell<Saved> = const {
         Cell::new(Saved { place: None, mode: None, accents: [None; 2] })
     };
@@ -349,6 +361,8 @@ pub struct Window {
     reveal: bool,
     /// What the strip over the page says, until it is closed or Notifications is opened.
     strip: Option<notifications::Strip>,
+    /// Updates: what there is to see, and the strip above the page.
+    update: offer::State,
     /// Numbers in the navigation bar, as last drawn.
     badges: [u32; 5],
     /// Made by the first paint, and again after it was lost.
@@ -419,6 +433,22 @@ impl Window {
         let _ = unsafe { DestroyWindow(hwnd) };
     }
 
+    /// Notes where the user is, for the window that is opened after this one is closed. False
+    /// when this one cannot go now.
+    pub fn remember(hwnd: HWND) -> bool {
+        let mut can = false;
+        change(hwnd, |win| {
+            can = win.dialogs.is_empty() && win.setup.is_none();
+            if can {
+                let now = place_of(hwnd);
+                update_saved(|s| s.place = now.or(s.place));
+                let settings = win.owner_of_panel() == Some(Panel::Settings.owner());
+                RESUME.set(Some((win.page, settings, win.ui.keyboard)));
+            }
+        });
+        can
+    }
+
     fn new(shared: Arc<Shared>, make: Make, dpi_override: Option<u32>) -> Window {
         let screen = (make.page)(Page::Monitor, &shared);
         let mut win = Window {
@@ -451,6 +481,7 @@ impl Window {
             restore: false,
             reveal: false,
             strip: None,
+            update: offer::State::default(),
             badges: [0; 5],
             gfx: None,
             lost: 0,
@@ -483,9 +514,18 @@ impl Window {
             icons: Vec::new(),
         };
         win.retheme();
+        win.read_update();
         // Something was done there that made the program begin again.
         if place::has_news() {
             win.open_panel(Panel::Setting(settings::Row::History));
+        }
+        if let Some((page, settings, keyboard)) = RESUME.take() {
+            win.ui.keyboard = keyboard;
+            win.go(page);
+            if settings {
+                win.open_panel(Panel::Setting(settings::Row::Language));
+                win.slide.set(1.0);
+            }
         }
         win.greet();
         win
@@ -781,6 +821,7 @@ impl Window {
             a if owner(a) == Some(welcome::OWNER) => {
                 self.send(Spot::Setup, &Event::Action(a));
             }
+            a if self.act_update(a) => {}
             a => {
                 if let Some(screen) = self.holder(a) {
                     screen.on_event(&Event::Action(a));
@@ -1123,16 +1164,17 @@ impl Window {
     }
 
     fn cog_items(&self) -> Vec<MenuItem> {
-        let mut items = vec![MenuItem::note("Theme")];
+        let mut items = vec![MenuItem::note(t!("Theme"))];
         for (i, (_, name, mode)) in MODES.iter().enumerate() {
-            items.push(MenuItem::new(*name, THEME + i as u32).checked(*mode == self.mode));
+            items
+                .push(MenuItem::new(lang::get(name), THEME + i as u32).checked(*mode == self.mode));
         }
-        items.extend([MenuItem::separator(), MenuItem::note("Accent")]);
+        items.extend([MenuItem::separator(), MenuItem::note(t!("Accent"))]);
         let dark = self.theme.dark;
         let mode = if dark { Mode::Dark } else { Mode::Light };
         for (i, (_, name, accent)) in ACCENTS.iter().enumerate() {
             items.push(
-                MenuItem::new(*name, ACCENT + i as u32)
+                MenuItem::new(lang::get(name), ACCENT + i as u32)
                     .checked(*accent == self.accents[usize::from(dark)])
                     .swatch(theme::resolve(mode, *accent).accent),
             );
@@ -1140,19 +1182,19 @@ impl Window {
         items.extend([
             MenuItem::separator(),
             MenuItem::note(self.history_size()),
-            MenuItem::new("About", ABOUT),
-            MenuItem::new("Exit", EXIT),
+            MenuItem::new(t!("About"), ABOUT),
+            MenuItem::new(t!("Exit"), EXIT),
         ]);
         items
     }
 
     fn history_size(&self) -> String {
         let Some(dir) = &self.shared.data_dir else {
-            return "History: off".into();
+            return t!("History: off").into();
         };
         let size = |name: &str| std::fs::metadata(dir.join(name)).map_or(0, |m| m.len());
         let bytes = size("history.db") + size("history.db-wal");
-        format!("History: {} MB", bytes.div_ceil(1 << 20))
+        tf!("History: {size} MB", size = bytes.div_ceil(1 << 20))
     }
 
     // --- Input. Points are in DIPs. ---
@@ -1186,7 +1228,7 @@ impl Window {
         if self.panel_rect(size).is_some_and(|r| inside(r, x, y)) {
             Some(Spot::Panel)
         } else {
-            inside(content(size), x, y).then_some(Spot::Page)
+            inside(self.below_strip(size), x, y).then_some(Spot::Page)
         }
     }
 
@@ -1503,7 +1545,7 @@ impl Window {
         g.begin(self.under(&t, self.clear));
         self.ui.down = self.press;
         let page = self.draw_page(g, size, zoomed, self.clear, &t);
-        let r = content(size);
+        let r = self.below_strip(size);
         let panel = self.panel_rect(size);
         if let Some(p) = panel {
             self.ui.cover(page, p);
@@ -1514,7 +1556,7 @@ impl Window {
         let aside = (1.0 - slide) * (panel_area(size).w + SHADE);
         if let Some(p) = panel {
             g.moved((aside, 0.0), 1.0);
-            self.draw_panel(g, p, r, &t);
+            self.draw_panel(g, p, content(size), &t);
             g.moved((0.0, 0.0), 1.0);
         }
         self.draw_strip(g, beside(r, panel), &t);
@@ -1545,7 +1587,7 @@ impl Window {
         let Some(strip) = &self.strip else { return };
         let (text, act) = (&strip.text, strip.act.map(|a| a.0));
         self.ui.strip.clone_from(text);
-        let show_w = kit::button_width(g, "Show");
+        let show_w = kit::button_width(g, t!("Show"));
         let act_w = act.map_or(0.0, |label| kit::button_width(g, label) + 8.0);
         let text_w = g.text_width(text, font(14, 500)).ceil() + 1.0;
         // Beside a panel in a small window there is no room for the words.
@@ -1580,16 +1622,16 @@ impl Window {
             &mut self.ui,
             STRIP_SHOW,
             show,
-            "Show",
+            t!("Show"),
             Look::Plain,
             true,
             t,
         );
         if let Some(w) = self.ui.widgets.last_mut() {
-            w.name = "Show in Alerts".into();
+            w.name = t!("Show in Alerts").into();
         }
         let icon = ("close", 14.0);
-        kit::icon_button(g, &mut self.ui, STRIP_CLOSE, close, icon, "Close", t);
+        kit::icon_button(g, &mut self.ui, STRIP_CLOSE, close, icon, t!("Close"), t);
     }
 
     /// The menu, card or dialog in front, or the last one on its way out. It grows out of what
@@ -1630,7 +1672,7 @@ impl Window {
         g.frost(Some(usize::from(g.has_glass(1))));
         let mut draw = |ui: &mut Ui| match &front {
             Front::Menu(menu) => menu.draw(g, ui, size, t),
-            Front::About => draw_about(g, ui, size, t),
+            Front::About => draw_about(g, ui, size, self.update.in_about(&self.shared), t),
             Front::Dialog(dialog, checked) => dialog.draw(g, ui, size, *checked, t),
         };
         if open {
@@ -1664,9 +1706,9 @@ impl Window {
         if open {
             let title = |w: &Widget| [MIN, MAX, CLOSE].contains(&w.id);
             self.ui.widgets.retain(title);
-            setup.draw(g, &mut self.ui, below, t);
+            self.dirty |= setup.draw(g, &mut self.ui, below, t);
         } else {
-            self.ui.only_drawn(|ui| setup.draw(g, ui, below, t));
+            self.ui.only_drawn(|ui| _ = setup.draw(g, ui, below, t));
         }
         g.frost(None);
         g.moved((0.0, 0.0), 1.0);
@@ -1715,6 +1757,8 @@ impl Window {
         self.draw_rail(g, h, t);
         let page = self.ui.widgets.len();
         g.push_clip(r);
+        self.draw_offer(g, r, t);
+        let r = self.below_strip(size);
         self.screen.draw(g, &mut self.ui, r, t);
         g.pop_clip();
         page
@@ -1797,7 +1841,7 @@ impl Window {
                     rect(x - 5.0, mid - 14.0, 28.0, 28.0),
                     ("alt_arrow_left", 20.0),
                 );
-                kit::icon_button(g, &mut self.ui, *id, at, icon, "Back to Settings", t);
+                kit::icon_button(g, &mut self.ui, *id, at, icon, t!("Back to Settings"), t);
             }
             TitleIcon::App { app, path } => self.ui.icons.draw(g, *app, path, icon, t),
         }
@@ -1815,7 +1859,7 @@ impl Window {
             PANEL_CLOSE,
             close,
             ("close", 18.0),
-            "Close panel",
+            t!("Close panel"),
             t,
         );
         let line = p.y + HEAD_H - 0.5;
@@ -1878,7 +1922,7 @@ impl Window {
     /// when `dirty` is set, a menu or card is open, the screen does not say `over`, or `Gfx` has
     /// let it go, which it does for a new size or scale.
     fn frame_over(&mut self, g: &mut Gfx, size: (f32, f32)) -> bool {
-        let r = beside(content(size), self.panel_rect(size));
+        let r = beside(self.below_strip(size), self.panel_rect(size));
         if self.top_layer(r).is_none() || !g.begin_over() {
             return false;
         }
@@ -1913,9 +1957,13 @@ impl Window {
 
         let scale = g.scale();
         let names = [
-            "Minimize",
-            if zoomed { "Restore" } else { "Maximize" },
-            "Close",
+            t!("Minimize"),
+            if zoomed {
+                t!("Restore")
+            } else {
+                t!("Maximize")
+            },
+            t!("Close"),
         ];
         for (i, r) in title_buttons(w).into_iter().enumerate() {
             let id = MIN + i as u32;
@@ -1981,8 +2029,8 @@ impl Window {
             })
             .collect();
         let y = h - 8.0 - RAIL_ITEM.0;
-        items.push((None, RUN, "play", "Run", y - RAIL_ITEM.1));
-        items.push((None, COG, "settings", "Settings", y));
+        items.push((None, RUN, "play", t!("Run"), y - RAIL_ITEM.1));
+        items.push((None, COG, "settings", t!("Settings"), y));
         for (page, id, icon, name, y) in items {
             let open = panel == Some(below(id).owner()) || menu && id == COG;
             let on = page.map_or(open, |p| p == self.page);
@@ -2002,7 +2050,19 @@ impl Window {
                 let ink = self.ui.heat(id).min(1.0);
                 (400, kit::mix(t.text_secondary, t.text, ink))
             };
-            g.text(name, label, font(11, weight), ink, Align::Center);
+            let fits = g.text_width(name, font(11, weight)).ceil() <= RAIL_W - 2.0;
+            let look = font(if fits { 11 } else { 10 }, weight);
+            g.text(name, label, look, ink, Align::Center);
+            // The number of a page; Settings has only a dot.
+            let new = id == COG && self.update.is_new();
+            if new {
+                let dot = rect(at.x + 13.0, at.y - 3.0, 10.0, 10.0);
+                g.rrect(dot, 5.0, Some(t.event_badge), Some((t.panel, 1.5)));
+            }
+            let name = match new {
+                true => t!("Settings, a new version is ready"),
+                false => name,
+            };
             let badge = page.map_or(0, |p| self.badges[p as usize]);
             if badge > 0 {
                 let text = match badge {
@@ -2020,7 +2080,7 @@ impl Window {
                 expanded: page.is_none().then_some(false),
                 value: match badge {
                     0 => String::new(),
-                    n => format!("{n} new"),
+                    n => tf!("{n} new", n = n),
                 },
                 ..Widget::new(id, page.map_or(Role::Button, |_| Role::Tab), r, name)
             });
@@ -2214,6 +2274,7 @@ impl Window {
                 let keys = take(&mut self.failed);
                 self.ask(keys);
                 self.greet();
+                self.read_update();
                 self.looked = None;
                 self.send(Spot::Panel, &Event::QueryDone); // Settings shows more than it stores
                 self.dirty = true;
@@ -2258,23 +2319,33 @@ impl Window {
 }
 
 /// The About card.
-fn draw_about(g: &mut Gfx, ui: &mut Ui, (w, h): (f32, f32), t: &Theme) {
-    const LINES: [(&str, bool); 12] = [
-        (concat!("Version ", env!("CARGO_PKG_VERSION")), false),
-        ("Icons", true),
-        ("Solar by 480 Design, CC BY 4.0, recolored", false),
+fn draw_about(
+    g: &mut Gfx,
+    ui: &mut Ui,
+    (w, h): (f32, f32),
+    news: Option<offer::InAbout>,
+    t: &Theme,
+) {
+    // Credits and licences stay as their owners word them.
+    const LINES: [(&str, bool); 13] = [
+        (n!("Source code"), true),
+        ("github.com/ahad-hossin/task-control, GPL-3.0", false), // lang: no
+        (n!("Icons"), true),
+        ("Solar by 480 Design, CC BY 4.0, recolored", false), // lang: no
         ("https://creativecommons.org/licenses/by/4.0/", false),
-        ("Font", true),
-        ("Roboto, SIL Open Font License 1.1", false),
-        ("Copyright 2011 The Roboto Project Authors", false),
-        ("Database", true),
-        ("SQLite, public domain", false),
-        ("Motion and glass", true),
-        ("Parts of Smooth, MIT License", false),
-        ("Copyright (c) 2026 Smooth contributors", false),
+        (n!("Font"), true),
+        ("Roboto, SIL Open Font License 1.1", false), // lang: no
+        ("Copyright 2011 The Roboto Project Authors", false), // lang: no
+        (n!("Database"), true),
+        ("SQLite, public domain", false), // lang: no
+        (n!("Motion and glass"), true),
+        ("Parts of Smooth, MIT License", false), // lang: no
+        ("Copyright (c) 2026 Smooth contributors", false), // lang: no
     ];
     g.dim();
-    let (cw, ch) = (400.0f32.min(w - 16.0), 458.0f32.min(h - 16.0));
+    let cw = 400.0f32.min(w - 16.0);
+    let news_h = news.as_ref().map_or(0.0, |n| n.height(g, cw - 48.0));
+    let ch = (514.0 + news_h).min(h - 16.0);
     let card = rect(((w - cw) / 2.0).round(), ((h - ch) / 2.0).round(), cw, ch);
     ui.begin_modal(card);
     popup(g, card, 12.0, t);
@@ -2294,7 +2365,10 @@ fn draw_about(g: &mut Gfx, ui: &mut Ui, (w, h): (f32, f32), t: &Theme) {
     g.text("Task Control", title, font(14, 700), t.text, Align::Left);
     ui.add(Widget::new(CARD, Role::Text, title, "Task Control"));
     let mut y = card.y + 62.0;
-    for (i, (line, head)) in LINES.into_iter().enumerate() {
+    let version = tf!("Version {version}", version = env!("CARGO_PKG_VERSION"));
+    let lines = LINES.map(|(line, head)| (if head { lang::get(line) } else { line }, head));
+    let lines = std::iter::once((version.as_str(), false)).chain(lines);
+    for (i, (line, head)) in lines.enumerate() {
         y += if head { 12.0 } else { 0.0 };
         let r = rect(x, y, wide, 22.0);
         let (f, color) = if head {
@@ -2306,12 +2380,16 @@ fn draw_about(g: &mut Gfx, ui: &mut Ui, (w, h): (f32, f32), t: &Theme) {
         let id = CARD + 1 + i as u32;
         ui.add(Widget::new(id, Role::Text, r, line));
         y += 22.0;
+        if let Some(news) = news.as_ref().filter(|_| i == 0) {
+            news.draw(g, ui, r, t);
+            y += news_h;
+        }
     }
-    let text = "Run the setup again";
+    let text = t!("Run the setup again");
     let at = rect(x, y + 16.0, kit::button_width(g, text), 32.0);
     kit::button(g, ui, SETUP, at, text, Look::Plain, true, t);
     let close = rect(card.x + cw - 48.0, card.y + 20.0, 32.0, 32.0);
-    kit::icon_button(g, ui, DISMISS, close, ("close", 16.0), "Close", t);
+    kit::icon_button(g, ui, DISMISS, close, ("close", 16.0), t!("Close"), t);
 }
 
 /// Owner number of the window's own requests.
@@ -3103,6 +3181,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 screen.on_event(&Event::QueryDone);
             }
             win.dirty |= win.send(Spot::Panel, &Event::QueryDone);
+            win.read_progress();
             win.obey();
             let redraw = win.dirty || win.moved;
             let dpi_override = win.dpi_override;
@@ -4628,6 +4707,47 @@ mod tests {
         assert_eq!((after.1, after.2), (before.1, before.2));
         assert!(after.0 - before.0 < 1.5, "private bytes climb");
         Window::close(hwnd);
+    }
+
+    #[test]
+    #[ignore = "opens windows"]
+    fn language_reopens_in_place() {
+        aware();
+        reset();
+        let shared = Shared::new(None);
+        let open = || open_with(shared.clone(), Make::all(), None, false).expect("window");
+        let hwnd = open();
+        pump();
+        let place = place_of(hwnd);
+        change(hwnd, |win| {
+            win.go(Page::Events);
+            win.open_panel(Panel::Settings);
+            win.ui.keyboard = true;
+        });
+        pump();
+        assert!(Window::remember(hwnd));
+        Window::close(hwnd);
+        let hwnd = open();
+        pump();
+        assert_eq!(place_of(hwnd), place);
+        let state = state(hwnd).unwrap();
+        let win = state.borrow();
+        assert_eq!(win.page, Page::Events);
+        assert_eq!(win.owner_of_panel(), Some(Panel::Settings.owner()));
+        let focused = win.ui.focus.and_then(|id| win.ui.get(id));
+        let focused = focused.map(|w| (w.name.clone(), w.selected));
+        assert_eq!(focused, Some(("Language: Like Windows".into(), true)));
+        drop(win);
+        // What the next window is, is its own affair again.
+        Window::close(hwnd);
+        let hwnd = open();
+        pump();
+        assert_eq!(state_of_panel(hwnd), None);
+        Window::close(hwnd);
+    }
+
+    fn state_of_panel(hwnd: HWND) -> Option<u8> {
+        state(hwnd).unwrap().borrow().owner_of_panel()
     }
 
     #[test]

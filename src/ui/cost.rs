@@ -8,6 +8,7 @@ use std::mem::take;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::lang;
 use crate::model::{S_E_CPU, S_E_GPU};
 use crate::recorder::{lock, DbJob, Reply, Shared, DEV_GPU};
 use crate::reg::{self, Root};
@@ -67,11 +68,11 @@ fn first_day(now: i64) -> i64 {
 pub fn kwh(dj: u64) -> String {
     let v = split::price(dj, 1.0);
     match v {
-        _ if dj == 0 => "0 kWh".into(),
-        ..0.01 => "< 0.01 kWh".into(),
-        ..9.995 => format!("{v:.2} kWh"),
-        ..99.95 => format!("{v:.1} kWh"),
-        _ => format!("{v:.0} kWh"),
+        _ if dj == 0 => "0 kWh".into(),                       // lang: no
+        ..0.01 => format!("< {} kWh", fmt::decimal(0.01, 2)), // lang: no
+        ..9.995 => format!("{} kWh", fmt::decimal(v, 2)),     // lang: no
+        ..99.95 => format!("{} kWh", fmt::decimal(v, 1)),     // lang: no
+        _ => format!("{} kWh", fmt::decimal(v, 0)),           // lang: no
     }
 }
 
@@ -119,19 +120,19 @@ impl Price {
 
     pub fn money(&self, v: f64) -> String {
         match v {
-            _ if v > 0.0 && v < 0.01 => format!("< {}", self.signed("0.01")),
-            _ => self.signed(&format!("{v:.2}")),
+            _ if v > 0.0 && v < 0.01 => format!("< {}", self.signed(&fmt::decimal(0.01, 2))),
+            _ => self.signed(&fmt::decimal(v, 2)),
         }
     }
 
     /// That of one kWh, with all its digits.
     pub fn exact(&self) -> String {
         let (short, all) = (format!("{:.2}", self.per_kwh), self.per_kwh.to_string());
-        self.signed(if short.len() < all.len() {
-            &all
-        } else {
-            &short
-        })
+        let places = match all.split_once('.') {
+            Some((_, part)) if short.len() < all.len() => part.len(),
+            _ => 2,
+        };
+        self.signed(&fmt::decimal(self.per_kwh, places))
     }
 
     /// What so many 0.1 J cost.
@@ -149,7 +150,12 @@ fn about(text: String) -> String {
     }
 }
 
-const PERIODS: [&str; 4] = ["Today", "Yesterday", "This month", "Last 31 days"];
+const PERIODS: [&str; 4] = [
+    n!("Today"),
+    n!("Yesterday"),
+    n!("This month"),
+    n!("Last 31 days"),
+];
 
 /// Energy of the four periods; `None`: nothing was recorded. `days` as in `Costs`; the others are
 /// the starts of those days.
@@ -199,7 +205,7 @@ fn known(shared: &Shared, costs: &Costs, from: i64, now: i64) -> Known {
     let names = lock(&shared.apps);
     let apps = costs.apps.iter().take(TOP).map(|&(id, dj)| {
         let (name, path) = names.meta(id).map_or_else(
-            || ("Unknown app".into(), String::new()),
+            || (t!("Unknown app").into(), String::new()),
             |a| (a.name.clone(), a.path.clone()),
         );
         (id, name, path, dj)
@@ -287,16 +293,16 @@ const GAP: f32 = 8.0;
 const ROW: f32 = 36.0;
 const BARS: f32 = 84.0;
 
-const ESTIMATE: &str = "The CPU and NVIDIA graphics cards are measured. Memory, disks, motherboard, \
+const ESTIMATE: &str = n!("The CPU and NVIDIA graphics cards are measured. Memory, disks, motherboard, \
 fans and the loss of the power supply are an estimate, and so is the share of each app. The monitor \
-and other devices are not included.";
-const REST_NAME: &str = "Idle and system";
+and other devices are not included.");
+const REST_NAME: &str = n!("Idle and system");
 
 impl Screen for Cost {
     fn title(&self) -> Title {
         Title {
             icon: TitleIcon::Icon("dollar_minimalistic"),
-            text: "Energy and cost (estimate)".into(),
+            text: t!("Energy and cost (estimate)").into(),
         }
     }
 
@@ -343,14 +349,14 @@ impl Screen for Cost {
         let price = Price::read(&self.shared);
         let mut y = r.y + 16.0;
         let state = match &self.got {
-            Got::Nothing => Some(("Reading the history\u{2026}", "")),
+            Got::Nothing => Some((t!("Reading the history\u{2026}"), "")),
             Got::Failed => Some((
-                "The history cannot be read now",
-                "It is tried again by itself.",
+                t!("The history cannot be read now"),
+                t!("It is tried again by itself."),
             )),
             Got::Empty => Some((
-                "No cost to show yet",
-                "The watts of the CPU were not recorded in the last 31 days.",
+                t!("No cost to show yet"),
+                t!("The watts of the CPU were not recorded in the last 31 days."),
             )),
             Got::Known(_) => None,
         };
@@ -362,27 +368,31 @@ impl Screen for Cost {
         if let Got::Known(k) = &self.got {
             y = tiles(k, price.as_ref(), g, ui, rect(r.x, y, r.w, 60.0), t) + 12.0;
             if price.is_none() {
-                let text = "Without an electricity price, only kWh are shown.";
-                let label = "Set price";
+                let text = t!("Without an electricity price, only kWh are shown.");
+                let label = t!("Set price");
                 let w = kit::button_width(g, label);
                 let at = rect(r.x + r.w - w, y, w, 28.0);
                 let line = rect(r.x, y, r.w - w - GAP, 28.0);
-                g.text(text, line, SMALL, t.text_secondary, Align::Left);
+                parts::lines(g, text, line, SMALL, t.text_secondary);
                 ui.add(Widget::new(NOTE, Role::Text, line, text));
                 kit::button(g, ui, SET_PRICE, at, label, Look::Plain, true, t);
                 y += 36.0;
             }
             if let Some((have, all)) = k.hours {
-                let text = format!("Recorded {have} of {all} hours. The rest is not counted.");
+                let text = tf!(
+                    "Recorded {have} of {all} hours. The rest is not counted.",
+                    have = have,
+                    all = all
+                );
                 y += note(g, ui, NOTE + 1, (r.x, y), r.w, &text, t);
             }
             if without_gpu(&self.shared) {
-                let text = "Without the graphics card: its watts are not known.";
+                let text = t!("Without the graphics card: its watts are not known.");
                 y += note(g, ui, NOTE + 2, (r.x, y), r.w, text, t);
             }
             y = days(k, price.as_ref(), g, ui, (r.x, y + 4.0), r.w, t) + 16.0;
             y = apps(k, price.as_ref(), g, ui, (r.x, y), r.w, t) + 12.0;
-            y += note(g, ui, ABOUT, (r.x, y), r.w, ESTIMATE, t);
+            y += note(g, ui, ABOUT, (r.x, y), r.w, lang::get(ESTIMATE), t);
         }
         self.height = y + 8.0 - r.y;
     }
@@ -422,18 +432,19 @@ fn tiles(k: &Known, price: Option<&Price>, g: &mut Gfx, ui: &mut Ui, r: Rect, t:
         let at = rect(r.x + i as f32 * w, r.y, w, h);
         let line = |y: f32, h: f32| rect(at.x, at.y + y, at.w - 8.0, h);
         let gray = t.text_secondary;
+        let name = lang::get(name);
         g.text(name, line(0.0, 16.0), font(12, 400), gray, Align::Left);
         let (first, second, ink) = match dj.map(|dj| both(dj, price)) {
             Some((Some(money), energy)) => (money, energy, t.text),
             Some((None, energy)) => (energy, String::new(), t.text),
-            None => ("Not known".into(), String::new(), gray),
+            None => (t!("Not known").into(), String::new(), gray),
         };
         g.text(&first, line(16.0, 22.0), font(16, 500), ink, Align::Left);
         g.text(&second, line(38.0, 18.0), SMALL, gray, Align::Left);
-        let value = dj.map_or("not recorded".into(), |dj| spoken(dj, price));
+        let value = dj.map_or(t!("not recorded").into(), |dj| spoken(dj, price));
         ui.add(Widget {
             value,
-            ..Widget::new(TILE + i as u32, Role::Text, at, *name)
+            ..Widget::new(TILE + i as u32, Role::Text, at, name)
         });
     }
     r.y + h
@@ -456,16 +467,16 @@ fn days(
 ) -> f32 {
     let all = rect(x, y, w, 20.0 + 8.0 + BARS + 4.0 + 16.0);
     let head = rect(x, y, 110.0, 20.0);
-    heading(g, ui, DAYS_HEAD, head, "Per day", t);
+    heading(g, ui, DAYS_HEAD, head, t!("Per day"), t);
     let plot = rect(x, y + 28.0, w, BARS);
     let base = plot.y + plot.h;
     let most = k.days.iter().filter_map(|d| d.1).max().unwrap_or(0).max(1);
     let step = plot.w / k.days.len().max(1) as f32;
-    let mut said = format!("Most: {}", spoken(most, price));
+    let mut said = tf!("Most: {value}", value = spoken(most, price));
     for (i, &(day, dj)) in k.days.iter().enumerate() {
         let id = DAY_BAR + i as u32;
         let at = rect(plot.x + i as f32 * step, plot.y, step, plot.h);
-        let value = dj.map_or("not recorded".into(), |dj| spoken(dj, price));
+        let value = dj.map_or(t!("not recorded").into(), |dj| spoken(dj, price));
         let hot = ui.hot == Some(id);
         if let Some(dj) = dj {
             let h = (dj as f64 / most as f64) as f32 * plot.h;
@@ -515,7 +526,7 @@ fn apps(
     let rows = 1 + k.apps.len() + usize::from(k.others.0 > 0);
     let all = rect(x, y, w, 20.0 + 4.0 + rows as f32 * ROW);
     let head = rect(x, y, w, 20.0);
-    heading(g, ui, APPS_HEAD, head, "Apps, last 31 days", t);
+    heading(g, ui, APPS_HEAD, head, t!("Apps, last 31 days"), t);
     let mut y = head.y + head.h + 4.0;
     let mut row = |g: &mut Gfx, ui: &mut Ui, id: u32, app: Option<(u32, &str)>, name: &str, dj| {
         let r = rect(x, y, w, ROW);
@@ -545,15 +556,12 @@ fn apps(
             ..Widget::new(id, Role::Text, r, name)
         });
     };
-    row(g, ui, REST, None, REST_NAME, k.rest);
+    row(g, ui, REST, None, lang::get(REST_NAME), k.rest);
     for (id, name, path, dj) in &k.apps {
         row(g, ui, APP + id, Some((*id, path)), name, *dj);
     }
     if k.others.0 > 0 {
-        let name = match k.others.0 {
-            1 => "1 other app".into(),
-            n => format!("{n} other apps"),
-        };
+        let name = tn!(n = k.others.0, "{n} other app", "{n} other apps");
         row(g, ui, OTHERS, None, &name, k.others.1);
     }
     all.y + all.h

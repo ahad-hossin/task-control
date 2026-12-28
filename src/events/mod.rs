@@ -9,10 +9,12 @@ pub mod system;
 pub mod watch;
 pub mod winlog;
 
+use std::borrow::Cow;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
 use crate::alerts;
+use crate::lang;
 use crate::recorder::{Reply, Shared};
 
 pub use store::{Mark, Stored};
@@ -90,136 +92,137 @@ impl Kind {
         Kind::ALL.into_iter().find(|k| *k as u8 == n)
     }
 
+    /// In the language of the thread: see `lang::english`.
     pub fn title(self) -> &'static str {
         match self {
-            Kind::NewApp => "New app",
-            Kind::AppUpdated => "App updated",
-            Kind::Camera => "Camera used",
-            Kind::Mic => "Microphone used",
-            Kind::Location => "Location used",
-            Kind::StartupAdded => "Startup item added",
-            Kind::StartupChanged => "Startup item changed",
-            Kind::ServiceAdded => "Service added",
-            Kind::ServiceRemoved => "Service removed",
-            Kind::DriverAdded => "Driver added",
-            Kind::DriverRemoved => "Driver removed",
-            Kind::Hosts => "Hosts file changed",
-            Kind::ExtAdded => "Browser extension added",
-            Kind::ExtPermissions => "Extension wants more permissions",
-            Kind::TempHigh => "Critical temperature",
-            Kind::TempOk => "Temperature back to normal",
-            Kind::Slow => "Slowdown",
-            Kind::Crash => "App crashed",
-            Kind::Hang => "App stopped responding",
-            Kind::Start => "Windows started",
-            Kind::Shutdown => "Windows shut down",
-            Kind::Sleep => "PC went to sleep",
-            Kind::Wake => "PC woke up",
-            Kind::Unexpected => "Unexpected shutdown",
-            Kind::DiskHealth => "Disk health warning",
-            Kind::AppRemoved => "App uninstalled",
-            Kind::RuleActed => "A rule acted",
-            Kind::Stutter => "Stutter check",
+            Kind::NewApp => t!("New app"),
+            Kind::AppUpdated => t!("App updated"),
+            Kind::Camera => t!("Camera used"),
+            Kind::Mic => t!("Microphone used"),
+            Kind::Location => t!("Location used"),
+            Kind::StartupAdded => t!("Startup item added"),
+            Kind::StartupChanged => t!("Startup item changed"),
+            Kind::ServiceAdded => t!("Service added"),
+            Kind::ServiceRemoved => t!("Service removed"),
+            Kind::DriverAdded => t!("Driver added"),
+            Kind::DriverRemoved => t!("Driver removed"),
+            Kind::Hosts => t!("Hosts file changed"),
+            Kind::ExtAdded => t!("Browser extension added"),
+            Kind::ExtPermissions => t!("Extension wants more permissions"),
+            Kind::TempHigh => t!("Critical temperature"),
+            Kind::TempOk => t!("Temperature back to normal"),
+            Kind::Slow => t!("Slowdown"),
+            Kind::Crash => t!("App crashed"),
+            Kind::Hang => t!("App stopped responding"),
+            Kind::Start => t!("Windows started"),
+            Kind::Shutdown => t!("Windows shut down"),
+            Kind::Sleep => t!("PC went to sleep"),
+            Kind::Wake => t!("PC woke up"),
+            Kind::Unexpected => t!("Unexpected shutdown"),
+            Kind::DiskHealth => t!("Disk health warning"),
+            Kind::AppRemoved => t!("App uninstalled"),
+            Kind::RuleActed => t!("A rule acted"),
+            Kind::Stutter => t!("Stutter check"),
         }
     }
 
     /// One or two sentences for the event panel.
     pub fn about(self) -> &'static str {
         match self {
-            Kind::NewApp => {
+            Kind::NewApp => t!(
                 "This app ran for the first time since Task Control is on this PC. If you do not \
                  know it, look at who made it and where its file is."
-            }
-            Kind::AppUpdated => {
+            ),
+            Kind::AppUpdated => t!(
                 "The file of this app is not the same as before. This is normal after an update."
-            }
-            Kind::Camera => {
+            ),
+            Kind::Camera => t!(
                 "Windows noted that this app used the camera. You can choose which apps may do \
                  that in Windows Settings, under Privacy & security."
-            }
-            Kind::Mic => {
+            ),
+            Kind::Mic => t!(
                 "Windows noted that this app used the microphone. You can choose which apps may do \
                  that in Windows Settings, under Privacy & security."
-            }
-            Kind::Location => {
+            ),
+            Kind::Location => t!(
                 "Windows noted that this app asked where the PC is. You can choose which apps may \
                  do that in Windows Settings, under Privacy & security."
-            }
-            Kind::StartupAdded => {
+            ),
+            Kind::StartupAdded => t!(
                 "This now starts by itself when you sign in. You can switch it off on the System \
                  page."
-            }
-            Kind::StartupChanged => {
+            ),
+            Kind::StartupChanged => t!(
                 "What starts here when you sign in is not the same as before, or it was switched \
                  on again."
-            }
-            Kind::ServiceAdded => {
+            ),
+            Kind::ServiceAdded => t!(
                 "A service runs in the background, also when nobody is signed in. Programs add \
                  them when they are installed."
-            }
+            ),
             Kind::ServiceRemoved => {
-                "This service is gone. That is normal after a program was removed or updated."
+                t!("This service is gone. That is normal after a program was removed or updated.")
             }
-            Kind::DriverAdded => {
+            Kind::DriverAdded => t!(
                 "A driver lets Windows use a device and runs deep inside Windows. Drivers come \
                  with Windows updates, new devices and some programs."
-            }
+            ),
             Kind::DriverRemoved => {
-                "This driver is gone. That is normal after a program or a device was removed."
+                t!("This driver is gone. That is normal after a program or a device was removed.")
             }
-            Kind::Hosts => {
+            Kind::Hosts => t!(
                 "This file decides where some web addresses lead. Ad blockers and some programs \
                  change it, and so can harmful ones."
-            }
-            Kind::ExtAdded => {
+            ),
+            Kind::ExtAdded => t!(
                 "An extension can read and change the pages you visit, as far as its permissions \
                  go. Extensions a developer loads from a folder, and switching one on or off, are \
                  not seen here."
-            }
-            Kind::ExtPermissions => {
+            ),
+            Kind::ExtPermissions => t!(
                 "A new version of this extension may do more than the one before. Remove it in the \
                  browser if you do not want that."
-            }
-            Kind::TempHigh => {
+            ),
+            Kind::TempHigh => t!(
                 "This part was close to the highest temperature it should have for a minute. Check \
                  the fans, and whether dust blocks the air."
-            }
-            Kind::TempOk => "This part has cooled down again.",
-            Kind::Slow => {
+            ),
+            Kind::TempOk => t!("This part has cooled down again."),
+            Kind::Slow => t!(
                 "The PC was almost fully busy, so everything may have felt slow. The app named \
                  here used the most."
-            }
-            Kind::Crash => {
+            ),
+            Kind::Crash => t!(
                 "This app ended because of an error. If it happens often, update the app or \
                  install it again."
-            }
-            Kind::Hang => {
+            ),
+            Kind::Hang => t!(
                 "This app did not react for a while and was closed. If it happens often, update \
                  the app or install it again."
-            }
-            Kind::Start => "Windows was started.",
-            Kind::Shutdown => "Windows was shut down or restarted.",
-            Kind::Sleep => "Nothing is recorded while the PC sleeps.",
-            Kind::Wake => "The PC runs again after it was asleep.",
-            Kind::Unexpected => {
+            ),
+            Kind::Start => t!("Windows was started."),
+            Kind::Shutdown => t!("Windows was shut down or restarted."),
+            Kind::Sleep => t!("Nothing is recorded while the PC sleeps."),
+            Kind::Wake => t!("The PC runs again after it was asleep."),
+            Kind::Unexpected => t!(
                 "Windows ended without shutting down first. The reason can be a power cut, a crash \
                  of Windows, or the power button."
-            }
-            Kind::DiskHealth => {
+            ),
+            Kind::DiskHealth => t!(
                 "This drive reports a problem, or its errors have gone up. Make a copy of your \
                  important files now."
-            }
-            Kind::AppRemoved => {
+            ),
+            Kind::AppRemoved => t!(
                 "You uninstalled this app with Task Control. What was moved to the Recycle Bin can \
                  be restored there."
-            }
+            ),
             Kind::RuleActed => {
-                "An app used more than your automatic rule allows, or is back under its limit."
+                t!("An app used more than your automatic rule allows, or is back under its limit.")
             }
-            Kind::Stutter => {
+            Kind::Stutter => t!(
                 "You had Task Control look for a driver that makes the PC stutter. This is what \
                  it found."
-            }
+            ),
         }
     }
 
@@ -328,11 +331,73 @@ pub struct Event {
     /// What makes two events of one kind the same thing.
     pub key: String,
     pub subject: String,
-    /// Lines `Label: value`, shown as they are.
+    /// Lines `Label: value` in English: see `line`.
     pub detail: String,
     /// How many this stands for. 0: the one before goes on or has ended, so `until` and `detail`
     /// change and it does not become unread. Without one before, nothing is stored.
     pub n: u32,
+}
+
+/// What `Kind::Slow` calls the measures when no app is to blame.
+const CPU: &str = n!("Processor");
+const MEMORY: &str = n!("Memory");
+const DISK: &str = n!("Disk");
+
+/// What `watch::few` counts in its titles.
+// lang: no
+const LISTS: [&str; 4] = ["extensions", "startup items", "services", "drivers"];
+
+/// `Event::subject` as it is shown. An app can have a name like one of our words, so only what kind and
+/// key say is ours is translated.
+pub fn subject(s: &Stored) -> Cow<'_, str> {
+    let (key, subject) = (&*s.ev.key, &*s.ev.subject);
+    let ours = match (s.ev.kind, key, subject) {
+        (Kind::NewApp | Kind::AppUpdated, WINDOWS_FILES, _) => t!("Files of Windows"),
+        (Kind::TempHigh | Kind::TempOk, "cpu", _) => t!("Processor"),
+        (Kind::Slow, "cpu", CPU) if s.app.is_none() => lang::get(CPU),
+        (Kind::Slow, "mem", MEMORY) if s.app.is_none() => lang::get(MEMORY),
+        (Kind::Slow, "disk", DISK) if s.app.is_none() => lang::get(DISK),
+        (Kind::Stutter, ..) => return lang::stored(subject),
+        _ if is_list(&s.ev) => {
+            let (n, what) = subject.split_once(' ').unwrap_or_default();
+            return match LISTS.iter().position(|w| *w == what) {
+                Some(0) => tf!("{n} extensions", n = n).into(),
+                Some(1) => tf!("{n} startup items", n = n).into(),
+                Some(2) => tf!("{n} services", n = n).into(),
+                Some(3) => tf!("{n} drivers", n = n).into(),
+                _ => t!("Many apps").into(),
+            };
+        }
+        _ => subject,
+    };
+    ours.into()
+}
+
+/// A line of `Event::detail` as it is shown.
+pub fn line<'a>(ev: &Event, line: &'a str) -> Cow<'a, str> {
+    if !is_list(ev) {
+        return lang::stored(line);
+    }
+    // Only names, whatever they look like, and how many are left out.
+    let left = line.strip_prefix("And "); // lang: no
+    let left = left.and_then(|l| l.strip_suffix(" more")); // lang: no
+    match left.filter(|n| n.bytes().all(|b| b.is_ascii_digit())) {
+        Some(n) => tf!("And {n} more", n = n).into(),
+        None => line.into(),
+    }
+}
+
+/// `watch::few` has made it of many. A service can have its name as key too, so the title counts.
+fn is_list(ev: &Event) -> bool {
+    let (n, what) = ev.subject.split_once(' ').unwrap_or_default();
+    let numbered = !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    let title = match ev.kind.group() {
+        Group::Privacy => ev.subject == consent::MANY_APPS,
+        Group::Startup => numbered && LISTS[1..].contains(&what),
+        Group::Browser => numbered && what == LISTS[0],
+        _ => false,
+    };
+    title && ev.key == ev.subject
 }
 
 /// Stores an event. From any thread; never blocks. While nothing can be stored it is dropped.
@@ -396,6 +461,22 @@ pub(crate) fn on_db<T: Send + 'static>(
     rx.recv_timeout(std::time::Duration::from_secs(20)).ok()
 }
 
+/// What `write` stores: the same in every language, and `lang::stored` knows each line.
+#[cfg(test)]
+pub(crate) fn stored_lines(write: impl Fn() -> String) -> String {
+    use crate::lang::{within, Lang};
+    let english = within(Lang::English, &write);
+    for lang in [Lang::German, Lang::Spanish, Lang::Long] {
+        assert_eq!(within(lang, &write), english, "{lang:?}");
+    }
+    within(Lang::Long, || {
+        for line in english.lines() {
+            assert_ne!(lang::stored(line), line, "not in lang/stored.rs");
+        }
+    });
+    english
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,6 +509,75 @@ mod tests {
             detail: String::new(),
             n: 1,
         }
+    }
+
+    /// Whether each is translated: the subject, and then each line of the detail.
+    fn translated(
+        kind: Kind,
+        app: Option<u32>,
+        key: &str,
+        subject: &str,
+        detail: &str,
+    ) -> Vec<bool> {
+        let s = Stored {
+            id: 1,
+            ev: Event {
+                kind,
+                key: key.into(),
+                subject: subject.into(),
+                detail: detail.into(),
+                ..hang(0)
+            },
+            app,
+            read: false,
+        };
+        lang::within(lang::Lang::Long, || {
+            let lines = detail.lines().map(|l| line(&s.ev, l) != l);
+            std::iter::once(super::subject(&s) != subject)
+                .chain(lines)
+                .collect()
+        })
+    }
+
+    #[test]
+    fn only_words_of_ours_are_translated() {
+        let all = |kind, key, subject, detail| translated(kind, None, key, subject, detail);
+        // Lists of `watch::few`: the names in them stay, whatever they look like.
+        let names = "File: a\nMemory\nAnd x more\nAnd 12 more";
+        let list = [true, false, false, false, true];
+        for (kind, title) in [
+            (Kind::Camera, consent::MANY_APPS),
+            (Kind::ExtAdded, "7 extensions"),
+            (Kind::StartupAdded, "7 startup items"),
+            (Kind::ServiceAdded, "7 services"),
+            (Kind::DriverRemoved, "7 drivers"),
+        ] {
+            assert_eq!(all(kind, title, title, names), list, "{title}");
+        }
+        // A service whose name is its key, and things that are called like a title of ours.
+        let lines = "Name: a\nFile: b";
+        for (kind, key, subject) in [
+            (Kind::ServiceAdded, "Memory", "Memory"),
+            (Kind::ServiceAdded, "x", "7 services"),
+            (Kind::NewApp, "7 drivers", "7 drivers"),
+            (Kind::Camera, r"c:\many.exe", "Many apps"),
+        ] {
+            assert_eq!(all(kind, key, subject, lines), [false, true, true]);
+        }
+        assert_eq!(all(Kind::Slow, "cpu", "Processor", ""), [true]);
+        assert_eq!(
+            translated(Kind::Slow, Some(1), "cpu", "Processor", ""),
+            [false]
+        );
+        assert_eq!(all(Kind::TempHigh, "cpu", "Processor", ""), [true]);
+        assert_eq!(all(Kind::TempHigh, "gpu 1", "Processor", ""), [false]);
+        assert_eq!(
+            all(Kind::NewApp, WINDOWS_FILES, "Files of Windows", ""),
+            [true]
+        );
+        let held = "a.sys held up a processor once, for 2.0 ms";
+        assert_eq!(all(Kind::Stutter, "1", held, ""), [true]);
+        assert_eq!(all(Kind::Crash, "a", held, ""), [false]);
     }
 
     #[test]

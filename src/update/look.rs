@@ -1,4 +1,5 @@
-//! Looks for a new version once a day, if the user wants that, and says what Settings shows.
+//! Looks for a new version once a day, if the user wants that, or when the user asks for it, and says
+//! what Settings shows.
 //!
 //! A look only stores what it has found: nothing is downloaded before the user clicks. Ended in the
 //! middle, it is due again. If `UpdateSeen` is noted and the news are not, the next look brings them.
@@ -8,9 +9,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use super::fetch::{fetch, Failure, Wanted};
 use super::load::{cancel, claim, finish, reason, Fetch, Gate};
 use super::{
-    is_on, offered, set, setting, verify, News, Now, Refused, Trust, LAST, LATER, MAX_NEWS, MISSED,
-    NEWS, ON,
+    is_on, is_shown, offered, set, setting, verify, News, Now, Refused, Trust, Version, LAST,
+    LATER, MAX_NEWS, MISSED, NEWS, ON, ONCE, TRIED,
 };
+use crate::lang;
 use crate::place::Progress;
 use crate::recorder::{lock, Notice, Shared};
 use crate::setup::{self, UPDATE};
@@ -47,12 +49,27 @@ pub enum Shown {
     },
 }
 
+impl Shown {
+    /// There is a new version, and the user has not put it off.
+    pub fn is_new(&self) -> bool {
+        matches!(
+            self,
+            Shown::Ready { later: false, .. }
+                | Shown::ByHand { later: false, .. }
+                | Shown::Failed { news: Some(_), .. }
+        )
+    }
+}
+
 /// `None`: updates are not mentioned anywhere.
 pub fn shown(shared: &Shared) -> Option<Shown> {
     let trust = Trust::real();
+    (!trust.keys.is_empty()).then(|| shown_with(shared, &trust, installed()))
+}
+
+fn installed() -> bool {
     // A test has no installed copy.
-    let installed = setup::installed() || cfg!(test);
-    (!trust.keys.is_empty()).then(|| shown_with(shared, &trust, installed))
+    setup::installed() || cfg!(test)
 }
 
 fn shown_with(shared: &Shared, trust: &Trust, installed: bool) -> Shown {
@@ -61,10 +78,10 @@ fn shown_with(shared: &Shared, trust: &Trust, installed: bool) -> Shown {
     }
     let failed = match &lock(&shared.update).now {
         Now::Loading(p) => return Shown::Downloading(*p),
-        _ if !is_on(shared) => return Shown::Off,
-        Now::Looking => return Shown::Looking,
+        _ if !is_shown(shared) => return Shown::Off,
+        Now::Asked | Now::Looking => return Shown::Looking,
         Now::Failed(why) => Some((why.clone(), true)),
-        Now::NotLooked(why) => Some((why.clone(), false)),
+        Now::NotLooked(why) => Some((lang::stored(why).into(), false)),
         Now::Idle => None,
     };
     let found = offered(shared, trust);
@@ -73,6 +90,14 @@ fn shown_with(shared: &Shared, trust: &Trust, installed: bool) -> Shown {
         (Some((why, true)), found) => {
             let news = found.and_then(|(news, offer)| offer.is_ok().then_some(news));
             Shown::Failed { why, news }
+        }
+        // This copy was closed for it and is back.
+        (_, Some((news, Ok(())))) if setting(shared, TRIED) == Some(news.version.to_string()) => {
+            Shown::Failed {
+                why: t!("The installation did not finish. Task Control is as it was before.")
+                    .into(),
+                news: Some(news),
+            }
         }
         (_, Some((news, Ok(())))) => {
             let later = later(&news);
@@ -83,17 +108,35 @@ fn shown_with(shared: &Shared, trust: &Trust, installed: bool) -> Shown {
             Shown::ByHand { news, later }
         }
         (Some((why, false)), _) => Shown::Failed { why, news: None },
-        _ if looked(shared).is_none() => Shown::Looking,
+        _ if looked(shared).is_none() => match is_on(shared) {
+            true => Shown::Looking,
+            false => Shown::Off,
+        },
         _ => match setting(shared, MISSED).filter(|why| !why.is_empty()) {
-            Some(why) => Shown::Failed { why, news: None },
+            Some(why) => Shown::Failed {
+                why: lang::stored(&why).into(),
+                news: None,
+            },
             None => Shown::NothingNew,
         },
     }
 }
 
+/// "Check now": looks once, whatever was looked for today. Updates that are off stay off.
+pub fn check(shared: &Shared) {
+    if !installed() || claim(shared, Now::Asked).is_err() {
+        return; // it looks or loads already
+    }
+    if !is_on(shared) {
+        set(shared, ONCE, "1".into());
+    }
+    shared.look_now();
+}
+
 /// The user switches updates on or off.
 pub fn switch(shared: &Shared, on: bool) {
     forget_failure(shared);
+    set(shared, ONCE, "0".into());
     if on {
         set(shared, LAST, String::new()); // so it is due
     } else {
@@ -110,6 +153,21 @@ fn forget_failure(shared: &Shared) {
     if let failed @ (Now::Failed(_) | Now::NotLooked(_)) = &mut lock(&shared.update).now {
         *failed = Now::Idle;
     }
+    if setting(shared, TRIED).is_some_and(|tried| !tried.is_empty()) {
+        set(shared, TRIED, String::new());
+    }
+}
+
+/// This version has just come by an update: what is new in it, line by line. Said only once.
+pub fn arrived(shared: &Shared) -> Option<Vec<String>> {
+    let ours = Version::ours();
+    if setting(shared, TRIED)? != ours.to_string() {
+        return None;
+    }
+    set(shared, TRIED, String::new());
+    let news = setting(shared, NEWS).and_then(|text| verify(text.as_bytes(), Trust::real().keys));
+    let news = news.filter(|news| news.version == ours);
+    Some(news.map_or(Vec::new(), |news| news.new))
 }
 
 /// "Later": the version that is offered now.
@@ -126,7 +184,7 @@ fn hide(shared: &Shared, trust: &Trust) {
 }
 
 /// Once an hour and after `look_now`. Asks the network at most once a day, and only if the user
-/// wants that. Blocks for up to 2 minutes.
+/// wants that, or when `check` was called. Blocks for up to 2 minutes.
 pub(crate) fn daily(shared: &Shared) {
     if !setup::installed() {
         return;
@@ -157,10 +215,19 @@ pub fn looked(shared: &Shared) -> Option<i64> {
 fn look(shared: &Shared, trust: &Trust, fetch: Fetch, now: i64) {
     // Not before now: the clock was wrong then.
     let due = looked(shared).is_none_or(|last| !(0..DAY).contains(&(now - last)));
-    if !is_on(shared) || !due || claim(shared, Now::Looking).is_err() {
+    let asked = {
+        let mut state = lock(&shared.update);
+        let asked = matches!(state.now, Now::Asked);
+        if asked {
+            state.now = Now::Looking;
+        }
+        asked
+    };
+    if !asked && (!is_on(shared) || !due || claim(shared, Now::Looking).is_err()) {
         return;
     }
-    let goes_on = || is_on(shared) && !shared.wait_stop(Duration::ZERO);
+    // Switching updates off cancels it.
+    let goes_on = || !lock(&shared.update).cancel && !shared.wait_stop(Duration::ZERO);
     let mut text = Vec::new();
     let mut out = Gate {
         to: &mut text,
@@ -175,8 +242,14 @@ fn look(shared: &Shared, trust: &Trust, fetch: Fetch, now: i64) {
     if !offline {
         set(shared, LAST, now.to_string());
     }
+    // The reason is stored, so it is English until `shown_with`.
     let kept = done
-        .map_err(reason)
+        .map_err(|failure| {
+            lang::english(|| match failure {
+                Failure::NotFound => t!("No new version is published.").into(),
+                failure => reason(failure),
+            })
+        })
         .and_then(|()| keep(shared, trust, text));
     if !offline {
         let why = kept.as_ref().err().cloned().unwrap_or_default();
@@ -193,11 +266,12 @@ fn look(shared: &Shared, trust: &Trust, fetch: Fetch, now: i64) {
     }
 }
 
-/// Stores what GitHub has sent. Returns what to tell, once for each version.
+/// Stores what GitHub has sent. Returns what to tell, once for each version. The error is English.
 fn keep(shared: &Shared, trust: &Trust, text: Vec<u8>) -> Result<Option<Notice>, String> {
-    let (news, offer) = trust
-        .judge(&text)
-        .map_err(|why| format!("What GitHub sent cannot be used. {why}"))?;
+    let (news, offer) = lang::english(|| {
+        let judged = trust.judge(&text);
+        judged.map_err(|why| tf!("What GitHub sent cannot be used. {why}", why = why))
+    })?;
     if offer == Err(Refused::Old) {
         // The usual case. What was found before stays: this may be older than that.
         return Ok(None);
@@ -209,11 +283,16 @@ fn keep(shared: &Shared, trust: &Trust, text: Vec<u8>) -> Result<Option<Notice>,
         return Ok(None);
     }
     let what = match offer {
-        Ok(()) => "Open Settings to install it.",
-        Err(_) => "It has to be installed by hand. Settings says where to get it.",
+        // lang: max 255
+        Ok(()) => t!("Open Task Control and click \"Update now\"."),
+        Err(_) => t!("It has to be installed by hand. Task Control says where to get it."),
     };
+
     Ok(Some(Notice::Say {
-        title: format!("Task Control {} is available", news.version),
+        title: tf!(
+            "Task Control {version} is available",
+            version = news.version
+        ), // lang: max 63
         text: what.into(),
         warning: false,
     }))

@@ -278,7 +278,7 @@ fn who(shared: &Shared, pid: u32) -> Who {
     Who {
         pid,
         app,
-        name: name.unwrap_or_else(|| "another program".into()),
+        name: name.unwrap_or_else(|| t!("another program").into()),
     }
 }
 
@@ -287,7 +287,7 @@ pub fn look(shared: &Shared, app: u32) -> Answer {
     // A look that never returns keeps its thread. There is never a second one beside it.
     static OUT: AtomicBool = AtomicBool::new(false);
     if OUT.swap(true, SeqCst) {
-        return Answer::Failed("Windows has not answered the question before this one.".into());
+        return Answer::Failed(t!("Windows has not answered the question before this one.").into());
     }
     let answer = ask(shared, app);
     OUT.store(false, SeqCst);

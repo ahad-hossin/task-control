@@ -135,11 +135,11 @@ impl Page {
 
     pub fn name(self) -> &'static str {
         match self {
-            Page::Monitor => "Monitor",
-            Page::Apps => "Apps",
-            Page::System => "System",
-            Page::Events => "Events",
-            Page::Notifications => "Alerts",
+            Page::Monitor => t!("Monitor"),
+            Page::Apps => t!("Apps"),
+            Page::System => t!("System"),
+            Page::Events => t!("Events"),
+            Page::Notifications => t!("Alerts"),
         }
     }
 

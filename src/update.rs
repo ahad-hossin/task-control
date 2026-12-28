@@ -5,13 +5,15 @@
 //!
 //! For Settings:
 //! - `shown` says what there is to see. `None`: nothing at all, not even the switch, since there is
-//!   no key yet. `WM_SETTINGS` or `WM_QUERY_DONE` comes after each change. It checks a signature and
-//!   reads the registry, so ask it then and not for every frame.
+//!   no key yet. `WM_SETTINGS` comes after each change, and `WM_QUERY_DONE` while it downloads. It
+//!   checks a signature and reads the registry, so ask it then and not for every frame.
 //! - `looked` says when that was found out.
+//! - `check` for "Check now": one look, also while updates are off, which they stay.
 //! - `switch` for the switch. Switching on looks at once, and off cancels a download.
-//! - `start` for the click on "Update", with `Shown::Ready` or a `Shown::Failed` that has news. Its
+//! - `start` for the click on "Update now", with `Shown::Ready` or a `Shown::Failed` that has news. Its
 //!   error is for the user. If all goes well, the installer closes this copy.
 //! - `cancel` while `Shown::Downloading` is not `last`.
+//! - `arrived` once after an update: what is new.
 //! - `later` for "Later": from then on `Shown::Ready` and `Shown::ByHand` say `later`, which hides
 //!   the card and leaves the row.
 //!
@@ -35,31 +37,46 @@ use crate::setup::{self, STATE_KEY};
 pub use load::{cancel, start};
 pub(crate) use load::{installing, INSTALLING};
 pub(crate) use look::daily;
-pub use look::{later, looked, shown, switch, Shown};
+pub use look::{arrived, check, later, looked, shown, switch, Shown};
 
 pub mod fetch;
 pub(crate) mod load;
 pub(crate) mod look;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// A public key: `x` and `y` of a point on the curve P-256, 32 bytes each.
 pub type Key = [u8; 64];
 
 /// The main key and the spare one; what either has signed is valid. Set before the release: without
 /// a key there are no updates, and nothing asks the network.
-pub const KEYS: &[Key] = &[];
+pub const KEYS: &[Key] = &[
+    [
+        0x24, 0x78, 0x97, 0x21, 0xa9, 0xf8, 0x2c, 0xda, 0x4e, 0x24, 0x11, 0xb3, 0xdc, 0xb3, 0x96,
+        0xe3, 0x95, 0x45, 0x40, 0x46, 0x0b, 0xde, 0x9d, 0x91, 0x86, 0xb2, 0x0c, 0xdd, 0x23, 0x3f,
+        0xb0, 0x6e, 0x51, 0xfc, 0x34, 0x40, 0x0f, 0xb0, 0xa4, 0xa9, 0x54, 0x05, 0x07, 0x2c, 0x82,
+        0x45, 0x1c, 0xc6, 0xdd, 0xd4, 0xc9, 0xef, 0x6e, 0x6b, 0x46, 0x46, 0x15, 0x4d, 0x18, 0x8d,
+        0x4d, 0xd6, 0x91, 0xf1,
+    ],
+    [
+        0x41, 0x1c, 0x2c, 0x1f, 0x00, 0x40, 0x52, 0x99, 0x4d, 0xb6, 0x79, 0x8f, 0x66, 0x13, 0x09,
+        0x76, 0xf5, 0x81, 0x88, 0xd5, 0xb8, 0x11, 0x38, 0x48, 0x04, 0xaf, 0x31, 0x3c, 0xa2, 0xfe,
+        0x20, 0xd7, 0xd5, 0x4b, 0x21, 0xe2, 0x1d, 0xce, 0xf9, 0x74, 0xc8, 0x9c, 0x83, 0xc2, 0x8c,
+        0xef, 0xf4, 0x49, 0x21, 0x4f, 0x8e, 0xc7, 0xde, 0x56, 0x15, 0x2f, 0x26, 0x2c, 0x3a, 0xb2,
+        0x65, 0xb6, 0x86, 0xb3,
+    ],
+];
 
 /// Where the versions are. Set before the release, and never changed after it: old copies always ask
 /// here.
-pub const BASE: &str = "https://github.com/ahad-hossin/task-control-releases/releases/";
+pub const BASE: &str = "https://github.com/ahad-hossin/task-control/releases/";
 
 /// `update.txt` is never longer.
 pub const MAX_NEWS: u64 = 8 * 1024;
 /// The program is never larger.
 pub const MAX_PROGRAM: u64 = 32 << 20;
 
-const TITLE: &str = "Task Control update 1";
+const TITLE: &str = "Task Control update 1"; // lang: no
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version([u32; 3]);
@@ -269,15 +286,21 @@ impl News {
 
 // Settings.
 /// "1": the user wants to hear of new versions. Anything else is no.
-const ON: &str = "updates";
+pub const ON: &str = "updates";
 /// When GitHub was asked last, in Unix seconds. Not set if it could not be reached.
 const LAST: &str = "updates_last";
 /// Why the last look did not work, or empty: known also after a restart.
 const MISSED: &str = "updates_missed";
 /// `update.txt` of the newest version that was offered. It is judged again whenever it is read.
 const NEWS: &str = "update_news";
+/// "1": updates are off, but the user has looked once, and what was found is shown until the switch
+/// is used.
+const ONCE: &str = "updates_once";
 /// The version that the user does not want to be reminded of.
 const LATER: &str = "updates_later";
+/// The version whose installation has begun, until its end was seen: by the new copy, or by this one
+/// if it did not come to that.
+const TRIED: &str = "updates_tried";
 
 /// What is being done about updates now, in `Shared::update`.
 #[derive(Default)]
@@ -291,6 +314,8 @@ pub struct State {
 enum Now {
     #[default]
     Idle,
+    /// The user wants a look now. The thread that looks has not begun yet.
+    Asked,
     Looking,
     Loading(Progress),
     /// A new version was not installed, and why.
@@ -311,8 +336,13 @@ fn set(shared: &Shared, key: &str, value: String) {
     }
 }
 
-fn is_on(shared: &Shared) -> bool {
+pub(crate) fn is_on(shared: &Shared) -> bool {
     setting(shared, ON).is_some_and(|v| v == "1")
+}
+
+/// Whether to say what was found.
+fn is_shown(shared: &Shared) -> bool {
+    is_on(shared) || setting(shared, ONCE).is_some_and(|v| v == "1")
 }
 
 /// The version that was found last, and whether to offer it.
@@ -350,7 +380,7 @@ impl Trust<'_> {
     /// played back later. So it is an error if that cannot be noted.
     pub fn judge(&self, text: &[u8]) -> Result<(News, Result<(), Refused>), String> {
         let news =
-            verify(text, self.keys).ok_or("It is not signed by the maker of Task Control.")?;
+            verify(text, self.keys).ok_or(t!("It is not signed by the maker of Task Control."))?;
         let noted = reg::text(self.root, self.book, SEEN).map_err(setup::plain)?;
         let noted: Option<Version> = noted.and_then(|v| v.parse().ok());
         if noted.is_none_or(|noted| noted < news.version) {

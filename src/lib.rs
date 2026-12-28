@@ -1,5 +1,9 @@
 //! Task Control: recorder and monitor. Module list only; see the phase 1 plan for what each file owns.
 
+// First: its macros are for all that follow.
+#[macro_use]
+pub mod lang;
+
 pub mod ai;
 pub mod alerts;
 pub mod app;

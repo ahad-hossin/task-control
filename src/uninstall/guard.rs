@@ -31,6 +31,7 @@ use super::command::{all_gone_or, folders, programs, Env};
 use super::keys::{self, below};
 use super::run::Desk;
 use super::{App, Hive, How, Origin, What, ENTRIES, ENTRIES_32};
+use crate::lang;
 use crate::reg::{self, Root};
 use crate::sample::nt::Snapshot;
 use crate::single::{lower, real_path, same_path};
@@ -38,19 +39,20 @@ use crate::system::services::{self, Care, Run};
 use crate::system::startup::{self, Com};
 use crate::{apps, control, place, setup};
 
-const UNREAD: &str = "Not everything on this PC could be read";
-const PLAIN: &str = "It is not a plain path";
-const GONE: &str = "It is not there any more";
-const DRIVE: &str = "It is not on a drive of this PC";
-const LINK: &str = "It is, or is in, a link or a synchronised folder";
-const SHARED: &str = "It is not a folder of only one app";
-const WINDOWS: &str = "It can belong to Windows";
-const OURS: &str = "Task Control needs it";
-const YOURS: &str = "Your own files can be in it";
-const OTHER: &str = "Another app uses it";
-const USED: &str = "A running program or a service uses it";
-const RIGHTS: &str = "An app of only one user has no say in it";
-const NOT_SAFE: &str = "It could not be told whose it is";
+// Told apart by their English, and shown by `lang::get`.
+const UNREAD: &str = n!("Not everything on this PC could be read");
+const PLAIN: &str = n!("It is not a plain path");
+const GONE: &str = n!("It is not there any more");
+const DRIVE: &str = n!("It is not on a drive of this PC");
+const LINK: &str = n!("It is, or is in, a link or a synchronised folder");
+const SHARED: &str = n!("It is not a folder of only one app");
+const WINDOWS: &str = n!("It can belong to Windows");
+const OURS: &str = n!("Task Control needs it");
+const YOURS: &str = n!("Your own files can be in it");
+const OTHER: &str = n!("Another app uses it");
+const USED: &str = n!("A running program or a service uses it");
+const RIGHTS: &str = n!("It is for all users, but the app was only for one");
+const NOT_SAFE: &str = n!("It could not be told whose it is");
 
 /// A folder in which leftovers are looked for. It is never one itself.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -308,6 +310,7 @@ fn is_link(attributes: u32) -> bool {
 
 /// Names that Windows, or what comes with it, has in the places. Also what is in them.
 fn of_windows(name: &str) -> bool {
+    // lang: no
     const NAMES: [&str; 22] = [
         "common files",
         "windowsapps",
@@ -340,6 +343,7 @@ fn of_windows(name: &str) -> bool {
 
 /// Folders for many apps, by their names. An entry that names one means what is in it.
 fn is_common(name: &str) -> bool {
+    // lang: no
     const NAMES: [&str; 27] = [
         "app",
         "apps",
@@ -421,21 +425,21 @@ impl World {
         w.unread.extend(failed);
         type Read = fn(&mut World, &Desk, &App) -> Done;
         let parts: [(&str, Read); 6] = [
-            ("Folders of the user", World::read_folders),
-            ("User accounts", World::read_users),
-            ("Synchronised folders", World::read_clouds),
-            ("Installed apps", World::read_entries),
-            ("Store apps", World::read_packages),
-            ("Running programs and services", World::read_busy),
+            (n!("Folders of the user"), World::read_folders),
+            (n!("User accounts"), World::read_users),
+            (n!("Synchronised folders"), World::read_clouds),
+            (n!("Installed apps"), World::read_entries),
+            (n!("Store apps"), World::read_packages),
+            (n!("Running programs and services"), World::read_busy),
         ];
         for (name, read) in parts {
             if let Err(why) = read(&mut w, desk, app) {
-                w.unread.push(format!("{name}: {why}"));
+                w.unread.push(format!("{}: {why}", lang::get(name)));
             }
         }
         let windows = PathBuf::from(apps::windows_dir());
         if windows.as_os_str().is_empty() {
-            w.unread.push("Windows".into());
+            w.unread.push("Windows".into()); // lang: no
         }
         w.windows = vec![windows];
         // Wherever the data is, was, or is about to be.
@@ -648,7 +652,7 @@ impl World {
             Hive::Machine if !self.machine => return Err(RIGHTS),
             Hive::Machine => below(key, r"SOFTWARE\WOW6432Node").or(below(key, "SOFTWARE")),
             Hive::User(sid) if *sid != self.sid => return Err(YOURS),
-            Hive::User(_) => below(key, r"Software\WOW6432Node").or(below(key, "Software")),
+            Hive::User(_) => below(key, r"Software\WOW6432Node").or(below(key, "Software")), // lang: no
         };
         let names: Vec<String> = match rest {
             Some(rest) if !rest.is_empty() => rest.split('\\').map(Into::into).collect(),
@@ -814,7 +818,7 @@ impl World {
             return Err(WINDOWS);
         }
         if service.run != Run::Stopped {
-            return Err("It is still running");
+            return Err(n!("It is still running"));
         }
         let key = keys::service_key(id).map_err(|_| NOT_SAFE)?;
         if keys::is_deleted(&Hive::Machine, &key).map_err(|_| NOT_SAFE)? {
@@ -855,9 +859,9 @@ impl World {
             (ProgramFiles, folder(&FOLDERID_ProgramFiles)?),
             (ProgramFiles32, folder(&FOLDERID_ProgramFilesX86)?),
             (ProgramData, folder(&FOLDERID_ProgramData)?),
-            (LocalPrograms, local.join("Programs")),
-            (Packages, local.join("Packages")),
-            (Temp, local.join("Temp")),
+            (LocalPrograms, local.join("Programs")), // lang: no
+            (Packages, local.join("Packages")),      // lang: no
+            (Temp, local.join("Temp")),              // lang: no
             (CrashDumps, local.join("CrashDumps")),
             (Local, local),
             (Roaming, folder(&FOLDERID_RoamingAppData)?),
@@ -890,7 +894,7 @@ impl World {
         // What is above the places is refused already; this is for a profile without any.
         let profile = folder(&FOLDERID_Profile)?;
         self.yours
-            .extend(["OneDrive", "Dropbox"].map(|n| profile.join(n)));
+            .extend(["OneDrive", "Dropbox"].map(|n| profile.join(n))); // lang: no
         self.profile = Some(followed(&profile));
         Ok(())
     }
@@ -924,6 +928,7 @@ impl World {
                 self.yours.push(self.expand(&path)?.into());
             }
         }
+        // lang: no
         for name in ["Public", "Default"] {
             let path = reg::text(Root::Machine, LIST, name).map_err(failed)?;
             if let Some(path) = path {
@@ -1004,7 +1009,7 @@ impl World {
                     "UninstallString",
                     "QuietUninstallString",
                     "ModifyPath",
-                    "Inno Setup: App Path",
+                    "Inno Setup: App Path", // lang: no
                 ] {
                     let text = text(value)?.unwrap_or_default();
                     match env.expand(&text) {
@@ -1015,7 +1020,7 @@ impl World {
                 let Some(name) = text("DisplayName")?.filter(|n| !n.trim().is_empty()) else {
                     continue;
                 };
-                self.add_name(name, &text("Publisher")?.unwrap_or_default());
+                self.add_name(name, &text("Publisher")?.unwrap_or_default()); // lang: no
             }
         }
         Ok(())
@@ -1241,7 +1246,7 @@ fn service_dll(id: &str) -> Done<Option<String>> {
 }
 
 fn unknown(text: &str) -> String {
-    format!("A name in {text} is not known")
+    tf!("A name in {text} is not known", text = text)
 }
 
 /// `Name_1.2.3.4_x64__hash` belongs to `Name_hash`.

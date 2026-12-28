@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::{Part, Press, Seen, CARD_IDS, CARD_ID_STEP, OWNER};
 use crate::freeze::{self, Answer, How};
+use crate::lang;
 use crate::recorder::{lock, Reply, Shared};
 use crate::ui::gfx::Rect;
 use crate::ui::screens::{Cmd, Panel};
@@ -13,7 +14,7 @@ const ASK: u32 = CARD_IDS + 10 * CARD_ID_STEP;
 const OTHER: u32 = ASK + 1;
 /// Then the card says that Windows gives no answer.
 const PATIENCE: Duration = Duration::from_secs(5);
-pub const QUESTION: &str = "What is it waiting for?";
+pub const QUESTION: &str = n!("What is it waiting for?");
 
 /// An app whose panel is to ask at once, as the link in its alert is the question. 0: none.
 static WANTED: AtomicU32 = AtomicU32::new(0);
@@ -47,38 +48,41 @@ impl Card {
 
 /// What the answer says: what it is, and what that means or can be done.
 fn words(name: &str, own: u32, answer: &Answer) -> (String, &'static str) {
-    const PATIENT: &str = "Give it a moment. If it does not come back, End closes it.";
+    const PATIENT: &str = n!("Give it a moment. If it does not come back, End closes it.");
     match answer {
         Answer::Waits { circle: true, .. } => (
-            "Two parts wait for each other. It will not recover by itself.".into(),
-            "End closes it. Work that is not saved there is lost.",
+            t!("Two parts wait for each other. It will not recover by itself.").into(),
+            t!("End closes it. Work that is not saved there is lost."),
         ),
         Answer::Waits { on, how, .. } => {
             let what = match on.app == Some(own) {
-                true => format!("{name} waits for another part of itself"),
-                false => format!("{name} waits for {}", on.name),
+                true => tf!("{name} waits for another part of itself", name = name),
+                false => tf!("{name} waits for {other}", name = name, other = on.name),
             };
             let how = match how {
-                How::Window => "It sent a message to a window there and waits for the reply.",
-                How::Lock => "The other has something locked that it needs.",
-                How::Call | How::Com => "It asked for something there and waits for the reply.",
-                How::Process => "It goes on when the other program has ended.",
-                How::Thread => "It goes on when the other has finished.",
-                How::Network => "It waits for the network.",
-                How::File => "It waits for a file on another computer.",
+                How::Window => t!("It sent a message to a window there and waits for the reply."),
+                How::Lock => t!("The other has something locked that it needs."),
+                How::Call | How::Com => t!("It asked for something there and waits for the reply."),
+                How::Process => t!("It goes on when the other program has ended."),
+                How::Thread => t!("It goes on when the other has finished."),
+                How::Network => t!("It waits for the network."),
+                How::File => t!("It waits for a file on another computer."),
             };
             (what, how)
         }
         Answer::Busy => (
-            format!("{name} is working and not waiting for another program."),
-            PATIENT,
+            tf!(
+                "{name} is working and not waiting for another program.",
+                name = name
+            ),
+            lang::get(PATIENT),
         ),
         Answer::Unknown => (
-            "Windows cannot tell what it waits for.".into(),
-            "That is common. Give it a moment. If it does not come back, End closes it.",
+            t!("Windows cannot tell what it waits for.").into(),
+            t!("That is common. Give it a moment. If it does not come back, End closes it."),
         ),
-        Answer::Answers => ("It responds again.".into(), ""),
-        Answer::Gone => ("It has ended.".into(), ""),
+        Answer::Answers => (t!("It responds again.").into(), ""),
+        Answer::Gone => (t!("It has ended.").into(), ""),
         Answer::Failed(why) => (why.clone(), ""),
     }
 }
@@ -108,8 +112,15 @@ impl super::Card for Card {
         if !self.hung {
             return Vec::new();
         }
-        let mut out = vec![Part::Head("Not responding".into(), None)];
-        let again = || Part::Buttons(vec![Press::new(ASK, "Ask again", "Ask again", true)]);
+        let mut out = vec![Part::Head(t!("Not responding").into(), None)];
+        let again = || {
+            Part::Buttons(vec![Press::new(
+                ASK,
+                t!("Ask again"),
+                t!("Ask again"),
+                true,
+            )])
+        };
         if let Some(answer) = &self.answer {
             let (what, more) = words(&d.meta.name, d.app, answer);
             out.push(Part::Words(what, false));
@@ -119,20 +130,20 @@ impl super::Card for Card {
             let mut buttons = Vec::new();
             if let Answer::Waits { on, .. } = answer {
                 if on.app.is_some_and(|a| a != d.app) {
-                    let label = format!("Details of {}", short(&on.name));
-                    let name = format!("Details of {}", on.name);
+                    let label = tf!("Details of {name}", name = short(&on.name));
+                    let name = tf!("Details of {name}", name = on.name);
                     buttons.push(Press::new(OTHER, label, name, true));
                 }
             }
-            buttons.push(Press::new(ASK, "Ask again", "Ask again", true));
+            buttons.push(Press::new(ASK, t!("Ask again"), t!("Ask again"), true));
             out.push(Part::Buttons(buttons));
         } else if self.late() {
-            out.push(Part::Words("Windows gives no answer.".into(), false));
+            out.push(Part::Words(t!("Windows gives no answer.").into(), false));
             out.push(again());
         } else if self.asked.is_some() {
-            out.push(Part::Words("Asking Windows\u{2026}".into(), true));
+            out.push(Part::Words(t!("Asking Windows\u{2026}").into(), true));
         } else {
-            let press = Press::new(ASK, QUESTION, QUESTION, true);
+            let press = Press::new(ASK, lang::get(QUESTION), lang::get(QUESTION), true);
             out.push(Part::Buttons(vec![press]));
         }
         out
@@ -156,7 +167,7 @@ impl super::Card for Card {
         self.asked = None;
         self.answer = Some(match r {
             Reply::Freeze(answer) => answer.clone(),
-            _ => Answer::Failed("Windows gives no answer.".into()),
+            _ => Answer::Failed(t!("Windows gives no answer.").into()),
         });
         true
     }
