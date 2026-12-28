@@ -381,6 +381,11 @@ pub enum Job {
     DeleteDump(PathBuf),
     /// Ends the Explorer that is the taskbar and desktop, and sees that it is back.
     RestartShell,
+    /// Starts the app from its file, with the rights of the user and without arguments. Only if the
+    /// file is still the one that was seen running.
+    Open(u32),
+    /// The same after every process of it was ended. Nothing is ended if it could not be started.
+    Restart(u32),
     /// From `Watch`: processes first seen, with their apps.
     Started(Vec<(ProcKey, u32)>),
     /// From `Watch`: processes that do not have the priority their rule gives them.
@@ -753,6 +758,66 @@ fn restart_with(
     }
 }
 
+/// The steps of `Job::Open` and `Job::Restart`. `known` is the SHA-256 of the file that ran.
+fn open_again(
+    app: u32,
+    meta: &AppMeta,
+    known: Option<[u8; 32]>,
+    kill: Option<impl FnOnce() -> Report>,
+    start: impl FnOnce(&launch::Found) -> Result<Rights, String>,
+) -> Report {
+    if let Some(guard) = guard_of(meta, false) {
+        return Report::failed(app, guard);
+    }
+    if !meta.package.is_empty() {
+        return Report::failed(app, "Open this app from the Start menu");
+    }
+    // Held until it has started: while we have it, nobody can write to it or put another in its place.
+    const READ_ONLY: u32 = 1; // FILE_SHARE_READ
+    let Ok((mut file, _)) = crate::open::local(&meta.path, READ_ONLY) else {
+        return Report::failed(
+            app,
+            "Its file cannot be read. It may be gone or on another PC",
+        );
+    };
+    match (known, facts::sha256(&mut file)) {
+        (Some(was), Some(is)) if was == is => {}
+        (None, _) => return Report::failed(app, "Its file has not been checked yet"),
+        _ => {
+            let why = "Its file has changed since it ran. Open it yourself if you trust it";
+            return Report::failed(app, why);
+        }
+    }
+    let found = match launch::find(&format!("\"{}\"", meta.path)) {
+        Ok(found) => found,
+        Err(e) => return Report::failed(app, e),
+    };
+    let mut report = kill.map_or_else(
+        || Report {
+            app,
+            ..Report::default()
+        },
+        |kill| kill(),
+    );
+    if !report.failed.is_empty() {
+        return report;
+    }
+    report.note = None;
+    match start(&found) {
+        Ok(rights) => {
+            report.done = report.done.max(1);
+            if let Rights::Reduced(account) = rights {
+                report.note = Some(format!("Started with reduced rights of {account}"));
+            }
+        }
+        Err(e) => report
+            .failed
+            .push((0, format!("It could not be started: {e}"))),
+    }
+    drop(file);
+    report
+}
+
 /// `Job::Loaded` is sent when this is dropped, also if the database never ran the job.
 struct Load(Sender<Job>, Option<Stored>);
 
@@ -922,6 +987,8 @@ impl Worker {
             Job::Reveal(app) => return self.reveal(id, app),
             Job::DeleteDump(file) => return self.delete_dump(id, file),
             Job::RestartShell => return self.restart_shell(id),
+            Job::Open(app) => return self.open(id, app, false),
+            Job::Restart(app) => return self.open(id, app, true),
             job => {
                 match job {
                     Job::Started(procs) => self.started(&procs),
@@ -1800,14 +1867,8 @@ impl Worker {
             let why = "Explorer is being restarted already";
             return self.answer(id, Reply::Action(Report::failed(0, why)));
         }
-        let win = windows_dir();
-        // `sihost` has the desktop user's rights also when no shell runs.
-        let path = format!(r"{win}\System32\sihost.exe");
-        let sihost = self.running(self.app_of(&path)).into_iter();
-        // By the full path of each as it is now, not only by what the sampler listed.
-        let real = sihost.filter(|&k| target::path_of(k).is_some_and(|p| same(&p, &path)));
-        let donors: Vec<u32> = real.map(|k| k.pid).collect();
-        let explorer = format!("\"{win}\\explorer.exe\"");
+        let donors = self.donors();
+        let explorer = format!("\"{}\\explorer.exe\"", windows_dir());
         self.shared.work(id, move || {
             let start = || {
                 let explorer = launch::find(&explorer)?;
@@ -1817,6 +1878,34 @@ impl Worker {
             let report = restart_with(launch::shell_pid, end_shell, start, waits);
             BUSY.store(false, SeqCst);
             Reply::Action(report)
+        });
+    }
+
+    /// Processes with the rights of the desktop user. `sihost` has them also when no shell runs.
+    fn donors(&self) -> Vec<u32> {
+        let path = format!(r"{}\System32\sihost.exe", windows_dir());
+        let sihost = self.running(self.app_of(&path)).into_iter();
+        // By the full path of each as it is now, not only by what the sampler listed.
+        let real = sihost.filter(|&k| target::path_of(k).is_some_and(|p| same(&p, &path)));
+        real.map(|k| k.pid).collect()
+    }
+
+    fn open(&self, id: u64, app: u32, end: bool) {
+        let Some(meta) = self.meta(app) else {
+            return self.answer(id, Reply::Action(Report::failed(app, No::Gone)));
+        };
+        let donors = self.donors();
+        let shared = self.shared.clone();
+        self.shared.work(id, move || {
+            let worker = Worker::new(shared, block::Api::default());
+            let stored = move |db: &mut Db| {
+                let sql = "SELECT sha256 FROM app WHERE id=?1";
+                db.conn().query_row(sql, [app], |r| r.get(0))
+            };
+            let known = worker.db(stored).flatten();
+            let kill = || worker.kill(app, None);
+            let start = |found: &launch::Found| launch::run(found, false, &donors).map(|r| r.1);
+            Reply::Action(open_again(app, &meta, known, end.then_some(kill), start))
         });
     }
 

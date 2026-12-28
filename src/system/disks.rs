@@ -39,6 +39,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::System::IO::DeviceIoControl;
 
+use crate::alerts;
 use crate::apps::clean;
 use crate::db::device_id;
 use crate::events::{self, Event, Kind, Who};
@@ -600,9 +601,11 @@ fn keep(
     let now = now.map_or(0, |d| d.as_secs() as i64);
     let drives = Arc::new(drives);
     let (tx, rx) = channel();
-    let mine = drives.clone();
+    let (mine, to) = (drives.clone(), shared.clone());
     shared.write_db(Box::new(move |db| {
         let _ = tx.send(store(db.conn(), now, &mine, &spaces)?);
+        let looked: Vec<_> = spaces.into_iter().map(|s| (s.key, s.name)).collect();
+        alerts::space(&to, db.conn(), &looked, now);
         Ok(Reply::Done)
     }));
     let warnings = rx.recv().unwrap_or_else(|_| {
