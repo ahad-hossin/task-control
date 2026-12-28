@@ -150,12 +150,10 @@ fn look(flag: &Flag) -> Seen {
         sha256: None,
         starts: None,
     };
-    // Never one on the network, which would sign us in there.
-    let path = flag.subject.path.as_deref();
-    let Some(path) = path.filter(|p| apps::is_file_path(p) && !p.starts_with(r"\\")) else {
+    let Some(path) = flag.subject.path.as_deref() else {
         return seen;
     };
-    match std::fs::metadata(path) {
+    match crate::open::look(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => seen.file = File::Gone,
         Err(_) => {}
         Ok(_) => {
@@ -194,8 +192,7 @@ fn verdict(meta: &AppMeta, guard: Option<Guard>, app: bool) -> (String, bool) {
     let microsoft = valid && microsoft.contains(&meta.signer.as_str());
     let defender = microsoft && meta.path.contains(r"\Windows Defender");
     // The folder alone is no proof of who made a file.
-    let windows =
-        !apps::is_file_path(&meta.path) || apps::under(&meta.path, apps::windows_dir());
+    let windows = !apps::is_file_path(&meta.path) || apps::under(&meta.path, apps::windows_dir());
     let file = meta.path.rsplit('\\').next().unwrap_or_default();
     let host = windows && apps::runs_others(&meta.path);
     let fine = |s: &str| (s.to_string(), false);

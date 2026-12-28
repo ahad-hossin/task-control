@@ -36,6 +36,8 @@ use crate::system::{self, pagefile};
 use crate::ui::graph::Pt;
 use crate::ui::{fmt, WM_NOTICE, WM_QUERY_DONE, WM_SETTINGS};
 
+/// Until a file that could not be read is tried again.
+const AGAIN: Duration = Duration::from_secs(600);
 /// Rows are committed this often, so a crash loses about this much.
 const COMMIT: Duration = Duration::from_secs(10);
 /// The same while the PC is overloaded.
@@ -534,6 +536,9 @@ struct Writer {
     files_busy: bool,
     /// File size and modified time per app, of the file its facts are from.
     stamps: HashMap<u32, (u64, i64)>,
+    /// Apps whose file could not be read, and when that was tried last. It may pass: a program can
+    /// keep its file to itself for a while.
+    again: HashMap<u32, Instant>,
     /// When apps were last seen, as far as it is not stored yet. Written once a minute and at a
     /// stop or flush, because some apps start and end every second.
     seen: HashMap<u32, i64>,
@@ -620,6 +625,7 @@ impl Writer {
             jobs: Vec::new(),
             files_busy: false,
             stamps: HashMap::new(),
+            again: HashMap::new(),
             seen: HashMap::new(),
             seen_due: false,
             devs: Vec::new(),
@@ -665,6 +671,7 @@ impl Writer {
     fn handle(&mut self, msg: WriterMsg) -> bool {
         match msg {
             WriterMsg::Row(row) => {
+                self.read_again();
                 if matches!(self.store, Store::Off) || !self.disk_ok {
                     // Not stored. The live ring has it.
                 } else if self.rows.len() < MAX_ROWS {
@@ -728,8 +735,16 @@ impl Writer {
             WriterMsg::Done(Done(Inner::Opened(res))) => self.opened(res),
             WriterMsg::Done(Done(Inner::Facts(id, facts))) => {
                 if let Some(facts) = facts {
-                    self.stamps.insert(id, (facts.size, facts.mtime));
-                    if let Store::Ready(db) = &mut self.store {
+                    let known = self.stamps.contains_key(&id);
+                    if facts.sha256.is_some() {
+                        self.stamps.insert(id, (facts.size, facts.mtime));
+                        self.again.remove(&id);
+                    } else {
+                        self.again.insert(id, Instant::now());
+                    }
+                    // What is stored stays until the file can be compared with it.
+                    let store = facts.sha256.is_some() || !known;
+                    if let (Store::Ready(db), true) = (&mut self.store, store) {
                         // Before the update: it compares with what is stored.
                         events::apps::on_facts(&self.shared, db.conn(), id, &facts);
                         let _ = db.set_facts(id, &facts);
@@ -906,7 +921,13 @@ impl Writer {
         }
         let jobs: Vec<_> = std::mem::take(&mut self.jobs)
             .into_iter()
-            .map(|(id, path)| (id, path, self.stamps.get(&id).copied()))
+            .map(|(id, path)| {
+                let known = self
+                    .stamps
+                    .get(&id)
+                    .filter(|_| !self.again.contains_key(&id));
+                (id, path, known.copied())
+            })
             .collect();
         let (tx, shared) = (self.tx.clone(), self.shared.clone());
         let work = move || {
@@ -923,6 +944,17 @@ impl Writer {
         };
         let spawned = std::thread::Builder::new().name("files".into()).spawn(work);
         self.files_busy = spawned.is_ok();
+    }
+
+    /// Looks once more at the files that could not be read.
+    fn read_again(&mut self) {
+        let due = self.again.iter_mut().filter(|a| a.1.elapsed() >= AGAIN);
+        for (&id, tried) in due {
+            *tried = Instant::now();
+            let path = lock(&self.shared.apps).meta(id).map(|m| m.path.clone());
+            self.jobs.extend(path.map(|path| (id, path)));
+        }
+        self.read_files();
     }
 
     fn free_bytes(&self) -> Option<u64> {
@@ -1676,6 +1708,37 @@ mod tests {
             unix_now() - 60
         );
         assert_eq!(int(&dir, &recent), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_tried_again() {
+        let dir = test_dir("facts-again");
+        let file = dir.join("a.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &file).unwrap();
+        let path = file.to_str().unwrap().to_string();
+        let shared = Shared::new(None);
+        let app = lock(&shared.apps).intern(&path);
+        let (tx, rx) = channel();
+        let mut w = Writer::new(shared.clone(), tx, Some(0));
+        let done = |w: &mut Writer| loop {
+            let msg = rx.recv_timeout(Duration::from_secs(20)).expect("it waits");
+            let last = matches!(msg, WriterMsg::Done(Done(Inner::FilesDone)));
+            w.handle(msg);
+            if last {
+                return lock(&shared.apps).meta(app).unwrap().sign;
+            }
+        };
+        let held = crate::open::tests::hold(&file).unwrap();
+        w.handle(WriterMsg::NewApp { id: app, path });
+        assert_eq!(done(&mut w), facts::Sign::Unknown);
+        drop(held);
+        w.handle(WriterMsg::Row(row(1)));
+        assert!(!w.files_busy, "at once, and so every second");
+        *w.again.get_mut(&app).unwrap() = Instant::now().checked_sub(AGAIN).unwrap();
+        w.handle(WriterMsg::Row(row(2)));
+        assert_eq!(done(&mut w), facts::Sign::None);
+        assert!(w.again.is_empty() && w.stamps.contains_key(&app));
         let _ = std::fs::remove_dir_all(dir);
     }
 

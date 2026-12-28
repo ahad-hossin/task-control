@@ -9,7 +9,6 @@
 //! request, one answer, and the client's hanging up, by which the server knows that it has read.
 
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -37,9 +36,9 @@ use windows::Win32::System::Threading::{
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 use crate::ai::wire::{encode_answer, Status, MAX_ANSWER, MAX_REQUEST};
-use crate::events::browsers::open_sharing;
 use crate::facts::{self, Sign};
 use crate::model::ProcKey;
+use crate::open;
 use crate::sample::nt::{ProcRaw, Snapshot};
 use crate::setup::{self, name};
 use crate::single::{self, describe_handle, wide, Sd, Who};
@@ -661,7 +660,7 @@ fn identify_at(program: &Process, path: &str) -> Option<Caller> {
     // While this is open, nobody can write to the file, or rename it or a folder above it. The
     // user can hold an oplock on it, for which an ordinary open would wait for ever, and we could
     // not even be ended; this one fails.
-    let file = open_sharing(Path::new(path), false, FILE_SHARE_READ.0).ok()?;
+    let (file, _) = open::local(path, FILE_SHARE_READ.0).ok()?;
     let md = file.metadata().ok()?;
     if !md.is_file() || md.len() > MAX_PROGRAM {
         return None;
@@ -695,7 +694,7 @@ fn long_path(path: &str) -> Option<String> {
 pub(super) mod tests {
     use super::*;
     use std::os::windows::process::CommandExt;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::mpsc;
@@ -711,13 +710,11 @@ pub(super) mod tests {
         TOKEN_ADJUST_DEFAULT, TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_MANDATORY_LABEL,
         TOKEN_QUERY,
     };
-    use windows::Win32::Storage::FileSystem::{
-        DELETE, FILE_SHARE_DELETE, FILE_SHARE_WRITE, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
-    };
-    use windows::Win32::System::Ioctl::FSCTL_REQUEST_BATCH_OPLOCK;
+    use windows::Win32::Storage::FileSystem::{DELETE, READ_CONTROL, WRITE_DAC, WRITE_OWNER};
     use windows::Win32::System::Threading::{GetProcessHandleCount, CREATE_NO_WINDOW};
-    use windows::Win32::System::IO::DeviceIoControl;
 
+    use crate::open::open_sharing;
+    use crate::open::tests::{hold as try_hold, junction, Held};
     use crate::single::tests::{run_child_unelevated, CHILD_VAR};
     use crate::single::{is_elevated, own_token, user_sid, Desc};
 
@@ -1153,37 +1150,6 @@ pub(super) mod tests {
         dir
     }
 
-    /// Takes a batch oplock: whoever opens the file after this waits until it is given back.
-    fn hold(path: &Path) -> Held {
-        try_hold(path).unwrap()
-    }
-
-    type Held = (Owned<HANDLE>, Owned<HANDLE>, Box<OVERLAPPED>);
-
-    fn try_hold(path: &Path) -> Option<Held> {
-        let (path, event) = (wide(path), new_event().unwrap());
-        let mut o = Box::new(OVERLAPPED {
-            hEvent: *event,
-            ..Default::default()
-        });
-        unsafe {
-            let file = CreateFileW(
-                PCWSTR(path.as_ptr()),
-                GENERIC_READ.0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                None,
-                OPEN_EXISTING,
-                FILE_FLAG_OVERLAPPED,
-                None,
-            );
-            let file = Owned::new(file.unwrap());
-            let code = FSCTL_REQUEST_BATCH_OPLOCK;
-            let asked = DeviceIoControl(*file, code, None, 0, None, 0, None, Some(&mut *o));
-            let taken = asked.unwrap_err().code() == ERROR_IO_PENDING.to_hresult();
-            taken.then_some((file, event, o))
-        }
-    }
-
     /// Somebody waits for the file.
     fn broken(held: &Held) -> bool {
         wait(&[*held.1], Some(Instant::now())).is_ok()
@@ -1421,7 +1387,7 @@ pub(super) mod tests {
         let dir = temp("held");
         let file = dir.join("a.exe");
         std::fs::copy(exe(), &file).unwrap();
-        let held = hold(&file);
+        let held = try_hold(&file).unwrap();
         let began = Instant::now();
         assert!(open_sharing(&file, false, FILE_SHARE_READ.0).is_err());
         assert!(began.elapsed() < MS(1000));
@@ -1446,13 +1412,7 @@ pub(super) mod tests {
         let windows = PathBuf::from(std::env::var("SystemRoot").unwrap());
         std::fs::copy(windows.join(r"System32\ping.exe"), there.join("a.exe")).unwrap();
         let link = dir.join("link");
-        let made = Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .args([&link, &there])
-            .creation_flags(CREATE_NO_WINDOW.0)
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{made:?}");
+        junction(&link, &there);
         for start in [link.join("a.exe"), dir.join(r"VERSIO~1\a.exe")] {
             let child = Command::new(&start)
                 .args(["-n", "60", "127.0.0.1"])

@@ -10,17 +10,16 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
-use std::ffi::{c_void, OsStr};
+use std::ffi::OsStr;
 use std::fs::{symlink_metadata, File};
-use std::io::{Error, ErrorKind, Read};
-use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::io::{ErrorKind, Read};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use windows::core::{Result, GUID, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{HANDLE, NTSTATUS, UNICODE_STRING, WAIT_OBJECT_0};
+use windows::core::{Result, GUID, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{
     FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
     GetFileType, GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED, FILE_NOTIFY_CHANGE,
@@ -28,7 +27,6 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Threading::WaitForSingleObject;
-use windows::Win32::System::IO::IO_STATUS_BLOCK;
 use windows::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_RoamingAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
 };
@@ -36,6 +34,7 @@ use windows::Win32::UI::Shell::{
 use super::watch::{few, Ctx, Source, Sources};
 use super::{Event, Kind, Who};
 use crate::apps::{clean, MAX_NAME};
+use crate::open::open_sharing;
 use crate::recorder::Shared;
 
 /// shortcut: profiles past the 25th are not looked at, because each needs a handle; a second
@@ -142,80 +141,11 @@ fn known_folder(id: &GUID) -> Option<PathBuf> {
     }
 }
 
-windows::core::link!("ntdll.dll" "system" fn NtCreateFile(handle: *mut HANDLE, access: u32,
-    attributes: *const Attributes, io: *mut IO_STATUS_BLOCK, size: *const i64, flags: u32,
-    share: u32, disposition: u32, options: u32, ea: *const c_void, ea_len: u32) -> NTSTATUS);
-
-/// `OBJECT_ATTRIBUTES`, which the crate has only with a feature that is off.
-#[repr(C)]
-struct Attributes {
-    length: u32,
-    root: HANDLE,
-    name: *const UNICODE_STRING,
-    attributes: u32,
-    security: *const c_void,
-    quality: *const c_void,
-}
-
 /// Opens to read, and fails where `File::open` would wait: any program can hold an oplock on a
 /// file of its own for ever. Once this is open nobody can take one that makes a later open wait.
 /// A link is opened itself.
 fn open(path: &Path, folder: bool) -> std::io::Result<File> {
     open_sharing(path, folder, 7) // others may read, write and delete
-}
-
-/// `share` as in `CreateFileW`.
-pub(crate) fn open_sharing(path: &Path, folder: bool, share: u32) -> std::io::Result<File> {
-    let full: Vec<u16> = std::path::absolute(path)?
-        .as_os_str()
-        .encode_wide()
-        .collect();
-    let text = |s: &str| s.encode_utf16().collect::<Vec<_>>();
-    let rest = |start: &str| full.strip_prefix(text(start).as_slice());
-    let mut wide = match (rest(r"\\?\"), rest(r"\\")) {
-        (Some(rest), _) => [text(r"\??\"), rest.to_vec()].concat(),
-        (None, Some(share)) => [text(r"\??\UNC\"), share.to_vec()].concat(),
-        (None, None) => [text(r"\??\"), full.clone()].concat(),
-    };
-    let length = u16::try_from(wide.len() * 2).map_err(|_| Error::from(ErrorKind::Other))?;
-    let name = UNICODE_STRING {
-        Length: length,
-        MaximumLength: length,
-        Buffer: PWSTR(wide.as_mut_ptr()),
-    };
-    let attributes = Attributes {
-        length: size_of::<Attributes>() as u32,
-        root: HANDLE::default(),
-        name: &name,
-        attributes: 0x40, // any case
-        security: std::ptr::null(),
-        quality: std::ptr::null(),
-    };
-    let mut handle = HANDLE::default();
-    let mut io = IO_STATUS_BLOCK::default();
-    // Synchronous, a folder or not one, complete if oplocked, open the link itself.
-    let options = 0x20 | if folder { 1 } else { 0x40 } | 0x100 | 0x20_0000;
-    // SAFETY: the name and attributes live until the call returns.
-    let status = unsafe {
-        NtCreateFile(
-            &mut handle,
-            0x10_0081, // wait on it, attributes, read or list
-            &attributes,
-            &mut io,
-            std::ptr::null(),
-            0,
-            share,
-            1, // only what is there
-            options,
-            std::ptr::null(),
-            0,
-        )
-    };
-    // SAFETY: opened just now where the status is no error.
-    let file = (status.0 >= 0).then(|| unsafe { File::from_raw_handle(handle.0) });
-    // Above 0: it is oplocked, and reading would wait.
-    file.filter(|_| status.0 == 0)
-        .ok_or_else(|| ErrorKind::Other.into())
 }
 
 /// Where an open file is, with all links resolved.

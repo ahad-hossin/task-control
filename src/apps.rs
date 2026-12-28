@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, FILE_ATTRIBUTE_OFFLINE,
-    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_SHARE_READ,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
@@ -35,6 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::control::defender;
 use crate::db::{AppRow, StoredFacts};
 use crate::facts::{Facts, Sign};
+use crate::open;
 
 /// Longest stored name or publisher, in characters.
 pub(crate) const MAX_NAME: usize = 128;
@@ -308,7 +309,7 @@ pub fn file_stamp(path: &str) -> Option<(u64, i64)> {
     if !is_file_path(path) {
         return None;
     }
-    stamp_of(&std::fs::metadata(path).ok()?)
+    stamp_of(&open::look(path).ok()?)
 }
 
 /// The same from the metadata of an open file. `None` for a folder.
@@ -355,10 +356,13 @@ pub fn resolve_info(path: &str) -> (String, String, u64, i64) {
 
 /// The file's raw version resource. Windows loads the file as data only; nothing in it runs.
 pub(crate) fn version_block(path: &str) -> Option<Vec<u8>> {
-    if !is_file_path(path) || is_remote(&std::fs::metadata(path).ok()?) {
+    // Windows opens it once more, by its name. Meanwhile nobody can put a link in its place, nor
+    // have anything open that would make that wait.
+    let (held, path) = open::local(path, FILE_SHARE_READ.0).ok()?;
+    if is_remote(&held.metadata().ok()?) {
         return None;
     }
-    let w = wide(path)?;
+    let w = wide(&path)?;
     let p = PCWSTR(w.as_ptr());
     // SAFETY: `w` is NUL-terminated and outlives both calls; the buffer is `len` bytes.
     unsafe {

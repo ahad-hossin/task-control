@@ -4,6 +4,7 @@
 //! as `after`. Every function blocks, and a failed read says so in `error`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::ErrorKind;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::sync_channel;
 use std::sync::Arc;
@@ -477,7 +478,9 @@ impl View {
             }
         };
         let path = path.filter(|p| is_file_path(p));
-        let sha256 = path.as_deref().and_then(hash);
+        let sha256 = path
+            .as_deref()
+            .and_then(|p| facts::content(p, MAX_FILE).ok());
         Some(Subject {
             key,
             app,
@@ -938,17 +941,12 @@ fn connection_rows(
     })
 }
 
-/// The hash of a file on this PC. Never one on the network, which would sign us in there.
-fn hash(path: &str) -> Option<[u8; 32]> {
-    if path.starts_with(r"\\") {
-        return None;
-    }
-    facts::read(path).sha256
-}
+/// A larger file is not read, or a few of them would keep the AI waiting for minutes.
+const MAX_FILE: u64 = 1 << 30;
 
 fn flag_rows(mut list: Vec<Flag>, after: u64) -> String {
     list.sort_by_key(|f| f.id);
-    let mut hashes: HashMap<Box<[u16]>, Option<[u8; 32]>> = HashMap::new();
+    let mut files: HashMap<Box<[u16]>, Result<[u8; 32], ErrorKind>> = HashMap::new();
     let mut page = Page::new(PAGE);
     for f in &list {
         let id = u64::try_from(f.id).unwrap_or(0);
@@ -989,15 +987,14 @@ fn flag_rows(mut list: Vec<Flag>, after: u64) -> String {
             Some(Suggest::Nothing) | None => &mut row,
         };
         if let Some(path) = f.subject.path.as_deref() {
-            let now = hashes.entry(fold(path)).or_insert_with(|| hash(path));
-            let gone = !path.starts_with(r"\\")
-                && std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            let read = || facts::content(path, MAX_FILE).map_err(|e| e.kind());
+            let now = files.entry(fold(path)).or_insert_with(read);
             row.str(
                 "file",
                 match (f.subject.sha256, *now) {
-                    _ if gone => "gone",
-                    (Some(was), Some(is)) if was == is => "unchanged",
-                    (Some(_), Some(_)) => "changed",
+                    (_, Err(ErrorKind::NotFound)) => "gone",
+                    (Some(was), Ok(is)) if was == is => "unchanged",
+                    (Some(_), Ok(_)) => "changed",
                     _ => "not known",
                 },
             );

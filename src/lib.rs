@@ -13,6 +13,7 @@ pub mod facts;
 pub mod launch;
 mod measure;
 pub mod model;
+mod open;
 pub mod pack;
 pub mod place;
 pub mod recorder;

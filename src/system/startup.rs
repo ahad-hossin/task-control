@@ -38,6 +38,7 @@ use windows::Win32::UI::Shell::{
 };
 
 use crate::apps::{clean, resolve_info, MAX_NAME};
+use crate::open;
 use crate::reg::{self, Root};
 use crate::setup::{name, task::service, EXE};
 
@@ -606,9 +607,17 @@ fn find(path: &str) -> Option<PathBuf> {
     };
     let names = folders.iter().map(|f| expand(f) + path);
     let names = names.flat_map(|n| [n.clone(), n + ".exe"]);
-    names
-        .map(PathBuf::from)
-        .find(|p| is_awake(p) && p.is_file())
+    names.map(PathBuf::from).find(|p| is_awake(p) && is_file(p))
+}
+
+/// Not one on the network, wherever a link leads.
+fn is_file(path: &Path) -> bool {
+    match path.to_str().map(open::look) {
+        Some(Ok(md)) => md.is_file(),
+        // There is something, such as the alias of a Store app.
+        Some(Err(e)) => !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::Unsupported),
+        None => false,
+    }
 }
 
 /// A full path on a drive in this PC that is not asleep. Network paths are never touched: that could

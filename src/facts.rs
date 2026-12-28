@@ -5,10 +5,10 @@
 //! the way is `Unknown`.
 //!
 //! Nothing here uses the network: revocation is not checked, and certificates that are missing on
-//! this PC are not fetched.
+//! this PC are not fetched. Files on the network are not read at all, as Windows would sign in there.
 
 use std::fs::{File, Metadata};
-use std::io::{Read, Seek};
+use std::io::{ErrorKind, Read, Seek};
 use std::mem::size_of;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
@@ -23,6 +23,7 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 
 use crate::apps::{self, AppMeta};
+use crate::open;
 
 /// Result of the signature check. The numbers are stored; `Unknown` is stored as NULL.
 #[repr(u8)]
@@ -118,7 +119,7 @@ pub fn more(path: &str) -> More {
     let keys = ["ProductName", "FileDescription", "LegalCopyright"];
     let block = apps::version_block(path).unwrap_or_default();
     let [product, description, copyright] = apps::version_texts(&block, keys);
-    let created = std::fs::metadata(path).and_then(|md| md.created());
+    let created = open::look(path).and_then(|md| md.created());
     More {
         product,
         description,
@@ -180,7 +181,7 @@ impl From<Sign> for Seal {
 /// or when it is not, or no longer, the content that `stamp` is from.
 fn check(path: &str, stamp: (u64, i64)) -> Option<([u8; 32], Seal, String)> {
     // Shares everything: an update of the program is not held up.
-    let mut file = File::open(path).ok()?;
+    let mut file = open::local(path, 7).ok()?.0;
     let same = |md: Metadata| apps::stamp_of(&md) == Some(stamp) && !apps::is_remote(&md);
     if !same(file.metadata().ok()?) {
         return None;
@@ -205,6 +206,16 @@ fn check(path: &str, stamp: (u64, i64)) -> Option<([u8; 32], Seal, String)> {
     }
     let still = same(file.metadata().ok()?) && apps::file_stamp(path) == Some(stamp);
     still.then_some((sha256, seal, package))
+}
+
+/// The hash alone. `NotFound`: the file is gone. Any other error, also for one with more than `most`
+/// bytes, says that it is not known what is in it now.
+pub(crate) fn content(path: &str, most: u64) -> std::io::Result<[u8; 32]> {
+    let mut file = open::local(path, 7)?.0;
+    let md = file.metadata()?;
+    let readable = md.len() <= most && !apps::is_remote(&md);
+    let hash = readable.then(|| sha256(&mut file)).flatten();
+    hash.ok_or_else(|| ErrorKind::Other.into())
 }
 
 pub(crate) fn sha256(file: &mut File) -> Option<[u8; 32]> {
@@ -544,6 +555,32 @@ mod tests {
         content[0x1800] ^= 1;
         let f = read(Temp::new("changed", &content).path());
         assert_eq!((f.sign, f.signer.as_str()), (Sign::Bad, ""));
+    }
+
+    /// The owner of a file can make every ordinary open of it wait for ever.
+    #[test]
+    fn a_held_file_is_unknown_and_not_waited_for() {
+        let file = Temp::new("held", &signed_file());
+        let path = file.path().to_string();
+        let held = crate::open::tests::hold(Path::new(&path)).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let theirs = path.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send((read(&theirs), content(&theirs, u64::MAX).is_err()));
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(10));
+        drop(held);
+        let (f, refused) = got.expect("it waited");
+        // Not "unsigned", which would be said of a program that nobody has signed.
+        assert_eq!((f.sign, f.sha256, refused), (Sign::Unknown, None, true));
+        let f = read(&path);
+        assert_eq!((f.sign, f.sha256.is_some()), (Sign::Valid, true));
+        assert_eq!(content(&path, u64::MAX).ok(), f.sha256);
+        assert!(content(&path, f.size - 1).is_err());
+        assert_eq!(
+            content(r"C:\no such.exe", 9).unwrap_err().kind(),
+            ErrorKind::NotFound
+        );
     }
 
     #[test]

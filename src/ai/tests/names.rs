@@ -40,7 +40,7 @@ const VIEW: &str = "
     crate::control: guard_of
     crate::events: Group Kind
     crate::events::store: Filter Stored one page
-    crate::facts: Sign read
+    crate::facts: Sign content
     crate::model: A_CPU A_DISK_R A_DISK_W A_GPU A_MEM A_NET_RX A_NET_TX ProcKey ProcNow S_CPU S_GPU S_MEM S_MEM_TOTAL
     crate::pack: decode
     crate::recorder: Notice Reply Shared lock
@@ -49,7 +49,6 @@ const VIEW: &str = "
     crate::system::services: Care Run Service list
     crate::system::startup: Item Source list
     rusqlite: Connection OptionalExtension Result
-    std::fs: metadata
     std::io: ErrorKind
     windows::Win32::Foundation: FILETIME
     windows::Win32::Security::Cryptography: BCRYPT_SHA256_ALG_HANDLE BCryptHash
@@ -85,15 +84,14 @@ const CLIENTS: &str = "
 ";
 const PIPE: &str = "
     crate::ai::wire: MAX_ANSWER MAX_REQUEST Status encode_answer
-    crate::events::browsers: open_sharing
     crate::facts: Sign read
     crate::model: ProcKey
+    crate::open: local
     crate::sample::nt: ProcRaw Snapshot
     crate::setup: EXE name
     crate::single: SHOW_EVENT Sd Who describe_handle real_path running user_sid wide
     extern: ConnectNamedPipe CreateNamedPipeW DisconnectNamedPipe GetNamedPipeClientProcessId WaitNamedPipeW
     std::os::windows::io: AsRawHandle
-    std::path: Path
     std::process: id
     std::thread: Builder sleep
     windows::Win32::Foundation: ERROR_BROKEN_PIPE ERROR_FILE_NOT_FOUND ERROR_IO_PENDING ERROR_NO_DATA ERROR_PIPE_BUSY ERROR_PIPE_CONNECTED ERROR_PIPE_NOT_CONNECTED FILETIME GetLastError HANDLE WAIT_OBJECT_0 WAIT_TIMEOUT WIN32_ERROR
