@@ -19,6 +19,7 @@ use rusqlite::config::DbConfig;
 use rusqlite::types::ValueRef;
 use rusqlite::{ffi, Connection, ErrorCode, OpenFlags, OptionalExtension, Result};
 use windows::core::HSTRING;
+use windows::Win32::Foundation::{ERROR_CRC, ERROR_DEVICE_HARDWARE_ERROR, ERROR_FILE_CORRUPT};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
 use crate::control::Rule;
@@ -228,8 +229,11 @@ fn open_file(path: &Path, page: u32) -> Result<Checked> {
             // It also calls a page damaged that could only not be read just now. So all of the file has to
             // be readable, and to be found damaged twice.
             if check()? != "ok" {
-                read_all(path).map_err(io_err)?;
-                if check()? != "ok" {
+                let lost = match read_all(path) {
+                    Err(e) if is_lost(&e) => true,
+                    read => read.map(|()| false).map_err(io_err)?,
+                };
+                if lost || check()? != "ok" {
                     return Ok(Checked::Damaged);
                 }
             }
@@ -272,6 +276,13 @@ fn read_all(path: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The disk has lost this part. Waiting does not help, as it does when another program holds the file.
+fn is_lost(e: &std::io::Error) -> bool {
+    [ERROR_CRC, ERROR_DEVICE_HARDWARE_ERROR, ERROR_FILE_CORRUPT]
+        .iter()
+        .any(|lost| e.raw_os_error() == Some(lost.0 as i32))
 }
 
 /// Path of the copy of a version `version` file, finished (`bak`) or being written (`tmp`).
@@ -622,13 +633,11 @@ pub fn go_back(dir: &Path, before: Before) -> Result<Option<PathBuf>> {
         _ => return Ok(None),
     }
     // First, as a log belongs to the name and would be read into the older file.
-    let conn = Connection::open(&path)?;
-    conn.busy_timeout(Duration::from_secs(2))?;
-    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    let (conn, busy) = empty_log(&path)?;
     let sql = "SELECT value FROM meta WHERE key='recovered_from'";
     let first: Option<String> = conn.query_row(sql, [], |r| r.get(0)).optional()?;
     conn.close().map_err(|(_, e)| e)?;
-    if busy != 0 || log_size(&path)? > 0 {
+    if busy || log_size(&path)? > 0 {
         return Err(io_err("another program is using the history"));
     }
     let copy = backup_path(&path, was, "bak");
@@ -640,7 +649,11 @@ pub fn go_back(dir: &Path, before: Before) -> Result<Option<PathBuf>> {
         // older one had it open, so it gets it back and judges for itself.
         let first = first.as_deref().and_then(|f| Path::new(f).file_name());
         match first.map(|f| path.with_file_name(f)).filter(|f| taken(f)) {
-            Some(first) if version_or_damaged(&first)? == was => Some(first),
+            Some(first) if version_or_damaged(&first)? == was => {
+                // As that one would do. Without a log it comes back in one step.
+                let _ = empty_log(&first);
+                Some(first)
+            }
             _ => None,
         }
     };
@@ -673,6 +686,14 @@ pub fn go_back(dir: &Path, before: Before) -> Result<Option<PathBuf>> {
         let _ = remove_if_there(&with(&back, suffix)); // empty
     }
     Ok(Some(kept))
+}
+
+/// Copies what is in the log into the file. True if somebody was in the way.
+fn empty_log(path: &Path) -> Result<(Connection, bool)> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_secs(2))?;
+    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    Ok((conn, busy != 0))
 }
 
 fn log_size(path: &Path) -> Result<u64> {
@@ -3280,10 +3301,12 @@ pub(crate) mod tests {
             assert!(matches!(outcome, OpenOutcome::Recovered { .. }));
             db.close_clean();
             let kept = go_back(&tmp.0, before).unwrap().unwrap();
+            // Its log is in the file now, so that a power cut finds either this one or the newer.
             assert!(
-                fs::read(tmp.file()).unwrap() == old,
+                !clean || fs::read(tmp.file()).unwrap() == old,
                 "it is another history"
             );
+            assert_eq!(log_size(&tmp.file()), Ok(0));
             assert_eq!(tmp.damaged(), std::slice::from_ref(&kept));
             assert_eq!(version_of(&kept), VERSION);
             // With what is only in its log.
@@ -3313,6 +3336,15 @@ pub(crate) mod tests {
         fs::write(tmp.file(), [0xA5; 9000]).unwrap();
         let _ = fs::remove_file(with(&tmp.file(), "-wal"));
         assert_eq!(Before::look(&tmp.0).unwrap().version, Some(0));
+    }
+
+    #[test]
+    fn only_what_the_disk_has_lost_is_damage() {
+        let of = std::io::Error::from_raw_os_error;
+        assert!([23, 483, 1392].into_iter().all(|e| is_lost(&of(e))));
+        // Denied, in use, locked, not ready, a general failure.
+        assert!(![5, 32, 33, 21, 31].into_iter().any(|e| is_lost(&of(e))));
+        assert!(!is_lost(&std::io::Error::other("no number")));
     }
 
     /// SQLite's check calls a page that it cannot read damaged, too.

@@ -576,7 +576,7 @@ fn old_version(
     let g = move || {
         replace(old, exe).map_err(|e| {
             keep.set(true);
-            format!("{e} The old version is kept as {old}.")
+            format!("{e} The old version is kept as {old}. To go back to it, copy that file to another folder and start it there.")
         })
     };
     (e, g)
@@ -769,9 +769,12 @@ fn wait_alive(
     alone: Duration,
 ) -> Done<u32> {
     let (mut waited, mut gone) = (Duration::ZERO, Duration::ZERO);
+    let mut last = None;
     loop {
+        // What cannot be read now is as it was.
+        last = said().or(last);
         // Looking at every process each time costs too much for hours.
-        let (limit, round, why) = match said() {
+        let (limit, round, why) = match last {
             Some(end @ (OPEN | OFF | LEFT)) => return Ok(end),
             Some(OPENING) => (limits[1], 1000, "did not get the history open"),
             _ => (limits[0], 200, "was not ready"),

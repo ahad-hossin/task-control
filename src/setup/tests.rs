@@ -230,6 +230,14 @@ fn a_copy_that_opens_the_history_gets_its_time() {
         let runs = || end != LEFT || said() == Some(OPENING);
         assert_eq!(wait_alive(said, runs, [short, long], long), Ok(end));
     }
+    // Windows does not say it for a while, when only the longer limit is not over yet.
+    let begun = Instant::now();
+    let said = || match begun.elapsed() {
+        t if t < short => Some(OPENING),
+        t if t < short * 3 => None,
+        _ => Some(OPEN),
+    };
+    assert_eq!(wait_alive(said, || true, [short, long], long), Ok(OPEN));
     // It hangs for good, or has crashed.
     let wait = |runs, limit, alone| wait_alive(|| Some(OPENING), || runs, [short, limit], alone);
     assert!(wait(true, short, long).unwrap_err().contains("history"));
