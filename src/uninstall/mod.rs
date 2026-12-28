@@ -16,7 +16,7 @@ pub mod run;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::SeqCst};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::events::{self, Event, Kind, Who};
@@ -186,6 +186,11 @@ pub(crate) struct Ctl {
     flow: AtomicU64,
     /// The uninstaller was cancelled, or may still run: the app is not removed without it.
     pub(crate) no_force: AtomicBool,
+    /// IDs of the apps whose uninstallers were started and not seen to end, one for each start.
+    ///
+    /// shortcut: one that nobody waits for stays here until the program ends. Watch it further if
+    /// people miss removing such an app without its uninstaller.
+    running: Mutex<Vec<String>>,
     forced: AtomicBool,
     /// When the app was gone, so that both writes of its event are one.
     gone: AtomicI64,
@@ -257,6 +262,8 @@ impl Hands for Real {
 }
 
 const BUSY: &str = "Another app is being uninstalled";
+const RUNS: &str =
+    "Its uninstaller may still be running. When it is not, restart Task Control and try again.";
 
 /// Starts the flow for `app`. `forced`: without its uninstaller. Refused while there is another.
 pub fn begin(s: &Arc<Shared>, app: App, forced: bool) -> Result<(), String> {
@@ -285,6 +292,9 @@ fn begin_with(s: &Arc<Shared>, app: App, forced: bool, hands: impl Hands) -> Res
         let may = app.how == How::Missing || failed && matches!(app.how, How::Command(_));
         if forced && !may {
             return Err("This app can only be removed by its uninstaller".into());
+        }
+        if forced && lock(&ctl.running).contains(&app.id) {
+            return Err(RUNS.into());
         }
         ctl.stop.store(false, SeqCst);
         ctl.no_force.store(false, SeqCst);
@@ -355,14 +365,22 @@ fn uninstall_flow(
     let mut restart = false;
     if !forced {
         set(s, number, Step::Running { since: unix_now() });
+        lock(&ctl.running).push(app.id.clone());
         let ended = hands.uninstall(&desk, app, &ctl.stop)?;
+        if !ended.stopped {
+            let mut running = lock(&ctl.running);
+            if let Some(at) = running.iter().position(|id| *id == app.id) {
+                running.swap_remove(at);
+            }
+        }
         match hands.verdict(&desk, app, ended)? {
             Verdict::Gone { restart: r } => restart = r,
             Verdict::Still { why, cancelled } => {
                 if !wanted(s, number) {
                     return Ok(());
                 }
-                ctl.no_force.store(cancelled || ended.stopped, SeqCst);
+                let runs = lock(&ctl.running).contains(&app.id);
+                ctl.no_force.store(cancelled || runs, SeqCst);
                 set(s, number, Step::StillInstalled(why));
                 return Ok(());
             }
@@ -708,7 +726,12 @@ mod tests {
             hangs: true,
             ..fake(still(false))
         };
-        begin_with(&s, command(), false, slow).unwrap();
+        let hangs = |id: &str, how| App {
+            id: id.into(),
+            ..app(how)
+        };
+        let x = || How::Command("x".into());
+        begin_with(&s, hangs("m:1", x()), false, slow.clone()).unwrap();
         wait(&s, |s| matches!(s, Step::Running { .. }));
         assert_eq!(
             begin_with(&s, command(), false, fake(gone())),
@@ -716,9 +739,24 @@ mod tests {
         );
         stop_waiting(&s);
         wait(&s, |s| matches!(s, Step::StillInstalled(_)));
-        assert!(begin_with(&s, command(), true, fake(gone())).is_err());
+        assert!(begin_with(&s, hangs("m:1", x()), true, fake(gone())).is_err());
         close(&s);
         assert_eq!(step(&s), None);
+        // The page is closed while it runs.
+        begin_with(&s, hangs("m:2", x()), false, slow).unwrap();
+        wait(&s, |s| matches!(s, Step::Running { .. }));
+        close(&s);
+        sleep(Duration::from_millis(100)); // or the next one takes its "stop" away
+                                           // Neither way does another try that fails lead around it.
+        for id in ["m:1", "m:2"] {
+            begin_with(&s, hangs(id, x()), false, fake(still(false))).unwrap();
+            wait(&s, |s| matches!(s, Step::StillInstalled(_)));
+            assert!(!may_force(&s), "{id}");
+            assert!(begin_with(&s, hangs(id, x()), true, fake(gone())).is_err());
+            close(&s);
+            let gone_now = hangs(id, How::Missing);
+            assert!(begin_with(&s, gone_now, true, fake(gone())).is_err());
+        }
 
         // It failed, so it may be forced; its entry is then a find.
         begin_with(&s, command(), false, fake(still(false))).unwrap();
