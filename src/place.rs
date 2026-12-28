@@ -759,6 +759,12 @@ pub(crate) fn go(shared: &Arc<Shared>, agreed: &Plan) -> Done {
     Ok(())
 }
 
+/// The two folders of a `Plan` by their `firm_path`.
+struct Dirs {
+    from: PathBuf,
+    to: PathBuf,
+}
+
 fn carry(way: &Way, shared: &Shared, plan: &Plan) -> Done {
     let Plan { from, to, .. } = plan;
     // What an earlier try has left.
@@ -770,10 +776,12 @@ fn carry(way: &Way, shared: &Shared, plan: &Plan) -> Done {
         let held = (way.make)(to)?;
         (way.at)(At::Made)?;
         // What is in use goes by the name that is held.
-        let from_dir = shared.data_dir.as_deref().unwrap_or(from);
-        let dir = held.as_ref().map_or(to.as_path(), |h| &h.0);
-        copy_files(way, from_dir, dir)?;
-        copy_history(way, shared, plan, dir)
+        let dirs = Dirs {
+            from: shared.data_dir.clone().unwrap_or_else(|| from.clone()),
+            to: held.as_ref().map_or_else(|| to.clone(), |h| h.0.clone()),
+        };
+        copy_files(way, &dirs.from, &dirs.to)?;
+        copy_history(way, shared, plan, dirs)
     });
     if done.is_err() && !same(&way.book.current(), to) && (way.empty)(to).is_ok() {
         let _ = way.book.remove(NEW, to);
@@ -781,18 +789,27 @@ fn carry(way: &Way, shared: &Shared, plan: &Plan) -> Done {
     done
 }
 
-/// Everything but the history itself, while the recording goes on.
-fn copy_files(way: &Way, from: &Path, to: &Path) -> Done {
+/// Everything in `from` but the history itself, each file with its name in `from`.
+fn other_files(from: &Path) -> Done<Vec<(PathBuf, PathBuf)>> {
+    let mut all = Vec::new();
     for file in leftovers::data_files(from)? {
         let name = file.path.strip_prefix(from).map_err(|e| e.to_string())?;
         let main = name.to_string_lossy();
         if file.kind == leftovers::TEMPORARY || main == "lock" || main.starts_with("history.db") {
             continue;
         }
-        let failed = |e| format!("{} could not be copied. {e}", file.path.display());
+        all.push((name.to_path_buf(), file.path));
+    }
+    Ok(all)
+}
+
+/// While the recording goes on.
+fn copy_files(way: &Way, from: &Path, to: &Path) -> Done {
+    for (name, path) in other_files(from)? {
+        let failed = |e| format!("{} could not be copied. {e}", path.display());
         let target = to.join(name);
         fs::create_dir_all(target.parent().unwrap_or(to)).map_err(failed)?;
-        let mut source = File::open(&file.path).map_err(failed)?;
+        let mut source = File::open(&path).map_err(failed)?;
         let mut copy = OpenOptions::new();
         let mut copy = copy
             .write(true)
@@ -819,30 +836,29 @@ fn copy_files(way: &Way, from: &Path, to: &Path) -> Done {
 
 /// The history and the switch, on the thread that writes it: until that is through nothing else is
 /// written, and what comes meanwhile goes into the new file.
-fn copy_history(way: &Way, shared: &Shared, plan: &Plan, dir: &Path) -> Done {
+fn copy_history(way: &Way, shared: &Shared, plan: &Plan, dirs: Dirs) -> Done {
     let failed = "The history is not open, so it cannot be moved.";
     let writer = shared.writer.get().ok_or(failed)?;
     writer.send(WriterMsg::Flush).map_err(|_| failed)?;
     let (say, said) = channel();
-    let (way, plan, dir) = (way.clone(), plan.clone(), dir.to_path_buf());
+    let (way, plan) = (way.clone(), plan.clone());
     shared.write_db(Box::new(move |db| {
-        let _ = say.send(move_history(&way, db, &plan, &dir));
+        let _ = say.send(move_history(&way, db, &plan, &dirs));
         Ok(Reply::Done)
     }));
     // Without an answer the history is off, and the job was dropped.
     said.recv().map_err(|_| failed)?
 }
 
-/// `dir` is `plan.to` by its firm name.
-fn move_history(way: &Way, db: &mut Db, plan: &Plan, dir: &Path) -> Done {
+fn move_history(way: &Way, db: &mut Db, plan: &Plan, dirs: &Dirs) -> Done {
     let Plan { from, to, .. } = plan;
-    let file = dir.join("history.db");
+    let file = dirs.to.join("history.db");
     let moved = was_moved(db, from).map_err(|e| format!("The history could not be read. {e}"))?;
     copy_pages(way, db.conn(), &file)?;
     (way.at)(At::Copied)?;
     // Reads the whole file: the copy says that it was not closed.
     let unusable = |why: String| format!("The copy of the history is not usable. {why}");
-    let mut new = match db::open(dir) {
+    let mut new = match db::open(&dirs.to) {
         Ok((Some(new), OpenOutcome::Opened)) => new,
         Ok(_) => return Err(unusable(String::new())),
         Err(e) => return Err(unusable(e.to_string())),
@@ -862,6 +878,14 @@ fn move_history(way: &Way, db: &mut Db, plan: &Plan, dir: &Path) -> Done {
     written
         .and_then(|f| f.sync_all())
         .map_err(|e| unusable(e.to_string()))?;
+    // The writer sets a damaged history aside under another name. From here on it cannot.
+    let mut added = other_files(&dirs.from)?.into_iter();
+    if let Some((name, _)) = added.find(|f| !dirs.to.join(&f.0).exists()) {
+        return Err(format!(
+            "{} was added while the data was copied, so nothing was moved. Try again.",
+            name.display()
+        ));
+    }
     last()?;
     (way.at)(At::Checked)?;
     way.book.switch(from, to, moved)?;

@@ -360,6 +360,38 @@ fn cancelling_ends_it_and_a_full_disk_does_too() {
     assert!(room(u64::MAX, Some(u64::MAX - 1)).is_err() && room(0, None).is_err());
 }
 
+/// The writer finds damage while the dumps are copied, and sets the history aside: that file is not
+/// among those that were copied, and would go with the old folder.
+#[test]
+fn a_history_set_aside_meanwhile_is_not_lost() {
+    let _one = one();
+    let lab = Lab::new("damaged");
+    lab.fill();
+    let shared = Shared::new(Some(lab.old()));
+    let (tx, thread) = spawn_writer(shared.clone());
+    let (theirs, once) = (shared.clone(), AtomicBool::new(false));
+    let way = lab.way(move |at| {
+        if at == At::File && !once.swap(true, SeqCst) {
+            // As SQLite says it of a bad page.
+            let bad = rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_CORRUPT), None);
+            theirs.write_db(Box::new(|_| Err(bad)));
+        }
+        Ok(())
+    });
+    CANCEL.store(false, SeqCst);
+    let said = carry(&way, &shared, &lab.plan()).unwrap_err();
+    tx.send(WriterMsg::Stop).unwrap();
+    thread.join().unwrap();
+    assert!(
+        said.contains("history.damaged-") && said.contains("Try again"),
+        "{said}"
+    );
+    assert_eq!(lab.book.current(), lab.old());
+    assert!(!lab.new_dir().exists());
+    let mut files = other_files(&lab.old()).unwrap().into_iter();
+    assert!(files.any(|f| f.0.to_string_lossy().starts_with("history.damaged-")));
+}
+
 /// The old files go only when the new history is known to be the good copy.
 #[test]
 fn nothing_is_deleted_without_a_good_copy() {
