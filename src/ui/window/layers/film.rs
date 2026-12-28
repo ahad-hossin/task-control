@@ -220,6 +220,14 @@ const WIDE: Shot = Shot {
     y: (540.0 - 42.0) / 1.4,
 };
 
+/// For the website: the window alone, from edge to edge.
+const BARE: (usize, usize) = (1920, 1240);
+const ALONE: Shot = Shot {
+    z: 2.0,
+    x: SIZE.0 / 2.0,
+    y: SIZE.1 / 2.0,
+};
+
 struct Film {
     set: Set,
     stage: Stage,
@@ -252,6 +260,8 @@ struct Film {
     first: Vec<u8>,
     again: bool,
     title: Vec<(Sprite, f32)>,
+    /// What the camera sees when it stands still.
+    wide: Shot,
     out: Child,
 }
 
@@ -263,9 +273,9 @@ const FINE: f32 = 1000.0;
 const NEAR: f32 = 3.0;
 
 impl Film {
-    fn new() -> Film {
+    fn new(name: &str, picture: (usize, usize), wide: Shot) -> Film {
         let fps = std::env::var("TASKCONTROL_FPS").map_or(60.0, |v| v.parse().unwrap());
-        let stage = Stage::new(PICTURE, WIDE);
+        let stage = Stage::new(picture, wide);
         let mut set = Set::new(2.5, &stage);
         let begin = Instant::now();
         motion::set_clock(begin);
@@ -281,8 +291,8 @@ impl Film {
             (words("Task Control", 124.0, 700, WHITE), 452.0),
             (words(CLAIM, 50.0, 500, SOFT), 650.0),
         ];
-        let file = folder().join("film.mkv");
-        let size = format!("{}x{}", PICTURE.0, PICTURE.1);
+        let file = folder().join(format!("{name}.mkv"));
+        let size = format!("{}x{}", picture.0, picture.1);
         let out = Command::new("ffmpeg")
             .args(["-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgr24"])
             .args(["-s", &size, "-r", &fps.to_string(), "-i", "-"])
@@ -315,6 +325,7 @@ impl Film {
             first: Vec::new(),
             again: false,
             title,
+            wide,
             out,
         }
     }
@@ -465,9 +476,9 @@ impl Film {
     fn paint(&mut self, px: &[u8], wide: usize, hand: (f32, f32), seen: f32) {
         let [z, x, y] = self.camera.each_mut().map(|a| a.value() / NEAR);
         let shot = Shot {
-            z: WIDE.z * z.exp(),
-            x: WIDE.x + x * 400.0,
-            y: WIDE.y + y * 400.0,
+            z: self.wide.z * z.exp(),
+            x: self.wide.x + x * 400.0,
+            y: self.wide.y + y * 400.0,
         };
         let away = self.away.value() / FINE;
         let pane = Pane {
@@ -478,7 +489,7 @@ impl Film {
             low: away * 260.0,
             alpha: (1.0 - away * 1.15).clamp(0.0, 1.0),
         };
-        let (w, h) = (PICTURE.0 as f32, PICTURE.1 as f32);
+        let (w, h) = (self.stage.size.0 as f32, self.stage.size.1 as f32);
         let t = self.t;
         self.captions.retain(|c| c.2 > t);
         let ease = |from: f64, to: f64| {
@@ -528,7 +539,7 @@ impl Film {
 #[test]
 #[ignore = "writes the film of the README; run tools/film.ps1"]
 fn film() {
-    let mut f = Film::new();
+    let mut f = Film::new("film", PICTURE, WIDE);
     let mark = |f: &Film, scene: &str| println!("{:5.1} s  {scene}", f.t);
     // As near as the whole width of the window can be seen.
     let near = |f: &mut Film| f.look(1.36, 480.0, 262.0);
@@ -672,8 +683,244 @@ fn film() {
     f.run(1.1);
 
     mark(&f, "end");
+    wrap(f);
+}
+
+/// One clip of the website. It ends with the picture it began with, so that it can go round.
+fn clip(f: &mut Film, name: &str, script: impl FnOnce(&mut Film)) {
+    (f.before, f.again) = (None, false);
+    f.first.clear();
+    f.hand[2].set(0.0);
+    f.shade.set(0.0);
+    let from = f.t;
+    script(f);
+    f.hide_hand();
+    f.cut();
+    f.again = true;
+    f.run(0.5);
+    println!("CLIP {name} {from:.3} {:.3}", f.t);
+}
+
+/// Until the page shows what `world` says now. These pictures are in no clip.
+fn ready(f: &mut Film) {
+    f.tick();
+    f.set.rest(f.now());
+    f.run(1.1);
+}
+
+/// Turns the wheel under the pointer, a little in each picture.
+fn scroll(f: &mut Film, notches: f32, secs: f64) {
+    let count = (secs * f.fps).max(1.0) as usize;
+    let (x, y) = (f.hand[0].target(), f.hand[1].target());
+    for _ in 0..count {
+        if let Some(place) = f.set.win.place(x, y) {
+            let delta = notches / count as f32;
+            f.set.win.send(place, &Event::Wheel { x, y, delta });
+        }
+        f.frame();
+    }
+}
+
+fn wrap(mut f: Film) {
     drop(f.out.stdin.take());
     assert!(f.out.wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "writes clips of the website; run tools/film.ps1 -Site"]
+fn site_monitor() {
+    let mut f = Film::new("site-monitor", BARE, ALONE);
+    let slow_from = |f: &mut Film, t: i64| {
+        f.set.world.plot.slow = (t, i64::MAX);
+        f.set.world.fill(f.set.world.plot.start - 1800);
+        f.tick();
+        // The page keeps what it has read until another range is chosen.
+        f.set.press("1 hour");
+        f.set.rest(f.now());
+        f.set.press("5 min");
+        ready(f);
+    };
+    let t = f.now() + 4;
+    slow_from(&mut f, t);
+    clip(&mut f, "live", |f| {
+        f.run(6.2);
+        f.point_at("Update Helper");
+        f.run(2.4);
+    });
+
+    let t = f.set.world.plot.start - 74;
+    slow_from(&mut f, t);
+    clip(&mut f, "back", |f| {
+        f.run(0.5);
+        let x = f.set.monitor.borrow().x_at(f.set.world.plot.slow.0 + 6);
+        f.point((x - 170.0, 214.0));
+        f.run(1.0);
+        f.point((x, 200.0));
+        f.run(0.9);
+        f.click();
+        f.run(1.3);
+        f.use_it("1 day", 0.8);
+        f.run(0.9);
+        let ago = f.set.world.plot.start - 138 * 60;
+        let x = f.set.monitor.borrow().x_at(ago);
+        f.point((x, 200.0));
+        f.run(1.0);
+        f.click();
+        f.run(1.9);
+    });
+
+    f.set.press("5 min");
+    f.set.press("Return to live");
+    f.set.press("Processes");
+    f.set.rest(f.now());
+    clip(&mut f, "end", |f| {
+        f.run(0.6);
+        f.use_it("Update Helper", 1.0);
+        f.run(0.4);
+        f.use_it("End", 0.8);
+        f.run(0.9);
+        f.use_it("End", 0.7);
+        f.run(2.2);
+    });
+
+    f.set.press("Memory");
+    f.set.rest(f.now());
+    clip(&mut f, "tabs", |f| {
+        f.run(0.9);
+        for tab in ["Disk", "GPU", "Net", "Temp"] {
+            f.use_it(tab, 0.5);
+            f.run(0.9);
+        }
+    });
+    wrap(f);
+}
+
+#[test]
+#[ignore = "writes clips of the website; run tools/film.ps1 -Site"]
+fn site_game() {
+    let mut f = Film::new("site-game", BARE, ALONE);
+    f.set.world.plot.slow = (0, 0);
+    f.set.world.play();
+    f.set.press("GPU");
+    f.set.press("1 hour");
+    ready(&mut f);
+    clip(&mut f, "game", |f| {
+        f.run(1.8);
+        f.set.world.leave_game();
+        f.set.world.stuttered();
+        f.set.win.tell(&Notice::Alert(Box::new(NewAlert {
+            id: 9,
+            cause: Cause::Stutter,
+            title: "Comet Courier stuttered".into(),
+            text: String::new(),
+            app: Some(world::GAME),
+            act: None,
+            more: 0,
+        })));
+        f.run(0.7);
+        f.use_it("Show in Alerts", 0.9);
+        f.run(3.0);
+    });
+
+    f.set.press("Monitor");
+    f.set.press("1 day");
+    f.set.press("Temp");
+    f.set.rest(f.now());
+    clip(&mut f, "power", |f| {
+        f.run(1.3);
+        f.use_it("Power", 0.7);
+        f.run(1.2);
+        f.use_it("Cost", 0.8);
+        f.run(2.6);
+    });
+
+    f.set.win.close_panel(false);
+    f.set.press("CPU");
+    f.set.win.open_panel(Panel::App(world::GAME));
+    f.set.rest(f.now());
+    clip(&mut f, "details", |f| {
+        f.run(0.9);
+        f.point((780.0, 420.0));
+        f.run(0.8);
+        scroll(f, -2.6, 1.6);
+        f.run(1.8);
+        scroll(f, 2.6, 1.2);
+        f.run(0.5);
+    });
+    wrap(f);
+}
+
+#[test]
+#[ignore = "writes clips of the website; run tools/film.ps1 -Site"]
+fn site_pages() {
+    let mut f = Film::new("site-pages", BARE, ALONE);
+    f.set.world.plot.slow = (0, 0);
+    f.tick();
+    f.set.press("Events");
+    f.set.rest(f.now());
+    clip(&mut f, "events", |f| {
+        f.run(0.6);
+        f.point((420.0, 143.0));
+        f.run(1.0);
+        f.point((420.0, 260.0));
+        f.run(1.0);
+        f.click();
+        f.run(2.6);
+    });
+
+    f.set.press("System");
+    f.set.rest(f.now());
+    clip(&mut f, "startup", |f| {
+        f.run(0.8);
+        f.use_it("Update Helper", 1.0);
+        f.run(1.0);
+        f.use_it("Keyboard Lights", 0.8);
+        f.run(1.6);
+    });
+
+    f.set.press("Apps");
+    let found = Step::Finds(world::leftovers(), Notes::default());
+    f.set.world.step(found);
+    f.set.win.send_all(&Event::QueryDone);
+    f.set.rest(f.now());
+    clip(&mut f, "uninstall", |f| {
+        f.run(1.4);
+        f.point((600.0, 420.0));
+        f.run(0.7);
+        scroll(f, -3.0, 0.8);
+        f.use_it("Remove 8", 0.9);
+        f.run(0.7);
+        f.use_it("Remove", 0.7);
+        f.set.world.step(Step::Done(world::removed()));
+        f.set.win.send_all(&Event::QueryDone);
+        f.run(2.4);
+    });
+
+    f.set.press("Monitor");
+    f.set.press("CPU");
+    f.set.press("1 day");
+    f.set.rest(f.now());
+    clip(&mut f, "themes", |f| {
+        f.run(1.2);
+        f.light.go(FINE, CAMERA);
+        f.run(2.4);
+        f.light.go(0.0, CAMERA);
+        f.run(1.6);
+    });
+
+    f.light.set(0.0);
+    f.set.press("Settings");
+    f.set.rest(f.now());
+    f.set.press("Look");
+    f.set.rest(f.now());
+    clip(&mut f, "look", |f| {
+        f.run(0.8);
+        for color in ["Purple", "Orange", "Pink", "Teal"] {
+            f.use_it(&format!("Accent color: {color}"), 0.7);
+            f.run(0.8);
+        }
+    });
+    wrap(f);
 }
 
 /// Where the files go: `TASKCONTROL_FILM`, else with the other pictures.

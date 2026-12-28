@@ -309,6 +309,7 @@ the functions of Windows, and `rusqlite`, with SQLite inside. The window is draw
 | `src/update`, `src/setup` | Updates, installation and removal |
 | `src/ui` | The window |
 | `tools/film.ps1` | Draws the film and the pictures above from the real screens, with made-up apps |
+| `site` | The website, plain files without a build step. `tools/film.ps1 -Site` makes its clips |
 
 `cargo test --lib` runs the tests. Tests that need administrator rights run on GitHub. The
 [design document](docs/superpowers/specs/2026-12-26-task-control-design.md) explains the decisions. Changes come
