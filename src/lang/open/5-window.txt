@@ -1,4 +1,3 @@
 src/ui/screens.rs
-src/ui/window.rs
 src/ui/window/layers.rs
 src/ui/window/layers/setup.rs
