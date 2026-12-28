@@ -5,7 +5,6 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::control::{Job, Report};
-use crate::model::ProcKey;
 use crate::ui::apps::unix_now;
 use crate::ui::dialog::Dialog;
 use crate::ui::gallery::{frame_with, themes, Front, DEFAULT, SMALLEST};
@@ -269,6 +268,316 @@ fn done() -> Outcome {
     }
 }
 
+fn act(p: &mut Page, a: u32) {
+    assert!(p.on_event(&Event::Action(a)));
+}
+
+fn press(p: &mut Page, vk: VIRTUAL_KEY) -> bool {
+    let used = p.on_event(&Event::Key {
+        vk: vk.0,
+        ctrl: false,
+        shift: false,
+    });
+    // As the window does after the next frame.
+    let grab = p.grab.take().or(p.installed.grab.take().map(|g| g.0));
+    if let Some(id) = grab {
+        p.on_event(&Event::Focus(Some(id)));
+    }
+    used
+}
+
+fn dialog(p: &mut Page) -> Option<Dialog> {
+    p.commands().into_iter().find_map(|c| match c {
+        Cmd::Ask(d) => Some(d),
+        _ => None,
+    })
+}
+
+fn answer(p: &mut Page, tag: u32, button: u8) {
+    p.on_event(&Event::Answer {
+        tag,
+        button,
+        checked: false,
+    });
+}
+
+fn names(p: &Page) -> Vec<&str> {
+    let i = &p.installed;
+    i.lines.iter().map(|l| i.all[*l].name.as_str()).collect()
+}
+
+/// A list in which nothing runs.
+fn idle(n: usize) -> Page {
+    let p = page(n);
+    lock(&p.installed.shared.live).procs.clear();
+    p
+}
+
+fn uninstall(p: &mut Page, name: &str, button: u32) {
+    let n = number(p, name);
+    act(p, ROWS + n);
+    act(p, button);
+}
+
+#[test]
+fn an_app_is_found_by_search_and_order() {
+    let mut p = page(26);
+    assert_eq!(names(&p)[..2], ["Backup", "Chatter"]);
+    let column = |s: Sort| SORT + Sort::ALL.iter().position(|x| *x == s).unwrap() as u32;
+    act(&mut p, column(Sort::Size));
+    assert_eq!(names(&p)[..2], ["Race Track 4", "Dungeon of Echoes"]);
+    assert_eq!(names(&p)[25..], ["Field Notes", "Font Pack"], "not known");
+    act(&mut p, column(Sort::Size));
+    assert_eq!(names(&p)[0], "Zip Tool");
+    assert_eq!(
+        names(&p)[26],
+        "Font Pack",
+        "not known is at the end either way"
+    );
+    // Never seen running is longer ago than any day; without a folder nobody can tell.
+    act(&mut p, column(Sort::Used));
+    assert_eq!(names(&p)[0], "Printer Monitor");
+    assert_eq!(names(&p)[3], "Tax 2025");
+    assert_eq!(names(&p)[26], "Font Pack");
+    act(&mut p, column(Sort::Installed));
+    assert_eq!(names(&p)[0], "Field Notes");
+
+    p.on_event(&Event::Focus(Some(SEARCH_ID)));
+    for c in "LITWARE".chars() {
+        assert!(p.on_event(&Event::Char(c)));
+    }
+    assert_eq!(names(&p).len(), 3, "by its publisher too");
+    assert!(press(&mut p, VK_ESCAPE));
+    assert_eq!(names(&p).len(), 27);
+    assert!(!press(&mut p, VK_ESCAPE), "for the panel");
+}
+
+#[test]
+fn an_uninstallation_begins_after_what_has_to_be_asked() {
+    // Nothing would be lost at once: its own uninstaller asks.
+    let mut p = idle(26);
+    uninstall(&mut p, "Pixel Studio", UNINSTALL);
+    assert!(dialog(&mut p).is_none());
+    let [Order::Begin(a, false)] = &orders()[..] else {
+        panic!("not begun")
+    };
+    assert_eq!(a.name, "Pixel Studio");
+
+    // Windows removes a Store app without another word.
+    uninstall(&mut p, "Paint Box", UNINSTALL);
+    let d = dialog(&mut p).expect("no question");
+    assert_eq!((d.owner, d.title.as_str()), (OWNER, "Uninstall Paint Box?"));
+    answer(&mut p, d.tag, 0);
+    answer(&mut p, d.tag, 1);
+    assert_eq!(orders(), [], "cancelled is over");
+    act(&mut p, UNINSTALL);
+    answer(&mut p, d.tag, 1);
+    assert!(matches!(&orders()[..], [Order::Begin(_, false)]));
+
+    uninstall(&mut p, "Zip Tool", FORCE);
+    assert!(matches!(&orders()[..], [Order::Begin(_, true)]));
+}
+
+#[test]
+fn a_running_app_is_ended_first_or_not_at_all() {
+    let mut p = page(26);
+    let (tx, jobs) = std::sync::mpsc::channel();
+    p.installed.shared.control.set(tx).unwrap();
+    let asked = |p: &mut Page| {
+        act(p, UNINSTALL);
+        let d = dialog(p).expect("no question");
+        assert_eq!(d.title, "Harbor Browser is running");
+        answer(p, d.tag, 2);
+        assert_eq!(orders(), [], "it has not ended yet");
+        match jobs.try_recv() {
+            Ok(Job::Asked(id, job)) if matches!(*job, Job::Kill { only: None, .. }) => id,
+            _ => panic!("not ended"),
+        }
+    };
+    let n = number(&p, "Harbor Browser");
+    act(&mut p, ROWS + n);
+    let id = asked(&mut p);
+    let failed = Report {
+        failed: vec![(4, "Access is denied".into())],
+        ..Report::default()
+    };
+    assert!(p.on_reply(id, Reply::Action(failed)));
+    assert_eq!(orders(), []);
+    assert!(p.installed.message.contains("Access is denied"));
+    let id = asked(&mut p);
+    assert!(p.on_reply(id, Reply::Action(Report::default())));
+    assert!(matches!(&orders()[..], [Order::Begin(..)]));
+    // "Uninstall anyway".
+    act(&mut p, UNINSTALL);
+    answer(&mut p, ASK_RUNNING, 1);
+    assert!(matches!(&orders()[..], [Order::Begin(..)]) && jobs.try_recv().is_err());
+}
+
+#[test]
+fn only_what_is_ticked_goes_and_only_after_a_yes() {
+    let mut p = idle(26);
+    step(&mut p, "Pixel Studio", Step::Searching);
+    step(
+        &mut p,
+        "Pixel Studio",
+        Step::Finds(finds(14), Notes::default()),
+    );
+    assert!(!p.installed.unsure, "folded");
+    act(&mut p, TICKS + 1);
+    act(&mut p, TICKS + 11);
+    act(&mut p, REMOVE);
+    let d = dialog(&mut p).expect("no question");
+    assert_eq!(d.title, "Remove 11 things of Pixel Studio?");
+    assert!(d
+        .text
+        .starts_with("One of them may belong to another app: Pixel Studio Brushes."));
+    assert!(
+        d.text
+            .contains("7 files and folders go to the Recycle Bin (222 MB)."),
+        "{}",
+        d.text
+    );
+    answer(&mut p, d.tag, 0);
+    assert_eq!(orders(), []);
+    // The window was closed meanwhile: the ticks are as the user left them.
+    let shared = p.installed.shared.clone();
+    let mut p = Page::new(&shared, apps::open(&shared).unwrap());
+    assert!(p.on, "it is shown at once");
+    act(&mut p, REMOVE);
+    answer(&mut p, ASK_REMOVE, 1);
+    p.commands();
+    let [Order::Remove(what)] = &orders()[..] else {
+        panic!("nothing removed")
+    };
+    let all = finds(14);
+    let want: Vec<What> = (0..12)
+        .filter(|i| *i != 1)
+        .map(|i| all[i].what.clone())
+        .collect();
+    assert_eq!(*what, want);
+    // A whole group, and none at all.
+    act(&mut p, GROUP_TICKS);
+    assert_eq!(p.installed.flow, *lock(&shared.uninstall));
+    act(&mut p, GROUP_TICKS);
+    act(&mut p, TICKS + 11);
+    act(&mut p, REMOVE);
+    assert!(dialog(&mut p).is_none(), "nothing is ticked");
+    act(&mut p, BACK);
+    assert_eq!(orders(), [Order::Close]);
+}
+
+#[test]
+fn every_step_has_a_way_on() {
+    let mut p = idle(26);
+    let name = "Pixel Studio";
+    let has = |p: &Page, id: u32| {
+        p.installed
+            .items()
+            .iter()
+            .any(|i| i.1.iter().any(|x| x.has(id)))
+    };
+    step(&mut p, name, Step::Running { since: 0 });
+    act(&mut p, STOP);
+    assert_eq!(orders(), [Order::StopWaiting]);
+    step(
+        &mut p,
+        name,
+        Step::StillInstalled("It was cancelled.".into()),
+    );
+    assert!(has(&p, AGAIN) && has(&p, BACK) && !has(&p, FORCE));
+    step(&mut p, name, Step::Searching);
+    step(
+        &mut p,
+        name,
+        Step::StillInstalled("Its uninstaller ended with code 5.".into()),
+    );
+    assert!(has(&p, FORCE));
+    act(&mut p, FORCE);
+    assert!(matches!(
+        &orders()[..],
+        [Order::Close, Order::Begin(_, true)]
+    ));
+    step(&mut p, name, Step::Done(done()));
+    act(&mut p, KEPT_AGAIN);
+    assert!(matches!(&orders()[..], [Order::Remove(what)] if what.len() == 2));
+    act(&mut p, PUT_BACK);
+    let id = p.installed.asked.last().unwrap().0;
+    assert!(p.on_reply(id, Reply::System(Answer::Done(Ok(())))));
+    assert!(!has(&p, PUT_BACK) && p.installed.message.contains("are back"));
+    step(&mut p, name, Step::Finds(vec![], Notes::default()));
+    assert!(has(&p, BACK));
+    // Over: the list is read again.
+    p.installed.asked.clear();
+    *lock(&p.installed.shared.uninstall) = None;
+    assert!(p.on_event(&Event::QueryDone));
+    assert!(p.installed.asked.iter().any(|a| a.1 == Ask::Registry));
+}
+
+#[test]
+fn everything_is_reached_by_keys() {
+    let mut p = idle(26);
+    p.on_event(&Event::Focus(Some(TAB + 1)));
+    assert!(press(&mut p, VK_LEFT) && !p.on);
+    assert!(press(&mut p, VK_RIGHT) && p.on);
+    p.on_event(&Event::Focus(Some(SEARCH_ID)));
+    assert!(press(&mut p, VK_DOWN));
+    assert_eq!(p.installed.focus, Some(ROWS + number(&p, "Backup")));
+    assert!(press(&mut p, VK_DOWN) && press(&mut p, VK_END));
+    assert_eq!(p.installed.focus, Some(ROWS + number(&p, "Zip Tool")));
+
+    step(
+        &mut p,
+        "Pixel Studio",
+        Step::Finds(finds(14), Notes::default()),
+    );
+    p.on_event(&Event::Focus(None));
+    assert!(press(&mut p, VK_DOWN));
+    assert_eq!(p.installed.focus, Some(FINDS + 1), "the largest first");
+    assert!(press(&mut p, VK_SPACE));
+    assert!(!p
+        .installed
+        .flow
+        .as_ref()
+        .is_some_and(|f| { matches!(&f.step, Step::Finds(all, _) if all[1].ticked) }));
+    assert!(press(&mut p, VK_END));
+    assert_eq!(
+        p.installed.focus,
+        Some(GROUPS + 1),
+        "the ones that are folded"
+    );
+    act(&mut p, GROUPS + 1);
+    assert!(press(&mut p, VK_DOWN));
+    assert_eq!(p.installed.focus, Some(FINDS + 11));
+}
+
+#[test]
+fn a_thing_is_told_by_what_and_where_it_is() {
+    let a = app(SOME[1]);
+    let place = |w: &What| words::describe(&a, w).place;
+    let all = finds(14);
+    let want = [
+        r"C:\Program Files\Pixel Studio",
+        r"AppData\Roaming\Northwind\Pixel Studio",
+        r"Desktop\Pixel Studio.lnk",
+        r"Registry, Software\Northwind\Pixel Studio",
+        "Service PixelStudioUpdate",
+    ];
+    for (i, want) in [0, 1, 6, 7, 10].into_iter().zip(want) {
+        assert_eq!(place(&all[i].what), want);
+    }
+    let menu = r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Pixel\Pixel.lnk";
+    assert_eq!(place(&What::File(menu.into())), r"Start menu\Pixel.lnk");
+    // Letters that get longer in lower case.
+    let odd = r"C:\Users\\u{130}\u{130}\AppData\Local\\u{130}".replace("\\u{130}", "\u{130}");
+    assert_eq!(place(&What::Folder(odd.into())), "AppData\\Local\\\u{130}");
+    // Its own entry has its name, not that of the key, and says that it was not uninstalled.
+    let (hive, key) = a.entry("").unwrap();
+    let own = What::Key(hive, key);
+    assert_eq!(words::describe(&a, &own).name, "Pixel Studio");
+    assert!(words::forced(&a, &[find(own, "", Class::Sure, 0)]));
+    assert!(!words::forced(&a, &all));
+}
+
 /// Every picture, for people to look at.
 #[test]
 #[ignore = "writes pictures to the temp folder"]
@@ -392,7 +701,7 @@ fn shots(shot: impl Fn(&str, &mut Page)) {
     }
     let notes = Notes {
         restart: true,
-        not_searched: vec!["ProgramData".into()],
+        not_searched: vec![r"C:\ProgramData could not be read".into()],
     };
     step(&mut p, "Pixel Studio", Step::Finds(finds(14), notes));
     p.installed.act(GROUPS + 1);

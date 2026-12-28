@@ -218,7 +218,7 @@ impl Installed {
                 &[("Uninstall", Look::Danger)],
             );
         } else {
-            self.send(Order::Begin(app, forced));
+            self.send(Order::Begin(app.into(), forced));
             return;
         }
         self.wish = Some(Wish {
@@ -255,7 +255,7 @@ impl Installed {
 
     fn go(&mut self) {
         if let Some(w) = self.wish.take() {
-            self.send(Order::Begin(w.app, w.forced));
+            self.send(Order::Begin(w.app.into(), w.forced));
         }
     }
 
@@ -390,18 +390,11 @@ impl Installed {
             } else {
                 t.text_secondary
             };
-            let left = if end.is_some() {
-                at.x + 22.0
-            } else {
-                at.x + 8.0
+            let (left, align) = match end {
+                Some(end) => (end - text_w, Align::Right),
+                None => (at.x + 8.0, Align::Left),
             };
-            g.text(
-                sort.name(),
-                rect(left, r.y, text_w, r.h),
-                COUNT,
-                ink,
-                Align::Left,
-            );
+            g.text(sort.name(), rect(left, r.y, text_w, r.h), COUNT, ink, align);
             if on {
                 let x = if end.is_some() {
                     at.x + 13.0

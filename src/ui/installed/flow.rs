@@ -189,6 +189,11 @@ impl Installed {
         let status = |icon, title: String, text: &str| Item::Status(icon, title, text.into());
         let buttons = |all: Vec<Vec<Button>>| Part::Buttons(all, Line::Full);
         let back = |main| button(BACK, "Back to the list", main);
+        let mut stop = match flow.step {
+            Step::Removing { .. } => button(STOP, "Stop after this one", false),
+            _ => button(STOP, "Stop waiting", false),
+        };
+        stop.enabled = !self.stopping;
         match &flow.step {
             Step::Preparing => vec![(
                 status(
@@ -204,7 +209,7 @@ impl Installed {
                     format!("Windows is removing {name}"),
                     "This takes a moment.",
                 ),
-                vec![],
+                vec![buttons(vec![vec![stop]])],
             )],
             Step::Running { since } => {
                 let minutes = (unix_now() - since).max(0) / 60;
@@ -212,8 +217,6 @@ impl Installed {
                     0 => "Its window is open next to this one.".into(),
                     n => format!("Its window has been open for {n} min."),
                 };
-                let mut stop = button(STOP, "Stop waiting", false);
-                stop.enabled = !self.stopping;
                 vec![(
                     status(
                         "monitor",
@@ -226,8 +229,8 @@ impl Installed {
                     vec![
                         buttons(vec![vec![stop]]),
                         Part::Hint(
-                            "Only if it has closed and nothing happens here. Task Control then \
-                             looks for itself whether the app is gone."
+                            "Use it only if that window has closed and nothing happens here. Task \
+                             Control then looks for itself whether the app is gone."
                                 .into(),
                         ),
                     ],
@@ -267,8 +270,6 @@ impl Installed {
             )],
             Step::Finds(all, notes) => self.found_items(flow, all, notes),
             Step::Removing { done, of } => {
-                let mut stop = button(STOP, "Stop after this one", false);
-                stop.enabled = !self.stopping;
                 let text = "Files go to the Recycle Bin. Registry entries were saved before.";
                 let title = format!("Removing what {name} left");
                 vec![
@@ -317,7 +318,7 @@ impl Installed {
         if !notes.not_searched.is_empty() {
             let places = notes.not_searched.join(", ");
             parts.push(Part::Hint(format!(
-                "Could not be read, so not searched: {places}."
+                "Not everything was searched: {places}."
             )));
         }
         if all.is_empty() {
@@ -553,6 +554,7 @@ impl Installed {
     fn draw_group(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, class: Class, t: &Theme) {
         let all = self.finds();
         let sum = Sum::of(self.group(class).map(|i| &all[i]));
+        let ticked = self.group(class).filter(|i| all[*i].ticked).count();
         let (name, text) = match class {
             Class::Sure => (
                 "Surely its own",
@@ -587,10 +589,13 @@ impl Installed {
             (line.w - w - 10.0).max(0.0),
             line.h,
         );
-        g.text(&sum.words(), count, SMALL, t.text_secondary, Align::Left);
+        let many = match (shown, ticked) {
+            (false, 0) => format!("{}, not ticked", sum.words()),
+            _ => sum.words(),
+        };
+        g.text(&many, count, SMALL, t.text_secondary, Align::Left);
         let below = rect(line.x, r.y + 25.0, line.w, 20.0);
         g.text(text, below, SMALL, t.text_secondary, Align::Left);
-        let ticked = self.group(class).filter(|i| all[*i].ticked).count();
         let value = format!("{}, {ticked} ticked. {text}", sum.words());
         ui.add(Widget {
             action: if folds { id } else { 0 },

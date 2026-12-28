@@ -673,10 +673,10 @@ fn gallery_windows_visual() {
 #[test]
 #[ignore = "writes pictures to the temp folder"]
 fn gallery_apps_visual() {
-    use crate::ui::{apps, details, settings};
+    use crate::ui::{details, installed, settings};
     for (theme, t) in themes() {
         let shared = desk(true);
-        let mut page = apps::open(&shared).unwrap();
+        let mut page = installed::open(&shared).unwrap();
         page.on_event(&Event::Tick);
         let mut shot = |name: &str, panel: Option<&mut Box<dyn Screen>>, size, zoom| {
             let name = format!("{name}-{theme}");

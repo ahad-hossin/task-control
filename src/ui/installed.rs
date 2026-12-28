@@ -181,7 +181,7 @@ impl Screen for Page {
                 true
             }
             Event::Action(IDS..END) | Event::Answer { .. } => self.installed.on_event(ev),
-            Event::Key { vk, .. } if matches!(self.focus, Some(TAB) | Some(0x1C00_0001)) => {
+            Event::Key { vk, .. } if self.focus.is_some_and(|f| f == TAB || f == TAB + 1) => {
                 match VIRTUAL_KEY(vk) {
                     VK_LEFT | VK_HOME => self.on = false,
                     VK_RIGHT | VK_END => self.on = true,
@@ -223,7 +223,7 @@ enum Ask {
 /// What the uninstaller is told. It is the only way from a click to `uninstall`.
 #[derive(Clone, PartialEq, Debug)]
 enum Order {
-    Begin(App, bool),
+    Begin(Box<App>, bool),
     StopWaiting,
     Close,
     Remove(Vec<What>),
@@ -392,7 +392,7 @@ impl Installed {
             let s = &self.shared;
             match order {
                 Order::Begin(app, forced) => {
-                    if let Err(why) = uninstall::begin(s, app, forced) {
+                    if let Err(why) = uninstall::begin(s, *app, forced) {
                         self.message = why;
                     }
                 }
@@ -509,10 +509,11 @@ impl Installed {
 
     fn act(&mut self, a: u32) -> bool {
         match a {
+            _ if self.flow.is_some() => return self.act_flow(a),
             REFRESH | RETRY => self.load(),
             ROWS..FINDS => self.act_list(a),
             CLEAR | RESET | EARLIER | SORT..=FOLDER | PUT..TEXTS => self.act_list(a),
-            _ => return self.act_flow(a),
+            _ => return false,
         }
         true
     }
@@ -557,7 +558,9 @@ impl Installed {
             (VK_END, Some(_)) => last,
             (VK_DOWN, None) if self.focus.is_none() => 0,
             // From a button the page moves.
-            _ if self.focus.is_none_or(|f| f >= IDS) => return self.scroll.key(vk.0),
+            _ if self.focus.is_none_or(|f| (IDS..END).contains(&f)) => {
+                return self.scroll.key(vk.0)
+            }
             _ => return false,
         };
         (self.grab, self.reveal) = (Some((rows[to], true)), Some(rows[to]));
@@ -569,6 +572,7 @@ impl Installed {
         match item {
             Item::App(i) => Some(ROWS + self.num(*i)),
             Item::Find(i) => Some(FINDS + *i as u32),
+            Item::Group(Class::Probably) => Some(GROUPS + Class::Probably as u32),
             _ => None,
         }
     }
@@ -624,8 +628,7 @@ impl Installed {
     /// Top and bottom of the widget `id`.
     fn place_of(&self, all: &[Placed], id: u32) -> Option<(f32, f32)> {
         for p in all {
-            let tick = matches!(p.item, Item::Group(c) if id == GROUPS + c as u32);
-            if self.row(&p.item) == Some(id) || tick {
+            if self.row(&p.item) == Some(id) {
                 return Some((p.top, p.top + p.h));
             }
             let mut y = p.top + p.row_h;
