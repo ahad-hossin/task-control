@@ -17,8 +17,9 @@
 //!   `SEARCH_ID` belongs to the list, whose rows are numbered by app: see `LIST_ROWS`. A screen
 //!   reader says the name of a widget and then its value, so a value goes into only one of them.
 //!
-//! **Drawing** goes banners, tabs, graph, details line, `timebar::draw`, `list::draw`,
-//! `timebar::draw_over`. This is also the order the Tab key follows.
+//! **Drawing** goes banners, tabs, headline with the main control of the tab at its right end,
+//! graph, `timebar::draw`, details line, `list::draw`, `timebar::draw_over`. This is also the
+//! order the Tab key follows.
 //!
 //! `draw_over` is a step of its own, `Monitor::draw_over`: while the mouse moves over the graph
 //! only that step is repeated. For this, `on_event` sets `stale` for everything that may change
@@ -50,7 +51,7 @@ use crate::pack;
 use crate::recorder::{lock, DbJob, Details, Notice, Query, Reply, Shared, DEV_DISK, DEV_GPU};
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::graph::{self, Pt, Scale};
-use crate::ui::kit::{edge, faded, font, rect};
+use crate::ui::kit::{self, edge, faded, font, rect};
 use crate::ui::parts::{self, MARGIN};
 use crate::ui::screens::{Cmd, Page, Panel};
 use crate::ui::theme::Theme;
@@ -128,14 +129,15 @@ pub struct Layout {
     /// All banners together; as many as fit.
     pub banner: Rect,
     pub tabs: Rect,
-    /// The value of the open tab and what it means. "Return to live" is at its right.
+    /// The value of the open tab and what it means. At its right end is the tab's main control,
+    /// such as the choice of a disk, and before that "Return to live".
     pub headline: Rect,
     /// `graph::plot_rect` gives the part with the plot.
     pub graph: Rect,
     /// Scale of the temperature, left of the graph. Without width while there is none.
     pub strip: Rect,
     pub time_labels: Rect,
-    /// Per-core or device button and facts, on the line that the range buttons end.
+    /// Facts, on the line that the range buttons end.
     pub details: Rect,
     pub time_controls: Rect,
     /// Overview strip or own dates. Without height while neither is shown.
@@ -854,7 +856,7 @@ impl Monitor {
         let l = self.layout;
         draw_banners(g, ui, l.banner, &banners, t);
         self.draw_tabs(g, ui, t);
-        self.draw_headline(g, ui, t);
+        let tip = self.draw_headline(g, ui, t);
         if self.per_core() {
             self.draw_cores(g, ui, t);
         } else {
@@ -873,6 +875,12 @@ impl Monitor {
         );
         self.draw_details(g, ui, facts, t);
         list::draw(self, g, ui, l.list, t);
+        if let Some((name, above)) = tip {
+            let w = (g.text_width(&name, SMALL).ceil() + 17.0).min(l.headline.w);
+            let at = rect(above.x + above.w - w, above.y + above.h + 4.0, w, 24.0);
+            g.rrect(at, 6.0, Some(t.tooltip), edge(t));
+            g.text(&name, at, SMALL, t.on_tooltip, Align::Center);
+        }
     }
 
     /// Draws what lies on top.
@@ -1032,7 +1040,7 @@ impl Monitor {
         let words = Words {
             measure,
             value,
-            device: self.device_name().map(str::to_string),
+            device: self.view.device.map(|id| self.device_kind(id)),
             top: top.as_ref().map(|t| (t.0.as_str(), t.1)),
             sum,
             memory: total.as_deref(),
@@ -1048,25 +1056,45 @@ impl Monitor {
         }
     }
 
-    fn draw_headline(&mut self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
+    /// Value, sentence and buttons. The buttons have their room first, then the value. Returns the
+    /// whole name on the main control if that is cut there and under the pointer.
+    fn draw_headline(&mut self, g: &mut Gfx, ui: &mut Ui, t: &Theme) -> Option<(String, Rect)> {
         let r = self.layout.headline;
         let (value, text) = self.headline();
+        let control = self.control();
+        let control = control.map(|c| (c.place(g, r, self.past()), c));
+        let right = control.as_ref().map_or(r.x + r.w, |(at, _)| at.x - 8.0);
         let big = font(30, 500);
         let w = g.text_width(&value, big).ceil() + 1.0;
         g.text(&value, rect(r.x, r.y, w, r.h), big, t.text, Align::Left);
-        let button = if self.past() {
-            timebar::return_width(g) + 12.0
+        let back = if self.past() {
+            timebar::return_width(g)
         } else {
             0.0
         };
-        let end = r.w - button;
+        let end = if back > 0.0 || control.is_some() {
+            right - back - 12.0 - r.x
+        } else {
+            r.w
+        };
         let at = rect(
             r.x + w + 12.0,
             r.y + 4.0,
             (end - w - 12.0).max(0.0),
             r.h - 4.0,
         );
-        g.text(&text, at, font(14, 400), t.text, Align::Left);
+        let small = font(14, 400);
+        let two = match g.text_width(&text, small).ceil() > at.w {
+            true => g.paragraph(&text, (0.0, 0.0), at.w, small, None),
+            false => 0.0,
+        };
+        // Two lines where one is too short for it, or else what fits into one.
+        if two > 0.0 && two <= r.h {
+            let y = parts::snap(g, r.y + (r.h - two) / 2.0);
+            g.paragraph(&text, (at.x, y), at.w, small, Some(t.text));
+        } else {
+            g.text(&text, at, small, t.text, Align::Left);
+        }
         let name = if text.is_empty() {
             value
         } else {
@@ -1075,7 +1103,7 @@ impl Monitor {
         // The list goes on showing now, which has to be said where the graph does not.
         if self.view.pinned.is_none() && matches!(self.view.range, Range::Fixed(..)) {
             let hint = "The list shows now. Click the graph for an earlier moment.";
-            let used = g.text_width(&text, font(14, 400)).ceil() + 16.0;
+            let used = g.text_width(&text, small).ceil() + 16.0;
             let at = rect(at.x + used, at.y, at.w - used, at.h);
             if g.text_width(hint, SMALL).ceil() <= at.w {
                 g.text(hint, at, SMALL, t.text_secondary, Align::Left);
@@ -1083,6 +1111,11 @@ impl Monitor {
         }
         let all = rect(r.x, r.y, end.max(0.0), r.h);
         ui.add(Widget::new(HEADLINE, Role::Text, all, name));
+        if back > 0.0 {
+            timebar::draw_return(g, ui, rect(right - back, r.y, back, r.h), t);
+        }
+        let (at, control) = control?;
+        self.draw_control(g, ui, at, control, t)
     }
 
     fn draw_graph(&self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
@@ -1161,6 +1194,15 @@ impl Monitor {
         let id = self.view.device?;
         let d = self.details.devices.iter().find(|d| d.id == id)?;
         Some(&d.name)
+    }
+
+    fn device_kind(&self, id: u32) -> &'static str {
+        let d = self.details.devices.iter().find(|d| d.id == id);
+        match d.map(|d| d.kind) {
+            Some(DEV_DISK) => "disk",
+            Some(DEV_GPU) => "graphics card",
+            _ => "device",
+        }
     }
 
     /// One small graph per logical processor, or only its number where there is no room for one.
@@ -1334,12 +1376,13 @@ impl Monitor {
         }
     }
 
-    /// The buttons at the left of the details line, if the tab has any. Returns where the rest
-    /// of the line starts.
+    /// What can be clicked at the left of the details line, if the tab has any of it. Returns where
+    /// the rest of the line starts.
     fn draw_button(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
-        let mut x = self.draw_choice(g, ui, r, t);
-        let special = matches!(self.view.measure, Measure::Temp | Measure::Power);
-        if let Some((id, text)) = power::button(self).filter(|_| special) {
+        let mut x = r.x;
+        // That of the Power tab is its main control.
+        let temp = self.view.measure == Measure::Temp;
+        if let Some((id, text)) = power::button(self).filter(|_| temp) {
             let w = parts::plain_width(g, text).min((r.w * 0.45).max(120.0));
             let at = rect(x - 8.0, r.y, w, r.h);
             parts::plain(g, ui, id, at, text, None, text, t);
@@ -1366,72 +1409,115 @@ impl Monitor {
         }
     }
 
-    /// Page file, per-core button or device menu.
-    fn draw_choice(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
-        if self.view.measure == Measure::Mem {
-            let text = self.page_file_text();
-            let w = parts::plain_width(g, &text).min(r.w + 8.0);
-            let at = rect(r.x - 8.0, r.y, w, r.h);
-            let name = format!("{text}. Open virtual memory");
-            parts::plain(g, ui, PAGE_FILE, at, &text, None, name, t);
-            return at.x + w + 8.0;
-        }
-        let devices = self.devices();
-        let (id, text, name, opens) = if self.view.measure == Measure::Cpu {
-            let (text, name) = if self.cores_on {
-                ("Whole CPU", "Show the whole CPU")
-            } else {
-                ("Per core", "Show each logical processor")
-            };
-            (CORES, text.to_string(), name.to_string(), false)
-        } else if devices.len() > usize::from(self.view.measure != Measure::Temp)
-            || self.view.device.is_some()
-        {
-            let all = match self.view.measure {
-                Measure::Disk => "All disks",
-                Measure::Temp => "CPU",
-                _ => "All GPUs",
-            };
-            let text = self.device_name().unwrap_or(all).to_string();
-            let name = format!("Device: {text}");
-            (DEVICE, text, name, true)
-        } else {
-            return r.x;
+    /// What the user can choose or open on this tab. It is at the same place on every tab.
+    fn control(&self) -> Option<Control> {
+        let button = |id, text: &str, name: &str| Control {
+            id,
+            text: text.into(),
+            name: name.into(),
+            opens: false,
         };
-        let arrow = if opens { 18.0 } else { 0.0 };
-        let w = (parts::plain_width(g, &text) + arrow).min((r.w * 0.3).max(120.0));
-        // Its text begins where everything else does.
-        let at = rect(r.x - 8.0, r.y, w, r.h);
-        let menu = take(&mut self.device_menu).then(|| {
-            let devices = self.devices();
-            let one = |&(id, name): &(u32, &str)| {
-                MenuItem::new(name, DEVICE_ALL + id).checked(self.view.device == Some(id))
-            };
-            let all = match self.view.measure {
-                Measure::Temp => "CPU",
-                _ => "All",
-            };
-            let all = MenuItem::new(all, DEVICE_ALL).checked(self.view.device.is_none());
-            Menu {
+        let measure = self.view.measure;
+        let kind = match measure {
+            Measure::Cpu if self.cores_on => {
+                return Some(button(CORES, "Whole CPU", "Show the whole CPU"));
+            }
+            Measure::Cpu => {
+                return Some(button(CORES, "Per core", "Show each logical processor"));
+            }
+            Measure::Mem => {
+                let text = self.page_file_text();
+                let name = format!("{text}. Open virtual memory");
+                return Some(button(PAGE_FILE, &text, &name));
+            }
+            Measure::Power => {
+                let (id, text) = power::button(self)?;
+                return Some(button(id, text, text));
+            }
+            Measure::Net | Measure::Procs => return None,
+            Measure::Disk => "Disk",
+            Measure::Gpu => "Graphics card",
+            Measure::Temp => "Temperature",
+        };
+        // One disk or card is no choice, but one sensor besides the CPU is.
+        let one = usize::from(measure != Measure::Temp);
+        if self.devices().len() <= one && self.view.device.is_none() {
+            return None;
+        }
+        let text = self
+            .device_name()
+            .unwrap_or(all_devices(measure))
+            .to_string();
+        Some(Control {
+            id: DEVICE,
+            name: format!("{kind}: {text}, choose another"),
+            text,
+            opens: true,
+        })
+    }
+
+    /// The devices to choose from, each with its value now.
+    fn device_items(&self) -> Vec<MenuItem> {
+        let measure = self.view.measure;
+        let now = {
+            let live = lock(&self.shared.live);
+            let row = live.ring.back();
+            row.and_then(|r| pack::decode(&r.dev).ok())
+                .map_or(Vec::new(), |d| d.1)
+        };
+        let text = |v: Option<u64>| v.map_or("\u{2013}".into(), |v| value_text(measure, v));
+        let all = MenuItem::new(all_devices(measure), DEVICE_ALL)
+            .checked(self.view.device.is_none())
+            .value(text(total(measure, &self.sys)));
+        let one = |(id, name): (u32, &str)| {
+            let own = now.iter().find(|e| e.id == id);
+            MenuItem::new(name, DEVICE_ALL + id)
+                .checked(self.view.device == Some(id))
+                .value(text(own.and_then(|e| of_device(measure, e))))
+        };
+        std::iter::once(all)
+            .chain(self.devices().into_iter().map(one))
+            .collect()
+    }
+
+    /// Returns the name if it is cut and under the pointer.
+    fn draw_control(
+        &mut self,
+        g: &mut Gfx,
+        ui: &mut Ui,
+        at: Rect,
+        control: Control,
+        t: &Theme,
+    ) -> Option<(String, Rect)> {
+        let Control {
+            id,
+            text,
+            name,
+            opens,
+        } = control;
+        if !opens {
+            kit::button(g, ui, id, at, &text, kit::Look::Plain, true, t);
+            if let Some(widget) = ui.widgets.last_mut() {
+                widget.name = name;
+            }
+            return None;
+        }
+        let shown = without_middle(g, &text, parts::LABEL, at.w - 42.0);
+        kit::choice(g, ui, id, at, &shown, name, t);
+        if take(&mut self.device_menu) {
+            ui.open_menu(Menu {
                 owner: DEVICE,
                 anchor: at,
-                items: std::iter::once(all)
-                    .chain(devices.iter().map(one))
-                    .collect(),
-            }
-        });
-        parts::plain(g, ui, id, at, &text, None, name, t);
-        if opens {
-            let icon = rect(at.x + w - 24.0, at.y + at.h / 2.0 - 6.0, 12.0, 12.0);
-            g.icon("alt_arrow_down", icon, t.text_secondary);
-            if let Some(widget) = ui.widgets.last_mut() {
-                widget.expanded = Some(false);
+                items: self.device_items(),
+            });
+        } else if let Some(menu) = ui.menu.as_mut().filter(|m| m.owner == DEVICE) {
+            // Its values go on. Its lines stay in place, also when a device has just gone.
+            let items = self.device_items();
+            if items.len() == menu.items.len() {
+                menu.items = items;
             }
         }
-        if let Some(menu) = menu.filter(|_| opens) {
-            ui.open_menu(menu);
-        }
-        at.x + w + 8.0
+        (shown != text && ui.hot == Some(id)).then_some((text, at))
     }
 
     /// The details line. What Windows never tells is left out; what is missing now is a dash.
@@ -1493,7 +1579,10 @@ impl Monitor {
                     .device_name()
                     .or(d.gpu_name.as_deref().filter(|_| !many));
                 if let Some(name) = name {
-                    put("", Some(name.to_string()), "");
+                    // A chosen one is named by the button that chose it.
+                    if self.view.device.is_none() {
+                        put("", Some(name.to_string()), "");
+                    }
                     if let Some(driver) = d
                         .gpu_driver
                         .clone()
@@ -1537,6 +1626,62 @@ pub struct Item {
     pub room: &'static str,
     /// The layer of the Power graph that this is the key of: see `power::tone`.
     pub tone: Option<usize>,
+}
+
+/// The main control of a tab: a button, or with `opens` the choice from a menu.
+struct Control {
+    id: u32,
+    text: String,
+    /// For the screen reader.
+    name: String,
+    opens: bool,
+}
+
+impl Control {
+    /// At the right end of the headline `r`. A long name of a device leaves room for the headline,
+    /// and in the `past` for "Return to live" too.
+    fn place(&self, g: &mut Gfx, r: Rect, past: bool) -> Rect {
+        let w = if self.opens {
+            let part = if past { 0.3 } else { 0.45 };
+            let most = (r.w * part).clamp(150.0, 320.0);
+            kit::choice_width(g, &self.text).min(most)
+        } else {
+            kit::button_width(g, &self.text)
+        };
+        let w = w.min(r.w);
+        rect(r.x + r.w - w, r.y + (r.h - CONTROL_H) / 2.0, w, CONTROL_H)
+    }
+}
+
+/// What the graph is about while no device is chosen.
+fn all_devices(measure: Measure) -> &'static str {
+    match measure {
+        Measure::Temp => "CPU",
+        Measure::Disk => "All disks",
+        _ => "All GPUs",
+    }
+}
+
+/// Height of the buttons beside the headline.
+pub const CONTROL_H: f32 = 32.0;
+
+/// `text`, at most `w` wide. Its middle goes when it is longer, because names of disks often
+/// differ only at the end.
+fn without_middle(g: &mut Gfx, text: &str, font: Font, w: f32) -> String {
+    if g.text_width(text, font).ceil() <= w {
+        return text.into();
+    }
+    let all: Vec<char> = text.chars().collect();
+    let with = |n: usize| {
+        let tail = n * 2 / 5;
+        let head = n - tail;
+        let head: String = all[..head].iter().collect();
+        let tail: String = all[all.len() - tail..].iter().collect();
+        format!("{}\u{2026}{}", head.trim_end(), tail.trim_start())
+    };
+    let sizes: Vec<usize> = (1..all.len()).collect();
+    let n = sizes.partition_point(|n| g.text_width(&with(*n), font).ceil() <= w);
+    with(n)
 }
 
 /// A tab of one frame: the name above the value.
@@ -1594,7 +1739,8 @@ struct Words<'a> {
     measure: Measure,
     /// Of the whole PC or the chosen device, in the unit of the graph.
     value: Option<u64>,
-    device: Option<String>,
+    /// The kind of the chosen device. Which one it is stands in the button beside the sentence.
+    device: Option<&'static str>,
     /// The app that uses most, and all apps together, in the unit of the list.
     top: Option<(&'a str, u64)>,
     sum: Option<u64>,
@@ -1627,8 +1773,8 @@ fn what(w: &Words, past: bool) -> String {
     let Some(value) = w.value else {
         return "Not known".into();
     };
-    if let Some(device) = &w.device {
-        return format!("on {device}");
+    if let Some(device) = w.device {
+        return format!("on this {device}");
     }
     let nothing = || "Nothing unusual".to_string();
     match w.measure {
@@ -2213,6 +2359,20 @@ pub(crate) mod tests {
         shared
     }
 
+    /// Gives both disks and the first card a temperature, and the first disk a long name.
+    pub(crate) fn warm_disks(shared: &Shared) {
+        let mut live = lock(&shared.live);
+        live.details.devices[0].name = "Samsung SSD 970 EVO Plus Heatsink Edition 500GB".into();
+        for row in &mut live.ring {
+            let mut devs = pack::decode(&row.dev).unwrap().1;
+            for (e, temp) in devs.iter_mut().zip([362, 385, 610]) {
+                e.v[D_TEMP] = temp;
+                e.mask |= 1 << D_TEMP;
+            }
+            row.dev = pack::encode(&devs, true);
+        }
+    }
+
     pub(crate) fn tick(m: &mut Monitor, row: Row) {
         push(&m.shared, row);
         assert!(m.on_event(&Event::Tick));
@@ -2368,6 +2528,121 @@ pub(crate) mod tests {
         open(&mut m, Measure::Mem);
         let text = m.headline().1;
         assert!(text.contains("Other holds the most"), "{text}");
+    }
+
+    /// Draws the page in a window of this size and gives its widgets.
+    fn drawn(m: &mut Monitor, (w, h): (f32, f32), zoom: f32) -> Ui {
+        let t = resolve(Mode::Dark, Accent::Teal);
+        let mut g = Gfx::offscreen((w * zoom) as u32, (h * zoom) as u32, 96.0 * zoom).unwrap();
+        let mut ui = Ui::default();
+        g.begin(t.bg_top);
+        ui.begin();
+        m.draw(&mut g, &mut ui, rect(68.0, 44.0, w - 68.0, h - 44.0), &t);
+        assert!(!g.end());
+        ui
+    }
+
+    #[test]
+    fn the_main_control_is_at_one_place_on_every_tab() {
+        let shared = shared(busy_rows(300));
+        warm_disks(&shared);
+        let mut m = Monitor::new(shared);
+        m.on_event(&Event::Tick);
+        let past = Range::Fixed(T0, T0 + 100);
+        for (size, zoom) in [
+            (SMALLEST, 1.0),
+            (SMALLEST, 1.5),
+            (DEFAULT, 1.0),
+            (LARGE, 1.0),
+        ] {
+            for (measure, _) in TABS {
+                for (range, device) in [(LIVE, None), (LIVE, Some(1)), (past, Some(1))] {
+                    let device = device.filter(|_| measure == Measure::Disk);
+                    m.set_view(View {
+                        measure,
+                        range,
+                        pinned: None,
+                        device,
+                    });
+                    let ui = drawn(&mut m, size, zoom);
+                    let r = m.layout.headline;
+                    let place = |id| ui.widgets.iter().position(|w| w.id == id);
+                    let words = ui.get(HEADLINE).unwrap().rect;
+                    assert!(words.w > 100.0, "{measure:?} {size:?}");
+                    let has = [CORES, DEVICE, PAGE_FILE, power::COST];
+                    let mut found = has.into_iter().filter_map(place);
+                    let none = matches!(measure, Measure::Net | Measure::Procs);
+                    let Some(at) = found.next() else {
+                        assert!(none, "{measure:?}");
+                        continue;
+                    };
+                    assert!(!none && found.next().is_none(), "{measure:?}");
+                    let c = &ui.widgets[at];
+                    assert_eq!(c.rect.x + c.rect.w, r.x + r.w, "{measure:?} {size:?}");
+                    assert_eq!((c.rect.y, c.rect.h), (r.y + 4.0, CONTROL_H));
+                    assert!(words.x + words.w < c.rect.x);
+                    // The Tab key goes tabs, headline, graph, and then what is below.
+                    let tab = place(TAB + measure as u32).unwrap();
+                    assert!(tab < at && at < place(GRAPH).unwrap());
+                    assert!(at < place(SEARCH_ID).unwrap());
+                    if range == past {
+                        let back = &ui.widgets[at - 1];
+                        assert_eq!(back.name, "Return to live");
+                        assert!(back.rect.x + back.rect.w < c.rect.x);
+                        assert!(words.x + words.w < back.rect.x);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_name_is_cut_in_the_middle_and_said_whole() {
+        let shared = shared(busy_rows(300));
+        warm_disks(&shared);
+        let mut m = Monitor::new(shared);
+        m.on_event(&Event::Tick);
+        open(&mut m, Measure::Disk);
+        let control = m.control().unwrap();
+        assert_eq!(control.name, "Disk: All disks, choose another");
+        m.on_event(&Event::Action(DEVICE_ALL + 1));
+        let ui = drawn(&mut m, SMALLEST, 1.0);
+        let c = ui.get(DEVICE).unwrap();
+        let full = "Samsung SSD 970 EVO Plus Heatsink Edition 500GB";
+        assert_eq!(c.name, format!("Disk: {full}, choose another"));
+        assert!(c.rect.w <= m.layout.headline.w * 0.45);
+
+        let mut g = Gfx::offscreen(100, 100, 96.0).unwrap();
+        let font = parts::LABEL;
+        let whole = g.text_width(full, font).ceil();
+        assert_eq!(without_middle(&mut g, full, font, whole), full);
+        for w in [60.0, 120.0, 200.0, whole - 1.0] {
+            let cut = without_middle(&mut g, full, font, w);
+            assert!(g.text_width(&cut, font).ceil() <= w, "{cut}");
+            assert!(cut.starts_with("Sa") && cut.ends_with("GB"), "{cut}");
+        }
+        assert!(without_middle(&mut g, full, font, 0.0).chars().count() <= 2);
+    }
+
+    #[test]
+    fn the_menu_of_devices_has_their_values() {
+        let shared = shared((0..10).map(|i| row(T0 + i, 1)));
+        let mut m = Monitor::new(shared);
+        open(&mut m, Measure::Disk);
+        m.on_event(&Event::Action(DEVICE_ALL + 2));
+        let item = |name: &str, id, value: &str| MenuItem::new(name, DEVICE_ALL + id).value(value);
+        let all = [
+            item("All disks", 0, "3.9 KB/s"),
+            item("Samsung SSD 990 PRO 2TB", 1, "2.9 KB/s"),
+            item("WDC WD80EFAX", 2, "1000 B/s").checked(true),
+        ];
+        assert_eq!(m.device_items(), all);
+        // Not read this time: unknown, and not zero.
+        tick(&mut m, unknown(T0 + 10));
+        assert_eq!(
+            m.device_items()[1],
+            item("Samsung SSD 990 PRO 2TB", 1, "\u{2013}")
+        );
     }
 
     #[test]

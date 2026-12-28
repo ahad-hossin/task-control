@@ -31,7 +31,7 @@ use crate::ui::timebar::point_at;
 use crate::ui::widgets::Event;
 
 /// Buttons, which are their actions too, and the tag of the question.
-const COST: u32 = POWER_IDS.start;
+pub const COST: u32 = POWER_IDS.start;
 const TURN_ON: u32 = POWER_IDS.start + 1;
 const INSTALL: u32 = POWER_IDS.start + 2;
 
@@ -360,7 +360,8 @@ pub fn items(m: &Monitor) -> Vec<Item> {
     out
 }
 
-/// ID, which is the action too, and text of the button before that line.
+/// ID, which is the action too, and text of the button before that line. That of the Power tab is
+/// its main control, beside the headline.
 pub fn button(m: &Monitor) -> Option<(u32, &'static str)> {
     match m.view.measure {
         Measure::Power => Some((COST, "Cost")),
