@@ -183,6 +183,14 @@ pub fn desk(busy: bool) -> Arc<Shared> {
         }
     }
     drop(live);
+    let window = |name| 1 + APPS.iter().position(|a| a.0 == name).unwrap() as u32;
+    let windows = [
+        "Harbor Browser",
+        "Video Editor",
+        "Windows Explorer",
+        "Notepad",
+    ];
+    *lock(&shared.windowed) = Some(windows.map(window).into());
     lock(&shared.activity).insert(5, [i64::MAX, i64::MAX, 0, 0]);
     lock(&shared.activity).insert(1, [i64::MAX, 0, 0, 0]);
     shared
@@ -491,6 +499,147 @@ fn gallery_monitor_visual() {
         }
         let mut m = Monitor::new(desk(false));
         shot("idle", &mut m, DEFAULT, 100);
+    }
+}
+
+/// The programs of Windows, left out and shown, on both pages.
+#[test]
+#[ignore = "writes pictures to the temp folder"]
+fn gallery_windows_visual() {
+    use crate::ui::actions::{Flow, Verb};
+    use crate::ui::apps;
+    use crate::ui::list::hide_windows;
+    use crate::ui::monitor::{Monitor, View, LIST_ROWS};
+    use crate::ui::screens::Cmd;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_END, VK_LEFT, VK_RIGHT};
+    let id_of = |name| 1 + APPS.iter().position(|a| a.0 == name).unwrap() as u32;
+    let mut all = themes().to_vec();
+    all.push(("contrast", apps::tests::contrast()));
+    for (theme, t) in all {
+        let shot = |name: &str, m: &mut Monitor, size, zoom| {
+            m.on_event(&Event::Tick);
+            let name = format!("windows-{name}-{theme}");
+            frame(&name, Page::Monitor, m, None, size, zoom, &t);
+        };
+        // The action of a widget, found by its name.
+        let press = |m: &mut Monitor, name: &str| {
+            let mut g = Gfx::offscreen(853, 959, 96.0).expect("gfx");
+            let mut ui = Ui::default();
+            g.begin(t.bg_bottom);
+            ui.begin();
+            m.draw(&mut g, &mut ui, rect(68.0, 44.0, 785.0, 2000.0), &t);
+            g.end();
+            let found = ui.widgets.iter().find(|w| w.name.starts_with(name));
+            m.on_event(&Event::Action(found.expect(name).action));
+        };
+        let new = |shared: &Arc<Shared>| {
+            let mut m = Monitor::new(shared.clone());
+            m.on_event(&Event::QueryDone);
+            m
+        };
+        let shared = desk(true);
+        let windowed = lock(&shared.windowed).clone();
+        let mut m = new(&shared);
+        shot("out", &mut m, DEFAULT, 100);
+        shot("out-small", &mut m, SMALLEST, 150);
+        press(&mut m, "Windows, ");
+        shot("in", &mut m, DEFAULT, 100);
+        press(&mut m, "Windows, ");
+        for c in "host".chars() {
+            m.on_event(&Event::Focus(Some(crate::ui::widgets::SEARCH_ID)));
+            m.on_event(&Event::Char(c));
+        }
+        shot("search", &mut m, SMALLEST, 100);
+        m.on_event(&Event::Filter(id_of("Search Indexer")));
+        shot("led", &mut m, DEFAULT, 100);
+        m.on_event(&Event::Action(LIST_ROWS.start + id_of("Search Indexer")));
+        m.set_view(View {
+            pinned: Some(T0 + 200),
+            ..m.view
+        });
+        shot("past", &mut m, DEFAULT, 100);
+        let mut m = new(&shared);
+        m.set_view(View {
+            measure: Measure::Mem,
+            ..m.view
+        });
+        shot("memory", &mut m, DEFAULT, 100);
+        hide_windows(&shared, false);
+        shot("all", &mut new(&shared), DEFAULT, 100);
+        hide_windows(&shared, true);
+
+        // Ending one that is not protected.
+        let mut flow = Flow::new(&shared);
+        flow.act(id_of("Search Indexer"), Verb::Kill);
+        let Some(Cmd::Ask(dialog)) = flow.commands().pop() else {
+            panic!("no question");
+        };
+        let front = Front {
+            dialog: Some(dialog),
+            ..Front::default()
+        };
+        let name = format!("windows-ask-{theme}");
+        let page = Page::Monitor;
+        frame_with(&name, page, &mut m, None, SMALLEST, 100, &t, front);
+
+        // The search has less room while Ctrl is held.
+        let ctrl = Event::Key {
+            vk: VK_CONTROL.0,
+            ctrl: true,
+            shift: false,
+        };
+        let mut m = new(&shared);
+        m.set_view(View {
+            measure: Measure::Procs,
+            ..m.view
+        });
+        m.on_event(&ctrl);
+        shot("paused", &mut m, SMALLEST, 100);
+
+        // What the thread has found on this desktop is not what this PC has.
+        *lock(&shared.windowed) = windowed;
+        let mut page = apps::open(&shared).unwrap();
+        let shot_apps = |name: &str, page: &mut dyn Screen, size, zoom| {
+            let name = format!("windows-apps-{name}-{theme}");
+            frame(&name, Page::Apps, page, None, size, zoom, &t);
+        };
+        shot_apps("out", &mut *page, DEFAULT, 100);
+        shot_apps("out-small", &mut *page, SMALLEST, 150);
+        for vk in [VK_END, VK_RIGHT] {
+            page.on_event(&Event::Key {
+                vk: vk.0,
+                ctrl: false,
+                shift: false,
+            });
+        }
+        shot_apps("end", &mut *page, SMALLEST, 100);
+        page.on_event(&Event::Key {
+            vk: VK_LEFT.0,
+            ctrl: false,
+            shift: false,
+        });
+        shot_apps("closed", &mut *page, DEFAULT, 100);
+
+        // Windows itself is busy, and little else.
+        let shared = desk(false);
+        {
+            let mut live = lock(&shared.live);
+            let system = id_of("System");
+            live.now.iter_mut().for_each(|e| {
+                if e.id == system {
+                    e.v[A_CPU] = 4000;
+                }
+            });
+            let apps = pack::encode(&live.now, true);
+            let row = live.ring.back_mut().unwrap();
+            row.apps = apps;
+            row.sys.v[S_CPU] = Some(4120);
+        }
+        let mut m = new(&shared);
+        shot("first", &mut m, DEFAULT, 100);
+        shot("first-small", &mut m, SMALLEST, 150);
+        press(&mut m, "Windows, ");
+        shot("first-in", &mut m, DEFAULT, 100);
     }
 }
 

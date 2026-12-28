@@ -360,6 +360,43 @@ mod tests {
     }
 
     #[test]
+    fn programs_of_windows_are_counted_for_the_disk_too() {
+        let mut m = Monitor::new(pc());
+        assert_eq!(lock(&m.shared.apps).intern("System"), 6);
+        let used: &Uses = &[(1, 300, 0), (6, 20 << 20, 5)];
+        step(&mut m, second(T0, by_dev(&[(A, 1, used), (B, 1, &[])])));
+        open(&mut m, Measure::Disk);
+        choose(&mut m, Some(A));
+        assert_eq!(list(&m), [(1, Some(300))]);
+        let own = || "Windows, 1 program Disk 20 MB/s".to_string();
+        assert!(m.list.windows_first && said(&mut m).contains(&own()));
+        // At a moment that is over.
+        step(&mut m, second(T0 + 1, by_dev(&[(A, 1, &[(1, 9, 0)])])));
+        m.set_view(View {
+            pinned: Some(T0),
+            ..m.view
+        });
+        update(&mut m);
+        assert_eq!(list(&m), [(1, Some(300))]);
+        assert!(said(&mut m).contains(&own()));
+        // Nothing but Windows used it: that is said, and not that nobody did.
+        let only: &Uses = &[(6, 100, 0)];
+        step(&mut m, second(T0 + 2, by_dev(&[(B, 1, only)])));
+        m.set_view(View {
+            pinned: None,
+            device: Some(B),
+            ..m.view
+        });
+        update(&mut m);
+        assert!(list(&m).is_empty());
+        let said = said(&mut m);
+        assert!(
+            said.contains(&"Windows, 1 program Disk 100 B/s".to_string()),
+            "{said:?}"
+        );
+    }
+
+    #[test]
     fn search_and_the_open_row_work_inside() {
         let mut m = live();
         choose(&mut m, Some(A));
@@ -535,10 +572,11 @@ mod tests {
     fn one_disk_visual() {
         let made = |known: bool| {
             let mut m = Monitor::new(pc());
+            assert_eq!(lock(&m.shared.apps).intern("System"), 6);
             for i in 0..300 {
                 let (wave, n) = ((i * 7919) % 97, i as u64);
                 let busy: &Uses = &[
-                    (3, 0, 90_000 * wave as u64),
+                    (6, 0, 90_000 * wave as u64),
                     (1, 4_000_000 * (n / 40 % 2), 20_000),
                     (4, 0, 60_000 * (n % 3)),
                     (0, 9_000, 0),
