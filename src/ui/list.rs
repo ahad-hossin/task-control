@@ -2240,7 +2240,19 @@ fn draw_mini(g: &mut Gfx, area: Rect, points: &[Pt], measure: Measure, t: &Theme
         Measure::Temp => Measure::Cpu,
         other => other,
     };
-    graph::draw(g, area, points, &Scale { top, mid: None }, kind, 1, &pale);
+    graph::draw(
+        g,
+        area,
+        points,
+        &Scale {
+            kb: None,
+            top,
+            mid: None,
+        },
+        kind,
+        1,
+        &pale,
+    );
 }
 
 /// The value at the right end of a line, and its share of the whole as a bar.

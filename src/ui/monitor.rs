@@ -638,6 +638,13 @@ impl Monitor {
             .collect()
     }
 
+    pub(super) fn scale(&self, pts: &[Pt], measure: Measure) -> graph::Scale {
+        match measure {
+            Measure::Mem => graph::scale_memory(pts, self.sys.v[S_MEM_TOTAL]),
+            _ => graph::scale(pts, measure),
+        }
+    }
+
     /// Value of the newest row for what the graph shows.
     fn current(&self) -> Option<u64> {
         match self.view.device {
@@ -1109,7 +1116,7 @@ impl Monitor {
         };
         let text = sentence(&words);
         match value {
-            Some(v) => (value_text(measure, v), text),
+            Some(v) => (total_text(measure, v, &self.sys), text),
             None if at.is_none() && when.is_some() => ("Not known".into(), text),
             None => (text, String::new()),
         }
@@ -1186,7 +1193,7 @@ impl Monitor {
             ui.add(Widget::new(GRAPH, Role::Image, badges::above(r), text));
             return;
         }
-        let scale = graph::scale(pts, measure);
+        let scale = self.scale(pts, measure);
         let heat = (measure == Measure::Temp).then(|| strip::critical(self, self.view.device));
         match heat {
             Some(critical) => graph::draw_heat(g, r, pts, &scale, critical, step, t),
@@ -1254,7 +1261,7 @@ impl Monitor {
             Measure::Temp => "Temperature",
             Measure::Power => "Power use",
         };
-        let value = self.current().map(|v| value_text(measure, v));
+        let value = self.current().map(|v| total_text(measure, v, &self.sys));
         let mut value = value.unwrap_or("unknown".into());
         if let Some(temp) = strip::text(self).filter(|_| strip::shown(self)) {
             value = format!("{value}, {temp}");
@@ -1298,6 +1305,7 @@ impl Monitor {
         };
         g.text(&note, labels, SMALL, t.text_secondary, Align::Center);
         let full = Scale {
+            kb: None,
             top: 10_000.0,
             mid: None,
         };
@@ -1362,18 +1370,17 @@ impl Monitor {
         let line = rect(left, r.y, (r.x + r.w - left).max(0.0), r.h);
 
         let mut items = self.items();
-        if let Some((used, total)) = self.used_total() {
+        // The headline says it for the memory.
+        let sizes = self
+            .used_total()
+            .filter(|_| self.view.measure != Measure::Mem);
+        if let Some((used, total)) = sizes {
             let size = |kb: Option<u64>| {
                 let kb = kb.map(|kb| kb.saturating_mul(1024));
                 kb.map_or("\u{2013}".into(), fmt::bytes)
             };
-            let what = if self.view.measure == Measure::Mem {
-                "In use"
-            } else {
-                "Graphics memory"
-            };
             let item = Item {
-                label: what.into(),
+                label: "Graphics memory".into(),
                 value: format!("{} of {}", size(used), size(total)),
                 room: "",
                 tone: None,
@@ -1628,7 +1635,6 @@ impl Monitor {
                 }
             }
             Measure::Mem => {
-                put("In use", v[S_MEM].map(size), "8.8 GB");
                 put("Promised to apps", v[S_COMMIT_KB].map(size), "8.8 GB");
                 if let Some(kb) = d.mem_cached_kb {
                     put("Cached", Some(size(kb)), "8.8 GB");
@@ -1777,10 +1783,10 @@ const VALUE: Font = font(13, 500);
 impl Tab {
     /// `compact` is for windows too narrow for the normal size.
     fn new(g: &mut Gfx, measure: Measure, name: &'static str, sys: &SysVals, compact: bool) -> Tab {
-        let percent = matches!(measure, Measure::Cpu | Measure::Mem | Measure::Gpu);
+        let percent = matches!(measure, Measure::Cpu | Measure::Gpu);
         let value = match total(measure, sys) {
             Some(v) if percent && compact => format!("{}%", (v + 50) / 100),
-            Some(v) => value_text(measure, v),
+            Some(v) => total_text(measure, v, sys),
             None => "\u{2013}".into(),
         };
         // Room for a long value, so that the other tabs stay in place while it changes.
@@ -1788,6 +1794,7 @@ impl Tab {
             _ if percent && compact => "88%",
             _ if percent => PCT,
             Measure::Procs => "888",
+            Measure::Mem => "888 GB",
             Measure::Temp => "88 \u{b0}C",
             Measure::Power => "~88.8 W",
             _ => RATE,
@@ -1998,6 +2005,14 @@ pub fn value(view: &View, row: &Row) -> Option<f64> {
     Some(v as f64)
 }
 
+/// `value_text`, but memory in use as a size: of what the PC of `sys` has.
+pub fn total_text(measure: Measure, v: u64, sys: &SysVals) -> String {
+    match sys.v[S_MEM_TOTAL] {
+        Some(kb) if measure == Measure::Mem && kb > 0 => graph::size_text(v as f64, kb),
+        _ => value_text(measure, v),
+    }
+}
+
 pub fn value_text(measure: Measure, v: u64) -> String {
     match measure {
         Measure::Cpu | Measure::Mem | Measure::Gpu => fmt::pct(v),
@@ -2011,7 +2026,7 @@ pub fn value_text(measure: Measure, v: u64) -> String {
 
 /// Text on a tab. `None` when the value is unknown; a tab that never had one is hidden.
 pub fn tab_value(measure: Measure, sys: &SysVals) -> Option<String> {
-    total(measure, sys).map(|v| value_text(measure, v))
+    total(measure, sys).map(|v| total_text(measure, v, sys))
 }
 
 /// Up time: the two largest units.
@@ -2882,7 +2897,7 @@ pub(crate) mod tests {
         let texts = TABS.map(|(m, _)| tab_value(m, &sys).unwrap_or_default());
         assert_eq!(
             texts,
-            ["12.3%", "50.0%", "3.9 KB/s", "25.0%", "36 KB/s", "312", "", ""]
+            ["12.3%", "16 GB", "3.9 KB/s", "25.0%", "36 KB/s", "312", "", ""]
         );
         // The CPU alone makes the power known; the parts that are not are left out.
         let mut sys = SysVals::default();

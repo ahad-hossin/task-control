@@ -190,6 +190,7 @@ impl Picture {
         let most = pts.iter().map(|p| p.avg).fold(0.0, f64::max);
         let usual = self.usual.map(|v| v as f64);
         let scale = Scale {
+            kb: None,
             top: (most.max(usual.unwrap_or(0.0)) * 1.1).max(1.0),
             mid: None,
         };
