@@ -5,7 +5,7 @@ use std::sync::MutexGuard;
 
 use super::*;
 use crate::recorder::{spawn_writer, test_dir};
-use crate::single::tests::CHILD_VAR;
+use crate::single::tests::{full, CHILD_VAR};
 
 /// A move is one for the whole process.
 static ONE: Mutex<()> = Mutex::new(());
@@ -22,7 +22,7 @@ struct Lab {
 
 impl Lab {
     fn new(name: &str) -> Lab {
-        let lab = Lab::open(&test_dir(&format!("place-{name}")));
+        let lab = Lab::open(&full(&test_dir(&format!("place-{name}"))));
         reg::delete_key(Root::User, &lab.book.key).unwrap();
         fs::create_dir(lab.old()).unwrap();
         lab
@@ -437,8 +437,11 @@ fn only_a_folder_that_stays_is_taken() {
     let made = c.args(["/c", "mklink", "/J"]).args([&link, &real]).output();
     assert!(made.unwrap().status.success());
     no(&link, "link");
-    // Also when only a folder above it is one.
-    no(&link.join("below"), "link");
+    // Also when only a folder above it is one, which is then the one that is named.
+    no(
+        &link.join("below"),
+        &format!("{} is a link", link.display()),
+    );
 
     let good = plan(&real, &lab.old()).unwrap();
     assert_eq!(good.to, real.join(FOLDER));
@@ -509,7 +512,8 @@ fn a_missing_folder_is_told_and_not_made() {
     assert!(matches!(told(Why::Open), Notice::FolderMissing(_)));
     assert!(matches!(told(Why::Rule), Notice::FolderRights(_)));
     assert!(matches!(told(Why::Inherits), Notice::FolderRights(_)));
-    for why in [Why::Owner, Why::Link, Why::Path, Why::Lock, Why::NotFolder] {
+    assert!(matches!(told(Why::Link), Notice::FolderRefused(_)));
+    for why in [Why::Owner, Why::Path, Why::Lock, Why::NotFolder] {
         assert!(matches!(told(why), Notice::FolderRefused(_)), "{why:?}");
     }
     let mut standard = Place {

@@ -34,7 +34,7 @@ use crate::reg::{self, Root};
 use crate::sensors::temps::property;
 use crate::setup::leftovers;
 use crate::setup::{self, name, STATE_KEY};
-use crate::single::{self, wide, Folder, Why, DATA_DIR};
+use crate::single::{self, lower, same_path as same, wide, Folder, Why, DATA_DIR};
 use crate::ui::fmt;
 
 /// The folder that is made in the one that the user chooses.
@@ -187,15 +187,6 @@ pub(crate) fn drive_there(dir: &Path) -> bool {
     dir.ancestors().last().is_some_and(Path::exists)
 }
 
-fn lower(p: &Path) -> PathBuf {
-    let p = p.to_string_lossy().to_lowercase();
-    PathBuf::from(p.strip_prefix(r"\\?\").unwrap_or(&p))
-}
-
-fn same(a: &Path, b: &Path) -> bool {
-    lower(a) == lower(b)
-}
-
 fn inside(path: &Path, dir: &Path) -> bool {
     lower(path).starts_with(lower(dir))
 }
@@ -237,12 +228,14 @@ pub(crate) fn forget() -> Done {
 // ----- The start -----
 
 /// Why the folder is not used.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Trouble {
     /// A chosen folder that cannot be reached.
     Missing,
     /// Others have rights to it: `repair` helps.
     Rights,
+    /// This folder is a link, and the data folder is it or below it.
+    Link(PathBuf),
     /// Anything else that makes it unsafe.
     Unsafe,
 }
@@ -282,16 +275,19 @@ impl Place {
         self.trouble = Some(match why {
             Why::Open if !self.may_make() => Trouble::Missing,
             Why::Rule | Why::Inherits => Trouble::Rights,
+            Why::Link => {
+                Trouble::Link(single::link_in(&self.dir).unwrap_or_else(|| self.dir.clone()))
+            }
             _ => Trouble::Unsafe,
         });
     }
 
     pub(crate) fn notice(&self) -> Option<Notice> {
         let dir = self.dir.clone();
-        Some(match self.trouble? {
+        Some(match self.trouble.as_ref()? {
             Trouble::Missing => Notice::FolderMissing(dir),
             Trouble::Rights => Notice::FolderRights(dir),
-            Trouble::Unsafe => Notice::FolderRefused(dir),
+            Trouble::Link(_) | Trouble::Unsafe => Notice::FolderRefused(dir),
         })
     }
 }
@@ -301,9 +297,11 @@ pub(crate) fn tidy(shared: &Arc<Shared>) {
     if shared.place.get().is_none_or(|p| p.given) {
         return;
     }
-    let Some(dir) = shared.data_dir.clone() else {
+    let (Some(place), true) = (shared.place.get(), shared.data_dir.is_some()) else {
         return;
     };
+    // As it is noted, which is not always the name that is worked with.
+    let dir = place.dir.clone();
     let told = shared.clone();
     // Dropped without running when the history cannot be opened: then nothing is deleted.
     shared.write_db(Box::new(move |db| {
@@ -561,7 +559,8 @@ fn room(bytes: u64, free: Option<u64>) -> Done {
 /// While the handle is open, nobody can put another folder in its place.
 fn parent(chosen: &Path) -> Done<(Owned<HANDLE>, PathBuf)> {
     const NETWORK: &str = "This is a folder in the network. Choose a folder on a drive of this PC.";
-    const LINK: &str = "This folder is a link to another place. Choose the other place itself.";
+    const CLOUD: &str =
+        "This folder is synchronised with a cloud. Choose one that stays on this PC only.";
     const TAKEN_OUT: &str =
         "This drive can be taken out, and the history with it. Choose a drive that stays in the PC.";
     if chosen.as_os_str().to_string_lossy().starts_with(r"\\") {
@@ -579,20 +578,23 @@ fn parent(chosen: &Path) -> Done<(Owned<HANDLE>, PathBuf)> {
     }
     // Before the links: a synchronised folder is one too.
     if in_cloud(chosen) {
-        return Err(
-            "This folder is synchronised with a cloud. Choose one that stays on this PC only."
-                .into(),
-        );
+        return Err(CLOUD.into());
     }
     let held = single::hold(chosen).map_err(|why| match why {
-        Why::Link => LINK.to_string(),
+        Why::Link => format!(
+            "{} is a link to another place. Choose the other place itself.",
+            single::link_in(chosen)
+                .as_deref()
+                .unwrap_or(chosen)
+                .display()
+        ),
         Why::Path => NETWORK.into(),
         _ => "This folder could not be opened. Choose another one.".into(),
     })?;
-    // It has no links on the way, so what is judged by name below is this folder.
-    let real = single::real_path(*held).ok_or("This folder could not be opened.")?;
-    if !same(&real, chosen) {
-        return Err(LINK.into());
+    // In full, not in a short name or below a letter of `subst`, which can be gone tomorrow.
+    let chosen = &single::real_path(*held).ok_or("This folder could not be opened.")?;
+    if in_cloud(chosen) {
+        return Err(CLOUD.into());
     }
     if can_be_taken_out(chosen) {
         return Err(TAKEN_OUT.into());
@@ -669,7 +671,8 @@ struct Way {
     at: Arc<dyn Fn(At) -> Done + Send + Sync>,
 }
 
-type Held = Option<(Owned<HANDLE>, Owned<HANDLE>)>;
+/// Its `firm_path` and handles.
+type Held = Option<(PathBuf, Owned<HANDLE>, Owned<HANDLE>)>;
 
 /// Does what the user agreed to. It may take minutes. If all goes well the program begins again and
 /// uses the new folder; an error means that everything is as before.
@@ -695,7 +698,7 @@ pub(crate) fn go(shared: &Arc<Shared>, agreed: &Plan) -> Done {
         let way = Way {
             book,
             make: |dir| match single::claim(dir, true) {
-                Folder::Held(folder, lock) => Ok(Some((folder, lock))),
+                Folder::Held(dir, folder, lock) => Ok(Some((dir, folder, lock))),
                 Folder::Busy => Err("Another program is using the new folder.".into()),
                 Folder::Refused(why) => Err(format!("The new folder could not be made ({why:?}).")),
             },
@@ -721,10 +724,13 @@ fn carry(way: &Way, shared: &Shared, plan: &Plan) -> Done {
     }
     way.book.add(NEW, to)?;
     let done = (way.at)(At::Noted).and_then(|()| {
-        let _held = (way.make)(to)?;
+        let held = (way.make)(to)?;
         (way.at)(At::Made)?;
-        copy_files(way, from, to)?;
-        copy_history(way, shared, from, to)
+        // What is in use goes by the name that is held.
+        let from_dir = shared.data_dir.as_deref().unwrap_or(from);
+        let dir = held.as_ref().map_or(to.as_path(), |h| &h.0);
+        copy_files(way, from_dir, dir)?;
+        copy_history(way, shared, plan, dir)
     });
     if done.is_err() && !same(&way.book.current(), to) && (way.empty)(to).is_ok() {
         let _ = way.book.remove(NEW, to);
@@ -770,27 +776,29 @@ fn copy_files(way: &Way, from: &Path, to: &Path) -> Done {
 
 /// The history and the switch, on the thread that writes it: until that is through nothing else is
 /// written, and what comes meanwhile goes into the new file.
-fn copy_history(way: &Way, shared: &Shared, from: &Path, to: &Path) -> Done {
+fn copy_history(way: &Way, shared: &Shared, plan: &Plan, dir: &Path) -> Done {
     let failed = "The history is not open, so it cannot be moved.";
     let writer = shared.writer.get().ok_or(failed)?;
     writer.send(WriterMsg::Flush).map_err(|_| failed)?;
     let (say, said) = channel();
-    let (way, from, to) = (way.clone(), from.to_path_buf(), to.to_path_buf());
+    let (way, plan, dir) = (way.clone(), plan.clone(), dir.to_path_buf());
     shared.write_db(Box::new(move |db| {
-        let _ = say.send(move_history(&way, db, &from, &to));
+        let _ = say.send(move_history(&way, db, &plan, &dir));
         Ok(Reply::Done)
     }));
     // Without an answer the history is off, and the job was dropped.
     said.recv().map_err(|_| failed)?
 }
 
-fn move_history(way: &Way, db: &mut Db, from: &Path, to: &Path) -> Done {
-    let file = to.join("history.db");
+/// `dir` is `plan.to` by its firm name.
+fn move_history(way: &Way, db: &mut Db, plan: &Plan, dir: &Path) -> Done {
+    let Plan { from, to, .. } = plan;
+    let file = dir.join("history.db");
     copy_pages(way, db.conn(), &file)?;
     (way.at)(At::Copied)?;
     // Reads the whole file: the copy says that it was not closed.
     let unusable = |why: String| format!("The copy of the history is not usable. {why}");
-    let mut new = match db::open(to) {
+    let mut new = match db::open(dir) {
         Ok((Some(new), OpenOutcome::Opened)) => new,
         Ok(_) => return Err(unusable(String::new())),
         Err(e) => return Err(unusable(e.to_string())),

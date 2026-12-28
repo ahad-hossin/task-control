@@ -331,6 +331,7 @@ pub(super) fn delete_data(dir: &Path, waiting: &mut Vec<String>) -> Done<Option<
             dir.display()
         )
     })?;
+    let dir = &single::firm_path(*folder).ok_or("Windows did not say where the history is.")?;
     let mut later = |path: &Path| {
         let done = at_restart(path);
         if done.is_ok() {
@@ -362,6 +363,7 @@ pub(crate) fn delete_left(dir: &Path) -> Done {
             dir.display()
         )
     })?;
+    let dir = &single::firm_path(*folder).ok_or("Windows did not say where the old data is.")?;
     let left = delete_files(dir, &mut |_| Err("It is in use.".into()));
     drop(folder);
     remove_folder(dir, &mut Vec::new(), &|_| Err(String::new()));

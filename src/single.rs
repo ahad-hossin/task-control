@@ -37,10 +37,11 @@ use windows::Win32::Storage::FileSystem::{
     CreateDirectoryW, CreateFileW, FileAttributeTagInfo, GetDriveTypeW, GetFileInformationByHandle,
     GetFileInformationByHandleEx, GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL,
-    VOLUME_NAME_DOS, WRITE_DAC, WRITE_OWNER,
+    FILE_ATTRIBUTE_TAG_INFO, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    GETFINALPATHNAMEBYHANDLE_FLAGS, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, VOLUME_NAME_DOS,
+    VOLUME_NAME_GUID, WRITE_DAC, WRITE_OWNER,
 };
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, OpenEventW, OpenProcessToken, SetEvent, EVENT_MODIFY_STATE,
@@ -72,6 +73,8 @@ const EVENT_USER: u32 = 0x20002;
 /// Both are a header, a mask and a SID.
 pub(crate) const RULE_ALLOW: u8 = 0;
 const RULE_LABEL: u8 = 0x11;
+/// `IO_REPARSE_TAG_MOUNT_POINT`, whose feature is not enabled: a junction or a mounted drive.
+const MOUNT_POINT: u32 = 0xA000_0003;
 
 /// Held by the one running copy: the lock file and the show event.
 pub struct Guard {
@@ -97,11 +100,12 @@ pub enum Start {
 /// refused folder. Wherever it is, it goes through the same check, so an elevated run only ever writes to a folder that Administrators and SYSTEM alone
 /// control. It must be a full path on a local drive (`X:\...`); anything else is a refused folder.
 ///
-/// A given folder may sit under a parent that normal users can write to. That is safe while we run:
-/// our open handle stops the folder and every folder above it from being renamed or swapped. Before
-/// we start, whoever controls the parent chooses what the name points at, but it still has to pass
-/// the check, so the most they can do is point us at some other existing admin-only folder, where
-/// we would create `lock` and the database files.
+/// It may sit under a parent that normal users can write to. That is safe while we run: our open
+/// handle stops the folder and every folder above it from being renamed or swapped, and we work with
+/// the name from `firm_path`, on which there is no link. A link in the name we were given is held by
+/// nothing, and is refused. Before we start, whoever controls the parent chooses what the name
+/// means, but it still has to pass the check, so the most they can do is point us at some other
+/// existing admin-only folder, where we would create `lock` and the database files.
 pub fn start(dir: &Path, make: bool) -> Start {
     if is_elevated() {
         return start_in(dir, make, SHOW_EVENT);
@@ -159,7 +163,7 @@ fn start_in(dir: &Path, make: bool, event_name: &str) -> Start {
     let mut refused = None;
     let folder = loop {
         match claim(dir, make) {
-            Folder::Held(folder, lock) => break Some((folder, lock)),
+            Folder::Held(dir, folder, lock) => break Some((dir, (folder, lock))),
             // At the start of Windows another drive may come a moment later than we do.
             Folder::Refused(Why::Open) if !make && Instant::now() < give_up => {
                 std::thread::sleep(Duration::from_millis(100));
@@ -169,6 +173,9 @@ fn start_in(dir: &Path, make: bool, event_name: &str) -> Start {
                     "data folder {} refused ({why:?}): running without recording",
                     dir.display()
                 );
+                if let Some(link) = link_in(dir) {
+                    eprintln!("{} is a link to another place", link.display());
+                }
                 refused = Some(why);
                 break None;
             }
@@ -187,8 +194,9 @@ fn start_in(dir: &Path, make: bool, event_name: &str) -> Start {
     let Some(event) = show_event(event_name) else {
         return Start::Signalled;
     };
+    let (dir, folder) = folder.unzip();
     Start::Run(Guard {
-        dir: folder.is_some().then(|| dir.to_path_buf()),
+        dir,
         event,
         _folder: folder,
         refused,
@@ -201,7 +209,7 @@ pub(crate) enum Why {
     Path,
     /// Could not be created or opened.
     Open,
-    /// A junction, symlink or other reparse point.
+    /// A junction, symlink or other reparse point, or below one: see `link_in`.
     Link,
     NotFolder,
     /// Not owned by Administrators or SYSTEM.
@@ -215,8 +223,9 @@ pub(crate) enum Why {
 }
 
 pub(crate) enum Folder {
-    /// The handles of the folder and of the lock file: nobody else can use it while they are open.
-    Held(Owned<HANDLE>, Owned<HANDLE>),
+    /// The folder's `firm_path`, and the handles of the folder and of the lock file: nobody else can
+    /// use it while they are open.
+    Held(PathBuf, Owned<HANDLE>, Owned<HANDLE>),
     /// The lock file is held: a real copy is running.
     Busy,
     Refused(Why),
@@ -229,6 +238,9 @@ pub(crate) fn claim(dir: &Path, make: bool) -> Folder {
     let folder = match folder {
         Ok(h) => h,
         Err(why) => return Folder::Refused(why),
+    };
+    let Some(dir) = firm_path(*folder) else {
+        return Folder::Refused(Why::Open);
     };
     // By path, which is safe now: `folder` pins the name, and only Administrators and SYSTEM can
     // write inside. The reparse flag means a link named `lock` is opened itself, never followed.
@@ -245,7 +257,7 @@ pub(crate) fn claim(dir: &Path, make: bool) -> Folder {
         )
     };
     match opened {
-        Ok(h) => Folder::Held(folder, unsafe { Owned::new(h) }),
+        Ok(h) => Folder::Held(dir, folder, unsafe { Owned::new(h) }),
         Err(e) if e.code() == ERROR_SHARING_VIOLATION.to_hresult() => Folder::Busy,
         Err(_) => Folder::Refused(Why::Lock),
     }
@@ -259,24 +271,56 @@ pub(crate) fn local_path(dir: &Path) -> bool {
         && parts.all(|c| matches!(c, Component::Normal(n) if !n.to_string_lossy().contains(':')))
 }
 
-/// Where the open handle really is, as `\\?\X:\...`, with every link on the way followed.
-pub(crate) fn real_path(h: HANDLE) -> Option<PathBuf> {
+fn final_path(h: HANDLE, name: GETFINALPATHNAMEBYHANDLE_FLAGS) -> Option<Vec<u16>> {
     let mut buf = [0u16; 1024];
-    let len = unsafe { GetFinalPathNameByHandleW(h, &mut buf, VOLUME_NAME_DOS) } as usize;
+    let len = unsafe { GetFinalPathNameByHandleW(h, &mut buf, name) } as usize;
     let path = buf.get(..len).filter(|p| !p.is_empty())?;
-    Some(OsString::from_wide(path).into())
+    Some(path.into())
+}
+
+/// Where the open handle of a local folder really is, with every link on the way followed, in full
+/// names and as they are written: `X:\...`.
+pub(crate) fn real_path(h: HANDLE) -> Option<PathBuf> {
+    let path = final_path(h, VOLUME_NAME_DOS)?;
+    Some(OsString::from_wide(path.strip_prefix(&[92, 92, 63, 92])?).into())
+}
+
+/// The name to work with as long as `h` is open. Nothing on it can be made to point elsewhere: it has
+/// no links, and the open handle keeps every folder on it. A drive that has no letter, only a folder
+/// it is mounted in, is named by its ID, since that folder can be pointed at another place.
+pub(crate) fn firm_path(h: HANDLE) -> Option<PathBuf> {
+    let dos = final_path(h, VOLUME_NAME_DOS)?;
+    // `\\?\X:` and `\\?\Volume{...}`: below its letter a drive has the same names as below its ID.
+    match final_path(h, VOLUME_NAME_GUID) {
+        Some(id) if id.get(48..) != dos.get(6..) => Some(OsString::from_wide(&id).into()),
+        _ => real_path(h),
+    }
+}
+
+/// The first link in `dir`, from the drive down: a folder that is really somewhere else. A folder in
+/// which a drive is mounted is none.
+pub(crate) fn link_in(dir: &Path) -> Option<PathBuf> {
+    let mut all: Vec<_> = dir.ancestors().collect();
+    all.reverse();
+    all.into_iter().find(|p| is_link(p)).map(Into::into)
+}
+
+fn is_link(path: &Path) -> bool {
+    let drive = |to: PathBuf| {
+        let to = to.to_string_lossy();
+        to.starts_with(r"\\?\Volume{") && to.ends_with(r"}\")
+    };
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink())
+        && !std::fs::read_link(path).is_ok_and(drive)
 }
 
 /// Where the open handle really is must be `\\?\X:\...` on a fixed drive. This follows any links
 /// in the folders above, and a drive letter can itself be pointed at a network share, whose server
 /// could report any owner and rules it likes.
 fn on_fixed_drive(h: HANDLE) -> bool {
-    let mut buf = [0u16; 1024];
-    let len = unsafe { GetFinalPathNameByHandleW(h, &mut buf, VOLUME_NAME_DOS) } as usize;
-    let ok = (7..buf.len()).contains(&len)
-        && buf[..4] == [92, 92, 63, 92]
-        && buf[5] == b':' as u16
-        && buf[6] == 92;
+    let buf = final_path(h, VOLUME_NAME_DOS).unwrap_or_default();
+    let ok =
+        buf.len() >= 7 && buf[..4] == [92, 92, 63, 92] && buf[5] == b':' as u16 && buf[6] == 92;
     // DRIVE_FIXED
     ok && unsafe { GetDriveTypeW(PCWSTR([buf[4], buf[5], 92, 0].as_ptr())) } == 3
 }
@@ -320,7 +364,18 @@ pub(crate) fn open_folder(
     }
 }
 
-/// Opens a folder that is there. It is no link and on a fixed drive; its rights are not judged.
+/// The same name, apart from letter case and `\\?\`.
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
+    lower(a) == lower(b)
+}
+
+pub(crate) fn lower(p: &Path) -> PathBuf {
+    let p = p.to_string_lossy().to_lowercase();
+    PathBuf::from(p.strip_prefix(r"\\?\").unwrap_or(&p))
+}
+
+/// Opens a folder that is there. It is no link, not below one, and on a fixed drive; its rights are
+/// not judged. Work in it with its `firm_path`: `dir` can be written in a way that nothing holds.
 pub(crate) fn hold(dir: &Path) -> std::result::Result<Owned<HANDLE>, Why> {
     if !local_path(dir) {
         return Err(Why::Path);
@@ -328,28 +383,34 @@ pub(crate) fn hold(dir: &Path) -> std::result::Result<Owned<HANDLE>, Why> {
     let path = wide(dir);
     // SAFETY: `path` ends with NUL, and the size is that of `tag`.
     unsafe {
-        // The reparse flag opens a link itself instead of following it. No delete sharing: from
-        // here on nobody can rename or delete the folder, so the name keeps meaning this folder.
-        let h = CreateFileW(
-            PCWSTR(path.as_ptr()),
-            // With less than the right to list it, Windows does not look at the sharing below.
-            (READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY).0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            None,
-        )
-        .map_err(|_| Why::Open)?;
-        let h = Owned::new(h);
-        let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
-        GetFileInformationByHandleEx(
-            *h,
-            FileAttributeTagInfo,
-            &mut tag as *mut _ as *mut c_void,
-            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
-        )
-        .map_err(|_| Why::Open)?;
+        // No delete sharing: from here on nobody can rename or delete the folder or one above it.
+        let open = |flags| {
+            let h = CreateFileW(
+                PCWSTR(path.as_ptr()),
+                // With less than the right to list it, Windows does not look at the sharing below.
+                (READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY).0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | flags,
+                None,
+            );
+            let h = Owned::new(h.map_err(|_| Why::Open)?);
+            let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
+            GetFileInformationByHandleEx(
+                *h,
+                FileAttributeTagInfo,
+                &mut tag as *mut _ as *mut c_void,
+                size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+            )
+            .map_err(|_| Why::Open)?;
+            Ok((h, tag))
+        };
+        // The reparse flag opens a link itself instead of following it.
+        let (mut h, mut tag) = open(FILE_FLAG_OPEN_REPARSE_POINT)?;
+        if tag.ReparseTag == MOUNT_POINT && !is_link(dir) {
+            (h, tag) = open(FILE_FLAGS_AND_ATTRIBUTES(0))?; // the drive that is mounted there
+        }
         if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
             return Err(Why::Link);
         }
@@ -358,6 +419,11 @@ pub(crate) fn hold(dir: &Path) -> std::result::Result<Owned<HANDLE>, Why> {
         }
         if !on_fixed_drive(*h) {
             return Err(Why::Path);
+        }
+        // Another name for the same place is fine: letter case, a short name, a letter of `subst`.
+        let real = real_path(*h).ok_or(Why::Open)?;
+        if !same_path(&real, dir) && link_in(dir).is_some() {
+            return Err(Why::Link);
         }
         Ok(h)
     }
@@ -890,6 +956,12 @@ pub(crate) mod tests {
         p
     }
 
+    /// As `firm_path` gives it: the temp folder of a GitHub runner is given as a short name.
+    pub(crate) fn full(dir: &Path) -> PathBuf {
+        let full = fs::canonicalize(dir).unwrap();
+        full.to_str().unwrap().replace(r"\\?\", "").into()
+    }
+
     fn event_name(name: &str) -> String {
         format!(r"Local\TaskControl.Test.{}.{name}", std::process::id())
     }
@@ -1039,6 +1111,61 @@ pub(crate) mod tests {
         fs::remove_dir(&dir).unwrap();
     }
 
+    fn junction(link: &Path, target: &Path) {
+        let mut c = std::process::Command::new("cmd");
+        let made = c.args(["/c", "mklink", "/J"]).args([link, target]).output();
+        assert!(made.unwrap().status.success());
+    }
+
+    /// The handle would hold the real folder and not the link, which can then lead elsewhere.
+    #[test]
+    fn a_link_above_the_folder_is_refused_and_named() {
+        let top = temp("above");
+        let (real, link) = (top.join("real"), top.join("link"));
+        fs::create_dir_all(real.join("data")).unwrap();
+        junction(&link, &real);
+        let dir = link.join("data");
+        assert_eq!(hold(&dir).err(), Some(Why::Link));
+        assert_eq!(link_in(&dir), Some(link.clone()));
+        assert!(matches!(claim(&dir, false), Folder::Refused(Why::Link)));
+        fs::remove_dir(&link).unwrap();
+        assert!(hold(&real.join("data")).is_ok() && link_in(&real).is_none());
+        fs::remove_dir_all(&top).unwrap();
+    }
+
+    /// Windows has more than one name for a folder that is no link.
+    #[test]
+    fn another_name_for_the_same_folder_is_fine() {
+        let top = temp("names");
+        let dir = top.join("Data");
+        fs::create_dir_all(&dir).unwrap();
+        let firm = |p: &Path| firm_path(*hold(p).unwrap()).unwrap();
+        let real = firm(&dir);
+        assert!(real.is_absolute() && real.ends_with("Data"));
+        assert_eq!(
+            firm(&dir.to_string_lossy().to_uppercase()[..].as_ref()),
+            real
+        );
+
+        // A drive that is mounted in a folder: the same kind of link as a junction.
+        let id = final_path(*hold(&dir).unwrap(), VOLUME_NAME_GUID).unwrap();
+        let drive = PathBuf::from(OsString::from_wide(&id[..49]));
+        let mount = top.join("mount");
+        junction(&mount, &drive);
+        assert!(link_in(&mount).is_none());
+        let below: PathBuf = real.components().skip(2).collect();
+        assert_eq!(firm(&mount.join(below)), real);
+        assert_eq!(firm(&mount), real.ancestors().last().unwrap());
+        fs::remove_dir(&mount).unwrap();
+        fs::remove_dir_all(&top).unwrap();
+
+        // Short names are switched off on some drives.
+        let short = Path::new(r"C:\PROGRA~1\COMMON~1");
+        if short.exists() {
+            assert_eq!(firm(short), Path::new(r"C:\Program Files\Common Files"));
+        }
+    }
+
     #[test]
     fn junction_and_file_are_refused() {
         let (target, link, file) = (temp("target"), temp("link"), temp("file"));
@@ -1153,7 +1280,7 @@ pub(crate) mod tests {
         let dir = temp("new");
         match claim(&dir, true) {
             // Elevated (CI): created, restricted, and held.
-            Folder::Held(folder, _lock) => {
+            Folder::Held(_, folder, _lock) => {
                 assert!(is_elevated());
                 assert_eq!(
                     describe_handle(*folder, SE_FILE_OBJECT),
@@ -1281,7 +1408,7 @@ pub(crate) mod tests {
         let Start::Run(guard) = start_in(&dir, true, &name) else {
             panic!("expected Run");
         };
-        assert_eq!(guard.data_dir(), Some(dir.as_path()));
+        assert_eq!(guard.data_dir(), Some(full(&dir).as_path()));
         assert!(dir.join("lock").exists());
         assert!(!signalled(guard.show_event(), 0));
         // A start without admin rights signals us.
@@ -1357,7 +1484,7 @@ pub(crate) mod tests {
         let Start::Run(guard) = start_in(&dir, true, &name) else {
             panic!("expected Run");
         };
-        assert_eq!(guard.data_dir(), Some(dir.as_path()));
+        assert_eq!(guard.data_dir(), Some(full(&dir).as_path()));
         assert!(fs::rename(&parent, &moved).is_err(), "parent renamed");
         assert!(
             fs::rename(&dir, parent.join("data2")).is_err(),

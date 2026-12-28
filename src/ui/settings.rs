@@ -890,7 +890,12 @@ impl Settings {
                 fmt::bytes(m.total)
             );
         }
-        let off = match place.trouble {
+        let link;
+        let off = match &place.trouble {
+            Some(Trouble::Link(at)) => {
+                link = format!("{} is a link to another place, and other programs could change where it leads. So nothing is recorded. Use a folder without a link.", at.display());
+                &link
+            }
             Some(Trouble::Missing) => "This folder cannot be found, so nothing is recorded. Connect its drive and try again.",
             Some(Trouble::Rights) => "Other programs were let into this folder, so nothing is recorded until it is repaired.",
             _ if self.shared.data_dir.is_none() => "This folder is a link, belongs to somebody else or cannot be opened, so nothing is recorded.",
