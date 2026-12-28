@@ -1745,6 +1745,11 @@ fn exact(v: f32) -> f32 {
     (v * 1024.0).round() / 1024.0
 }
 
+/// There is a tooltip, of the mouse or of a moment chosen by keyboard.
+pub fn floats(m: &Monitor) -> bool {
+    m.timebar.hover.is_some()
+}
+
 /// Where `draw_over` draws what follows the mouse now. The upper and lower edge stay the same as
 /// long as the rest of the screen does. `None` when nothing follows it.
 pub fn over(m: &Monitor, r: Rect) -> Option<Rect> {

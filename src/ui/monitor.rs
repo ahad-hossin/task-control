@@ -982,6 +982,11 @@ impl Monitor {
         timebar::draw_over(self, g, ui, r, t);
     }
 
+    /// As `Screen::floats`.
+    pub fn floats(&self) -> bool {
+        timebar::floats(self)
+    }
+
     /// As `Screen::over`.
     pub fn over(&self, r: Rect) -> Option<Rect> {
         timebar::over(self, r).filter(|_| !self.stale)

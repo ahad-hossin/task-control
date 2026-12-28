@@ -55,6 +55,11 @@ pub trait Screen {
     fn over(&self, _r: Rect) -> Option<Rect> {
         None
     }
+    /// Pages only: `draw_over` will draw a surface in front of the page. Unlike `over` this is
+    /// known also while everything has to be drawn again.
+    fn floats(&self) -> bool {
+        false
+    }
     /// True when the screen must be redrawn. For a `Key`, also that the window shall not use it:
     /// to move the focus, to scroll, or, for Esc, to close the panel.
     fn on_event(&mut self, ev: &Event) -> bool;
@@ -299,6 +304,10 @@ impl Screen for Monitor {
 
     fn over(&self, r: Rect) -> Option<Rect> {
         Monitor::over(self, r)
+    }
+
+    fn floats(&self) -> bool {
+        Monitor::floats(self)
     }
 
     fn on_event(&mut self, ev: &Event) -> bool {
