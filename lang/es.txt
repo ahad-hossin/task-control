@@ -134,16 +134,16 @@ en: Windows stopped by itself {n} times in {days} days
 es: Windows se detuvo solo {n} veces en {days} días
 
 en: {name} crashed {n} times today
-es: {name} se bloqueó {n} veces hoy
+es: {name} se cerró por un error {n} veces hoy
 
 en: {name} crashed {n} times in a day
-es: {name} se bloqueó {n} veces en un día
+es: {name} se cerró por un error {n} veces en un día
 
 en: {name} crashed {n} times in {days} days
-es: {name} se bloqueó {n} veces en {days} días
+es: {name} se cerró por un error {n} veces en {days} días
 
 en: {name} crashed
-es: {name} se bloqueó
+es: {name} se cerró por un error
 
 en: {name} is not answering
 es: {name} no responde
@@ -200,7 +200,7 @@ en: {name} reports a problem
 es: {name} informa de un problema
 
 en: Windows stopped without shutting down
-es: Windows se detuvo sin apagarse
+es: Windows se detuvo sin apagarse correctamente
 
 en: The way to a web address was changed
 es: Se cambió el camino a una dirección web
@@ -227,7 +227,7 @@ en: Often it only needs more time. If you end it, what you have not saved in it 
 es: A menudo solo necesita más tiempo. Si lo finalizas, se pierde lo que no hayas guardado en él.
 
 en: It has ended since.
-es: Ya ha terminado desde entonces.
+es: Ya ha terminado.
 
 en: It answers again, so there is nothing to do.
 es: Vuelve a responder, así que no hay que hacer nada.
@@ -476,16 +476,16 @@ en: There was nothing to turn off
 es: No había nada que desactivar
 
 en: This waits for as long as efficiency mode is on.
-es: Esto espera mientras el modo de eficiencia esté activado.
+es: Esto queda en espera mientras el modo de eficiencia esté activado.
 
 en: This waits for as long as its automatic rule is acting.
-es: Esto espera mientras su regla automática esté actuando.
+es: Esto queda en espera mientras su regla automática esté actuando.
 
 en: {app} was updated and runs again: {why}
 es: {app} se actualizó y vuelve a ejecutarse: {why}
 
 en: {app} was updated. It stays disabled.
-es: {app} se actualizó. Se mantiene deshabilitado su inicio.
+es: {app} se actualizó. La aplicación sigue deshabilitada.
 
 en: {app} was updated. Its network stays blocked.
 es: {app} se actualizó. Su red sigue bloqueada.
@@ -571,7 +571,7 @@ en: It has the priority Realtime and is left alone
 es: Tiene la prioridad Tiempo real y no se toca
 
 en: Its {of} is over {limit} for {time}. It is {now} now.
-es: Su valor de {of} está por encima de {limit} durante {time}. Ahora es de {now}.
+es: Su valor de {of} lleva {time} por encima de {limit}. Ahora es de {now}.
 
 en: {app} is over your limit
 es: {app} supera tu límite
@@ -706,7 +706,7 @@ en: Slowdown
 es: PC lento
 
 en: App crashed
-es: La aplicación se bloqueó
+es: La aplicación falló
 
 en: App stopped responding
 es: La aplicación dejó de responder
@@ -808,7 +808,7 @@ en: The PC runs again after it was asleep.
 es: El PC vuelve a funcionar después de estar en suspensión.
 
 en: Windows ended without shutting down first. The reason can be a power cut, a crash of Windows, or the power button.
-es: Windows terminó sin apagarse antes. La causa puede ser un corte de luz, un fallo de Windows o el botón de encendido.
+es: Windows se detuvo sin apagarse correctamente. La causa puede ser un corte de luz, un fallo de Windows o el botón de encendido.
 
 en: This drive reports a problem, or its errors have gone up. Make a copy of your important files now.
 es: Esta unidad informa de un problema, o sus errores han aumentado. Haz ahora una copia de tus archivos importantes.
@@ -912,7 +912,7 @@ en: it is not there or not ours
 es: no está o no es nuestro
 
 en: it cannot be named
-es: no se le puede poner nombre
+es: no se puede obtener su nombre
 
 [src/freeze.rs]
 
@@ -1570,10 +1570,10 @@ en: Noticed: when Windows started again
 es: Se detectó: cuando Windows volvió a iniciarse
 
 en: A driver that could not be named held up a processor once, for {time}
-es: Un controlador al que no se le puede poner nombre detuvo un procesador una vez, durante {time}
+es: Un controlador que no se pudo identificar detuvo un procesador una vez, durante {time}
 
 en: A driver that could not be named held up a processor {n} times, for up to {time}
-es: Un controlador al que no se le puede poner nombre detuvo un procesador {n} veces, hasta {time}
+es: Un controlador que no se pudo identificar detuvo un procesador {n} veces, hasta {time}
 
 en: {driver} held up a processor once, for {time}
 es: {driver} detuvo un procesador una vez, durante {time}
@@ -1588,10 +1588,10 @@ en: No driver was seen holding up the PC, but some moments are missing
 es: No se vio ningún controlador que detuviera el PC, pero faltan algunos momentos
 
 en: Driver: A driver that could not be named: once, up to {time}
-es: Controlador: un controlador al que no se le puede poner nombre: una vez, hasta {time}
+es: Controlador: un controlador que no se pudo identificar: una vez, hasta {time}
 
 en: Driver: A driver that could not be named: {n} times, up to {time}
-es: Controlador: un controlador al que no se le puede poner nombre: {n} veces, hasta {time}
+es: Controlador: un controlador que no se pudo identificar: {n} veces, hasta {time}
 
 en: Driver: {driver}: once, up to {time}
 es: Controlador: {driver}: una vez, hasta {time}
@@ -1600,7 +1600,7 @@ en: Driver: {driver}: {n} times, up to {time}
 es: Controlador: {driver}: {n} veces, hasta {time}
 
 en: Longest turn: {time}
-es: Turno más largo: {time}
+es: Intervención más larga: {time}
 
 en: Time: {secs} seconds
 es: Tiempo: {secs} segundos
@@ -1612,19 +1612,19 @@ en: Not counted: {n} events
 es: No contados: {n} eventos
 
 en: The drive reports: It expects to fail soon. It no longer accepts changes. Copy your important files to another drive now.
-es: La unidad informa: Prevé fallar pronto. Ya no acepta cambios. Copia ahora tus archivos importantes a otra unidad.
+es: La unidad informa: Prevé que fallará pronto. Ya no acepta cambios. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It expects to fail soon. It is no longer reliable. Copy your important files to another drive now.
-es: La unidad informa: Prevé fallar pronto. Ya no es fiable. Copia ahora tus archivos importantes a otra unidad.
+es: La unidad informa: Prevé que fallará pronto. Ya no es fiable. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It expects to fail soon. Its spare memory is almost used up. Copy your important files to another drive now.
-es: La unidad informa: Prevé fallar pronto. Su memoria de reserva está casi agotada. Copia ahora tus archivos importantes a otra unidad.
+es: La unidad informa: Prevé que fallará pronto. Su memoria de reserva está casi agotada. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It expects to fail soon. Its protection against power loss has failed. Copy your important files to another drive now.
-es: La unidad informa: Prevé fallar pronto. Su protección contra cortes de luz ha fallado. Copia ahora tus archivos importantes a otra unidad.
+es: La unidad informa: Prevé que fallará pronto. Su protección contra cortes de luz ha fallado. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It expects to fail soon. Its errors went up from {old} to {now}. Copy your important files to another drive now.
-es: La unidad informa: Prevé fallar pronto. Sus errores subieron de {old} a {now}. Copia ahora tus archivos importantes a otra unidad.
+es: La unidad informa: Prevé que fallará pronto. Sus errores subieron de {old} a {now}. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It no longer accepts changes. It is no longer reliable. Copy your important files to another drive now.
 es: La unidad informa: Ya no acepta cambios. Ya no es fiable. Copia ahora tus archivos importantes a otra unidad.
@@ -1657,7 +1657,7 @@ en: The drive reports: Its protection against power loss has failed. Its errors 
 es: La unidad informa: Su protección contra cortes de luz ha fallado. Sus errores subieron de {old} a {now}. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It expects to fail soon. Copy your important files to another drive now.
-es: La unidad informa: Prevé fallar pronto. Copia ahora tus archivos importantes a otra unidad.
+es: La unidad informa: Prevé que fallará pronto. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It no longer accepts changes. Copy your important files to another drive now.
 es: La unidad informa: Ya no acepta cambios. Copia ahora tus archivos importantes a otra unidad.
@@ -1678,19 +1678,19 @@ en: The drive reports: {report}
 es: La unidad informa: {report}
 
 en: The disk says: It expects to fail soon. It no longer accepts changes. Copy your important files to another drive now.
-es: El disco dice: Prevé fallar pronto. Ya no acepta cambios. Copia ahora tus archivos importantes a otra unidad.
+es: El disco dice: Prevé que fallará pronto. Ya no acepta cambios. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It expects to fail soon. It is no longer reliable. Copy your important files to another drive now.
-es: El disco dice: Prevé fallar pronto. Ya no es fiable. Copia ahora tus archivos importantes a otra unidad.
+es: El disco dice: Prevé que fallará pronto. Ya no es fiable. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It expects to fail soon. Its spare memory is almost used up. Copy your important files to another drive now.
-es: El disco dice: Prevé fallar pronto. Su memoria de reserva está casi agotada. Copia ahora tus archivos importantes a otra unidad.
+es: El disco dice: Prevé que fallará pronto. Su memoria de reserva está casi agotada. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It expects to fail soon. Its protection against power loss has failed. Copy your important files to another drive now.
-es: El disco dice: Prevé fallar pronto. Su protección contra cortes de luz ha fallado. Copia ahora tus archivos importantes a otra unidad.
+es: El disco dice: Prevé que fallará pronto. Su protección contra cortes de luz ha fallado. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It expects to fail soon. Its errors went up from {old} to {now}. Copy your important files to another drive now.
-es: El disco dice: Prevé fallar pronto. Sus errores subieron de {old} a {now}. Copia ahora tus archivos importantes a otra unidad.
+es: El disco dice: Prevé que fallará pronto. Sus errores subieron de {old} a {now}. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It no longer accepts changes. It is no longer reliable. Copy your important files to another drive now.
 es: El disco dice: Ya no acepta cambios. Ya no es fiable. Copia ahora tus archivos importantes a otra unidad.
@@ -1723,7 +1723,7 @@ en: The disk says: Its protection against power loss has failed. Its errors went
 es: El disco dice: Su protección contra cortes de luz ha fallado. Sus errores subieron de {old} a {now}. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It expects to fail soon. Copy your important files to another drive now.
-es: El disco dice: Prevé fallar pronto. Copia ahora tus archivos importantes a otra unidad.
+es: El disco dice: Prevé que fallará pronto. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It no longer accepts changes. Copy your important files to another drive now.
 es: El disco dice: Ya no acepta cambios. Copia ahora tus archivos importantes a otra unidad.
@@ -1831,7 +1831,7 @@ en: While it ran well: Never
 es: Mientras iba bien: nunca
 
 en: While it ran well: Under 1% of the time
-es: Mientras iba bien: menos del 1 % del tiempo
+es: Mientras iba bien: menos del 1% del tiempo
 
 en: While it ran well: Only {percent} of the time
 es: Mientras iba bien: solo el {percent} del tiempo
@@ -1942,7 +1942,7 @@ en: An app
 es: Una aplicación
 
 en: {name} is suspended and would run again, because Task Control has to begin again for this. Resume it in Apps, then try again.
-es: {name} volvería a ejecutarse aunque ahora está en suspensión, porque Task Control tiene que empezar de nuevo para esto. Reanúdalo todo en Aplicaciones y vuelve a intentarlo.
+es: {name} volvería a ejecutarse aunque ahora está en suspensión, porque Task Control tiene que empezar de nuevo para esto. Reanuda la aplicación en Aplicaciones y vuelve a intentarlo.
 
 en: {name} and {more} more are suspended and would run again, because Task Control has to begin again for this. Resume them in Apps, then try again.
 es: {name} y {more} más volverían a ejecutarse aunque ahora están en suspensión, porque Task Control tiene que empezar de nuevo para esto. Reanúdalo todo en Aplicaciones y vuelve a intentarlo.
@@ -2217,7 +2217,7 @@ en: The installation did not start.
 es: La instalación no se inició.
 
 en: Task Control was not removed.
-es: Task Control no se quitó.
+es: Task Control no se desinstaló.
 
 en: Windows could not show the question.
 es: Windows no pudo mostrar la pregunta.
@@ -2253,16 +2253,16 @@ en: A part of it is missing.
 es: Falta una parte.
 
 en: Task Control was removed.
-es: Task Control se quitó.
+es: Task Control se desinstaló.
 
 en: Task Control was removed, but this is left:
-es: Task Control se quitó, pero queda esto:
+es: Task Control se desinstaló, pero queda esto:
 
 en: Task Control was not removed. This failed:
-es: Task Control no se quitó. Esto falló:
+es: Task Control no se desinstaló. Esto falló:
 
 en: This is in use and goes when the PC restarts. Restart before you install Task Control again:
-es: Esto está en uso y desaparece al reiniciar el PC. Reinicia antes de volver a instalar Task Control:
+es: Esto está en uso y se eliminará al reiniciar el PC. Reinicia antes de volver a instalar Task Control:
 
 en: The program is still there. You can run the uninstall again.
 es: El programa sigue ahí. Puedes volver a ejecutar la desinstalación.
@@ -2388,7 +2388,7 @@ en: The folder {folder} could not be opened ({why}).
 es: No se pudo abrir la carpeta {folder} ({why}).
 
 en: The folder {folder} was not made by Task Control or has other rights. Delete it and try again.
-es: La carpeta {folder} no la creó Task Control o tiene otros derechos. Elimínala y vuelve a intentarlo.
+es: La carpeta {folder} no la creó Task Control o tiene otros permisos. Elimínala y vuelve a intentarlo.
 
 en: The program file could not be read.
 es: No se pudo leer el archivo del programa.
@@ -2415,10 +2415,10 @@ en: It is not installed.
 es: No está instalado.
 
 en: {what} is still there.
-es: {what} sigue ahí.
+es: Sigue ahí: {what}.
 
 en: Windows made these files when a program with our name crashed. They belong to another user or do not say which program it was, so they were not deleted:
-es: Windows creó estos archivos cuando se bloqueó un programa con nuestro nombre. Pertenecen a otro usuario o no dicen qué programa fue, así que no se eliminaron:
+es: Windows creó estos archivos cuando un programa con nuestro nombre se cerró por un error. Pertenecen a otro usuario o no dicen qué programa fue, así que no se eliminaron:
 
 en: Apps are still disabled or blocked.
 es: Todavía hay aplicaciones deshabilitadas o bloqueadas.
@@ -2457,7 +2457,7 @@ en: {file} could not be replaced.
 es: No se pudo reemplazar {file}.
 
 en: Windows refused our rights.
-es: Windows rechazó nuestros derechos.
+es: Windows rechazó nuestros permisos.
 
 en: Task Control is being installed or removed already.
 es: Task Control ya se está instalando o quitando.
@@ -2507,13 +2507,13 @@ en: The history in {folder} was not deleted, because its drive is missing. Delet
 es: El historial de {folder} no se eliminó porque falta su unidad. Elimina tú esa carpeta.
 
 en: The history was not deleted. The folder {folder} is a link or has other rights ({why}). Look into it and delete what you do not need.
-es: El historial no se eliminó. La carpeta {folder} es un vínculo o tiene otros derechos ({why}). Revísala y elimina lo que no necesites.
+es: El historial no se eliminó. La carpeta {folder} es un vínculo o tiene otros permisos ({why}). Revísala y elimina lo que no necesites.
 
 en: Windows did not say where the history is.
 es: Windows no dijo dónde está el historial.
 
 en: The old data in {folder} was not deleted: the folder is a link or has other rights ({why}).
-es: Los datos antiguos de {folder} no se eliminaron: la carpeta es un vínculo o tiene otros derechos ({why}).
+es: Los datos antiguos de {folder} no se eliminaron: la carpeta es un vínculo o tiene otros permisos ({why}).
 
 en: Windows did not say where the old data is.
 es: Windows no dijo dónde están los datos antiguos.
@@ -2527,7 +2527,7 @@ es: Se acaba de cambiar.
 [src/setup/task.rs]
 
 en: Windows did not keep the rights of the task.
-es: Windows no conservó los derechos de la tarea.
+es: Windows no conservó los permisos de la tarea.
 
 en: The scheduled task "{name}" was not made by Task Control. Delete it in Task Scheduler and try again.
 es: La tarea programada "{name}" no la creó Task Control. Elimínala en el Programador de tareas y vuelve a intentarlo.
@@ -2582,10 +2582,10 @@ en: {path} could not be read. {why}
 es: No se pudo leer {path}. {why}
 
 en: Another program is using {path}. Close it and try again.
-es: Otro programa está usando {path}. Ciérralo y vuelve a intentarlo.
+es: Otro programa está usando {path}. Cierra ese programa y vuelve a intentarlo.
 
 en: The rights of {path} could not be set. {why}
-es: No se pudieron establecer los derechos de {path}. {why}
+es: No se pudieron establecer los permisos de {path}. {why}
 
 [src/stutter.rs]
 
@@ -2620,7 +2620,7 @@ en: This part of Windows handles USB. The cause may be a USB device or its drive
 es: Esta parte de Windows gestiona el USB. La causa puede ser un dispositivo USB o su controlador.
 
 en: A driver that could not be named
-es: Un controlador al que no se le puede poner nombre
+es: Un controlador que no se pudo identificar
 
 en: {driver}: once, up to {time}
 es: {driver}: una vez, hasta {time}
@@ -2635,7 +2635,7 @@ en: No driver was seen holding up the PC, but some moments are missing.
 es: No se vio ningún controlador que detuviera el PC, pero faltan algunos momentos.
 
 en: The longest turn of a driver took {time}. It is felt from about 1 ms on. If the PC stutters at other times, check again while it does.
-es: El turno más largo de un controlador duró {time}. Se nota a partir de 1 ms aproximadamente. Si el PC da tirones en otros momentos, vuelve a comprobarlo mientras ocurre.
+es: La intervención más larga de un controlador duró {time}. Se nota a partir de 1 ms aproximadamente. Si el PC da tirones en otros momentos, vuelve a comprobarlo mientras ocurre.
 
 en: That is rare, so it need not be what you notice. Check again while it stutters.
 es: Es poco frecuente, así que no tiene por qué ser lo que notas. Vuelve a comprobarlo mientras haya tirones.
@@ -2664,7 +2664,7 @@ en: Problem with {drive}
 es: Problema con {drive}
 
 en: It expects to fail soon.
-es: Prevé fallar pronto.
+es: Prevé que fallará pronto.
 
 en: It no longer accepts changes.
 es: Ya no acepta cambios.
@@ -2794,7 +2794,7 @@ en: The most on this PC is {most} GB.
 es: El máximo en este PC es de {most} GB.
 
 en: Without a page file, programs can crash when the memory is full.
-es: Sin archivo de paginación, los programas pueden bloquearse cuando la memoria está llena.
+es: Sin archivo de paginación, los programas pueden cerrarse por un error cuando la memoria está llena.
 
 en: {drive}: is a hard disk. It is much slower than an SSD, and so is the PC when its memory is full.
 es: {drive}: es un disco duro. Es mucho más lento que un SSD, y el PC también cuando la memoria está llena.
@@ -2841,7 +2841,7 @@ en: Windows protects it from being stopped
 es: Windows impide que se detenga
 
 en: Stopping a driver can crash Windows
-es: Detener un controlador puede bloquear Windows
+es: Detener un controlador puede provocar un fallo grave de Windows
 
 en: The network and the internet may stop working
 es: La red e internet pueden dejar de funcionar
@@ -2883,7 +2883,7 @@ en: No notifications arrive without it
 es: Sin él no llegan las notificaciones
 
 en: Remote Desktop ends, also if you are using it right now
-es: Escritorio remoto se termina, también si lo estás usando ahora
+es: La conexión de Escritorio remoto se corta, también si la estás usando ahora
 
 en: Nothing can be printed without it
 es: No se puede imprimir nada sin él
@@ -3310,13 +3310,13 @@ en: A process of the app was only partly ended
 es: Un proceso de la aplicación solo se finalizó en parte
 
 en: A process of the app and what it started could not be ended
-es: No se pudo finalizar un proceso de la aplicación y lo que inició
+es: No se pudo finalizar un proceso de la aplicación ni lo que inició
 
 en: A process of the app and what it started was only partly ended
 es: Un proceso de la aplicación y lo que inició solo se finalizaron en parte
 
 en: The app and what it started could not be ended
-es: No se pudo finalizar la aplicación y lo que inició
+es: No se pudo finalizar la aplicación ni lo que inició
 
 en: The app and what it started was only partly ended
 es: La aplicación y lo que inició solo se finalizaron en parte
@@ -3433,7 +3433,7 @@ en: Work that is not saved is lost.
 es: Se pierde el trabajo que no esté guardado.
 
 en: Protected and left alone: {list}.
-es: Protegidos y sin tocar: {list}.
+es: Protegidos, no se tocan: {list}.
 
 en: End {name}?
 es: ¿Finalizar {name}?
@@ -3592,7 +3592,7 @@ en: Command line of {name}, ID {id}
 es: Línea de comandos de {name}, id. {id}
 
 en: Copy takes all of it.
-es: Copiar se lo lleva todo.
+es: "Copiar" copia la línea completa.
 
 en: It was started without one.
 es: Se inició sin ninguna.
@@ -3738,7 +3738,7 @@ en: Remove {name}?
 es: ¿Quitar {name}?
 
 en: It cannot look at this PC any more, and its key stops working. To let it look again you have to add it again.\n\nWhat it has flagged stays in Alerts.
-es: Ya no podrá ver este PC y su clave deja de funcionar. Para que vuelva a verlo tienes que añadirlo de nuevo.\n\nLo que haya avisado se queda en Alertas.
+es: Ya no podrá ver este PC y su clave dejará de funcionar. Para que vuelva a verlo tendrás que añadirla de nuevo.\n\nLo que haya avisado se queda en Alertas.
 
 en: Remove
 es: Quitar
@@ -3747,7 +3747,7 @@ en: It could not be added. The history file cannot be used now.
 es: No se pudo añadir. El archivo de historial no se puede usar ahora.
 
 en: Has not come yet
-es: Aún no ha venido
+es: Aún sin conectar
 
 en: Waits for your answer
 es: Espera tu respuesta
@@ -3771,7 +3771,7 @@ en: Last time: {time}
 es: Última vez: {time}
 
 en: To allow it after all, remove it and add it again.
-es: Para permitirlo al final, quítalo y añádelo de nuevo.
+es: Para permitirla de todos modos, quítala y añádela de nuevo.
 
 en: Text to copy
 es: Texto para copiar
@@ -3783,7 +3783,7 @@ en: Done
 es: Listo
 
 en: The text has the key for this AI: it is shown only now, and stays out of the clipboard history. Then ask the AI to look at your PC. When it comes for the first time, Alerts asks you whether it may.
-es: El texto tiene la clave para esta IA: solo se muestra ahora y no queda en el historial del portapapeles. Después pide a la IA que mire tu PC. Cuando venga por primera vez, Alertas te preguntará si puede.
+es: El texto tiene la clave para esta IA: solo se muestra ahora y no queda en el historial del portapapeles. Después pide a la IA que mire tu PC. Cuando se conecte por primera vez, Alertas te preguntará si puede.
 
 en: This copy of Task Control is not installed. If you install or move it, the path in the text has to be changed too.
 es: Esta copia de Task Control no está instalada. Si la instalas o la mueves, también hay que cambiar la ruta del texto.
@@ -3848,7 +3848,7 @@ es: Tu IA
 [src/ui/apps.rs]
 
 en: Disabled
-es: Deshabilitadas
+es: Deshabilitado
 
 en: Network blocked
 es: Red bloqueada
@@ -3887,13 +3887,13 @@ en: Expand all
 es: Expandir todo
 
 en: All groups are open
-es: Todos los grupos están abiertos
+es: Todos los grupos están expandidos
 
 en: Collapse all
 es: Contraer todo
 
 en: All groups are closed
-es: Todos los grupos están cerrados
+es: Todos los grupos están contraídos
 
 en: Show older apps
 es: Mostrar aplicaciones antiguas
@@ -3932,10 +3932,10 @@ en: {n} processes
 es: {n} procesos
 
 en(state): open
-es: abierto
+es: expandido
 
 en: closed
-es: cerrado
+es: contraído
 
 en: 1 app
 es: 1 aplicación
@@ -4049,7 +4049,7 @@ en: the year before
 es: el año anterior
 
 en: the time before
-es: el tiempo anterior
+es: el periodo anterior
 
 en: now about the same
 es: ahora casi igual
@@ -4085,7 +4085,7 @@ en: Gray line:
 es: Línea gris:
 
 en: Compare with the time before
-es: Comparar con el tiempo anterior
+es: Comparar con el periodo anterior
 
 [src/ui/cost.rs]
 
@@ -4164,7 +4164,7 @@ es: {n} aplicaciones más
 [src/ui/details.rs]
 
 en: Reading
-es: Lectura
+es: Leyendo
 
 en: {now} on {device}
 es: {now} en {device}
@@ -4290,7 +4290,7 @@ en: Modified
 es: Modificado
 
 en: First seen
-es: Visto por primera vez
+es: Primera vez
 
 en: Reading the rest…
 es: Leyendo el resto…
@@ -4493,7 +4493,7 @@ en: What happens
 es: Qué pasa
 
 en: Set rule
-es: Establecer regla
+es: Guardar regla
 
 en: Cancel the new rule
 es: Cancelar la nueva regla
@@ -4522,7 +4522,7 @@ en: Frame rate
 es: Frecuencia de fotogramas
 
 en: Slowest 1%
-es: 1 % más lento
+es: 1% más lento
 
 en: Now
 es: Ahora
@@ -4540,7 +4540,7 @@ en: {n} stutters in {time}, the longest {ms} ms.
 es: {n} tirones en {time}; el más largo, de {ms} ms.
 
 en: Frame rate from {time}: {all}, slowest 1% {slow}
-es: Frecuencia de fotogramas desde {time}: {all}, 1 % más lento {slow}
+es: Frecuencia de fotogramas desde {time}: {all}, 1% más lento {slow}
 
 en: {time}, up to {most} FPS. Generated frames count too.
 es: {time}, hasta {most} FPS. Los fotogramas generados también cuentan.
@@ -4554,13 +4554,13 @@ en: What is it waiting for?
 es: ¿A qué está esperando?
 
 en: Give it a moment. If it does not come back, End closes it.
-es: Dale un momento. Si no vuelve, Finalizar lo cierra.
+es: Dale un momento. Si no se recupera, "Finalizar" lo cierra.
 
 en: Two parts wait for each other. It will not recover by itself.
 es: Dos partes se esperan una a otra. No se recuperará solo.
 
 en: End closes it. Work that is not saved there is lost.
-es: Finalizar lo cierra. Se pierde el trabajo que no esté guardado.
+es: "Finalizar" lo cierra. Se pierde el trabajo que no esté guardado.
 
 en: {name} waits for another part of itself
 es: {name} espera a otra parte de sí mismo
@@ -4596,7 +4596,7 @@ en: Windows cannot tell what it waits for.
 es: Windows no puede saber a qué espera.
 
 en: That is common. Give it a moment. If it does not come back, End closes it.
-es: Es habitual. Dale un momento. Si no vuelve, Finalizar lo cierra.
+es: Es habitual. Dale un momento. Si no se recupera, "Finalizar" lo cierra.
 
 en: It responds again.
 es: Vuelve a responder.
@@ -4731,7 +4731,7 @@ es: En total
 [src/ui/event_panel.rs]
 
 en: Show on graph
-es: Mostrar en el gráfico
+es: Ver en el gráfico
 
 en: What this means
 es: Qué significa
@@ -4824,7 +4824,7 @@ en: The PC woke up.
 es: El PC salió de la suspensión.
 
 en: Windows ended without shutting down.
-es: Windows terminó sin apagarse.
+es: Windows se detuvo sin apagarse correctamente.
 
 en: A drive reports a problem
 es: Una unidad informa de un problema
@@ -4856,7 +4856,7 @@ en: Slowdowns
 es: PC lento
 
 en: Crashes and restarts
-es: Bloqueos y reinicios
+es: Fallos y reinicios
 
 en: Temperature and disks
 es: Temperatura y discos
@@ -4907,7 +4907,7 @@ en: No events yet
 es: Aún no hay eventos
 
 en: New apps, use of the camera, crashes and other changes are listed here.
-es: Aquí aparecen las aplicaciones nuevas, el uso de la cámara, los bloqueos y otros cambios.
+es: Aquí aparecen las aplicaciones nuevas, el uso de la cámara, los fallos y otros cambios.
 
 en: No event matches
 es: Ningún evento coincide
@@ -4983,10 +4983,10 @@ en: Playing for {time}
 es: Jugando desde hace {time}
 
 en: Now {now}, average {all}, slowest 1% {slow}. {since}{more}
-es: Ahora {now}, media {all}, 1 % más lento {slow}. {since}{more}
+es: Ahora {now}, media {all}, 1% más lento {slow}. {since}{more}
 
 en: {behind}{more}. Average {all}, slowest 1% {slow}.
-es: {behind}{more}. Media {all}, 1 % más lento {slow}.
+es: {behind}{more}. Media {all}, 1% más lento {slow}.
 
 en: {name}, open details
 es: {name}, abrir detalles
@@ -5053,7 +5053,7 @@ en: Use it only if that window has closed and nothing happens here. Task Control
 es: Úsalo solo si esa ventana se ha cerrado y aquí no pasa nada. Task Control comprueba entonces si la aplicación ya no está.
 
 en: Try again
-es: Volver a intentarlo
+es: Reintentar
 
 en: Remove without uninstaller
 es: Quitar sin desinstalador
@@ -5062,7 +5062,7 @@ en: Without the uninstaller, Task Control looks for its files and settings and s
 es: Sin el desinstalador, Task Control busca sus archivos y ajustes y te los muestra. No se quita nada antes de que digas que sí.
 
 en: {app} is still installed
-es: La instalación de {app} sigue en el PC
+es: {app} sigue en el PC
 
 en: This did not work
 es: No funcionó
@@ -5080,7 +5080,7 @@ en: Removing what {app} left
 es: Quitando lo que dejó {app}
 
 en: Try the rest again
-es: Volver a intentar con el resto
+es: Reintentar el resto
 
 en: Put registry entries back
 es: Restaurar entradas del Registro
@@ -5107,7 +5107,7 @@ en: There is nothing more to do.
 es: No hay nada más que hacer.
 
 en: {app}: {things} found
-es: {app}: encontrado: {things}
+es: Encontrado de {app}: {things}
 
 en: {app} is gone. It left {things}.
 es: {app} ya no está. Dejó {things}.
@@ -5202,7 +5202,7 @@ en: {app} is running
 es: {app} se está ejecutando
 
 en: Uninstall anyway
-es: Desinstalar de todos modos
+es: Desinstalar igualmente
 
 en: End and uninstall
 es: Finalizar y desinstalar
@@ -5268,10 +5268,10 @@ en: Looks for its files and settings and shows them to you. Nothing is removed b
 es: Busca sus archivos y ajustes y te los muestra. No se quita nada antes de que lo hayas visto y digas que sí.
 
 en: Asks first. Then you see what is left of it, and decide what goes.
-es: Primero pregunta. Después ves lo que queda de ella y decides qué se va.
+es: Primero pregunta. Después ves lo que queda de ella y decides qué se quita.
 
 en: Opens its own uninstaller; Windows may ask for permission. Then you see what it left behind, and decide what goes.
-es: Abre su propio desinstalador; Windows puede pedir permiso. Después ves lo que dejó y decides qué se va.
+es: Abre su propio desinstalador; Windows puede pedir permiso. Después ves lo que dejó y decides qué se quita.
 
 en: Show folder
 es: Mostrar carpeta
@@ -5787,10 +5787,10 @@ en: Count what an app started as part of it
 es: Contar lo que inició una aplicación como parte de ella
 
 en: highest first
-es: el más alto primero
+es: de mayor a menor
 
 en: lowest first
-es: el más bajo primero
+es: de menor a mayor
 
 en: from A to Z
 es: de la A a la Z
@@ -5811,10 +5811,10 @@ en: Windows processes
 es: Procesos de Windows
 
 en: {n} processes, open
-es: {n} procesos, abierto
+es: {n} procesos, expandido
 
 en: {n} processes, closed
-es: {n} procesos, cerrado
+es: {n} procesos, contraído
 
 en: , with {found}
 es: , con {found}
@@ -5873,7 +5873,7 @@ en: History is off
 es: El historial está desactivado
 
 en: The data folder is not safe to use, so nothing is saved. Live values still work. Folder: {folder}
-es: No es seguro usar la carpeta de datos, así que no se guarda nada. Los valores en directo siguen funcionando. Carpeta: {folder}
+es: No es seguro usar la carpeta de datos, así que no se guarda nada. Los valores en tiempo real siguen funcionando. Carpeta: {folder}
 
 en: Its folder cannot be found: {folder}. Is the drive connected? Open Settings to try again.
 es: No se encuentra su carpeta: {folder}. ¿Está conectada la unidad? Abre Configuración para volver a intentarlo.
@@ -5882,10 +5882,10 @@ en: Other programs were let into the data folder, so nothing is saved. Open Sett
 es: Se dio acceso a otros programas a la carpeta de datos, así que no se guarda nada. Abre Configuración para repararla.
 
 en: The history was made by a newer version of Task Control. Live values still work, but nothing is saved.
-es: El historial lo creó una versión más reciente de Task Control. Los valores en directo siguen funcionando, pero no se guarda nada.
+es: El historial lo creó una versión más reciente de Task Control. Los valores en tiempo real siguen funcionando, pero no se guarda nada.
 
 en: The history file could not be opened. Live values still work, but nothing is saved.
-es: No se pudo abrir el archivo de historial. Los valores en directo siguen funcionando, pero no se guarda nada.
+es: No se pudo abrir el archivo de historial. Los valores en tiempo real siguen funcionando, pero no se guarda nada.
 
 en: Some history is lost
 es: Se ha perdido parte del historial
@@ -6022,7 +6022,7 @@ en: {used} of {total}
 es: {used} de {total}
 
 en: Page file –
-es: Archivo de paginación …
+es: Archivo de paginación –
 
 en: Page file {used} of {size}
 es: Archivo de paginación {used} de {size}
@@ -6055,7 +6055,7 @@ en: Speed
 es: Velocidad
 
 en: Promised to apps
-es: Confirmada a aplicaciones
+es: Confirmada
 
 en: Cached
 es: En caché
@@ -6064,7 +6064,7 @@ en: Hardware reserved
 es: Reservada para hardware
 
 en: Active
-es: Activa
+es: Activo
 
 en: Response
 es: Respuesta
@@ -6124,10 +6124,10 @@ en: {name} uses most of it
 es: {name} usa la mayor parte
 
 en: Several apps used it, {name} the most
-es: La usaron varias aplicaciones, {name} más que ninguna
+es: Varias aplicaciones, sobre todo {name}
 
 en: Several apps use it, {name} the most
-es: La usan varias aplicaciones, {name} más que ninguna
+es: Varias aplicaciones, sobre todo {name}
 
 en: Very hot
 es: Muy caliente
@@ -6228,7 +6228,7 @@ en: {n} things wait for your decision
 es: {n} cosas esperan tu decisión
 
 en: Put aside
-es: Apartado
+es: Pospuesto
 
 en: Undo
 es: Deshacer
@@ -6269,10 +6269,10 @@ en(verb): Lower priority
 es: Bajar prioridad
 
 en: Set the limit
-es: Poner el límite
+es: Establecer límite
 
 en: Show what is large
-es: Mostrar lo grande
+es: Ver qué ocupa más
 
 en: Show the disk
 es: Mostrar el disco
@@ -6311,13 +6311,13 @@ en: Windows shows what takes the space. Nothing is deleted.
 es: Windows muestra qué ocupa el espacio. No se elimina nada.
 
 en: Wait gives it time: many programs come back by themselves.
-es: Esperar le da tiempo: muchos programas se recuperan solos.
+es: "Esperar" le da tiempo: muchos programas se recuperan solos.
 
 en: Later puts it aside, without another reminder.
-es: "Más tarde" lo aparta, sin otro recordatorio.
+es: "Más tarde" lo pospone, sin otro recordatorio.
 
 en: Keep leaves it alone and remembers that for this file.
-es: "Conservar" lo deja en paz y lo recuerda para este archivo.
+es: "Conservar" no lo toca y lo recuerda para este archivo.
 
 en: With "It is normal" you are not told about this again.
 es: Con "Es normal" no se te vuelve a avisar de esto.
@@ -6353,7 +6353,7 @@ en: Show {name}
 es: Mostrar {name}
 
 en: Over since {time}. Nothing needs to be done.
-es: Terminó a las {time}. No hay que hacer nada.
+es: Terminó: {time}. No hay que hacer nada.
 
 en: It is running again.
 es: Vuelve a estar en ejecución.
@@ -6365,7 +6365,7 @@ en(how often): Times
 es: Veces
 
 en: App details
-es: Detalles de la aplicación
+es: Ver detalles
 
 en: Its events
 es: Sus eventos
@@ -6505,7 +6505,7 @@ en: Copy SHA-256 hash
 es: Copiar hash SHA-256
 
 en: Changed since
-es: Cambiado desde
+es: Ha cambiado
 
 en: now
 es: ahora
@@ -6520,13 +6520,13 @@ en: You ended this. That cannot be taken back; start it again if you need it.
 es: Lo finalizaste. No se puede deshacer; vuelve a iniciarlo si lo necesitas.
 
 en: After you take it back, this waits again.
-es: Cuando lo retires, vuelve a quedar pendiente.
+es: Si lo deshaces, esto vuelve a quedar pendiente.
 
 en: Decide again puts it back to what waits.
 es: "Decidir de nuevo" lo devuelve a lo pendiente.
 
 en: Keep leaves it alone and remembers that.
-es: "Conservar" lo deja en paz y lo recuerda.
+es: "Conservar" no lo toca y lo recuerda.
 
 en: Keep leaves it as it is and moves this to Decided.
 es: "Conservar" lo deja como está y lo pasa a Decidido.
@@ -6559,7 +6559,7 @@ en: Cannot be ended, disabled or blocked.
 es: No se puede finalizar, deshabilitar ni bloquear.
 
 en: The program is signed by {name}. But it runs what others give it, so that does not say who asks.
-es: El programa está firmado por {name}. Pero ejecuta lo que otros le dan, así que eso no dice quién pregunta.
+es: El programa está firmado por {name}. Pero ejecuta lo que otros le dan, así que eso no dice quién lo pide.
 
 en: The program is signed by {name}.
 es: El programa está firmado por {name}.
@@ -6585,7 +6585,7 @@ es: Entonces podría leer lo que se ejecuta aquí y avisarte de cosas. No puede 
 [src/ui/notifications/foot.rs]
 
 en: Crashes
-es: Bloqueos
+es: Fallos
 
 en: Hanging apps
 es: Aplicaciones colgadas
@@ -6633,10 +6633,10 @@ en: So far
 es: Hasta ahora
 
 en: {n} crash
-es: {n} bloqueo
+es: {n} fallo
 
 en: {n} crashes
-es: {n} bloqueos
+es: {n} fallos
 
 en: {n} app that hung
 es: {n} aplicación que se colgó
@@ -6651,7 +6651,7 @@ en: {n} sudden restarts
 es: {n} reinicios repentinos
 
 en: no crash, nothing hung
-es: sin bloqueos ni cuelgues
+es: sin fallos ni cuelgues
 
 en: Your AI is switched off
 es: Tu IA está desactivada
@@ -6684,7 +6684,7 @@ en: Task Control tells you here when something is wrong, and asks what to do. Wh
 es: Task Control te avisa aquí cuando algo va mal y pregunta qué hacer. Lo que es inusual para una aplicación puede decirlo pasados dos días, cuando ya sabe lo que es habitual.
 
 en: Watched for you
-es: Vigilado por ti
+es: Vigilado para ti
 
 en: Show in Events
 es: Mostrar en Eventos
@@ -6747,7 +6747,7 @@ en: End: {name}
 es: Finalizar: {name}
 
 en: Keep full details
-es: Mantener todos los detalles
+es: Registrar todo
 
 en: The cause is not known yet
 es: Aún no se conoce la causa
@@ -6788,7 +6788,7 @@ en(page file): None
 es: Ninguno
 
 en: Set now\n{old}	After a restart\n{new}
-es: Ahora\n{old}	Tras reiniciar\n{new}
+es: Ajuste actual\n{old}	Tras reiniciar\n{new}
 
 en: Change the virtual memory?
 es: ¿Cambiar la memoria virtual?
@@ -6803,7 +6803,7 @@ en: The old setting could not be kept, so nothing was changed. The history file 
 es: No se pudo conservar el ajuste anterior, así que no se cambió nada. Ahora no se puede escribir en el archivo de historial de Task Control.
 
 en: This drive is not there now.
-es: Esta unidad no está ahora.
+es: Esta unidad no está disponible ahora.
 
 en: Hard disk
 es: Disco duro
@@ -7147,7 +7147,7 @@ en: If you have a power meter, enter what it shows now. It makes the estimate fo
 es: Si tienes un medidor de consumo, escribe lo que marca ahora. Mejora la estimación de todo el PC.
 
 en: Keep app rules while paused
-es: Mantener las reglas de aplicaciones en pausa
+es: Mantener las reglas durante la pausa
 
 en: Priorities and disabled apps stay in force while recording is paused.
 es: Las prioridades y las aplicaciones deshabilitadas siguen vigentes mientras el registro está en pausa.
@@ -7195,7 +7195,7 @@ en: Exit Task Control
 es: Salir de Task Control
 
 en: Recording stops until you start it again.
-es: El registro se detiene hasta que lo inicies de nuevo.
+es: El registro se detiene hasta que vuelvas a iniciar Task Control.
 
 en: Installing…
 es: Instalando…
@@ -7318,7 +7318,7 @@ en: This folder cannot be found, so nothing is recorded. Connect its drive and t
 es: No se encuentra esta carpeta, así que no se registra nada. Conecta su unidad y vuelve a intentarlo.
 
 en: Other programs can change this folder, and {why}. So nothing is recorded, and its rights are left as they are. Choose another folder.
-es: Otros programas pueden cambiar esta carpeta, y {why}. Así que no se registra nada y sus derechos se dejan como están. Elige otra carpeta.
+es: Otros programas pueden cambiar esta carpeta, y {why}. Así que no se registra nada y sus permisos se dejan como están. Elige otra carpeta.
 
 en: Other programs were let into this folder, so nothing is recorded until it is repaired.
 es: Se dio acceso a otros programas a esta carpeta, así que no se registra nada hasta que se repare.
@@ -7339,7 +7339,7 @@ en: Choosing…
 es: Eligiendo…
 
 en: Other programs were given rights to this folder, for example by "Continue" in Explorer. Since then they could have read or changed the history, and Task Control cannot tell whether they did.\n\nRepairing lets only administrators in again. Recording goes on with the history that is there.
-es: Otros programas recibieron derechos sobre esta carpeta, por ejemplo con "Continuar" en el Explorador. Desde entonces podrían haber leído o cambiado el historial, y Task Control no puede saber si lo hicieron.\n\nLa reparación vuelve a dejar entrar solo a los administradores. El registro continúa con el historial que hay allí.
+es: Otros programas recibieron permisos sobre esta carpeta, por ejemplo con "Continuar" en el Explorador. Desde entonces podrían haber leído o cambiado el historial, y Task Control no puede saber si lo hicieron.\n\nLa reparación vuelve a dejar entrar solo a los administradores. El registro continúa con el historial que hay allí.
 
 en: These rules are removed, as another program could have made them. You can set them again:
 es: Estas reglas se quitan, porque otro programa podría haberlas creado. Puedes volver a ponerlas:
@@ -7505,25 +7505,25 @@ en: Safety
 es: Seguridad
 
 en: install setup start startup autostart boot login sign in automatic
-es: instalar instalación configurar inicio iniciar arranque arrancar encender sesión automático automáticamente
+es: instalar instalación configurar inicio iniciar arranque arrancar encender sesión automático automáticamente instalacion sesion automatico automaticamente
 
 en: update updates upgrade version new newer newest latest release check download automatic automatically online offline internet network github
-es: actualizar actualización actualizaciones version versión nuevo nueva última comprobar buscar descargar descarga automático internet red github
+es: actualizar actualización actualizaciones version versión nuevo nueva última comprobar buscar descargar descarga automático internet red github actualizacion ultima automatico
 
 en: replace default ctrl shift esc taskmgr instead
-es: reemplazar sustituir predeterminado ctrl mayús esc administrador de tareas en vez lugar
+es: reemplazar sustituir predeterminado ctrl mayús esc administrador de tareas en vez lugar mayus
 
 en: theme dark light night day mode black white bright appearance design
-es: tema oscuro claro noche día modo negro blanco apariencia aspecto diseño
+es: tema oscuro claro noche día modo negro blanco apariencia aspecto diseño dia diseno
 
 en: accent colour teal purple blue green orange pink design
-es: color énfasis acento turquesa morado azul verde naranja rosa diseño
+es: color énfasis acento turquesa morado azul verde naranja rosa diseño violeta enfasis diseno
 
 en: visible hide show hidden columns cpu memory ram disk gpu graphics net network internet processes temp power
-es: visible ocultar mostrar oculto columnas pestañas cpu memoria ram disco gpu gráficos red internet procesos temperatura energía
+es: visible ocultar mostrar oculto columnas pestañas cpu memoria ram disco gpu gráficos red internet procesos temperatura energía consumo graficos energia
 
 en: hotkey hotkeys key keys combination open show pause ctrl win
-es: tecla teclas atajo combinación abrir mostrar pausa pausar ctrl win
+es: tecla teclas atajo combinación abrir mostrar pausa pausar ctrl win atajos combinacion
 
 en: confirm question kill close end stop terminate warning mistake
 es: confirmar preguntar pregunta finalizar cerrar terminar matar detener aviso error
@@ -7532,22 +7532,22 @@ en: confirm question block forbid warning mistake
 es: confirmar preguntar pregunta bloquear prohibir aviso error
 
 en: processor hot cold heat warm cool cooling fan sensor driver pawnio degrees read
-es: procesador caliente frío calor refrigeración ventilador sensor controlador pawnio grados leer
+es: procesador caliente frío calor refrigeración ventilador sensor controlador pawnio grados leer frio refrigeracion
 
 en: celsius fahrenheit degrees hot cold c f
-es: celsius centígrados fahrenheit grados caliente frío c f
+es: celsius centígrados fahrenheit grados caliente frío c f centigrados frio
 
 en: critical limit alert alerts warning alarm too hot cold heat overheat cooling cpu processor gpu graphics card disk ssd degrees
-es: crítico límite alerta alertas aviso alarma demasiado caliente frío calor sobrecalentamiento refrigeración cpu procesador gpu tarjeta gráfica disco ssd grados
+es: crítico límite alerta alertas aviso alarma demasiado caliente frío calor sobrecalentamiento refrigeración cpu procesador gpu tarjeta gráfica disco ssd grados critico limite frio refrigeracion grafica
 
 en: cost costs money euro euros dollar dollars pound currency kwh kilowatt energy bill expensive cheap
-es: coste costo precio dinero euro euros dólar dólares libra moneda divisa kwh kilovatio energía factura recibo caro barato luz
+es: coste costo precio dinero euro euros dólar dólares libra moneda divisa kwh kilovatio energía factura recibo caro barato luz dolar dolares energia tarifa
 
 en: psu 80 plus watt watts loss electricity
-es: fuente alimentación 80 plus vatio vatios pérdida electricidad luz
+es: fuente alimentación 80 plus vatio vatios pérdida electricidad luz alimentacion perdida
 
 en: power plug socket outlet watt watts measure calibrate electricity
-es: energía enchufe toma corriente vatio vatios medir calibrar electricidad
+es: energía enchufe toma corriente vatio vatios medir calibrar electricidad energia
 
 en: priority priorities disabled stop
 es: prioridad prioridades deshabilitado detener parar reglas
@@ -7556,16 +7556,16 @@ en: overload busy slow hang load all everything record capture
 es: sobrecarga sobrecargado ocupado lento colgado cuelga carga todo detalles registrar capturar
 
 en: stop off recording private
-es: detener parar apagar registro grabación pausa privado
+es: detener parar apagar registro grabación pausa privado grabacion
 
 en: place folder drive move location data save saved storage size space database repair another
-es: lugar ubicación carpeta unidad mover datos guardar guardado almacenamiento tamaño espacio base reparar otro
+es: lugar ubicación carpeta unidad mover datos guardar guardado almacenamiento tamaño espacio base reparar otro ubicacion tamano
 
 en: old normal microsoft original
 es: antiguo viejo normal microsoft original
 
 en: version license licence help info information update setup set up first start again
-es: version versión licencia ayuda info información acerca actualizar configuración primer inicio otra vez
+es: version versión licencia ayuda info información acerca actualizar configuración primer inicio otra vez informacion configuracion
 
 en: quit close stop end leave off
 es: salir cerrar detener finalizar terminar apagar
@@ -7577,10 +7577,10 @@ en: delete remove crash files space
 es: eliminar borrar quitar bloqueo fallo archivos espacio volcado
 
 en: automatic automatically auto clear remove erase limit days months old age keep retention size privacy
-es: automático automáticamente borrar eliminar quitar limpiar límite días meses antiguo edad conservar guardar retención tamaño privacidad
+es: automático automáticamente borrar eliminar quitar limpiar límite días meses antiguo edad conservar guardar retención tamaño privacidad automatico automaticamente dias limite retencion tamano
 
 en: language german deutsch spanish español espanol english locale translation
-es: idioma lengua alemán deutsch german español espanol spanish inglés english traducción
+es: idioma lengua alemán deutsch german español espanol spanish inglés english traducción aleman espanol ingles traduccion
 
 en: delete erase remove reset empty wipe forget privacy
 es: eliminar borrar quitar restablecer vaciar olvidar privacidad
@@ -7684,7 +7684,7 @@ es: Ctrl+Mayús+Esc abre entonces Task Control.
 [src/ui/settings/start.rs]
 
 en: Search, for example "dark"
-es: Busca, por ejemplo "tema"
+es: Busca, por ejemplo, "tema"
 
 en: Search settings
 es: Buscar en la configuración
@@ -7699,7 +7699,7 @@ en: Worth doing first
 es: Conviene hacerlo primero
 
 en: Put this away
-es: Guardar esto
+es: Ocultar esto
 
 [src/ui/settings/update.rs]
 
@@ -7795,7 +7795,7 @@ en: Services
 es: Servicios
 
 en: File locks
-es: Bloqueos de archivos
+es: Archivos en uso
 
 en: On first
 es: Activados primero
@@ -7873,7 +7873,7 @@ en: This drive does not report its health
 es: Esta unidad no informa de su estado
 
 en: Expects to fail soon
-es: Prevé fallar pronto
+es: Prevé que fallará pronto
 
 en: Few spare blocks left
 es: Quedan pocos bloques de reserva
@@ -8171,7 +8171,7 @@ en: Time period
 es: Periodo de tiempo
 
 en: Return to live
-es: Volver al directo
+es: Ir a tiempo real
 
 en: Range slider
 es: Control de intervalo
@@ -8372,7 +8372,7 @@ en: {n} of {all}. Task Control works without them.
 es: {n} de {all}. Task Control funciona sin ellas.
 
 en: Skip setup
-es: Omitir configuración
+es: Omitir
 
 en: Next
 es: Siguiente
@@ -8453,7 +8453,7 @@ en: Windows notifications for alerts
 es: Notificaciones de Windows para las alertas
 
 en: When an app crashes, hangs or uses far more than usual. At most one in 10 minutes.
-es: Cuando una aplicación se bloquea, se cuelga o usa mucho más de lo habitual. Como máximo una cada 10 minutos.
+es: Cuando una aplicación se cierra por un error, se cuelga o usa mucho más de lo habitual. Como máximo una cada 10 minutos.
 
 en: Without them, alerts still wait for you in Task Control.
 es: Sin ellas, las alertas te esperan igualmente en Task Control.
@@ -8483,13 +8483,13 @@ en: Cancel the move of the history
 es: Cancelar el traslado del historial
 
 en: Try again: {name}
-es: Volver a intentarlo: {name}
+es: Reintentar: {name}
 
 en: Later in Settings
-es: Más tarde en Configuración
+es: Luego en Configuración
 
 en: Later in Settings: {name}
-es: Más tarde en Configuración: {name}
+es: Luego en Configuración: {name}
 
 [src/ui/welcome/work.rs]
 
@@ -8497,7 +8497,7 @@ en: This could not be stored, so it holds only until Task Control ends.
 es: No se pudo guardar, así que solo vale hasta que se cierre Task Control.
 
 en: The history that is there did not take this over.
-es: El historial que hay allí no asumió esto.
+es: No se pudo guardar este ajuste en el historial que hay allí.
 
 en: This needs Task Control to be installed.
 es: Para esto, Task Control tiene que estar instalado.
@@ -8580,7 +8580,7 @@ en: Version {version}
 es: Versión {version}
 
 en: Run the setup again
-es: Volver a ejecutar la configuración inicial
+es: Repetir la configuración
 
 [src/uninstall/find.rs]
 
@@ -8775,7 +8775,7 @@ en: Windows deleted it for good instead of moving it to the Recycle Bin.
 es: Windows lo eliminó definitivamente en lugar de moverlo a la Papelera de reciclaje.
 
 en: You stopped before it.
-es: Paraste antes de llegar.
+es: Detuviste el proceso antes de llegar a esto.
 
 en: The folder of the app is still there.
 es: La carpeta de la aplicación sigue ahí.
