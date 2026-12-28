@@ -571,8 +571,9 @@ pub enum Notice {
 /// seconds after an unclean stop), so the IDs already stored have to be known by then. The file
 /// can be of an older version here, so this names only columns that version 1 has.
 fn stored_apps(dir: &Path) -> Option<Vec<AppRow>> {
-    let path = dir.join("history.db"); // the name `db::open` uses
-    if !path.exists() {
+    // The name `db::open` uses. Not `exists`, which also says no when it cannot tell.
+    let path = dir.join("history.db");
+    if matches!(path.try_exists(), Ok(false)) {
         return Some(Vec::new());
     }
     let read = || {

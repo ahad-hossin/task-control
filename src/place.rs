@@ -1127,7 +1127,7 @@ pub(crate) fn rules_to_go(place: &Place) -> Vec<String> {
 /// our rights.
 fn take_rules(dir: &Path) -> rusqlite::Result<()> {
     let file = dir.join("history.db");
-    if !file.exists() {
+    if matches!(file.try_exists(), Ok(false)) {
         return Ok(());
     }
     let conn = Connection::open(file)?;

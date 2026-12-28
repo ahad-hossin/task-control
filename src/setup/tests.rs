@@ -211,6 +211,20 @@ fn a_start_counts_once_the_copy_says_so() {
     assert_eq!(reg::number(Root::Machine, STATE_KEY, ALIVE), Ok(None));
 }
 
+/// Only then is there no history that could go back.
+#[test]
+fn a_data_folder_is_missing_only_if_windows_says_so() {
+    let dir = std::env::temp_dir();
+    let gone = dir.join("taskcontrol-no-such-folder").join("data");
+    assert_eq!(not_used(&gone, Why::Open), Ok(()));
+    assert_eq!(not_used(&dir, Why::Rule), Ok(()));
+    for why in [Why::Open, Why::Lock, Why::Path] {
+        assert!(not_used(&dir, why).is_err(), "{why:?}");
+    }
+    // What `place` says when the registry cannot be read.
+    assert!(not_used(Path::new("? (why)"), Why::Path).is_err());
+}
+
 #[test]
 fn undo_runs_backwards_and_past_a_failure() {
     let seen = Rc::new(RefCell::new(String::new()));

@@ -728,7 +728,7 @@ fn wait_alive(
 }
 
 /// The data folder with its handles, between two copies: no other can start in it. `None`: there is
-/// none that a copy would use.
+/// none that a copy would use. An error: that cannot be told now.
 fn hold_history() -> Done<Option<(PathBuf, [Owned<HANDLE>; 2])>> {
     let mut held = None;
     for_5_s(|| match single::claim(&place::current(), false) {
@@ -737,14 +737,36 @@ fn hold_history() -> Done<Option<(PathBuf, [Owned<HANDLE>; 2])>> {
             Ok(())
         }
         Folder::Busy => Err("Another program is using the data folder of Task Control.".into()),
-        Folder::Refused(_) => Ok(()),
+        Folder::Refused(why) => not_used(&place::current(), why),
     })?;
     Ok(held)
 }
 
+/// Fine if there is no such folder or no copy uses it. Where it is, or whether it can be used, may
+/// also be what Windows does not say now.
+fn not_used(dir: &Path, why: Why) -> Done {
+    let gone = || matches!(fs::symlink_metadata(dir), Err(e) if e.kind() == ErrorKind::NotFound);
+    match why {
+        Why::Open if gone() => Ok(()),
+        Why::Path | Why::Open | Why::Lock => {
+            Err("The data folder of Task Control cannot be opened now.".into())
+        }
+        Why::Link | Why::NotFolder | Why::Owner | Why::Rule | Why::Inherits => Ok(()),
+    }
+}
+
+/// An error says nothing about the history, so the new version must not start with it.
 fn look_at_history() -> Done<db::Before> {
-    let held = hold_history()?;
-    Ok(held.map_or_else(db::Before::default, |(dir, _held)| db::Before::look(&dir)))
+    let Some((dir, _held)) = hold_history()? else {
+        return Ok(db::Before::default());
+    };
+    let mut before = db::Before::default();
+    for_5_s(|| {
+        before = db::Before::look(&dir)
+            .map_err(|e| format!("The history cannot be read now. Try again later. {e}"))?;
+        Ok(())
+    })?;
+    Ok(before)
 }
 
 fn give_history_back(before: db::Before) -> Done {
@@ -755,7 +777,11 @@ fn give_history_back(before: db::Before) -> Done {
         )
     };
     match hold_history().map_err(failed)? {
-        Some((dir, _held)) => db::go_back(&dir, before).map_err(|e| failed(e.to_string())),
+        // Each try leaves it whole.
+        Some((dir, _held)) => for_5_s(|| {
+            let back = db::go_back(&dir, before);
+            back.map(drop).map_err(|e| failed(e.to_string()))
+        }),
         None => Ok(()),
     }
 }
@@ -1117,8 +1143,10 @@ fn remove_program(everything: bool) -> Done<Option<String>> {
         place::forget().map_err(failed)?;
     }
     if !driver_is_marked() {
-        if place::is_noted() {
-            for name in reg::values(Root::Machine, STATE_KEY).map_err(|e| failed(plain(e)))? {
+        // Not `place::is_noted`, which also says no when the key cannot be read.
+        let values = reg::values(Root::Machine, STATE_KEY).map_err(|e| failed(plain(e)))?;
+        if values.iter().any(|v| place::VALUES.contains(&v.as_str())) {
+            for name in values {
                 if !place::VALUES.contains(&name.as_str()) {
                     let gone = reg::delete_value(Root::Machine, STATE_KEY, &name);
                     gone.map_err(|e| failed(plain(e)))?;

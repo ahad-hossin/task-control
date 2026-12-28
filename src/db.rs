@@ -224,9 +224,14 @@ fn open_file(path: &Path, page: u32) -> Result<Checked> {
         // The whole file is read only after an unclean stop (plan Q17).
         clean = meta_int(&conn, "clean")? == Some(1);
         if !clean {
-            let res: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
-            if res != "ok" {
-                return Ok(Checked::Damaged);
+            let check = || conn.query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0));
+            // It also calls a page damaged that could only not be read just now. So all of the file has to
+            // be readable, and to be found damaged twice.
+            if check()? != "ok" {
+                read_all(path).map_err(io_err)?;
+                if check()? != "ok" {
+                    return Ok(Checked::Damaged);
+                }
             }
         }
     }
@@ -255,6 +260,18 @@ fn open_file(path: &Path, page: u32) -> Result<Checked> {
     set_meta(&conn, "clean", 0)?;
     let path = path.to_path_buf();
     Ok(Checked::Ready(Db { conn, path }, created))
+}
+
+/// An error if a part of the file or of its log cannot be read.
+fn read_all(path: &Path) -> std::io::Result<()> {
+    for file in [path.to_path_buf(), with(path, "-wal")] {
+        match fs::File::open(file) {
+            Ok(mut file) => drop(std::io::copy(&mut file, &mut std::io::sink())?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// Path of the copy of a version `version` file, finished (`bak`) or being written (`tmp`).
@@ -498,10 +515,16 @@ fn free_name(path: &Path, stamp: &str) -> Result<PathBuf> {
 /// path of the main file. On an error every file is back under its old name.
 fn set_aside(path: &Path, stamp: &str) -> Result<PathBuf> {
     let kept = free_name(path, stamp)?;
+    move_all(path, &kept)?;
+    Ok(kept)
+}
+
+/// Renames a database with its `-wal` and `-shm` files. On an error every file is back under its old name.
+fn move_all(from: &Path, to: &Path) -> Result<()> {
     // The main file goes last: if a step fails, the database is still where it was.
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     for suffix in ["-wal", "-shm", ""] {
-        let (src, dst) = (with(path, suffix), with(&kept, suffix));
+        let (src, dst) = (with(from, suffix), with(to, suffix));
         if !taken(&src) {
             continue;
         }
@@ -513,30 +536,31 @@ fn set_aside(path: &Path, stamp: &str) -> Result<PathBuf> {
         }
         moved.push((src, dst));
     }
-    Ok(kept)
+    Ok(())
 }
 
 /// The history as it was before another version of the program was started.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Before {
-    /// `None`: there was none. 0: it could not be read, or is not ours.
+    /// `None`: there was none. 0: it is damaged, or is not ours.
     version: Option<i64>,
     /// When its copy was made, if there is one from an earlier time.
     copied: Option<SystemTime>,
 }
 
 impl Before {
-    /// `dir` is held, and no copy of the program runs.
-    pub fn look(dir: &Path) -> Before {
+    /// `dir` is held, and no copy of the program runs. An error: it cannot be read now, which says
+    /// nothing about it. Then nothing may happen to it either.
+    pub fn look(dir: &Path) -> Result<Before> {
         let path = dir.join(FILE);
         if !taken(&path) {
-            return Before::default();
+            return Ok(Before::default());
         }
-        let version = version_of(&path).unwrap_or(0);
-        Before {
+        let version = version_or_damaged(&path)?;
+        Ok(Before {
             version: Some(version),
-            copied: modified(&backup_path(&path, version, "bak")),
-        }
+            copied: modified(&backup_path(&path, version, "bak"))?,
+        })
     }
 
     /// This program can use it only after changing it.
@@ -545,8 +569,12 @@ impl Before {
     }
 }
 
-fn modified(path: &Path) -> Option<SystemTime> {
-    fs::metadata(path).and_then(|m| m.modified()).ok()
+/// `None`: it is not there.
+fn modified(path: &Path) -> Result<Option<SystemTime>> {
+    match fs::metadata(path).and_then(|m| m.modified()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        time => time.map(Some).map_err(io_err),
+    }
 }
 
 /// Of a file that is not changed by it. 0: not ours.
@@ -561,9 +589,17 @@ fn version_of(path: &Path) -> Result<i64> {
     number("user_version")
 }
 
+/// The same with 0 also for a damaged file. An error: it cannot be read now.
+fn version_or_damaged(path: &Path) -> Result<i64> {
+    match version_of(path) {
+        Err(e) if Db::is_corruption(&e) => Ok(0),
+        version => version,
+    }
+}
+
 /// Gives an older program back the history it can read, after this one has changed it: the copy from before
 /// the change. The newer file is set aside and never deleted; what was recorded since the change is only in
-/// there. `dir` is held, and no copy of the program runs.
+/// there, and its new path is returned. `dir` is held, and no copy of the program runs.
 ///
 /// There is a whole `history.db` at every moment, since a program that starts and finds none begins a new
 /// one. Ended in the middle, by a kill or a power cut, it is
@@ -571,29 +607,51 @@ fn version_of(path: &Path) -> Result<i64> {
 /// - after that the older one, which a newer program just changes again.
 ///
 /// So nobody has to clean up anything. An error means that `history.db` is still the newer file.
-pub fn go_back(dir: &Path, before: Before) -> Result<()> {
+pub fn go_back(dir: &Path, before: Before) -> Result<Option<PathBuf>> {
     let path = dir.join(FILE);
     let Some(was) = before.version.filter(|_| taken(&path)) else {
-        return Ok(());
+        return Ok(None);
     };
+    // A copy that was cut off. The older program never writes one of this version, so it would stay.
+    for ext in ["tmp", "tmp-journal"] {
+        let _ = remove_if_there(&backup_path(&path, was, ext));
+    }
     match version_of(&path) {
         Ok(now) if now > was => {}
         Err(e) if was > 0 => return Err(e),
-        _ => return Ok(()),
+        _ => return Ok(None),
     }
     // First, as a log belongs to the name and would be read into the older file.
     let conn = Connection::open(&path)?;
     conn.busy_timeout(Duration::from_secs(2))?;
     let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    let sql = "SELECT value FROM meta WHERE key='recovered_from'";
+    let first: Option<String> = conn.query_row(sql, [], |r| r.get(0)).optional()?;
     conn.close().map_err(|(_, e)| e)?;
-    if busy != 0 || fs::metadata(with(&path, "-wal")).is_ok_and(|m| m.len() > 0) {
+    let log = match fs::metadata(with(&path, "-wal")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        log => log.map_err(io_err)?.len(),
+    };
+    if busy != 0 || log > 0 {
         return Err(io_err("another program is using the history"));
     }
     let copy = backup_path(&path, was, "bak");
-    let made = modified(&copy).filter(|made| Some(*made) != before.copied);
+    let made = modified(&copy)?.filter(|made| Some(*made) != before.copied);
     if made.is_none() || version_of(&copy)? != was {
-        // It was not changed but began anew, because it was damaged. That one is kept already.
-        return set_aside(&path, &stamp(unix_now())).map(drop);
+        // It was not changed but began anew, because the newer program took it for damaged and kept it. The
+        // older one had it open, so it gets it back and judges for itself.
+        let first = first.as_deref().and_then(|f| Path::new(f).file_name());
+        let first = match first.map(|f| path.with_file_name(f)).filter(|f| taken(f)) {
+            Some(first) if version_or_damaged(&first)? == was => Some(first),
+            _ => None,
+        };
+        let kept = set_aside(&path, &stamp(unix_now()))?;
+        if let Some(first) = first {
+            move_all(&first, &path).inspect_err(|_| {
+                let _ = move_all(&kept, &path);
+            })?;
+        }
+        return Ok(Some(kept));
     }
     let kept = free_name(&path, &stamp(unix_now()))?;
     // A second name for the same file. ReFS may not have that.
@@ -606,7 +664,8 @@ pub fn go_back(dir: &Path, before: Before) -> Result<()> {
         .map_err(|e| {
             let _ = remove_if_there(&kept);
             io_err(e)
-        })
+        })?;
+    Ok(Some(kept))
 }
 
 /// `YYYYMMDD-HHMMSS` in UTC.
@@ -3109,11 +3168,13 @@ pub(crate) mod tests {
             let old = contents(&tmp.file());
             // From an earlier time, and not of this history.
             fs::write(tmp.bak(), b"an older copy").unwrap();
-            let before = Before::look(&tmp.0);
+            let before = Before::look(&tmp.0).unwrap();
             assert!(before.goes_up());
-            // Not changed yet: all stays.
-            go_back(&tmp.0, before).unwrap();
+            // Not changed yet: all stays, but for a copy that was cut off.
+            fs::write(tmp.tmp(), b"half").unwrap();
+            assert_eq!(go_back(&tmp.0, before), Ok(None));
             assert!(version_of(&tmp.file()) == 1 && tmp.damaged().is_empty());
+            assert!(!tmp.tmp().exists());
 
             let (mut db, _) = tmp.open();
             db.write_rows(Level::S1, &[s1(END + 5, 1)]).unwrap();
@@ -3124,19 +3185,20 @@ pub(crate) mod tests {
             }
             let new = contents(&tmp.file());
             assert_eq!(new.len(), old.len() + 1);
-            go_back(&tmp.0, before).unwrap();
+            let told = go_back(&tmp.0, before).unwrap();
             assert_eq!(version_of(&tmp.file()), 1);
             assert!(contents(&tmp.file()) == old, "the history has changed");
             let [kept] = &tmp.damaged()[..] else {
                 panic!("{:?}", tmp.damaged());
             };
+            assert_eq!(told.as_ref(), Some(kept));
             assert_eq!(version_of(kept), VERSION);
             assert!(contents(kept) == new, "what was new is lost");
             assert!(!tmp.bak().exists() && !with(&tmp.file(), "-wal").exists());
             // A second time there is nothing to do, and the next try is as the first.
             go_back(&tmp.0, before).unwrap();
             assert!(contents(&tmp.file()) == old);
-            let before = Before::look(&tmp.0);
+            let before = Before::look(&tmp.0).unwrap();
             assert!(before.goes_up());
             tmp.open().0.close_clean();
             go_back(&tmp.0, before).unwrap();
@@ -3148,19 +3210,19 @@ pub(crate) mod tests {
     fn a_history_that_was_not_changed_stays() {
         let tmp = Temp::new("back-same");
         // None before: the one that began stays.
-        let before = Before::look(&tmp.0);
+        let before = Before::look(&tmp.0).unwrap();
         assert!(!before.goes_up());
         tmp.open().0.close_clean();
         let file = fs::read(tmp.file()).unwrap();
         go_back(&tmp.0, before).unwrap();
         // The same version.
-        let before = Before::look(&tmp.0);
+        let before = Before::look(&tmp.0).unwrap();
         assert!(!before.goes_up());
         go_back(&tmp.0, before).unwrap();
         assert!(fs::read(tmp.file()).unwrap() == file && tmp.damaged().is_empty());
         // Not readable, before and after.
         fs::write(tmp.file(), b"no history").unwrap();
-        let before = Before::look(&tmp.0);
+        let before = Before::look(&tmp.0).unwrap();
         assert!(!before.goes_up());
         go_back(&tmp.0, before).unwrap();
         assert_eq!(fs::read(tmp.file()).unwrap(), b"no history");
@@ -3173,7 +3235,7 @@ pub(crate) mod tests {
         let tmp = Temp::new("back-damaged");
         version_1(&tmp, true);
         fs::copy(tmp.file(), tmp.bak()).unwrap();
-        let before = Before::look(&tmp.0);
+        let before = Before::look(&tmp.0).unwrap();
         fs::write(tmp.file(), [0xA5; 9000]).unwrap();
         let (db, outcome) = tmp.open();
         assert!(matches!(outcome, OpenOutcome::Recovered { .. }));
@@ -3183,11 +3245,83 @@ pub(crate) mod tests {
         assert_eq!(tmp.damaged().len(), 2);
     }
 
+    /// The new program found damage where the old one had seen none. The old one gets the same file back.
+    #[test]
+    fn a_history_that_only_the_new_program_refused_comes_back() {
+        let tmp = Temp::new("back-refused");
+        version_1(&tmp, true);
+        let conn = Connection::open(tmp.file()).unwrap();
+        conn.execute_batch("DROP TABLE device; PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        drop(conn);
+        let old = fs::read(tmp.file()).unwrap();
+        let before = Before::look(&tmp.0).unwrap();
+        let (db, outcome) = tmp.open();
+        assert!(matches!(outcome, OpenOutcome::Recovered { .. }));
+        db.close_clean();
+        let kept = go_back(&tmp.0, before).unwrap().unwrap();
+        assert!(
+            fs::read(tmp.file()).unwrap() == old,
+            "it is another history"
+        );
+        assert_eq!(tmp.damaged(), std::slice::from_ref(&kept));
+        assert_eq!(version_of(&kept), VERSION);
+    }
+
+    /// A history that cannot be read now is not a damaged one: see `Before::look`.
+    #[test]
+    fn a_history_in_use_is_not_taken_for_damaged() {
+        let tmp = Temp::new("look-busy");
+        version_1(&tmp, false);
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(tmp.file())
+            .unwrap();
+        assert!(Before::look(&tmp.0).is_err());
+        drop(held);
+        // As after a kill: the log is there, and what tells about it is not.
+        let _ = fs::remove_file(with(&tmp.file(), "-shm"));
+        assert!(Before::look(&tmp.0).unwrap().goes_up());
+        // This is one, and says so for good.
+        fs::write(tmp.file(), [0xA5; 9000]).unwrap();
+        let _ = fs::remove_file(with(&tmp.file(), "-wal"));
+        assert_eq!(Before::look(&tmp.0).unwrap().version, Some(0));
+    }
+
+    /// SQLite's check calls a page that it cannot read damaged, too.
+    #[test]
+    fn a_page_that_cannot_be_read_now_is_not_damage() {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{LockFile, UnlockFile};
+        let tmp = Temp::new("busy-page");
+        let (mut db, _) = tmp.open();
+        let rows: Vec<Row> = (0..3000).map(|t| s1(t, 100)).collect();
+        db.write_rows(Level::S1, &rows).unwrap();
+        db.conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        drop(db); // not clean, so it is checked
+        let file = fs::File::open(tmp.file()).unwrap();
+        let h = HANDLE(file.as_raw_handle());
+        let last = file.metadata().unwrap().len() as u32 - 100;
+        // SAFETY: plain calls on an open handle.
+        unsafe { LockFile(h, last, 0, 100, 0) }.unwrap();
+        let err = open(&tmp.0).err().expect("an error");
+        assert!(!Db::is_corruption(&err), "{err:?}");
+        assert!(tmp.damaged().is_empty());
+        unsafe { UnlockFile(h, last, 0, 100, 0) }.unwrap();
+        let (db, outcome) = tmp.open();
+        assert_eq!(outcome, OpenOutcome::Opened);
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 3000);
+    }
+
     #[test]
     fn a_history_that_cannot_go_back_stays_whole() {
         let tmp = Temp::new("back-held");
         version_1(&tmp, true);
-        let before = Before::look(&tmp.0);
+        let before = Before::look(&tmp.0).unwrap();
         tmp.open().0.close_clean();
         let new = contents(&tmp.file());
         let hold = |path: PathBuf| {
@@ -3221,7 +3355,7 @@ pub(crate) mod tests {
         let tmp = Temp::new("back-killed");
         version_1(&tmp, true);
         let old = contents(&tmp.file());
-        let before = Before::look(&tmp.0);
+        let before = Before::look(&tmp.0).unwrap();
         drop(tmp.open());
         let opens = |tmp: &Temp| {
             let (db, outcome) = tmp.open();
