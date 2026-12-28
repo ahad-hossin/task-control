@@ -4829,6 +4829,16 @@ mod tests {
             rule_for(&shared, app, Some(Prio::High));
         }
         run("every process with the wrong priority");
+        lock(&shared.rules).apps.clear();
+        for app in 0..20 {
+            let state = State {
+                auto: auto::Auto::unpack(4 | 2 << 4 | 1 << 8 | 1 << 20),
+                ..State::default()
+            };
+            lock(&shared.rules).apps.insert(app, state);
+        }
+        shared.rules_gen.fetch_add(1, Release);
+        run("20 automatic rules");
         drop(rx);
         for app in 0..120 {
             rule_for(&shared, app, Some(Prio::Normal));

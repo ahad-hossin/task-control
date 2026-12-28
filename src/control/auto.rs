@@ -96,13 +96,19 @@ impl Auto {
 
     /// The whole rule in words.
     pub fn text(self) -> String {
-        let then = match self.then {
+        let then = self.then.name();
+        let (of, over, time) = (self.of.name(), self.over(), self.time());
+        format!("When {of} is {over} {time}, {then}")
+    }
+}
+
+impl Then {
+    pub fn name(self) -> &'static str {
+        match self {
             Then::Tell => "tell me",
             Then::Lower => "lower its priority",
             Then::Efficiency => "use efficiency mode",
-        };
-        let (of, over, time) = (self.of.name(), self.over(), self.time());
-        format!("When {of} is {over} {time}, {then}")
+        }
     }
 }
 
@@ -146,7 +152,7 @@ pub struct Acting {
 
 /// What the rules of an app want for its processes now. The only source of that.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Want {
+pub(crate) enum Want {
     /// Their own values, but for the class of the priority rule, if there is one.
     Own(Option<Prio>),
     /// At most below normal.
@@ -164,7 +170,7 @@ pub struct Held {
 }
 
 impl State {
-    pub(super) fn want(&self) -> Want {
+    pub(crate) fn want(&self) -> Want {
         let then = self.auto.filter(|_| self.acting.is_some()).map(|a| a.then);
         match then {
             _ if self.efficiency => Want::Efficiency,
@@ -177,7 +183,7 @@ impl State {
 
 impl Want {
     /// It is more than a priority rule, so what the processes had is kept in `held`.
-    pub(super) fn changes(self) -> bool {
+    pub(crate) fn changes(self) -> bool {
         !matches!(self, Want::Own(_))
     }
 
