@@ -10,7 +10,7 @@ use std::sync::PoisonError;
 use windows::core::HSTRING;
 use windows::ApplicationModel::{Package, PackageSignatureKind};
 
-use super::command::Env;
+use super::command::{all_gone_or, Env};
 use super::{App, How, Origin, ENTRIES, ENTRIES_32};
 use crate::apps::clean;
 use crate::recorder::Shared;
@@ -174,15 +174,15 @@ fn how(command: &str, env: &Env) -> How {
     if start.starts_with(r"\\") || start.starts_with("//") {
         return How::Refused(NETWORK);
     }
-    // "Gone" is only said of what could be looked for: not on a drive that is away or asleep.
+    // "Gone" is only said if all that Windows could start is: not on a drive that is away or asleep.
     let drive = start
         .get(..3)
         .filter(|d| d.ends_with(r":\") || d.ends_with(":/"));
     let away = drive.is_some_and(|d| !is_awake(Path::new(d)));
-    if away || file_of(&full).is_some() {
-        How::Command(command.into())
-    } else {
+    if !away && all_gone_or(&full, &|_| false) {
         How::Missing
+    } else {
+        How::Command(command.into())
     }
 }
 
@@ -380,6 +380,7 @@ fn packaged(p: Package) -> Option<App> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::uninstall::remove::tests::{make_junction, Dir};
 
     fn raw(name: &str, command: &str) -> Raw {
         Raw {
@@ -478,9 +479,25 @@ mod tests {
             r"%LOCALAPPDATA%\u.exe", // of whom, in an entry of the machine?
             r"?:\u.exe",
             "?:/u.exe",
+            // Windows looks for these itself.
+            "winget uninstall Foo.Bar",
+            "none-such.exe /x",
+            r"powershell -File C:\none\u.ps1",
+            r"C:\none\u.ps1 /x",
         ] {
             assert_eq!(how(unsure), How::Command(unsure.into()), "{unsure}");
         }
+        // Behind a link to a drive that is away.
+        let dir = Dir::new("list-how");
+        let away = dir.folder("away");
+        make_junction(&dir.folder("link"), &away).unwrap();
+        std::fs::remove_dir(&away).unwrap();
+        let behind = dir.0.join(r"link\u.exe").display().to_string();
+        for unsure in [format!("\"{behind}\" /x"), format!("{behind} /x")] {
+            assert_eq!(how(&unsure), How::Command(unsure.clone()), "{unsure}");
+        }
+        let gone = format!("{} /x", dir.0.join(r"none\u.exe").display());
+        assert_eq!(how(&gone), How::Missing);
         assert_eq!(how(&"x".repeat(COMMAND + 1)), How::Refused(TOO_LONG));
         // The quiet command only if there is no other.
         let quiet = Raw {
