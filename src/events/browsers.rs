@@ -161,6 +161,11 @@ struct Attributes {
 /// file of its own for ever. Once this is open nobody can take one that makes a later open wait.
 /// A link is opened itself.
 fn open(path: &Path, folder: bool) -> std::io::Result<File> {
+    open_sharing(path, folder, 7) // others may read, write and delete
+}
+
+/// `share` as in `CreateFileW`.
+pub(crate) fn open_sharing(path: &Path, folder: bool, share: u32) -> std::io::Result<File> {
     let full: Vec<u16> = std::path::absolute(path)?
         .as_os_str()
         .encode_wide()
@@ -199,7 +204,7 @@ fn open(path: &Path, folder: bool) -> std::io::Result<File> {
             &mut io,
             std::ptr::null(),
             0,
-            7, // others may read, write and delete
+            share,
             1, // only what is there
             options,
             std::ptr::null(),

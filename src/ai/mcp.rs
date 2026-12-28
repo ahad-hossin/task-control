@@ -16,8 +16,6 @@ use crate::events::Group;
 /// Of the running program, or why there is none.
 pub type Answer = Result<(Status, String), Absent>;
 
-/// The name of the pipe, for both of its ends.
-pub(crate) const PIPE: &str = crate::setup::name!(r"\\.\pipe\TaskControl.Ai", "");
 /// The client's key, 32 hex digits.
 pub(crate) const KEY_VARIABLE: &str = "TASKCONTROL_KEY";
 
@@ -79,7 +77,7 @@ pub fn run() -> i32 {
         let Some(bytes) = wire::encode(&key, &ask) else {
             return none(Status::Bad);
         };
-        let reply = pipe::ask(PIPE, &bytes)?;
+        let reply = pipe::ask(pipe::NAME, &bytes)?;
         match wire::decode_answer(&reply) {
             Some((status, json)) => Ok((status, json.to_string())),
             None => none(Status::Failed),
