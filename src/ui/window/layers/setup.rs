@@ -91,7 +91,7 @@ fn nothing_is_changed_before_start() {
                 1 => &[
                     "Just try it",
                     "Install it",
-                    "Open it with",
+                    "Replace Windows",
                     "Change the folder",
                 ],
                 2 => &["CPU temperature", "Windows notifications"],
@@ -122,7 +122,12 @@ fn nothing_is_changed_before_start() {
         }
         if end == 4 {
             let says = b.says();
-            for what in ["0.3", "PawnIO", "Ctrl+Shift+Esc", "Install Task Control"] {
+            for what in [
+                "0.3",
+                "PawnIO",
+                "Replace Windows Task Manager",
+                "Install Task Control",
+            ] {
                 assert!(says.contains(what), "{what}: {says}");
             }
             assert!(says.contains(r"D:\Data\Task Control"), "{says}");
@@ -147,7 +152,7 @@ fn nothing_is_changed_before_start() {
 fn start_does_it_in_order_and_says_what_did_not_work() {
     let (mut b, rx) = first(DEFAULT);
     b.tap("Next");
-    b.tap("Open it with");
+    b.tap("Replace Windows");
     b.tap("Next");
     b.tap("CPU temperature");
     b.tap("Next");
@@ -193,7 +198,7 @@ fn only_settings_need_no_more_clicks() {
     let (mut b, _rx) = first(DEFAULT);
     b.tap("Next");
     b.tap("Just try it");
-    assert!(b.find("Open it with").is_some_and(|w| !w.enabled));
+    assert!(b.find("Replace Windows").is_some_and(|w| !w.enabled));
     for _ in 0..3 {
         b.tap("Next");
     }
@@ -372,7 +377,7 @@ fn setup_visual() {
         save(&mut win, "1");
         act(&mut win, "Next");
         save(&mut win, "2");
-        act(&mut win, "Open it with");
+        act(&mut win, "Replace Windows");
         act(&mut win, "Next");
         save(&mut win, "3");
         act(&mut win, "CPU temperature");

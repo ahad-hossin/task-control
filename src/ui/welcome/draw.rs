@@ -85,14 +85,14 @@ fn words(task: &Task, sign: &str) -> Words {
             "Removes the driver PawnIO, unless another program has installed it.".into(),
         ),
         Task::Replace(true) => (
-            "keyboard",
-            "Open Task Control with Ctrl+Shift+Esc".into(),
-            "In place of Windows Task Manager.".into(),
+            "speedometer_middle",
+            "Replace Windows Task Manager".into(),
+            "Also from the taskbar and with Ctrl+Shift+Esc.".into(),
         ),
         Task::Replace(false) => (
-            "keyboard",
-            "Give Ctrl+Shift+Esc back to Windows".into(),
-            "It opens Windows Task Manager again.".into(),
+            "speedometer_middle",
+            "Use Windows Task Manager again".into(),
+            "Ctrl+Shift+Esc then opens it, as before.".into(),
         ),
         Task::Install => (
             "power",
@@ -386,13 +386,20 @@ impl Welcome {
         let can = self.want.install && !self.taken();
         let text = match () {
             _ if self.taken() => "Another program does this already. Switch it off there first.",
-            _ if !self.want.install => "Only when it is installed.",
-            _ => "In place of Windows Task Manager. Some antivirus programs report this.",
+            _ if !self.want.install => "Choose \"Install it\" above to use this.",
+            _ => "Also from the taskbar and Ctrl+Shift+Esc. Some antivirus programs report this.",
         };
-        let name = "Open it with Ctrl+Shift+Esc";
+        let name = "Replace Windows Task Manager";
         let on = self.want.replace && can;
         let at = rect(r.x, y, r.w, 0.0);
-        y = draw_switch(g, ui, at, (REPLACE, "keyboard", name, text), (on, can), t) + 14.0;
+        y = draw_switch(
+            g,
+            ui,
+            at,
+            (REPLACE, "speedometer_middle", name, text),
+            (on, can),
+            t,
+        ) + 14.0;
         self.draw_place(g, ui, rect(r.x, y, r.w, 40.0), t)
     }
 
