@@ -25,8 +25,8 @@ impl Settings {
         let at = rect(r.x, y, r.w, 36.0);
         let words = (
             "magnifier",
-            "Search, for example \"dark\"",
-            "Search settings",
+            t!("Search, for example \"dark\""),
+            t!("Search settings"),
         );
         parts::field(g, ui, FIND, at, &self.find, words, CLEAR_FIND, t);
         if edge(t).is_none() {
@@ -150,15 +150,15 @@ impl Settings {
         let mut y = r.y;
         for row in self.results.clone() {
             let (icon, title, _) = self.words(row, t);
-            let place = row.topic().map_or("Settings", Topic::name);
+            let place = row.topic().map_or(t!("Settings"), Topic::name);
             let at = rect(r.x, y, r.w, LINE_H);
             self.draw_line(g, ui, at, RESULT + row as u32, (icon, title, place), t);
             y += LINE_H;
         }
         if self.results.is_empty() {
             let words = (
-                "Nothing found",
-                "Try another word, such as color, price or delete.",
+                t!("Nothing found"),
+                t!("Try another word, such as color, price or delete."),
             );
             parts::say(
                 g,
@@ -189,10 +189,10 @@ impl Settings {
             let control = self.control(row);
             let (label, ready) = match (&control, row) {
                 (Control::Word(word), _) => (*word, false),
-                (Control::Switch { enabled: false, .. }, _) => ("Working on it\u{2026}", false),
-                (_, Row::Start) => ("Install", true),
-                (_, Row::CpuTemp) => ("Turn on", true),
-                _ => ("Replace", true),
+                (Control::Switch { enabled: false, .. }, _) => (t!("Working on it\u{2026}"), false),
+                (_, Row::Start) => (t!("Install"), true),
+                (_, Row::CpuTemp) => (t!("Turn on"), true),
+                _ => (t!("Replace"), true),
             };
             let note = self.notes.iter().find(|n| n.0 == row).map(|n| n.1.clone());
             let why = note.unwrap_or(why.into());
@@ -212,15 +212,28 @@ impl Settings {
         g.rrect(card, 12.0, Some(t.card), edge(t).or(line));
         let head = rect(x, r.y + 10.0, w - 32.0, 20.0);
         g.text(
-            "Worth doing first",
+            t!("Worth doing first"),
             head,
             parts::HEADING,
             t.text,
             Align::Left,
         );
-        ui.add(Widget::new(STEPS, Role::Text, head, "Worth doing first"));
+        ui.add(Widget::new(
+            STEPS,
+            Role::Text,
+            head,
+            t!("Worth doing first"),
+        ));
         let at = rect(r.x + r.w - 36.0, r.y + 6.0, 28.0, 28.0);
-        kit::icon_button(g, ui, STEPS_CLOSE, at, ("close", 14.0), "Put this away", t);
+        kit::icon_button(
+            g,
+            ui,
+            STEPS_CLOSE,
+            at,
+            ("close", 14.0),
+            t!("Put this away"),
+            t,
+        );
         self.places.push((STEPS_CLOSE, at));
         let mut y = r.y + 40.0;
         for (n, line) in lines.into_iter().enumerate() {

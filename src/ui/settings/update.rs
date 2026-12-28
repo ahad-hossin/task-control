@@ -1,6 +1,7 @@
 //! A newer version of this program: the row that looks for one, and the card that offers it.
 
 use super::{updates, Row, Settings, Shown, FIND, MORE};
+use crate::lang;
 use crate::ui::dialog::Look;
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::kit::{self, edge, faded, font, rect};
@@ -12,8 +13,8 @@ use crate::ui::{actions, cost, fmt};
 use crate::update::{Version, BASE};
 
 /// What the row can be set to.
-pub(super) const OFF: &str = "Off";
-pub(super) const DAILY: &str = "Once a day";
+pub(super) const OFF: &str = n!("Off");
+pub(super) const DAILY: &str = n!("Once a day");
 
 // What `Row::Updates` has besides what every row has.
 pub(super) const SET_OFF: u32 = MORE;
@@ -29,7 +30,7 @@ pub(super) const WHAT: u32 = MORE + 8;
 pub(super) const AWAY: u32 = MORE + 9;
 pub(super) const LINES: u32 = MORE + 10;
 
-const COPY_IT: &str = "Copy address";
+const COPY_IT: &str = n!("Copy address");
 
 /// A version and what can be done about it.
 #[derive(Default)]
@@ -52,11 +53,11 @@ pub(super) fn when(at: i64, now: i64) -> String {
     let today = fmt::day_start(now).unwrap_or(now);
     let yesterday = fmt::day_start(today - 1).unwrap_or(today);
     if at >= today {
-        format!("Looked today, {clock}.")
+        tf!("Looked today, {clock}.", clock = clock)
     } else if at >= yesterday {
-        format!("Looked yesterday, {clock}.")
+        tf!("Looked yesterday, {clock}.", clock = clock)
     } else {
-        format!("Looked on {}.", fmt::axis_time(at, 30 * 86_400))
+        tf!("Looked on {date}.", date = fmt::axis_time(at, 30 * 86_400))
     }
 }
 
@@ -84,56 +85,69 @@ impl Settings {
         let (news, away) = match self.update.as_ref()? {
             Shown::Ready { news, later } => {
                 o.card = !later;
-                o.title = format!("Version {} is ready", news.version);
-                o.text = "Your history and settings stay. Task Control restarts once.".into();
-                o.buttons = vec![(GO, "Update")];
+                o.title = tf!("Version {version} is ready", version = news.version);
+                o.text = t!("Your history and settings stay. Task Control restarts once.").into();
+                o.buttons = vec![(GO, t!("Update", "verb"))];
                 (news, !later)
             }
             Shown::ByHand { news, later } => {
                 o.card = !later;
-                o.title = format!("Version {} has to be installed by hand", news.version);
-                o.text = format!("It cannot continue your history by itself. Get it here:\n{BASE}");
-                o.buttons = vec![(COPY, COPY_IT)];
+                o.title = tf!(
+                    "Version {version} has to be installed by hand",
+                    version = news.version
+                );
+                o.text = tf!(
+                    "It cannot continue your history by itself. Get it here:\n{address}",
+                    address = BASE
+                );
+                o.buttons = vec![(COPY, lang::get(COPY_IT))];
                 (news, !later)
             }
             Shown::Failed {
                 why,
                 news: Some(news),
             } => {
-                o.title = format!("Version {} was not installed", news.version);
+                o.title = tf!(
+                    "Version {version} was not installed",
+                    version = news.version
+                );
                 o.text = why.clone();
-                o.buttons = vec![(GO, "Try again")];
+                o.buttons = vec![(GO, t!("Try again"))];
                 if why.contains(BASE) {
-                    o.buttons.insert(0, (COPY, COPY_IT));
+                    o.buttons.insert(0, (COPY, lang::get(COPY_IT)));
                 }
                 (news, true)
             }
             // A look, which the row speaks of.
             Shown::Failed { why, .. } if why.contains(BASE) => {
                 o.card = false;
-                o.buttons = vec![(COPY, COPY_IT)];
+                o.buttons = vec![(COPY, lang::get(COPY_IT))];
                 return Some(o);
             }
             Shown::Downloading(p) if p.last => {
-                o.title = "Installing the new version".into();
-                o.text = "Task Control closes in a moment and opens again.".into();
+                o.title = t!("Installing the new version").into();
+                o.text = t!("Task Control closes in a moment and opens again.").into();
                 return Some(o);
             }
             Shown::Downloading(p) => {
-                o.title = "Downloading the new version".into();
-                o.text = format!("{} of {}", fmt::bytes(p.done), fmt::bytes(p.total));
+                o.title = t!("Downloading the new version").into();
+                o.text = tf!(
+                    "{done} of {total}",
+                    done = fmt::bytes(p.done),
+                    total = fmt::bytes(p.total)
+                );
                 o.part = Some((p.done as f32 / p.total.max(1) as f32).min(1.0));
-                o.buttons = vec![(AWAY, "Cancel")];
+                o.buttons = vec![(AWAY, t!("Cancel"))];
                 return Some(o);
             }
             _ => return None,
         };
         if !news.new.is_empty() {
-            o.buttons.push((WHAT, "What is new"));
+            o.buttons.push((WHAT, t!("What is new")));
             o.new.clone_from(&news.new);
         }
         if away {
-            o.buttons.push((AWAY, "Later"));
+            o.buttons.push((AWAY, t!("Later")));
         }
         Some(o)
     }
@@ -146,11 +160,15 @@ impl Settings {
         };
         let said = match &self.update {
             None => return String::new(),
-            Some(Shown::NotInstalled) => return "Install Task Control to get updates.".into(),
-            Some(Shown::Off) => return "Off. Task Control stays offline.".into(),
-            Some(Shown::Looking) => "Looking for a new version\u{2026}".into(),
+            Some(Shown::NotInstalled) => return t!("Install Task Control to get updates.").into(),
+            Some(Shown::Off) => return t!("Off. Task Control stays offline.").into(),
+            Some(Shown::Looking) => t!("Looking for a new version\u{2026}").into(),
             Some(Shown::NothingNew) => {
-                format!("Version {} is the newest. {}", Version::ours(), looked())
+                let newest = tf!(
+                    "Version {version} is the newest.",
+                    version = Version::ours()
+                );
+                format!("{newest} {}", looked())
             }
             Some(Shown::Failed { why, news: None }) => why.clone(),
             Some(_) => match self.offer() {
@@ -158,8 +176,11 @@ impl Settings {
                 _ => looked(),
             },
         };
-        let gap = if said.is_empty() { "" } else { "\n" };
-        format!("{said}{gap}GitHub sees your internet address, nothing else.")
+        let sees = t!("GitHub sees your internet address, nothing else.");
+        match said.is_empty() {
+            true => sees.into(),
+            false => format!("{said}\n{sees}"),
+        }
     }
 
     pub(super) fn act_update(&mut self, part: u32) {
@@ -174,8 +195,8 @@ impl Settings {
                     owner: row.id(0),
                     anchor: self.menu_at,
                     items: vec![
-                        item(OFF, SET_OFF).checked(!on),
-                        item(DAILY, SET_DAILY).checked(on),
+                        item(lang::get(OFF), SET_OFF).checked(!on),
+                        item(lang::get(DAILY), SET_DAILY).checked(on),
                     ],
                 }));
             }
@@ -191,7 +212,7 @@ impl Settings {
                 self.copied = actions::copy(BASE);
                 if !self.copied {
                     let why =
-                        "It was not copied: another program is using the clipboard. Try again.";
+                        t!("It was not copied: another program is using the clipboard. Try again.");
                     self.note(row, why);
                 }
             }
@@ -294,7 +315,7 @@ impl Settings {
             g.rrect(done, 2.0, Some(t.accent), None);
             ui.add(Widget {
                 value: format!("{:.0} %", part * 100.0),
-                ..Widget::new(id(LOADED), Role::Text, bar, "Downloaded")
+                ..Widget::new(id(LOADED), Role::Text, bar, t!("Downloaded"))
             });
         }
         if !note.is_empty() {
@@ -307,7 +328,7 @@ impl Settings {
                 _ => Look::Plain,
             };
             let label = match part {
-                COPY if self.copied => "Copied",
+                COPY if self.copied => t!("Copied"),
                 _ => label,
             };
             kit::button(g, ui, id(part), at, label, look, true, t);
