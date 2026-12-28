@@ -40,7 +40,7 @@ use crate::uninstall;
 const CRASH_MAX: u64 = 256 * 1024;
 
 const USAGE: &str =
-    "usage: taskcontrol [--headless | --dbinfo] [--data <dir>] [--dpi <n>] [--measure]
+    "usage: taskcontrol [--headless | --dbinfo] [--data <dir>] [--dpi <n>] [--measure] [--tray]
        taskcontrol --install | --uninstall | --restore [--quiet]
        taskcontrol --uninstall --quiet --all   (deletes the history and all other data too)
        taskcontrol --version
@@ -77,7 +77,7 @@ pub fn run() -> i32 {
 pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
     trust_only_windows();
     let (mut mode, mut data, mut dpi) = (Mode::Tray, None::<PathBuf>, None::<u32>);
-    let mut measure = false;
+    let (mut measure, mut tray) = (false, false);
     let (mut quiet, mut all, mut open, mut crashed) = (false, false, false, None::<u32>);
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
@@ -112,6 +112,10 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
             }
             Some("--measure") => {
                 measure = true;
+                true
+            }
+            Some("--tray") => {
+                tray = true;
                 true
             }
             Some("--quiet") => {
@@ -199,6 +203,7 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
         return 0;
     }
 
+    open = opens(open, tray, setup::installed());
     loop {
         let mut place = Place::find(data.as_deref());
         // `single::start` alone decides whether that folder is written to.
@@ -237,6 +242,12 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
             return code;
         }
     }
+}
+
+/// Whether the window opens at once. Windows starts only the installed copy by itself, at sign-in. Any
+/// other was started by hand, and at the first start shows the setup.
+fn opens(asked: bool, tray: bool, installed: bool) -> bool {
+    asked || !tray && !installed
 }
 
 /// The running copy: records until Exit or the end of the session.
@@ -652,6 +663,14 @@ mod tests {
         assert!(info(&missing).is_err());
         assert!(!missing.exists());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_start_by_hand_shows_the_window() {
+        assert!(opens(false, false, false));
+        assert!(!opens(false, false, true), "at sign-in");
+        assert!(!opens(false, true, false));
+        assert!(opens(true, false, true), "after a hang");
     }
 
     #[test]

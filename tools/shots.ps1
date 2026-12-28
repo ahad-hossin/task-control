@@ -108,7 +108,7 @@ $history = Join-Path $data 'history.db'
 $script:own = $null
 
 function Start-OwnCopy([int]$Dpi) {
-    $script:own = Start-Process -FilePath $Exe -ArgumentList "--data `"$data`" --dpi $Dpi" -PassThru
+    $script:own = Start-Process -FilePath $Exe -ArgumentList "--data `"$data`" --dpi $Dpi --tray" -PassThru
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while ([TcWin]::Find($own.Id, 'TaskControl.Controller') -eq [IntPtr]::Zero) {
         if ($own.HasExited) { throw 'Task Control ended at once. Is another copy running?' }
