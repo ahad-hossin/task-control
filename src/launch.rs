@@ -699,7 +699,12 @@ mod tests {
     }
 
     /// Waits for the report of a `child`: whether it is limited, elevated, and its profile.
-    fn report(file: &Path) -> (bool, bool, String) {
+    fn report(file: &Path, pid: u32) -> (bool, bool, String) {
+        use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess};
+        // SAFETY: plain calls; the handle, which keeps the exit code, is closed by `Owned`.
+        let process = unsafe {
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map(|p| Owned::new(p))
+        };
         let begun = Instant::now();
         loop {
             if let Ok(text) = std::fs::read_to_string(file) {
@@ -707,7 +712,18 @@ mod tests {
                 let mut next = || parts.next().unwrap().to_string();
                 return (next() == "true", next() == "true", next());
             }
-            assert!(begun.elapsed() < Duration::from_secs(30), "no report");
+            if begun.elapsed() > Duration::from_secs(30) {
+                let mut code = 0;
+                let ended = process
+                    .as_ref()
+                    .map(|p| unsafe { GetExitCodeProcess(**p, &mut code) });
+                let there: Vec<_> = std::fs::read_dir(file.parent().unwrap())
+                    .unwrap()
+                    .map(|f| f.unwrap().file_name())
+                    .collect();
+                // 0x103: it still runs.
+                panic!("no report, {ended:?}, exit code {code:#x}, there is {there:?}");
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -718,7 +734,7 @@ mod tests {
         let file = dir.join("report");
         let (pid, rights) = start(&command(&file), admin, donors, CREATE_NO_WINDOW).unwrap();
         assert_ne!(pid, 0);
-        let got = report(&file);
+        let got = report(&file, pid);
         let _ = std::fs::remove_dir_all(&dir);
         (rights, got)
     }
@@ -845,7 +861,7 @@ mod tests {
         let mut stay = command(&stays);
         stay.line += " job-stays";
         let (donor_pid, _) = start(&stay, false, &[], CREATE_NO_WINDOW).unwrap();
-        assert!(report(&stays).0);
+        assert!(report(&stays, donor_pid).0);
         let (rights, (limited, elevated, profile)) = started("admin child", false, &[donor_pid]);
         std::fs::remove_file(&stays).unwrap();
         assert_eq!(rights, Rights::User);
