@@ -676,10 +676,10 @@ pub(crate) fn expand(s: &str) -> String {
 
 /// COM for the calling thread, for as long as this lives. A thread that has another kind already
 /// keeps it, and that serves as well.
-struct Com(bool);
+pub(crate) struct Com(bool);
 
 impl Com {
-    fn start() -> Com {
+    pub(crate) fn start() -> Com {
         // SAFETY: undone in `drop`, on the same thread, only if it succeeded.
         Com(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
     }
