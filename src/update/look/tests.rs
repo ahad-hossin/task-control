@@ -178,6 +178,23 @@ fn it_looks_once_a_day() {
     assert!(case.told().is_empty());
 }
 
+/// Without a word of it, Settings would say after a restart that this version is the newest.
+#[test]
+fn a_look_that_failed_is_known_after_a_restart() {
+    let case = Case::new("restart");
+    let restart = || lock(&case.shared.update).now = Now::Idle;
+    case.has_text("nonsense");
+    case.at(NOW);
+    let failed = case.shown();
+    assert!(matches!(failed, Shown::Failed { news: None, .. }));
+    restart();
+    assert_eq!(case.shown(), failed);
+    case.has("0.0.1");
+    case.at(NOW + DAY);
+    restart();
+    assert_eq!(case.shown(), Shown::NothingNew);
+}
+
 #[test]
 fn only_without_a_connection_it_tries_again_soon() {
     let case = Case::new("offline");

@@ -150,6 +150,15 @@ pub(super) fn finish(shared: &Shared, done: Done) {
     shared.post(WM_QUERY_DONE);
 }
 
+pub(crate) const INSTALLING: &str =
+    "Task Control is being updated and closes for that. Try again afterwards.";
+
+/// The new version is being installed, so nothing begins that the end of this copy would cut off. The
+/// other way round `may_update` looks.
+pub(crate) fn installing(shared: &Shared) -> bool {
+    matches!(lock(&shared.update).now, Now::Loading(p) if p.last)
+}
+
 /// The installation ends this copy, and with it what is in the middle of something.
 fn may_update(shared: &Shared) -> Done {
     place::nothing_suspended(shared)?;

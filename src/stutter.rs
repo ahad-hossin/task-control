@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use windows::core::{w, GUID, PCWSTR};
+use windows::core::{GUID, PCWSTR};
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS};
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_NO_SYSTEM_RESOURCES};
 use windows::Win32::System::Diagnostics::Etw::{
@@ -21,7 +21,7 @@ use windows::Win32::System::Diagnostics::Etw::{
     EVENT_TRACE_FLAG_INTERRUPT,
 };
 
-use crate::etw::{self, Source, Trace};
+use crate::etw::{self, session_guid, session_name, Source, Trace};
 use crate::events::{self, Event, Kind, Who};
 use crate::facts::{self, Facts, Sign};
 use crate::recorder::{join_within, lock, Shared};
@@ -316,8 +316,8 @@ impl Default for Heard {
 impl Source for Dpc {
     type Key = u32;
     type Extra = Heard;
-    const NAME: PCWSTR = w!("TaskControl-Stutter");
-    const GUID: GUID = GUID::from_u128(0xa3f8c2d7_60b4_4e19_8d35_7be2104c9af6);
+    const NAME: PCWSTR = session_name!("TaskControl-Stutter", "TaskControl-Test-Stutter");
+    const GUID: GUID = session_guid(0xa3f8c2d7_60b4_4e19_8d35_7be2104c9af6);
     const FLAG: EVENT_TRACE_FLAG =
         EVENT_TRACE_FLAG(EVENT_TRACE_FLAG_DPC.0 | EVENT_TRACE_FLAG_INTERRUPT.0);
     const RAW_TIME: bool = true;

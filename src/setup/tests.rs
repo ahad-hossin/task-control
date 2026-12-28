@@ -1,9 +1,7 @@
 //! Tests whose names start with `admin_` install a test copy under its own names, in CI only. The
 //! copy is this test program: under the name of the real one it plays its part, see `play`.
 
-use std::cell::RefCell;
 use std::io::Read;
-use std::rc::Rc;
 
 use windows::core::w;
 use windows::Win32::Foundation::{E_ACCESSDENIED, LRESULT};
@@ -45,8 +43,9 @@ static PLAY: extern "C" fn() = {
 /// ignore `WM_CLOSE`, and `WM_APP` makes it crash.
 ///
 /// These files are only for a new version, not for the one of `install_old`: `mute`, it never says
-/// that it works; `off`, it says that the history is off; `crash`, it ends when it shall show its
-/// window; `upgrade`, it opens the history, which changes an old one.
+/// that it works; `opening`, it goes on opening the history; `off`, it says that the history is off;
+/// `crash`, it ends when it shall show its window, and `leave`, it ends then as the user would have it
+/// end; `upgrade`, it opens the history, which changes an old one.
 fn running_copy(copy: app::Copy) -> i32 {
     unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         if m != WM_CLOSE {
@@ -89,7 +88,7 @@ fn running_copy(copy: app::Copy) -> i32 {
         )
         .unwrap();
         if !told("mute") {
-            alive(!told("off"));
+            alive((!told("opening")).then(|| !told("off")));
         }
         loop {
             let show = [copy.guard.show_event()];
@@ -99,6 +98,10 @@ fn running_copy(copy: app::Copy) -> i32 {
             {
                 if told("crash") {
                     return 1;
+                }
+                if told("leave") {
+                    ended();
+                    return 0;
                 }
                 fs::write(data("shown"), std::process::id().to_string()).unwrap();
             }
@@ -189,10 +192,10 @@ fn versions_compare_by_number() {
 #[test]
 fn a_start_counts_once_the_copy_says_so() {
     let (long, short) = (Duration::from_secs(60), Duration::from_millis(500));
-    let wait = |said, runs, limit, alone| wait_alive(|| said, || runs, limit, alone);
-    assert_eq!(wait(Some(OPEN), true, long, long), Ok(true));
+    let wait = |said, runs, limit, alone| wait_alive(|| said, || runs, [limit, long], alone);
+    assert_eq!(wait(Some(OPEN), true, long, long), Ok(OPEN));
     // It has said so, and is replaced or closed already.
-    assert_eq!(wait(Some(OFF), false, long, long), Ok(false));
+    assert_eq!(wait(Some(OFF), false, long, long), Ok(OFF));
     // It crashed, or never gets ready.
     for said in [Some(WAITS), Some(77), None] {
         let begun = Instant::now();
@@ -205,10 +208,68 @@ fn a_start_counts_once_the_copy_says_so() {
     let begun = Instant::now();
     let said = || (begun.elapsed() > short * 4).then_some(OPEN);
     let runs = || (begun.elapsed().as_millis() / 400).is_multiple_of(2);
-    assert_eq!(wait_alive(said, runs, long, short * 2), Ok(true));
+    assert_eq!(wait_alive(said, runs, [long; 2], short * 2), Ok(OPEN));
     // Nobody waits, and this is not the installed copy.
-    alive(true);
+    alive(Some(true));
     assert_eq!(reg::number(Root::Machine, STATE_KEY, ALIVE), Ok(None));
+}
+
+/// A large history takes longer than anything else, and the user may close the copy meanwhile.
+#[test]
+fn a_copy_that_opens_the_history_gets_its_time() {
+    let (long, short) = (Duration::from_secs(60), Duration::from_millis(500));
+    for end in [OPEN, OFF, LEFT] {
+        let begun = Instant::now();
+        let said = || {
+            Some(if begun.elapsed() < short * 3 {
+                OPENING
+            } else {
+                end
+            })
+        };
+        let runs = || end != LEFT || said() == Some(OPENING);
+        assert_eq!(wait_alive(said, runs, [short, long], long), Ok(end));
+    }
+    // Windows does not say it for a while, when only the longer limit is not over yet.
+    let begun = Instant::now();
+    let said = || match begun.elapsed() {
+        t if t < short => Some(OPENING),
+        t if t < short * 3 => None,
+        _ => Some(OPEN),
+    };
+    assert_eq!(wait_alive(said, || true, [short, long], long), Ok(OPEN));
+    // It hangs for good, or has crashed.
+    let wait = |runs, limit, alone| wait_alive(|| Some(OPENING), || runs, [short, limit], alone);
+    assert!(wait(true, short, long).unwrap_err().contains("history"));
+    assert!(wait(false, long, short).unwrap_err().contains("ended"));
+}
+
+/// While the PC sleeps the clock goes on, but no round does.
+#[test]
+fn sleep_does_not_count_as_waiting() {
+    let rounds = Cell::new(0);
+    let said = || {
+        // Each round seems to take longer than the limit.
+        std::thread::sleep(Duration::from_millis(300));
+        rounds.set(rounds.get() + 1);
+        (rounds.get() > 3).then_some(OPEN)
+    };
+    let limit = Duration::from_millis(700);
+    assert_eq!(wait_alive(said, || true, [limit; 2], limit), Ok(OPEN));
+}
+
+/// Only then is there no history that could go back.
+#[test]
+fn a_data_folder_is_missing_only_if_windows_says_so() {
+    let dir = std::env::temp_dir();
+    let gone = dir.join("taskcontrol-no-such-folder").join("data");
+    assert_eq!(not_used(&gone, Why::Open), Ok(()));
+    assert_eq!(not_used(&dir, Why::Rule), Ok(()));
+    for why in [Why::Open, Why::Lock, Why::Path] {
+        assert!(not_used(&dir, why).is_err(), "{why:?}");
+    }
+    // What `place` says when the registry cannot be read.
+    assert!(not_used(Path::new("? (why)"), Why::Path).is_err());
 }
 
 #[test]
@@ -227,6 +288,38 @@ fn undo_runs_backwards_and_past_a_failure() {
     }
     assert_eq!(undo.run(), ["b is left"]);
     assert_eq!(*seen.borrow(), "cba");
+}
+
+/// The new version is still in use, or a virus scanner holds it.
+#[test]
+fn the_old_version_stays_if_it_cannot_come_back() {
+    let (dir, exe) = temp_copy("way-back", "taskcontrol.exe");
+    let old = dir.join("taskcontrol.old.exe");
+    let name = |p: &Path| -> &'static str { p.display().to_string().leak() };
+    for held in [true, false] {
+        fs::write(&old, "old").unwrap();
+        fs::write(&exe, "new").unwrap();
+        let mut undo = Undo::default();
+        let (e, g) = old_version(name(&old), name(&exe));
+        undo.add(e);
+        undo.add(g);
+        let hold = OpenOptions::new().read(true).share_mode(3).open(&exe);
+        let hold = hold.ok().filter(|_| held);
+        let left = undo.run();
+        drop(hold);
+        assert_eq!(old.exists(), held);
+        if held {
+            assert!(left.len() == 1 && left[0].contains(name(&old)), "{left:?}");
+            assert_eq!(fs::read(&old).unwrap(), b"old");
+        } else {
+            assert!(left.is_empty() && fs::read(&exe).unwrap() == b"old");
+        }
+    }
+    // Before g there is nothing to put back.
+    fs::write(&old, "old").unwrap();
+    assert_eq!(old_version(name(&old), name(&exe)).0(), Ok(()));
+    assert!(!old.exists());
+    clear(&dir);
 }
 
 /// The table of S11, row by row.
@@ -894,6 +987,7 @@ fn admin_a_new_version_that_does_not_work_is_taken_back() {
         (&["mute"][..], "not ready in time"),
         (&["crash", "mute"], "ended again"),
         (&["mute", "hang"], "not ready in time"),
+        (&["opening"], "history open in time"),
     ] {
         for file in files {
             fs::write(data(file), "").unwrap();
@@ -909,8 +1003,12 @@ fn admin_a_new_version_that_does_not_work_is_taken_back() {
         assert_eq!(seen(), before, "{files:?}");
         assert!(!waits());
     }
+    // Closed by the user while the history is opened: no reason to take it back.
+    for file in ["opening", "leave"] {
+        fs::write(data(file), "").unwrap();
+    }
     put_in(|_| Ok(())).unwrap();
-    assert!(!waits());
+    assert!(!waits() && seen().entry != before.entry);
 }
 
 /// The new version changes the history, and the old one gets it back as it was.
@@ -940,6 +1038,7 @@ fn admin_the_history_goes_back_with_the_program() {
             fs::remove_file(data(name)).unwrap();
         }
         assert!(code == 1 && !text.contains("Still to do"));
+        assert!(text.contains("history.damaged-"), "it is not named");
         until("the old copy runs", || !copies().is_empty());
         assert!(show_window(15));
         assert_eq!(seen(), before, "{files:?}");

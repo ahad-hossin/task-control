@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use super::fetch::{fetch, Failure, Wanted};
 use super::load::{cancel, claim, finish, reason, Fetch, Gate};
 use super::{
-    is_on, offered, set, setting, verify, News, Now, Refused, Trust, LAST, LATER, MAX_NEWS, NEWS,
-    ON,
+    is_on, offered, set, setting, verify, News, Now, Refused, Trust, LAST, LATER, MAX_NEWS, MISSED,
+    NEWS, ON,
 };
 use crate::place::Progress;
 use crate::recorder::{lock, Notice, Shared};
@@ -84,7 +84,10 @@ fn shown_with(shared: &Shared, trust: &Trust, installed: bool) -> Shown {
         }
         (Some((why, false)), _) => Shown::Failed { why, news: None },
         _ if looked(shared).is_none() => Shown::Looking,
-        _ => Shown::NothingNew,
+        _ => match setting(shared, MISSED).filter(|why| !why.is_empty()) {
+            Some(why) => Shown::Failed { why, news: None },
+            None => Shown::NothingNew,
+        },
     }
 }
 
@@ -168,13 +171,18 @@ fn look(shared: &Shared, trust: &Trust, fetch: Fetch, now: i64) {
         return finish(shared, Ok(())); // whatever came, nobody wants to know
     }
     // Everything else would be the same in an hour.
-    if done != Err(Failure::NoConnection) {
+    let offline = done == Err(Failure::NoConnection);
+    if !offline {
         set(shared, LAST, now.to_string());
     }
-    match done
+    let kept = done
         .map_err(reason)
-        .and_then(|()| keep(shared, trust, text))
-    {
+        .and_then(|()| keep(shared, trust, text));
+    if !offline {
+        let why = kept.as_ref().err().cloned().unwrap_or_default();
+        set(shared, MISSED, why);
+    }
+    match kept {
         Ok(new) => {
             finish(shared, Ok(()));
             if let Some(new) = new {

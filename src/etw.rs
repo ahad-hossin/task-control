@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
-use windows::core::{w, Error, Result, GUID, PCWSTR, PWSTR};
+use windows::core::{Error, Result, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_WMI_INSTANCE_NOT_FOUND, WIN32_ERROR};
 use windows::Win32::System::Diagnostics::Etw::{
     CloseTrace, ControlTraceW, OpenTraceW, ProcessTrace, QueryAllTracesW, StartTraceW,
@@ -27,6 +27,24 @@ use windows::Win32::System::Diagnostics::Etw::{
     EVENT_TRACE_SYSTEM_LOGGER_MODE, PROCESSTRACE_HANDLE, PROCESS_TRACE_MODE_EVENT_RECORD,
     PROCESS_TRACE_MODE_RAW_TIMESTAMP, PROCESS_TRACE_MODE_REAL_TIME, WNODE_FLAG_TRACED_GUID,
 };
+
+/// Names a session. Tests have names of their own: run as administrator, they would otherwise stop the
+/// sessions of a running Task Control.
+macro_rules! session_name {
+    ($name:literal, $test:literal) => {
+        if cfg!(test) {
+            windows::core::w!($test)
+        } else {
+            windows::core::w!($name)
+        }
+    };
+}
+pub(crate) use session_name;
+
+/// The same for its ID, which no two sessions may share.
+pub(crate) const fn session_guid(id: u128) -> GUID {
+    GUID::from_u128(if cfg!(test) { id ^ 1 } else { id })
+}
 
 /// What a session counts, and under which key.
 pub trait Source: Sized + Send + Sync + 'static {
@@ -226,8 +244,8 @@ fn parse(provider: &GUID, opcode: u8, data: &[u8]) -> Option<(u32, u32, bool, bo
 impl Source for Net {
     type Key = u32;
     type Extra = ();
-    const NAME: PCWSTR = w!("TaskControl-Kernel");
-    const GUID: GUID = GUID::from_u128(0x6f0c2b1e_7a54_4d3b_9c1f_5e2a8d47b3a6);
+    const NAME: PCWSTR = session_name!("TaskControl-Kernel", "TaskControl-Test-Kernel");
+    const GUID: GUID = session_guid(0x6f0c2b1e_7a54_4d3b_9c1f_5e2a8d47b3a6);
     const FLAG: EVENT_TRACE_FLAG = EVENT_TRACE_FLAG_NETWORK_TCPIP;
 
     fn count(shared: &Shared<Net>, provider: &GUID, opcode: u8, data: &[u8]) {
@@ -268,8 +286,8 @@ fn parse_disk(provider: &GUID, opcode: u8, data: &[u8]) -> Option<(u32, u32, u32
 impl Source for Disk {
     type Key = (u32, u32);
     type Extra = ();
-    const NAME: PCWSTR = w!("TaskControl-Disk");
-    const GUID: GUID = GUID::from_u128(0x2d9b64f7_51c8_4e0a_8b7d_c3f1a06e92d4);
+    const NAME: PCWSTR = session_name!("TaskControl-Disk", "TaskControl-Test-Disk");
+    const GUID: GUID = session_guid(0x2d9b64f7_51c8_4e0a_8b7d_c3f1a06e92d4);
     const FLAG: EVENT_TRACE_FLAG = EVENT_TRACE_FLAG_DISK_IO;
 
     fn count(shared: &Shared<Disk>, provider: &GUID, opcode: u8, data: &[u8]) {
@@ -755,8 +773,11 @@ mod tests {
         );
         assert_eq!(p.p.FlushTimer, 1);
         for (name, want) in [
-            (Net::NAME, "TaskControl-Kernel"),
-            (Disk::NAME, "TaskControl-Disk"),
+            (Net::NAME, "TaskControl-Test-Kernel"),
+            (Disk::NAME, "TaskControl-Test-Disk"),
+            (crate::frames::Frames::NAME, "TaskControl-Test-Frames"),
+            (crate::frames::probe::Count::NAME, "TaskControl-Test-Count"),
+            (crate::stutter::Dpc::NAME, "TaskControl-Test-Stutter"),
         ] {
             let name = unsafe { name.to_string() }.unwrap();
             assert_eq!(name, want);

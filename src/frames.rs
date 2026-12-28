@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, Result};
-use windows::core::{w, GUID, PCWSTR};
+use windows::core::{GUID, PCWSTR};
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -30,7 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::alerts::{self, hang};
 use crate::apps::{self, fold, AppKind, AppMeta};
-use crate::etw::{self, Source, Trace};
+use crate::etw::{self, session_guid, session_name, Source, Trace};
 use crate::hitch::{Hitches, Marks, Signals, Summary};
 use crate::model::{Level, ProcKey, A_FRAMES, A_FRAME_US, A_GPU, A_SLOW_US, S_GPU};
 use crate::pack;
@@ -360,8 +360,8 @@ impl Heard {
 impl Source for Frames {
     type Key = u32;
     type Extra = Heard;
-    const NAME: PCWSTR = w!("TaskControl-Frames");
-    const GUID: GUID = GUID::from_u128(0x5b7d1e94_3c0a_4f6e_a2d8_91c4e7f05b38);
+    const NAME: PCWSTR = session_name!("TaskControl-Frames", "TaskControl-Test-Frames");
+    const GUID: GUID = session_guid(0x5b7d1e94_3c0a_4f6e_a2d8_91c4e7f05b38);
     const FLAG: EVENT_TRACE_FLAG = EVENT_TRACE_FLAG(0);
     // Few events, which need no buffer of their own for each processor.
     const MODE: u32 = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_NO_PER_PROCESSOR_BUFFERING;
