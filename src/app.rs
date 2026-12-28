@@ -25,6 +25,8 @@ use windows::Win32::UI::HiDpi::{
 };
 
 use crate::dump;
+use crate::etw;
+use crate::frames;
 use crate::model::Level;
 use crate::place::{self, Place};
 use crate::recorder::{self, lock, Shared};
@@ -136,6 +138,8 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
             }
             // An AI client starts this without rights: no folder, no guard, no window.
             Some("--mcp") => return crate::ai::mcp::run(),
+            // For the user, once: which frames Windows reports of each game. Not in `USAGE`.
+            Some(frames::probe::SWITCH) => return frames::probe::run(data.as_deref()),
             // Our own copy asks for a file or folder: see `system::locks::pick`.
             Some("--pick") => return locks::pick_child(args.next().is_some_and(|k| k == "folder")),
             // Our own copy saves a memory dump: see `dump::start_writer`.
@@ -177,6 +181,7 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
         wait_for_end(pid);
         let log = std::fs::read_to_string(place::current().join("crash.log"));
         if !may_start_again(&log.unwrap_or_default(), unix_now()) {
+            etw::stop_all(); // nobody else will
             return 1;
         }
     }
@@ -326,6 +331,7 @@ unsafe extern "system" fn on_exception(info: *const EXCEPTION_POINTERS) -> i32 {
     }
     drop(log);
     start_again(false);
+    etw::stop_all(); // last, since it may need what is broken
     1 // EXCEPTION_EXECUTE_HANDLER: end now, without a window from Windows
 }
 
@@ -384,6 +390,7 @@ pub(crate) fn out_of_memory(size: usize) {
     start_again(false);
     let at = ("bytes", size.min(u32::MAX as usize) as u32);
     with_log(|log| crash_line(log, "?", "out of memory", at));
+    etw::stop_all();
 }
 
 /// Not waited for: who asks may have it.
@@ -522,6 +529,7 @@ fn hook_panics() {
         // Otherwise a panic ends its thread, not the program.
         if cfg!(panic = "abort") {
             start_again(false);
+            etw::stop_all(); // the next copy does the same, if there is one
         }
     }));
 }

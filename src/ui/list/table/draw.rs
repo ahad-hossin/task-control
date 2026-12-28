@@ -48,7 +48,8 @@ pub fn arrange(m: &mut Monitor, g: &mut Gfx, r: Rect) -> Rect {
     let sys = &m.sys;
     let s = &mut m.list;
     let head = rect(r.x, r.y - HEAD_H, r.w, HEAD_H);
-    if let Some(col) = s.table.fit.take() {
+    let fit = s.table.fit.take();
+    if let Some(col) = fit {
         let w = s.widest(g, col, r, sys).clamp(WIDTHS.0, WIDTHS.1);
         s.table.cols.widths.insert(col, w);
         s.table.cols_text = s.table.cols.save();
@@ -105,6 +106,14 @@ pub fn arrange(m: &mut Monitor, g: &mut Gfx, r: Rect) -> Rect {
         }
     }
     let sum = sum(&all);
+    let mut own = own;
+    if fit == Some(Name) && own.is_some_and(|w| w <= r.w - sum) {
+        // All names fit, so it takes the free room again, as if it had never been moved.
+        own = None;
+        t.cols.widths.remove(&Name);
+        t.cols_text = t.cols.save();
+        super::store(&m.shared, COLUMNS_KEY, &t.cols_text);
+    }
     // The name stands still, but it leaves room for something to be scrolled.
     let most = (r.w - 120.0).max(80.0);
     t.name_w = own.unwrap_or((r.w - sum).max(free));
@@ -381,7 +390,7 @@ impl State {
         items.push(MenuItem::new(text, GROUP).checked(self.grouped));
         ui.open_menu(Menu {
             owner: col.map_or(COLUMNS, |c| HEAD + c as u32),
-            anchor: if col.is_some() { at } else { r },
+            anchor: at.unwrap_or(r),
             items,
         });
     }
@@ -688,18 +697,13 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
         }
         let mid = y + ROW_H / 2.0;
         let name_end = left - PAD;
-        // Where there is no status, a long name goes on into its column.
-        let spill = match tb.places_x.first() {
-            Some(&(Status, _, w)) if tb.side == 0.0 => name_end + w,
-            _ => name_end,
-        };
         let ground = |g: &mut Gfx, ui: &Ui, id: u32, chosen: bool| {
             let part = match chosen {
                 true => 0.1,
                 false => 0.05 * ui.heat(id).min(1.0),
             };
             if part > 0.0 {
-                let at = rect(all.x - parts::BLEED, y, all.w + parts::BLEED + 5.0, ROW_H);
+                let at = rect(all.x - parts::BLEED, y, all.w + parts::BLEED + 3.0, ROW_H);
                 g.rrect(at, 6.0, Some(faded(t.text, part)), edge(t));
             }
             if chosen {
@@ -735,8 +739,7 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
                     .map_or(0.0, |n| g.text_width(n, SMALL).ceil() + 6.0);
                 let x = r.x + TWIST;
                 let uses = activity_icons(&row.activity, now);
-                let quiet = uses.is_empty() && !ended && tb.row_text(Status, row, group).is_empty();
-                let mut end = if quiet { spill } else { name_end };
+                let mut end = name_end;
                 let icons = activity_width(&uses);
                 let need = INDENT + g.text_width(&row.name, APP).ceil() + 1.0 + number_w;
                 let marks = marks_width(g, &words) + if words.is_empty() { 0.0 } else { 8.0 };
@@ -803,20 +806,15 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
                 }
                 let twist = TWISTS.start + row.app;
                 let turns = count > 1 && TWISTS.contains(&twist);
-                let mut from = seen;
-                if turns {
-                    // The arrow is a button of its own.
-                    from.x = r.x + TWIST;
-                    from.w -= from.x - seen.x;
-                }
                 ui.add(Widget {
                     // Enter: what a double click does.
                     action: id,
                     value: value.trim_start_matches(", ").into(),
                     selected: chosen,
-                    ..Widget::new(id, Role::ListItem, from, row.name.clone())
+                    ..Widget::new(id, Role::ListItem, seen, row.name.clone())
                 });
                 if turns {
+                    // The arrow is a button of its own, on top of the row.
                     let at = rect(seen.x, y, r.x + TWIST - seen.x, ROW_H);
                     if let Some(fill) = kit::lit(ui, twist, t) {
                         g.rrect(
@@ -846,8 +844,6 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
                 let chosen = tb.picked == Some(p.key);
                 ground(g, ui, id, chosen);
                 let at = tb.at(p.key);
-                let quiet = tb.line_text(Status, p, at).is_empty();
-                let name_end = if quiet { spill } else { name_end };
                 let x = r.x + TWIST + INDENT + indent(depth);
                 let word = (!status && tb.unsigned.contains(&p.key)).then_some("Unsigned");
                 let mut words: Vec<&str> = Vec::new();

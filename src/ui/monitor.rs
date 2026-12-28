@@ -56,10 +56,10 @@ use crate::ui::graph::{self, Pt, Scale};
 use crate::ui::kit::{self, edge, faded, font, rect};
 use crate::ui::parts::{self, MARGIN};
 use crate::ui::screens::{Cmd, Page, Panel};
-use crate::ui::theme::Theme;
+use crate::ui::theme::{Color, Theme};
 use crate::ui::timebar::{app_value, from_ring, point_at, Range};
-use crate::ui::widgets::{Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID};
-use crate::ui::{badges, fmt, list, overload, power, settings, strip, timebar};
+use crate::ui::widgets::{high_contrast_theme, Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID};
+use crate::ui::{badges, compare, fmt, list, overload, power, settings, strip, timebar, ways};
 
 /// Widget IDs and action numbers of this file, and of each part.
 pub const MONITOR_IDS: Ids<u32> = 0x100..0x1_0000;
@@ -161,6 +161,8 @@ pub enum Part {
     Badges,
     Strip,
     Power,
+    Ways,
+    Compare,
     Headline,
 }
 
@@ -176,6 +178,8 @@ pub struct Monitor {
     pub strip: strip::State,
     pub badges: badges::State,
     pub power: power::State,
+    pub ways: ways::State,
+    pub compare: compare::State,
     /// Rectangles of this frame, in the window's DIPs.
     pub layout: Layout,
     /// The widget with the keyboard focus.
@@ -243,7 +247,9 @@ impl Monitor {
             list: Default::default(),
             strip: Default::default(),
             badges: Default::default(),
+            compare: Default::default(),
             power: Default::default(),
+            ways: Default::default(),
             layout: layout(853.0, 843.0, 0, false),
             focus: None,
             sys: SysVals::default(),
@@ -327,9 +333,16 @@ impl Monitor {
         self.let_go();
         list::view_changed(self, &old);
         badges::view_changed(self, &old);
+        compare::view_changed(self, &old);
         strip::view_changed(self, &old);
         power::view_changed(self, &old);
+        ways::view_changed(self, &old);
         true
+    }
+
+    /// Seconds per database row of `points`.
+    pub(super) fn step(&self) -> i64 {
+        self.picture().1
     }
 
     /// The visible time range asked for: from, and to, which is not part of it.
@@ -405,6 +418,7 @@ impl Monitor {
         self.fit();
         strip::points_changed(self, level.unwrap_or(Level::M5));
         power::points_changed(self, level.unwrap_or(Level::M5));
+        ways::points_changed(self, level.unwrap_or(Level::M5));
         list::points_changed(self);
     }
 
@@ -677,7 +691,7 @@ impl Monitor {
         }
     }
 
-    fn per_core(&self) -> bool {
+    pub(super) fn per_core(&self) -> bool {
         self.cores_on && self.view.measure == Measure::Cpu
     }
 
@@ -714,6 +728,7 @@ impl Monitor {
                 let (from, to) = self.visible();
                 if lost {
                     self.reload();
+                    compare::forget(self);
                     timebar::load(self);
                 } else if self.now < before && to.saturating_sub(from) <= 300 {
                     self.reload(); // what had slid out of the range may be in it again
@@ -780,8 +795,11 @@ impl Monitor {
         self.stale |= listed; // a move of the mouse can let the rows go
         let used = timebar::on_event(self, ev) | listed;
         // What these show is part of `draw`.
-        let more =
-            badges::on_event(self, ev) | strip::on_event(self, ev) | power::on_event(self, ev);
+        let more = badges::on_event(self, ev)
+            | strip::on_event(self, ev)
+            | power::on_event(self, ev)
+            | compare::on_event(self, ev);
+        let more = more | (matches!(ev, Event::Tick) && ways::tick(self));
         self.stale |= more;
         used | more
     }
@@ -869,6 +887,8 @@ impl Monitor {
             },
             Part::Strip => strip::on_reply(self, id, reply),
             Part::Power => power::on_reply(self, id, reply),
+            Part::Ways => ways::on_reply(self, id, reply),
+            Part::Compare => compare::on_reply(self, id, reply),
         };
         self.let_go();
         redraw
@@ -1003,33 +1023,25 @@ impl Monitor {
                 break;
             }
         }
-        // The text of the first one begins where everything else does.
-        let mut x = r.x - tabs.first().map_or(0.0, |t| t.pad);
+        let mut x = r.x;
         for tab in &tabs {
             let id = TAB + tab.measure as u32;
             let on = tab.measure == self.view.measure;
             let at = rect(x, r.y, tab.w, r.h);
-            let heat = ui.heat(id).min(1.0);
-            if heat > 0.0 && !on {
-                g.rrect(at, 8.0, Some(faded(t.text, 0.06 * heat)), edge(t));
-            }
+            parts::tab_card(g, ui, id, at, on, t);
             let lit = on || ui.hot == Some(id);
             let ink = if lit { t.text } else { t.text_secondary };
-            let name = rect(at.x + tab.pad, at.y + 3.0, at.w - 2.0 * tab.pad, 16.0);
+            let name = rect(at.x + tab.pad, at.y + 4.0, at.w - 2.0 * tab.pad, 16.0);
             g.text(tab.name, name, SMALL, ink, Align::Left);
-            let value = rect(name.x, at.y + 19.0, name.w, 18.0);
+            let value = rect(name.x, at.y + 20.0, name.w, 18.0);
             g.text(&tab.value, value, VALUE, ink, Align::Left);
-            if on {
-                let line = rect(name.x, at.y + at.h - 2.0, name.w, 2.0);
-                g.rrect(line, 1.0, Some(t.accent), None);
-            }
             ui.add(Widget {
                 action: id,
                 selected: on,
                 value: tab_value(tab.measure, &self.sys).unwrap_or("unknown".into()),
                 ..Widget::new(id, Role::Tab, at, tab.name)
             });
-            x += at.w;
+            x += at.w + parts::TAB_GAP;
         }
     }
 
@@ -1152,17 +1164,48 @@ impl Monitor {
         }
     }
 
+    /// Points and step for the current measure, also while the graph shows those before.
+    pub fn own_points(&self) -> &[Pt] {
+        &self.pts
+    }
+
+    pub fn own_step(&self) -> i64 {
+        self.step
+    }
+
+    pub fn sys_now(&self) -> &SysVals {
+        &self.sys
+    }
+
     /// Value, sentence and buttons. The buttons have their room first, then the value. Returns the
     /// whole name on the main control if that is cut there and under the pointer.
     fn draw_headline(&mut self, g: &mut Gfx, ui: &mut Ui, t: &Theme) -> Option<(String, Rect)> {
         let r = self.layout.headline;
-        let (value, text) = self.headline();
+        let (mut value, text) = self.headline();
+        let ways = ways::headline(self);
         let control = self.control();
         let control = control.map(|c| (c.place(g, r, self.past()), c));
         let right = control.as_ref().map_or(r.x + r.w, |(at, _)| at.x - 8.0);
         let big = font(30, 500);
-        let w = g.text_width(&value, big).ceil() + 1.0;
-        g.text(&value, rect(r.x, r.y, w, r.h), big, t.text, Align::Left);
+        let w = if let Some([sent, got]) = ways {
+            let (sent, got) = (fmt::rate(sent), fmt::rate(got));
+            // What follows stands still while the numbers change.
+            let room = g.text_width(RATE, big).ceil() + 1.0;
+            let mut x = r.x;
+            for (i, text) in [&sent, &got].into_iter().enumerate() {
+                draw_way(g, (x + 9.0, r.y + r.h / 2.0), i == 0, ways::tone(i, t));
+                x += 26.0;
+                let w = room.max(g.text_width(text, big).ceil() + 1.0);
+                g.text(text, rect(x, r.y, w, r.h), big, t.text, Align::Left);
+                x += w + 16.0;
+            }
+            value = format!("Sent {sent}, received {got}");
+            x - 16.0 - r.x
+        } else {
+            let w = g.text_width(&value, big).ceil() + 1.0;
+            g.text(&value, rect(r.x, r.y, w, r.h), big, t.text, Align::Left);
+            w
+        };
         let back = if self.past() {
             timebar::return_width(g)
         } else {
@@ -1223,10 +1266,17 @@ impl Monitor {
             ui.add(Widget::new(GRAPH, Role::Image, badges::above(r), text));
             return;
         }
-        let scale = self.scale(pts, measure);
+        let scale = compare::scale(self, self.scale(pts, measure));
+        compare::draw(self, g, r, &scale, t);
         let heat = (measure == Measure::Temp).then(|| strip::critical(self, self.view.device));
         match heat {
             Some(critical) => graph::draw_heat(g, r, pts, &scale, critical, step, t),
+            None if measure == Measure::Net => {
+                let last = pts.iter().rev().find(|p| p.n > 0);
+                let live = matches!(self.view.range, Range::Live(_))
+                    && last.is_some_and(|p| end_of(p) >= self.axis().range().1);
+                ways::draw(self, g, r, pts, step, live, t);
+            }
             None if strip::shown(self) => {
                 graph::draw_plain(g, r, pts, &scale, measure, step, t);
             }
@@ -1238,6 +1288,7 @@ impl Monitor {
         let to = axis.range().1;
         // A dot where the line is now.
         let last = pts.iter().rev().find(|p| p.n > 0);
+        let last = last.filter(|_| measure != Measure::Net); // see `ways::draw`
         if let (Some(p), Range::Live(_)) = (last.filter(|p| end_of(p) >= to), self.view.range) {
             let y = plot.y + plot.h - scale.y(p.avg) * plot.h;
             let dot = rect(plot.x + plot.w - 2.5, y - 2.5, 5.0, 5.0);
@@ -1419,6 +1470,10 @@ impl Monitor {
             items.retain(|i| i.label != item.label);
             items.insert(0, item);
         }
+        // First, so that it is not pushed into the menu.
+        if let Some(item) = compare::item(self, high_contrast_theme(t)) {
+            items.insert(0, item);
+        }
         let all: Vec<String> = items
             .iter()
             .map(|i| format!("{} {}", i.label, i.value).trim().to_string())
@@ -1444,8 +1499,12 @@ impl Monitor {
                 break;
             }
             if let Some(tone) = item.tone {
+                let color = match self.view.measure {
+                    Measure::Net => ways::tone(tone, t),
+                    _ => power::tone(tone, t),
+                };
                 let dot = rect(x, line.y + line.h / 2.0 - 4.0, 8.0, 8.0);
-                g.rrect(dot, 2.0, Some(power::tone(tone, t)), edge(t));
+                g.rrect(dot, 2.0, Some(color), edge(t));
                 x += 13.0;
             } else {
                 facts += 1;
@@ -1709,11 +1768,18 @@ impl Monitor {
                     );
                 }
             }
+            // The values are in the line above the graph, so this is only the key of its lines.
             Measure::Net => {
-                put("Received", v[S_NET_RX].map(fmt::rate), RATE);
-                put("Sent", v[S_NET_TX].map(fmt::rate), RATE);
+                let all = ways::NAMES.into_iter().enumerate();
+                return all
+                    .map(|(i, name)| Item {
+                        label: name.into(),
+                        value: String::new(),
+                        room: "",
+                        tone: Some(i),
+                    })
+                    .collect();
             }
-            // In the line above the graph.
             Measure::Procs => {}
             Measure::Temp | Measure::Power => return power::items(self),
         }
@@ -1734,7 +1800,8 @@ pub struct Item {
     pub value: String,
     /// A long value of this kind: its width is kept free, so what follows stays in place.
     pub room: &'static str,
-    /// The layer of the Power graph that this is the key of: see `power::tone`.
+    /// The layer of the Power graph, or the line of the Net graph, that this is the key of: see
+    /// `tone` of both.
     pub tone: Option<usize>,
 }
 
@@ -1842,7 +1909,8 @@ impl Tab {
 }
 
 fn row_width(tabs: &[Tab]) -> f32 {
-    tabs.iter().map(|t| t.w).sum()
+    let gaps = tabs.len().saturating_sub(1) as f32 * parts::TAB_GAP;
+    tabs.iter().map(|t| t.w).sum::<f32>() + gaps
 }
 
 /// What the sentence of the headline is made of. `None` is unknown.
@@ -1961,6 +2029,8 @@ fn end_of(p: &Pt) -> i64 {
 fn part_of(id: u32) -> Option<Part> {
     let list = [LIST_IDS, LIST_ROWS, LIST_PROCS, TWISTS];
     match id {
+        // Its number is among those of the time bar, whose menu it is in.
+        compare::MENU => Some(Part::Compare),
         _ if id == SEARCH_ID || list.iter().any(|ids| ids.contains(&id)) => Some(Part::List),
         _ if TIMEBAR_IDS.contains(&id) => Some(Part::Timebar),
         _ if BADGE_IDS.contains(&id) => Some(Part::Badges),
@@ -1977,7 +2047,8 @@ fn events_of(part: Part) -> fn(&mut Monitor, &Event) -> bool {
         Part::Badges => badges::on_event,
         Part::Strip => strip::on_event,
         Part::Power => power::on_event,
-        Part::Headline => |_, _| false,
+        Part::Compare => compare::on_event,
+        Part::Ways | Part::Headline => |_, _| false,
     }
 }
 
@@ -2058,8 +2129,16 @@ pub fn tab_value(measure: Measure, sys: &SysVals) -> Option<String> {
     total(measure, sys).map(|v| total_text(measure, v, sys))
 }
 
+/// An arrow up for what is sent, or down for what is received, around `at`.
+fn draw_way(g: &mut Gfx, at: (f32, f32), up: bool, color: Color) {
+    let dir = if up { -1.0 } else { 1.0 };
+    let p = |x: f32, y: f32| (at.0 + x, at.1 + y * dir);
+    g.line(p(0.0, -9.0), p(0.0, 8.0), color, 2.5, false);
+    g.polyline(&[p(-7.0, 2.0), p(0.0, 9.0), p(7.0, 2.0)], color, 2.5);
+}
+
 /// Up time: the two largest units.
-fn span_text(secs: u64) -> String {
+pub(crate) fn span_text(secs: u64) -> String {
     let (d, h, m) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60);
     match (d, h) {
         (0, 0) => format!("{m} min"),

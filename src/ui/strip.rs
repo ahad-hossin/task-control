@@ -21,7 +21,7 @@ use crate::ui::screens::{Cmd, Panel};
 use crate::ui::theme::Theme;
 use crate::ui::timebar::{point_at, Range};
 use crate::ui::widgets::{Event, Role, Ui, Widget};
-use crate::ui::{fmt, parts, power, settings};
+use crate::ui::{compare, fmt, parts, power, settings};
 
 /// Widgets, which are their actions too.
 const LINE: u32 = STRIP_IDS.start;
@@ -447,7 +447,7 @@ pub fn draw(m: &Monitor, g: &mut Gfx, r: Rect, t: &Theme) {
     let Some(v) = latest(m) else { return };
     let y = graph::heat_y(plot, scale, v);
     let mut taken = vec![plot.y, plot.y + plot.h];
-    let of_use = m.scale(m.points(), m.view.measure);
+    let of_use = compare::scale(m, m.scale(m.points(), m.view.measure));
     taken.extend(of_use.mid.map(|_| plot.y + plot.h / 2.0));
     let x = plot.x + plot.w + 8.0;
     let at = rect(x, beside(y, &taken) - 8.0, graph.x + graph.w - x, 16.0);

@@ -150,7 +150,24 @@ pub fn chip(
     x + w
 }
 
-/// A tab of a page, 32 high, whose text begins at `x`. Returns where that of the next one begins.
+/// The space between two tabs.
+pub const TAB_GAP: f32 = 6.0;
+
+/// The card of a tab, without its text: it has to look like something to click before the pointer
+/// is over it.
+pub fn tab_card(g: &mut Gfx, ui: &Ui, id: u32, r: Rect, on: bool, t: &Theme) {
+    let heat = ui.heat(id).min(1.0);
+    let (fill, line) = match on {
+        true => (faded(t.accent, 0.16), (t.accent, 1.5)),
+        false => (
+            faded(t.text, 0.05 + 0.06 * heat),
+            edge(t).unwrap_or((faded(t.text, 0.1 + 0.12 * heat), 1.0)),
+        ),
+    };
+    g.rrect(r, 8.0, Some(fill), Some(line));
+}
+
+/// A tab of a page, 32 high, whose card begins at `x`. Returns where the next one begins.
 pub fn tab(
     g: &mut Gfx,
     ui: &mut Ui,
@@ -159,26 +176,22 @@ pub fn tab(
     (name, on): (&str, bool),
     t: &Theme,
 ) -> f32 {
+    const PAD: f32 = 14.0;
     let w = g.text_width(name, font(14, 600)).ceil() + 1.0;
-    let at = rect(x - 8.0, y, w + 16.0, 32.0);
-    let heat = ui.heat(id).min(1.0);
-    if heat > 0.0 && !on {
-        g.rrect(at, 8.0, Some(faded(t.text, 0.06 * heat)), edge(t));
-    }
+    let at = rect(x, y, w + 2.0 * PAD, 32.0);
+    tab_card(g, ui, id, at, on, t);
     let ink = match on || ui.hot == Some(id) {
         true => t.text,
         false => t.text_secondary,
     };
-    g.text(name, rect(x, y, w, 32.0), font(14, 600), ink, Align::Left);
-    if on {
-        g.rrect(rect(x, y + 30.0, w, 2.0), 1.0, Some(t.accent), None);
-    }
+    let text = rect(x + PAD, y, w, 32.0);
+    g.text(name, text, font(14, 600), ink, Align::Left);
     ui.add(Widget {
         action: id,
         selected: on,
         ..Widget::new(id, Role::Tab, at, name)
     });
-    x + w + 16.0
+    x + at.w + TAB_GAP
 }
 
 /// The name of a group of rows, and how many there are.

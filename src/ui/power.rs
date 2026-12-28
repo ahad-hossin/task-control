@@ -17,7 +17,6 @@ use crate::pack;
 use crate::recorder::{lock, Reply, Shared, DEV_GPU};
 use crate::sensors::pawnio::State as Driver;
 use crate::sensors::{self, split};
-use crate::ui::cost;
 use crate::ui::dialog::{Dialog, Look};
 use crate::ui::fmt;
 use crate::ui::gfx::{Gfx, Rect};
@@ -29,6 +28,7 @@ use crate::ui::strip::{spans, Track};
 use crate::ui::theme::{Color, Theme};
 use crate::ui::timebar::point_at;
 use crate::ui::widgets::Event;
+use crate::ui::{compare, cost};
 
 /// Buttons, which are their actions too, and the tag of the question.
 pub const COST: u32 = POWER_IDS.start;
@@ -260,7 +260,7 @@ pub fn draw_graph(m: &Monitor, g: &mut Gfx, r: Rect, t: &Theme) {
         return; // the graph still shows another view
     }
     let plot = plot_rect(r);
-    let scale = graph::scale(m.points(), Measure::Power);
+    let scale = compare::scale(m, graph::scale(m.points(), Measure::Power));
     let base = plot.y + plot.h;
     // On whole pixels, or a pale line would show between two neighbors.
     let px = g.scale();

@@ -33,12 +33,13 @@ use crate::alerts;
 use crate::control;
 use crate::etw::{self, Source};
 use crate::events::slow::Slow;
+use crate::frames;
 use crate::model::{
-    keep_gone, Entry, ProcKey, ProcMore, ProcNow, Row, SysVals, A_CPU, A_DISK_R, A_DISK_W, A_GPU,
-    A_MEM, A_NET_RX, A_NET_TX, A_PROCS, A_VRAM, D_DISK_ACT, D_DISK_R, D_DISK_W, D_GPU, D_TEMP,
-    D_VRAM, D_VRAM_TOTAL, NF, S_COMMIT_KB, S_CPU, S_DISK_ACT, S_DISK_R, S_DISK_W, S_E_CPU, S_E_GPU,
-    S_GPU, S_HANDLES, S_MEM, S_MEM_TOTAL, S_NET_RX, S_NET_TX, S_PROCS, S_THREADS, S_VRAM,
-    S_VRAM_TOTAL,
+    keep_gone, Entry, ProcKey, ProcMore, ProcNow, Row, SysVals, A_CPU, A_DISK_R, A_DISK_W,
+    A_FRAMES, A_FRAME_US, A_GPU, A_MEM, A_NET_RX, A_NET_TX, A_PROCS, A_SLOW_US, A_VRAM, D_DISK_ACT,
+    D_DISK_R, D_DISK_W, D_GPU, D_TEMP, D_VRAM, D_VRAM_TOTAL, NF, S_COMMIT_KB, S_CPU, S_DISK_ACT,
+    S_DISK_R, S_DISK_W, S_E_CPU, S_E_GPU, S_GPU, S_HANDLES, S_MEM, S_MEM_TOTAL, S_NET_RX, S_NET_TX,
+    S_PROCS, S_THREADS, S_VRAM, S_VRAM_TOTAL,
 };
 use crate::pack;
 use crate::recorder::{lock, Notice, Shared, WriterMsg, DEV_DISK, DEV_GPU};
@@ -537,6 +538,8 @@ pub(crate) struct Input<'a> {
     /// (process ID, received, sent).
     pub net: Option<&'a [(u32, u64, u64)]>,
     pub sensors: Option<&'a sensors::Out>,
+    /// The frames of a game in this second.
+    pub frames: Option<frames::Sec>,
 }
 
 /// Turns the readings of each tick into a row. Holds every counter of the previous tick and makes
@@ -740,6 +743,13 @@ impl Engine {
         }
         self.power
             .apply(i.sensors, &mut self.sys, &self.dev, &mut self.cur);
+        // An app without a process is not listed, and its frames are dropped.
+        if let Some((s, &at)) = i.frames.and_then(|s| Some((s, self.slot.get(&s.app)?))) {
+            let v = &mut self.cur[at].v;
+            v[A_FRAMES] = u64::from(s.frames);
+            v[A_FRAME_US] = u64::from(s.us);
+            v[A_SLOW_US] = (u64::from(s.slow_us) * u64::from(s.us) + 500_000) / 1_000_000;
+        }
         self.cur.iter_mut().for_each(mask);
         self.listed = true;
 
@@ -847,6 +857,7 @@ struct Sampler {
     out: ProbeOut,
     sensors: Sensors,
     net: Trace<etw::Net>,
+    frames: frames::Watch,
     by_dev: ByDev,
     watch: control::Watch,
     /// The app of each process while paused; the engine's own list stands still then.
@@ -889,6 +900,7 @@ impl Sampler {
             out: ProbeOut::default(),
             sensors: sensors::start(&shared),
             net: Trace::new(Some("net")),
+            frames: frames::Watch::default(),
             by_dev: ByDev::new(),
             watch: control::Watch::default(),
             idle: HashMap::new(),
@@ -929,7 +941,10 @@ impl Sampler {
             }
             match cmd {
                 Some(SamplerCmd::Stop) => break,
-                Some(SamplerCmd::Suspend) => self.alerts.rest(&self.shared),
+                Some(SamplerCmd::Suspend) => {
+                    self.frames.stop(&self.shared);
+                    self.alerts.rest(&self.shared);
+                }
                 Some(SamplerCmd::Resume | SamplerCmd::Unpause) => {
                     (reset, next) = (true, Instant::now());
                 }
@@ -937,6 +952,7 @@ impl Sampler {
                 Some(SamplerCmd::Pause { .. }) => {
                     self.net = Trace::new(Some("net")); // ends the trace session
                     self.by_dev.stop();
+                    self.frames.stop(&self.shared);
                     self.idle = self.engine.procs.clone();
                     self.alerts.rest(&self.shared);
                 }
@@ -953,6 +969,7 @@ impl Sampler {
         // Stop order: the trace session ends here, before the writer is told to stop.
         drop(self.net.trace.take());
         self.by_dev.stop();
+        self.frames.stop(&self.shared);
         self.probe.stop();
         self.sensors.stop();
         // What runs now was seen until now.
@@ -1045,6 +1062,7 @@ impl Sampler {
         let threads = (&self.snap, procs);
         let uses = (self.by_dev).tick(&self.shared, threads, apps, probed, devs);
         self.engine.more = self.shared.want_procs.load(Relaxed);
+        let frames = self.frames.tick(&self.shared, &self.engine.procs);
         let mut row = self.engine.tick(&Input {
             mono,
             wall,
@@ -1054,6 +1072,7 @@ impl Sampler {
             probe: probe_ok.then_some(&self.out),
             net: net.as_deref(),
             sensors: sensed.as_ref(),
+            frames,
         });
         if let Some(row) = &mut row {
             row.by_dev = pack::encode_use(&uses);
@@ -1261,6 +1280,7 @@ mod tests {
         mono: f64,
         wall: f64,
         snap_time: i64,
+        frames: Option<frames::Sec>,
     }
 
     impl Rig {
@@ -1273,6 +1293,7 @@ mod tests {
                 mono: 50.0,
                 wall: 1_000_000.0,
                 snap_time: 0,
+                frames: None,
             }
         }
 
@@ -1316,8 +1337,31 @@ mod tests {
                 probe: None,
                 net,
                 sensors: None,
+                frames: self.frames,
             })
         }
+    }
+
+    #[test]
+    fn the_frames_of_a_game_are_written_to_its_app() {
+        let mut rig = Rig::new();
+        let procs = [(proc(100, 1, 10), 7)];
+        rig.tick(Some(&procs), None);
+        let sec = |app| frames::Sec {
+            app,
+            frames: 60,
+            us: 500_000,
+            slow_us: 30_000,
+        };
+        rig.frames = Some(sec(7));
+        let row = rig.tick(Some(&procs), None).unwrap();
+        assert_eq!(field(&row, 7, A_FRAMES), Some(60));
+        assert_eq!(field(&row, 7, A_FRAME_US), Some(500_000));
+        assert_eq!(field(&row, 7, A_SLOW_US), Some(15_000));
+        // Of an app without a process: dropped. Not measured is left out, not 0.
+        rig.frames = Some(sec(8));
+        let row = rig.tick(Some(&procs), None).unwrap();
+        assert_eq!(field(&row, 7, A_FRAMES), None);
     }
 
     fn apps(row: &Row) -> (bool, Vec<Entry>) {

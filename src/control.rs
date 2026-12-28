@@ -36,6 +36,9 @@ use windows::Win32::UI::Shell::{
     FOLDERID_ProgramData, FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
 };
 
+pub mod auto;
+use auto::Want;
+
 use crate::apps::{fold, is_file_path, under, wide, windows_dir, AppMeta};
 use crate::block::{self, Firewall};
 use crate::db::{self, Db};
@@ -108,7 +111,7 @@ const NO_RULE: [&str; 14] = [
 ];
 
 /// Base priority 4, 6, 8, 10 and 13.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Prio {
     Low,
     BelowNormal,
@@ -146,12 +149,16 @@ pub enum Activity {
     Location,
 }
 
-/// `kind` in the table `rule`. 4 and 5 are kept for phase 6.
+/// `kind` in the table `rule`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum RuleKind {
     Disable = 1,
     Network = 2,
     Priority = 3,
+    /// Efficiency mode. What each process had before is in the table `held`, not in `Rule::undo`.
+    Efficiency = 4,
+    /// An automatic rule. `Rule::value`: `auto::Auto::pack`.
+    Auto = 5,
     /// `Rule::value`: the mask of the cores, as `i64` bits.
     Cores = 6,
 }
@@ -178,6 +185,8 @@ impl RuleKind {
             RuleKind::Network,
             RuleKind::Priority,
             RuleKind::Cores,
+            RuleKind::Efficiency,
+            RuleKind::Auto,
         ];
         all.into_iter().find(|k| *k as i64 == n)
     }
@@ -192,6 +201,11 @@ pub struct State {
     pub prio: Option<Prio>,
     /// The cores of the kept rule, one bit for each logical processor.
     pub cores: Option<u64>,
+    /// Efficiency mode is on.
+    pub efficiency: bool,
+    pub auto: Option<auto::Auto>,
+    /// The app is over the limit of its automatic rule, and what that does is in force.
+    pub acting: Option<auto::Acting>,
     pub paused: bool,
     /// Not all of its processes were paused when that was last changed.
     pub partly: bool,
@@ -199,6 +213,19 @@ pub struct State {
     pub frozen: Vec<ProcKey>,
     /// What only a look at its processes can tell. `guard_of` tells the rest.
     pub guard: Option<Guard>,
+}
+
+impl State {
+    fn add(&mut self, rule: &Rule) {
+        match rule.kind {
+            RuleKind::Disable => self.disabled = Some(rule.holds),
+            RuleKind::Network => self.blocked = Some(rule.holds),
+            RuleKind::Priority => self.prio = Prio::from_stored(rule.value),
+            RuleKind::Cores => self.cores = Some(rule.value as u64),
+            RuleKind::Efficiency => self.efficiency = true,
+            RuleKind::Auto => self.auto = auto::Auto::unpack(rule.value),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -373,6 +400,16 @@ pub enum Job {
         keep: bool,
     },
     Look(u32),
+    /// Efficiency mode on or off.
+    Efficiency(u32, bool),
+    /// The automatic rule of an app. `None` takes it away and undoes it.
+    Auto(u32, Option<auto::Auto>),
+    /// From `Watch`: an automatic rule starts or stops acting. `value`: what was measured.
+    AutoAct {
+        app: u32,
+        on: bool,
+        value: u64,
+    },
     /// Saves the memory of a process of the app; `Report::note` is the file, and maybe a second line about it. `dump::now` tells
     /// how far it is, and `dump::cancel` stops it.
     Dump {
@@ -408,7 +445,12 @@ pub enum Job {
     Stop,
 }
 
-type Stored = (Vec<Rule>, Vec<(u32, i64)>);
+/// The rules, when apps last used the network, and the table `held` with the path of each app.
+type Stored = (
+    Vec<Rule>,
+    Vec<(u32, i64)>,
+    Vec<(ProcKey, String, auto::Held)>,
+);
 
 /// Sends `job` to the control thread and returns its request ID. The answer is `Reply::Action`,
 /// or `Reply::App` for a `Look`. `None` when there is no such thread.
@@ -871,7 +913,10 @@ pub(crate) fn rules_of_ours_alone(conn: &Connection) -> rusqlite::Result<Vec<Rul
 
 /// Windows has nothing to compare them with.
 fn ours_alone(kind: RuleKind) -> bool {
-    matches!(kind, RuleKind::Priority | RuleKind::Cores)
+    matches!(
+        kind,
+        RuleKind::Priority | RuleKind::Cores | RuleKind::Efficiency | RuleKind::Auto
+    )
 }
 
 fn stored(conn: &Connection) -> rusqlite::Result<Stored> {
@@ -898,6 +943,7 @@ fn stored(conn: &Connection) -> rusqlite::Result<Stored> {
     Ok((
         rules?.into_iter().flatten().collect(),
         net.collect::<rusqlite::Result<_>>()?,
+        Vec::new(),
     ))
 }
 
@@ -915,6 +961,14 @@ struct Worker {
     unsure: Option<Instant>,
     /// When the network use was stored last: on the clock, and for the timer.
     kept: (i64, Instant),
+    /// What processes had before efficiency mode or an automatic rule has changed them.
+    held: HashMap<ProcKey, auto::Held>,
+    /// The apps whose automatic rule acts, and the text of its event.
+    acting: HashMap<u32, (auto::Acting, String)>,
+    /// The user knows that the rules cannot act.
+    said: bool,
+    /// When `held` was last gone through.
+    tidied: Instant,
 }
 
 impl Worker {
@@ -928,13 +982,17 @@ impl Worker {
             waiting: Some(Vec::new()),
             unsure: None,
             kept: (0, Instant::now()),
+            held: HashMap::new(),
+            acting: HashMap::new(),
+            said: false,
+            tidied: Instant::now(),
         }
     }
 
     fn run(mut self, jobs: &Receiver<Job>) {
         self.load();
         loop {
-            let nap = if self.frozen.is_empty() {
+            let nap = if self.frozen.is_empty() && self.acting.is_empty() {
                 NAP
             } else {
                 NAP_PAUSED
@@ -946,6 +1004,8 @@ impl Worker {
             }
             self.idle();
         }
+        // First, because `Threads::stop` does not wait long.
+        self.rest_all("Task Control was closed");
         self.keep_net();
         let waiting = self.waiting.take().unwrap_or_default();
         for job in waiting.into_iter().chain(jobs.try_iter()) {
@@ -962,7 +1022,9 @@ impl Worker {
         };
         let mut load = Load(tx.clone(), None);
         self.shared.write_db(Box::new(move |db| {
-            load.give(stored(db.conn())?);
+            let mut all = stored(db.conn())?;
+            all.2 = auto::held(db.conn()).unwrap_or_default();
+            load.give(all);
             Ok(Reply::Done)
         }));
     }
@@ -977,6 +1039,9 @@ impl Worker {
             Job::Disable(..)
                 | Job::Network(..)
                 | Job::Priority(..)
+                | Job::Efficiency(..)
+                | Job::Auto(..)
+                | Job::AutoAct { .. }
                 | Job::Cores { .. }
                 | Job::Started(_)
                 | Job::Drifted(_)
@@ -1006,6 +1071,8 @@ impl Worker {
             Job::Network(app, on) => self.lasting(app, RuleKind::Network, on),
             Job::Priority(app, prio) => self.priority(app, prio),
             Job::Cores { app, mask, keep } => self.cores(app, mask, keep),
+            Job::Efficiency(app, on) => self.efficiency(app, on),
+            Job::Auto(app, rule) => self.auto(app, rule),
             Job::Look(app) => return self.look(id, app),
             Job::Dump { app, key } => return self.dump(id, app, key, false),
             Job::Estimate(app, key) => return self.dump(id, app, key, true),
@@ -1017,7 +1084,8 @@ impl Worker {
             job => {
                 match job {
                     Job::Started(procs) => self.started(&procs),
-                    Job::Drifted(procs) => procs.iter().for_each(|&(k, a)| self.hold(k, a)),
+                    Job::Drifted(procs) => self.hold_all(&procs),
+                    Job::AutoAct { app, on, value } => self.auto_act(app, on, value),
                     Job::Known(app) => self.known(app),
                     Job::Loaded(stored) => self.loaded(stored),
                     _ => {}
@@ -1041,14 +1109,11 @@ impl Worker {
     fn publish(&self) {
         let mut new = Rules::default();
         for (app, rule) in &self.rules {
-            let state = new.apps.entry(*app).or_default();
-            match rule.kind {
-                RuleKind::Disable => state.disabled = Some(rule.holds),
-                RuleKind::Network => state.blocked = Some(rule.holds),
-                RuleKind::Priority => state.prio = Prio::from_stored(rule.value),
-                RuleKind::Cores => state.cores = Some(rule.value as u64),
-            }
+            new.apps.entry(*app).or_default().add(rule);
             new.list.push(rule.clone());
+        }
+        for (app, act) in &self.acting {
+            new.apps.entry(*app).or_default().acting = Some(act.0);
         }
         for (app, list) in &self.frozen {
             let state = new.apps.entry(*app).or_default();
@@ -1076,6 +1141,13 @@ impl Worker {
                 !list.is_empty()
             });
             self.publish();
+        }
+        if !self.acting.is_empty() && self.shared.paused.load(SeqCst) {
+            self.rest_all("Recording was paused");
+            self.publish();
+        }
+        if !self.held.is_empty() && self.tidied.elapsed() >= NAP {
+            self.tidy();
         }
         if self.unsure.is_some_and(|t| t.elapsed() >= NAP) {
             self.compare();
@@ -1422,7 +1494,7 @@ impl Worker {
         match kind {
             RuleKind::Disable => (self.block.enable)(path),
             RuleKind::Network => (self.block.uncut)(path),
-            RuleKind::Priority | RuleKind::Cores => Ok(()),
+            RuleKind::Priority | RuleKind::Cores | RuleKind::Efficiency | RuleKind::Auto => Ok(()),
         }
     }
 
@@ -1497,23 +1569,8 @@ impl Worker {
             return r;
         }
         self.rules.retain(|(_, r)| r.id != rule.id);
-        // The package of an app may not be known yet, so the origin counts too.
-        let root = |r: &Rule| r.origin.unwrap_or(r.id);
-        let meta = self.meta(app);
-        let back = |a: u32, r: &Rule| {
-            let old = self.meta(a);
-            r.kind == kind
-                && (root(r) == root(&rule)
-                    || old
-                        .zip(meta.as_ref())
-                        .is_some_and(|(old, new)| block::reaches(&old, new)))
-        };
-        let pin: Vec<i64> = self
-            .rules
-            .iter()
-            .filter(|(a, r)| back(*a, r))
-            .map(|(_, r)| r.id)
-            .collect();
+        let back = self.would_bring_back(app, &rule);
+        let pin: Vec<i64> = back.into_iter().map(|(_, id)| id).collect();
         for (_, r) in self.rules.iter_mut().filter(|(_, r)| pin.contains(&r.id)) {
             r.value = block::PINNED;
         }
@@ -1528,6 +1585,25 @@ impl Worker {
             unsaved(&mut r.note);
         }
         r
+    }
+
+    /// The other rules of this kind, each with its app, that `block::moved` would extend to this app
+    /// again.
+    fn would_bring_back(&self, app: u32, rule: &Rule) -> Vec<(u32, i64)> {
+        // The package of an app may not be known yet, so the origin counts too.
+        let root = |r: &Rule| r.origin.unwrap_or(r.id);
+        let meta = self.meta(app);
+        let back = |a: u32, r: &Rule| {
+            let old = self.meta(a);
+            r.kind == rule.kind
+                && r.id != rule.id
+                && (root(r) == root(rule)
+                    || old
+                        .zip(meta.as_ref())
+                        .is_some_and(|(old, new)| block::reaches(&old, new)))
+        };
+        let all = self.rules.iter().filter(|(a, r)| back(*a, r));
+        all.map(|(a, r)| (*a, r.id)).collect()
     }
 
     /// Deletes rules from the database.
@@ -1570,8 +1646,20 @@ impl Worker {
         };
         let keys = self.running(app);
         let targets = open_all(&meta, &keys, true, PROCESS_SET_INFORMATION, &mut r);
-        let before = targets.first().and_then(Target::class);
-        for t in &targets {
+        let had = |t: &Target| self.held.get(&t.key()).map(|h| h.prio);
+        let before = targets.first().and_then(|t| had(t).or_else(|| t.class()));
+        // While efficiency mode or an automatic rule is on, this waits for its end.
+        let waits = self.state(app).want().changes();
+        if waits && want.is_some() {
+            let what = match self.state(app).efficiency {
+                true => "efficiency mode is on",
+                false => "its automatic rule is acting",
+            };
+            r.note = Some(format!("This waits for as long as {what}."));
+        } else if let (true, Some(rule)) = (waits, &old) {
+            self.own_again(app, rule.value, class);
+        }
+        for t in targets.iter().filter(|_| !waits) {
             match t.set_class(class) {
                 Ok(()) => r.done += 1,
                 Err(No::Gone) => {}
@@ -1677,10 +1765,26 @@ impl Worker {
         r
     }
 
+    /// Gives these processes what their apps have rules for.
+    fn hold_all(&mut self, procs: &[(ProcKey, u32)]) {
+        let mut all: HashMap<u32, Vec<ProcKey>> = HashMap::new();
+        for &(key, app) in procs {
+            self.hold(key, app);
+            if self.state(app).want().changes() {
+                all.entry(app).or_default().push(key);
+            }
+        }
+        for (app, keys) in all {
+            self.settle(app, &keys, &mut Report::default());
+        }
+    }
+
     /// Gives one process the priority and the cores its app has rules for.
     fn hold(&self, key: ProcKey, app: u32) {
-        let rule = self.rule(app, RuleKind::Priority);
-        let prio = rule.and_then(|r| Prio::from_stored(r.value));
+        let prio = match self.state(app).want() {
+            Want::Own(prio) => prio,
+            _ => None,
+        };
         // A rule of another PC may name cores that this one does not have.
         let (all, groups) = pc_cores();
         let rule = self.rule(app, RuleKind::Cores);
@@ -1718,11 +1822,11 @@ impl Worker {
                     None => self.guards.remove(&app),
                 };
             }
-            self.hold(key, app);
             if self.is_disabled(app, &meta) {
                 stop.entry(app).or_default().push(key);
             }
         }
+        self.hold_all(procs);
         // The second net: Windows does not stop every way to start a program.
         for (app, mut keys) in stop {
             if let Some(meta) = self.meta(app) {
@@ -1751,7 +1855,7 @@ impl Worker {
 
     /// An app whose rule was for another folder: some change it with each update.
     fn known(&mut self, app: u32) {
-        let lasting = |r: &Rule| matches!(r.kind, RuleKind::Disable | RuleKind::Network);
+        let lasting = |r: &Rule| !matches!(r.kind, RuleKind::Priority | RuleKind::Cores);
         let rules: Vec<Rule> = self.rules.iter().map(|(_, r)| r.clone()).collect();
         let Some(meta) = self.meta(app).filter(|_| rules.iter().any(lasting)) else {
             return;
@@ -1765,6 +1869,19 @@ impl Worker {
     fn extend(&mut self, app: u32, meta: &AppMeta, rule: Rule) {
         let kind = rule.kind;
         if self.rule(app, kind).is_some() || guard_of(meta, true).is_some() {
+            return;
+        }
+        if matches!(kind, RuleKind::Efficiency | RuleKind::Auto) {
+            // Nobody has to know: nothing about the app changes.
+            self.add(
+                app,
+                Rule {
+                    holds: true,
+                    ..rule
+                },
+            );
+            let keys = self.running(app);
+            self.settle(app, &keys, &mut Report::default());
             return;
         }
         let made = self.make(kind, meta);
@@ -1790,13 +1907,17 @@ impl Worker {
     }
 
     fn loaded(&mut self, stored: Option<Stored>) {
-        if let Some((mut rules, net)) = stored {
+        if let Some((mut rules, net, held)) = stored {
             if (self.block.restored)() {
                 // The user took everything back with `--restore`.
                 self.forget(rules.drain(..).map(|r| r.id).collect());
             }
             let rules = rules.into_iter().map(|r| (self.app_of(&r.path), r));
             self.rules = rules.collect();
+            for (key, path, had) in held {
+                let app = self.app_of(&path);
+                self.held.insert(key, auto::Held { app, ..had });
+            }
             let mut activity = lock(&self.shared.activity);
             for (app, last) in net {
                 let slot = &mut activity.entry(app).or_default()[Activity::Net as usize];
@@ -1804,6 +1925,8 @@ impl Worker {
             }
         }
         self.compare();
+        // What a crash has left behind.
+        self.tidy();
         for job in self.waiting.take().into_iter().flatten() {
             self.take(job);
         }
@@ -1998,15 +2121,16 @@ fn unsaved(note: &mut Option<String>) {
 pub struct Watch {
     /// `rules_gen` at the last tick.
     gen: Option<u32>,
-    /// Base priority by app, from the priority rules.
-    want: HashMap<u32, i32>,
+    /// By app, for those that do not have just their own priority.
+    want: HashMap<u32, Want>,
     /// The same by process, for the processes of those apps.
-    procs: HashMap<ProcKey, i32>,
+    procs: HashMap<ProcKey, Want>,
     /// For how many ticks in a row a process has not had its priority.
     drift: HashMap<ProcKey, u32>,
     drifted: Vec<(ProcKey, u32)>,
     /// Apps that use the network now, and when they last did.
     net: HashMap<u32, i64>,
+    meters: auto::Meters,
 }
 
 impl Watch {
@@ -2036,8 +2160,10 @@ impl Watch {
             let rules = lock(&shared.rules);
             let want = rules.apps.iter();
             self.want = want
-                .filter_map(|(&app, s)| Some((app, s.prio?.base())))
+                .map(|(&app, s)| (app, s.want()))
+                .filter(|(_, want)| *want != Want::Own(None))
                 .collect();
+            self.meters.take(&rules);
         }
         if !self.want.is_empty() {
             let mine = started.iter();
@@ -2061,6 +2187,7 @@ impl Watch {
                 send(Job::Drifted(std::mem::take(&mut self.drifted)));
             }
         }
+        self.meters.tick(shared, cur, send);
         self.net(shared, cur, unix_now());
     }
 
@@ -2069,7 +2196,7 @@ impl Watch {
             let Some(&want) = self.procs.get(&p.key) else {
                 continue;
             };
-            if p.base_priority == want {
+            if want.fits(p.base_priority) {
                 if !self.drift.is_empty() {
                     self.drift.remove(&p.key);
                 }
@@ -2138,6 +2265,7 @@ mod target {
 
     const PROCESS_STATE_CHANGE_STATE: u32 = 1;
     const PROCESS_STATE_CHANGE_SUSPEND: u32 = 0;
+    const SPEED: u32 = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
     pub const NO_DUMP: &str = "Dumps of Windows' own processes are not saved";
 
     /// Whether the memory of a process is left alone: of SYSTEM and the service accounts, and of
@@ -2250,22 +2378,9 @@ mod target {
         if t.key != key {
             return None;
         }
-        let mut state = PROCESS_POWER_THROTTLING_STATE {
-            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-            ..Default::default()
-        };
-        // SAFETY: the pointer is to a local of the size that is passed.
-        let read = unsafe {
-            GetProcessInformation(
-                *t.h,
-                ProcessPowerThrottling,
-                (&raw mut state).cast(),
-                size_of_val(&state) as u32,
-            )
-        };
-        let slow = state.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0;
+        let slow = |s: PROCESS_POWER_THROTTLING_STATE| s.StateMask & SPEED != 0;
         let mut out = Glance {
-            slow: read.is_ok().then_some(slow),
+            slow: t.power().map(slow),
             all,
             ..Glance::default()
         };
@@ -2519,6 +2634,46 @@ mod target {
             }
         }
 
+        fn power(&self) -> Option<PROCESS_POWER_THROTTLING_STATE> {
+            let mut state = PROCESS_POWER_THROTTLING_STATE {
+                Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                ..Default::default()
+            };
+            let len = size_of_val(&state) as u32;
+            let at = (&raw mut state).cast();
+            // SAFETY: the handle is open, and the pointer is to a local of the size that is passed.
+            unsafe { GetProcessInformation(*self.h, ProcessPowerThrottling, at, len) }.ok()?;
+            Some(state)
+        }
+
+        /// Whether it runs slowly to save power. `None`: Windows decides that, or does not say.
+        pub fn throttle(&self) -> Option<bool> {
+            let state = self.power()?;
+            (state.ControlMask & SPEED != 0).then_some(state.StateMask & SPEED != 0)
+        }
+
+        /// `None` leaves it to Windows. What else is set there stays.
+        pub fn set_throttle(&self, on: Option<bool>) -> Result<(), No> {
+            let Some(mut state) = self.power() else {
+                return Err(No::Said("Windows does not say whether it saves power"));
+            };
+            let bit = |set: bool| if set { SPEED } else { 0 };
+            state.ControlMask = state.ControlMask & !SPEED | bit(on.is_some());
+            state.StateMask = state.StateMask & !SPEED | bit(on == Some(true));
+            let (at, len) = ((&raw const state).cast(), size_of_val(&state) as u32);
+            // SAFETY: the handle is open, and the pointer is to a local of the size that is passed.
+            let res =
+                unsafe { SetProcessInformation(self.act()?, ProcessPowerThrottling, at, len) };
+            match res {
+                Err(_) if self.ended(Duration::ZERO) => return Err(No::Gone),
+                res => res?,
+            }
+            match self.throttle() {
+                now if now == on => Ok(()),
+                _ => Err(No::Said("Windows did not take efficiency mode")),
+            }
+        }
+
         fn token(&self) -> Option<Owned<HANDLE>> {
             let mut token = HANDLE::default();
             // SAFETY: the handle is closed by `Owned`.
@@ -2639,6 +2794,8 @@ mod target {
 
 #[cfg(test)]
 mod tests {
+    mod rules;
+
     use super::*;
     use crate::block::Found;
     use crate::recorder::{spawn_writer, test_dir, WriterMsg};
@@ -2956,6 +3113,7 @@ mod tests {
             "TerminateProcess(",
             "SetPriorityClass(",
             "SetProcessAffinityMask(",
+            "SetProcessInformation(",
             "NtChangeProcessState(",
             "dump::write(",
         ] {
@@ -2966,8 +3124,8 @@ mod tests {
             );
         }
         // Each act takes its handle from `act`, which knows the test programs.
-        // End, freeze, priority, cores, and reading the memory for a dump.
-        assert_eq!(inside.matches("self.act()?").count(), 5);
+        // End, freeze, priority, cores, throttling, and reading the memory for a dump.
+        assert_eq!(inside.matches("self.act()?").count(), 6);
         assert_eq!(inside.matches("fn act(").count(), 1);
     }
 
@@ -3754,6 +3912,12 @@ mod tests {
         assert!(line.ends_with("control::tests::child --ignored"), "{line}");
         let old = ProcKey { start: 1, ..key };
         assert_eq!(do_job(&mut w, Job::CommandLine(a, old)).failed.len(), 1);
+        // The table of processes asks for the same, and never gets it of another process.
+        let seen = glance(key, true).unwrap();
+        assert!(seen.line.starts_with(&quoted) && !seen.user.is_empty());
+        assert_eq!(seen.admin, Some(crate::single::is_elevated()));
+        assert_eq!(glance(key, false).unwrap().line, "");
+        assert_eq!(glance(old, true), None);
         let t = Target::open(key, &app(&p.path), true, PROCESS_QUERY_LIMITED_INFORMATION);
         assert_eq!(t.unwrap().elevated(), Some(crate::single::is_elevated()));
     }
@@ -4671,6 +4835,16 @@ mod tests {
             rule_for(&shared, app, Some(Prio::High));
         }
         run("every process with the wrong priority");
+        lock(&shared.rules).apps.clear();
+        for app in 0..20 {
+            let state = State {
+                auto: auto::Auto::unpack(4 | 2 << 4 | 1 << 8 | 1 << 20),
+                ..State::default()
+            };
+            lock(&shared.rules).apps.insert(app, state);
+        }
+        shared.rules_gen.fetch_add(1, Release);
+        run("20 automatic rules");
         drop(rx);
         for app in 0..120 {
             rule_for(&shared, app, Some(Prio::Normal));

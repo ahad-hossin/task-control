@@ -28,12 +28,17 @@ use crate::control;
 use crate::db::{self, AppRow, Db, OpenOutcome};
 use crate::events;
 use crate::facts::{self, Facts};
+use crate::frames;
+use crate::freeze;
+use crate::links;
 use crate::model::{Entry, Level, Measure, ProcKey, ProcNow, Row, SysVals};
 use crate::place::Place;
 use crate::sample::{self, SamplerCmd};
 use crate::sensors;
 use crate::steady;
+use crate::stutter;
 use crate::system::{self, pagefile};
+use crate::totals;
 use crate::ui::graph::Pt;
 use crate::ui::{fmt, WM_NOTICE, WM_QUERY_DONE, WM_SETTINGS};
 use crate::uninstall;
@@ -184,6 +189,8 @@ pub struct Shared {
     /// How AI access is doing. Set by `ai::follow` and its thread, which then raise `flags_gen`.
     pub ai_access: Mutex<ai::Access>,
     pub cpu_temp: Mutex<sensors::pawnio::State>,
+    pub frames: Mutex<frames::Live>,
+    pub stutter: Mutex<stutter::State>,
     /// All of the table `meta` once the file is open, kept current by `WriterMsg::Setting`.
     /// `WM_SETTINGS` is posted after each change. What the database keeps there for itself is as
     /// it was when the file was opened: do not use it.
@@ -242,6 +249,8 @@ impl Shared {
             alerts: alerts::State::default(),
             ai_access: Mutex::default(),
             cpu_temp: Mutex::default(),
+            frames: Mutex::default(),
+            stutter: Mutex::default(),
             settings: Mutex::default(),
             paused: AtomicBool::new(false),
             uninstall: Mutex::default(),
@@ -428,8 +437,14 @@ pub enum Reply {
     Events(Vec<events::Stored>),
     Marks(Vec<events::Mark>),
     Power(Vec<sensors::split::PowerPt>),
+    /// See `Db::graph_ways`.
+    Ways([Vec<Pt>; 2]),
     Costs(sensors::split::Costs),
     System(system::Answer),
+    Freeze(freeze::Answer),
+    Links(Result<Vec<links::Link>, String>),
+    Totals(totals::Totals),
+    Frames(Vec<frames::Pt>),
     /// The query could not be answered.
     Failed,
 }
@@ -1161,6 +1176,9 @@ pub struct Threads {
 /// `shared.writer`, `shared.control` and `shared.sampler` are set when this returns. Call it once
 /// per `Shared`.
 pub fn start(shared: Arc<Shared>) -> Threads {
+    // Trace sessions that a crash left behind.
+    frames::clean_up();
+    stutter::clean_up();
     let (_, writer) = spawn_writer(shared.clone());
     let (tx, jobs) = channel();
     let _ = shared.control.set(tx);
@@ -1205,6 +1223,7 @@ impl Threads {
     /// under 3 seconds even with a hanging driver or a file that is still being opened.
     pub fn stop(self) {
         self.shared.end();
+        stutter::stop(&self.shared);
         if let Some(tx) = self.shared.sampler.get() {
             let _ = tx.send(SamplerCmd::Stop);
         }

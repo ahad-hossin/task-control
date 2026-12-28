@@ -764,7 +764,7 @@ impl Settings {
             (Row::Clear, _) => self.ask(
                 row,
                 "Clear the history?",
-                "All graphs and app times recorded until now are deleted, and the free space history of your disks. This cannot be undone.\n\nEvents, disk health, settings and app rules stay. Recording goes on.",
+                "All graphs, app times and totals recorded until now are deleted, and the free space history of your disks. This cannot be undone.\n\nEvents, disk health, settings and app rules stay. Recording goes on.",
                 ("Clear", Look::Danger),
             ),
             (Row::Dumps, _) => self.ask(

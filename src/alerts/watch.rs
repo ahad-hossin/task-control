@@ -254,6 +254,7 @@ impl Watch {
             found.extend(over(&live, app, &h, None));
         }
         self.front = None;
+        lock(&shared.alerts.hung).clear();
         send(shared, found);
     }
 
@@ -384,6 +385,7 @@ impl Watch {
             return;
         }
         let pids = hang::hung();
+        lock(&shared.alerts.hung).clone_from(&pids);
         if pids.is_empty() && self.hangs.is_empty() {
             return;
         }

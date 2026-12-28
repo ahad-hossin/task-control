@@ -17,7 +17,7 @@ use crate::ui::monitor::tests::{open, LARGE};
 use crate::ui::parts::MARGIN;
 use crate::ui::screens::Screen;
 use crate::ui::theme::{resolve, Accent, Mode, Theme};
-use crate::ui::widgets::{Ui, Widget};
+use crate::ui::widgets::{MenuItem, Ui, Widget};
 
 /// `gallery::desk`: Explorer is app 3 there, and the first of these is 35.
 const CLAUDE: u32 = 35;
@@ -636,6 +636,34 @@ fn columns_and_widths_are_remembered() {
         d.event(Event::MouseUp { x, y });
     }
     assert!(d.table().width_of(Cpu) < was + 31.0);
+    // A right click beside the names of the columns lets choose them, too.
+    lock(&shared.settings).insert(COLUMNS_KEY.into(), "name:200 cpu memory".into());
+    d.draw();
+    let head = d.table().head;
+    let (x, y) = (head.x + head.w - 20.0, head.y + 20.0);
+    assert_eq!(d.ui.hit(x, y), None, "there is nothing");
+    d.event(Event::Context { id: 0, x, y });
+    let menu = d.ui.menu.take().expect("a menu");
+    assert_eq!((menu.anchor.x, menu.anchor.y), (x, y));
+    let gpu = MenuItem::new(Gpu.title(), SHOW + Gpu as u32).checked(false);
+    assert!(menu.items.contains(&gpu));
+    let below = head.y + head.h + 400.0;
+    d.event(Event::Context { id: 0, x, y: below });
+    assert!(d.ui.menu.is_none(), "only in the head");
+    // The name takes the free room again.
+    d.event(Event::Action(SHOW + Threads as u32));
+    lock(&shared.settings).insert(COLUMNS_KEY.into(), "name:200 cpu memory".into());
+    d.draw();
+    assert_eq!(d.table().name_w, 200.0);
+    let edge = d.widget(GRIP + Name as u32).unwrap().rect;
+    let (x, y) = (edge.x + 5.0, edge.y + 8.0);
+    for _ in 0..2 {
+        d.event(Event::MouseDown { x, y });
+        d.event(Event::MouseUp { x, y });
+    }
+    d.draw();
+    assert!(d.table().name_w > 400.0);
+    assert!(!lock(&shared.settings)[COLUMNS_KEY].contains("name:"));
 
     let load = |text: &str| Cols::load(text);
     for bad in [
@@ -917,6 +945,26 @@ fn table_visual() {
     d.m.list.table_turn(&shared, CLAUDE, true);
     let page = crate::ui::screens::Page::Monitor;
     gallery::frame("table-more", page, &mut d.m, None, large, 100, &dark);
+    // Names longer than their column, and the keyboard on an open row.
+    lock(&shared.settings).insert(
+        COLUMNS_KEY.into(),
+        "name:190 status cpu memory disk pid".into(),
+    );
+    for (name, zoom, t) in [
+        ("focus", 100, &dark),
+        ("focus-150", 150, &dark),
+        ("focus-light", 100, &light),
+    ] {
+        let mut d = Desk::new(&shared, DEFAULT);
+        d.m.list.table_turn(&shared, CLAUDE, true);
+        d.click(LIST_ROWS.start + CLAUDE);
+        let front = gallery::Front {
+            focus: Some(LIST_ROWS.start + CLAUDE),
+            ..gallery::Front::default()
+        };
+        let name = format!("table-{name}");
+        gallery::frame_with(&name, page, &mut d.m, None, DEFAULT, zoom, t, front);
+    }
     let mut d = Desk::new(&shared, DEFAULT);
     d.focus(LIST_ROWS.start + CLAUDE);
     d.m.on_event(&Event::Context {

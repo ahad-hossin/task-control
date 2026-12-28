@@ -258,6 +258,12 @@ impl View {
             if state.cores.is_some() {
                 rules.bool("cores_kept", true);
             }
+            if state.efficiency {
+                rules.bool("efficiency_mode", true);
+            }
+            if let Some(rule) = state.auto {
+                rules.str("automatic_rule", rule.then.name());
+            }
             if state.paused {
                 rules.bool("paused", true);
             }
@@ -1173,9 +1179,14 @@ mod tests {
         }
 
         fn events(&self, list: Vec<Event>) {
-            self.view
-                .db(move |db| store::put(db, &list))
-                .expect("events stored");
+            // Not `View::db`: other tests may keep the disk busy for longer than it waits.
+            let (tx, rx) = sync_channel(1);
+            self.view.shared.write_db(Box::new(move |db| {
+                let _ = tx.send(store::put(db.conn(), &list));
+                Ok(Reply::Done)
+            }));
+            let done = rx.recv_timeout(Duration::from_secs(60));
+            done.expect("an answer").expect("events stored");
         }
     }
 

@@ -117,7 +117,14 @@ pub(super) const TRACES: &[Trace] = &[
     Trace {
         name: HISTORY,
         step: Step::History,
-        writers: &["db.rs", "app.rs", "single.rs", "measure.rs", "place.rs"],
+        writers: &[
+            "db.rs",
+            "app.rs",
+            "single.rs",
+            "measure.rs",
+            "frames/probe.rs",
+            "place.rs",
+        ],
         look: || data(HISTORY),
     },
     Trace {
@@ -296,13 +303,21 @@ pub(crate) fn not_ours(dir: &Path, needs_history: bool) -> Option<String> {
     look().unwrap_or_else(|e| Some(format!("it could not be read ({e})")))
 }
 
-/// The names that `db`, `app`, `single` and `measure` give.
+/// The names that `db`, `app`, `single`, `measure` and `frames::probe` give.
 fn kind_of_history(name: &str) -> Option<&'static str> {
     let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit() || b == b'-');
     let sides = ["-wal", "-shm", "-journal"];
     let main = sides.iter().find_map(|s| name.strip_suffix(s));
     let main = main.unwrap_or(name);
-    if ["history.db", "crash.log", "measure.log", "lock"].contains(&main) {
+    if [
+        "history.db",
+        "crash.log",
+        "measure.log",
+        "frames.log",
+        "lock",
+    ]
+    .contains(&main)
+    {
         return Some(HISTORY);
     }
     if let Some(rest) = main.strip_prefix("history.damaged-") {

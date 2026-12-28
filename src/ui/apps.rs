@@ -67,7 +67,12 @@ const MENUS: u32 = 0x1800_0000;
 /// Apps from this ID on have no widget ID.
 const MOST: u32 = MENUS - ROWS;
 
-const ONLY: [&str; 3] = ["Disabled", "Network blocked", "CPU priority set"];
+const ONLY: [&str; 4] = [
+    "Disabled",
+    "Network blocked",
+    "CPU priority set",
+    "Has a rule",
+];
 
 /// Apps that were not seen for longer are "older".
 const OLD: i64 = 30 * 86_400;
@@ -189,7 +194,7 @@ pub struct Apps {
     /// `Some(None)` is any activity.
     activity: Option<Option<usize>>,
     /// As `ONLY`.
-    only: [bool; 3],
+    only: [bool; ONLY.len()],
     older: bool,
     /// Cards that are closed, and those closed while searching: a search starts with all open.
     closed: HashSet<Group>,
@@ -238,7 +243,7 @@ impl Apps {
             ids: HashMap::new(),
             search: TextBox::default(),
             activity: None,
-            only: [false; 3],
+            only: [false; ONLY.len()],
             older: false,
             closed: HashSet::new(),
             closed_in_search: HashSet::new(),
@@ -322,6 +327,7 @@ impl Apps {
             state.is_some_and(|s| s.disabled.is_some()),
             state.is_some_and(|s| s.blocked.is_some()),
             state.is_some_and(|s| s.prio.is_some()),
+            state.is_some_and(|s| s.auto.is_some() || s.efficiency),
         ];
         let used = self.used.get(&app).copied().unwrap_or_default();
         let active = match self.activity {
@@ -1215,6 +1221,7 @@ pub(super) mod tests {
             state(&|s| (s.disabled, s.blocked) = (Some(false), Some(true))),
         );
         rule(&shared, 3, state(&|s| s.prio = Some(Prio::Low)));
+        rule(&shared, 4, state(&|s| s.efficiency = true));
         lock(&shared.activity).insert(2, [5, 0, 0, 0]);
         lock(&shared.activity).insert(3, [0, i64::MAX, 0, 0]);
         lock(&shared.activity).insert(4, [0; 4]);
@@ -1228,6 +1235,11 @@ pub(super) mod tests {
         act(&mut p, ONLY_IDS + 1);
         act(&mut p, ONLY_IDS + 2);
         assert_eq!(names(&p), [3]);
+        act(&mut p, ONLY_IDS + 2);
+        act(&mut p, ONLY_IDS + 3);
+        assert_eq!(names(&p), [4]);
+        act(&mut p, ONLY_IDS + 3);
+        act(&mut p, ONLY_IDS + 2);
         act(&mut p, ACTIVITY_BY + 1);
         assert_eq!(names(&p), [3]);
         act(&mut p, ONLY_IDS + 2);

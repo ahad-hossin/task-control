@@ -407,6 +407,8 @@ fn sentence(s: &Stored, what: &Subject) -> String {
         Kind::Unexpected => "Windows ended without shutting down.".into(),
         Kind::DiskHealth => with("A drive reports a problem"),
         Kind::AppRemoved => with("An app was uninstalled"),
+        Kind::RuleActed => with("A rule of yours acted"),
+        Kind::Stutter => with("The PC was checked for stutter"),
     }
 }
 
