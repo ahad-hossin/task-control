@@ -589,7 +589,7 @@ fn every_setting_is_there_and_found() {
     p.update = Some(Shown::Off);
     let t = light();
     let all: Vec<Row> = find::rows().collect();
-    assert_eq!(all.len(), 27);
+    assert_eq!(all.len(), 28);
     for (i, row) in all.iter().enumerate() {
         assert!(!all[i + 1..].contains(row), "{row:?} twice");
         let name = p.words(*row, &t).1;
@@ -660,6 +660,8 @@ fn everyday_words_find_a_setting() {
         ("autostart", Row::Start),
         ("quit", Row::Exit),
         ("version", Row::About),
+        ("coffee", Row::Support),
+        ("donate", Row::Support),
         ("move folder", Row::History),
         ("driver", Row::CpuTemp),
         ("language", Row::Language),

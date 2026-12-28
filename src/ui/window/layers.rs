@@ -855,6 +855,7 @@ fn links_open_their_setting() {
             "Open Windows Task Manager",
         ),
         (Row::Exit, "Settings", "Exit Task Control"),
+        (Row::Support, "Settings", "Support Task Control"),
     ] {
         b.cmd(0, Cmd::Open(Panel::Setting(row)));
         assert_eq!(b.panel_title(), title, "{row:?}");
@@ -930,6 +931,7 @@ fn settings_can_be_used_by_keyboard_alone() {
         (VK_DOWN, "Your AI"),
         (VK_DOWN, "About Task Control"),
         (VK_RIGHT, "Exit Task Control"),
+        (VK_DOWN, "Support Task Control"),
     ] {
         b.key(key);
         let now = b.win.ui.focused().map(|w| w.name.clone());

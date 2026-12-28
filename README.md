@@ -19,6 +19,10 @@
   <a href="#known-limits">Known limits</a>
 </p>
 
+<p align="center">
+  <a href="https://ahadhossin404.gumroad.com/coffee"><img src="docs/images/support.svg" height="44" alt="Support Task Control: buy me a coffee"></a>
+</p>
+
 ![The Monitor page: the CPU graph jumps to 89%, and a sentence names Update Helper as the cause](docs/images/monitor-dark.webp)
 
 Your PC was slow ten minutes ago, and now everything looks fine. Task Control records what every app uses, so you
@@ -256,6 +260,7 @@ Settings shows how large your history really is.
 | Addresses your apps connect to | On the screen, and nowhere else. Your own AI can see them too, if you let it look |
 | The look for updates | To GitHub, once a day if you allow it, or when you click "Check now". GitHub sees your internet address, nothing else |
 | The download of an update | From GitHub, only after your click. It is installed only if it is signed with one of the two keys of this project |
+| A click on "Support Task Control" | Opens the page of the maker at Gumroad in your browser. Task Control itself sends nothing |
 | What your own AI reads | To the company that runs that AI. Off until you switch it on. Your user name is taken out of paths, and command lines are left out unless you allow them |
 
 Task Control makes no other connection to the internet.
@@ -303,6 +308,12 @@ the functions of Windows, and `rusqlite`, with SQLite inside. The window is draw
 [design document](docs/superpowers/specs/2026-12-26-task-control-design.md) explains the decisions. Changes come
 as pull requests to `main`, with commit messages in the form of
 [Conventional Commits](https://www.conventionalcommits.org/).
+
+## Support
+
+Task Control is free and has no ads. If it helped you, you can
+[buy me a coffee](https://ahadhossin404.gumroad.com/coffee). Reports of what does not work on your PC help just as
+much: please open an [issue](https://github.com/ahad-hossin/task-control/issues).
 
 ## License
 

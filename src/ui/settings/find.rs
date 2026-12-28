@@ -81,10 +81,11 @@ impl Topic {
     }
 }
 
-/// Every setting. The last three stand at the foot of the start page.
+/// Every setting. The last four stand at the foot of the start page.
 pub(super) fn rows() -> impl Iterator<Item = Row> {
     let all = Topic::ALL.into_iter().flat_map(|t| t.rows());
-    all.copied().chain([Row::Ai, Row::About, Row::Exit])
+    all.copied()
+        .chain([Row::Ai, Row::About, Row::Exit, Row::Support])
 }
 
 impl Row {
@@ -125,6 +126,7 @@ impl Row {
             Row::About => n!("version license licence help info information update setup set up first start again"),
             Row::Exit => n!("quit close stop end leave off"),
             Row::Ai => n!("artificial intelligence claude chatgpt gpt assistant mcp connect"),
+            Row::Support => n!("donate donation coffee tip money help thanks sponsor pay buy maker developer"),
             Row::Dumps => n!("delete remove crash files space"),
             Row::Keep => n!("automatic automatically auto clear remove erase limit days months old age keep \
                  retention size privacy"),

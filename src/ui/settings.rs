@@ -36,6 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use crate::db;
 use crate::dump;
 use crate::lang;
+use crate::launch;
 use crate::place::{self, Place, Plan, Trouble};
 use crate::recorder::{lock, Notice, Reply, Shared, WriterMsg};
 use crate::sensors::{self, pawnio};
@@ -90,7 +91,11 @@ pub enum Row {
     Clear,
     Language,
     Full,
+    Support,
 }
+
+/// Where somebody can thank the maker with money.
+const SUPPORT: &str = "https://ahadhossin404.gumroad.com/coffee"; // lang: no
 
 /// "0" once the card with the first steps was put away.
 const STEPS_KEY: &str = "first_steps";
@@ -649,6 +654,11 @@ impl Settings {
                 t!("Exit Task Control"),
                 t!("Recording stops until you start it again."),
             ),
+            Row::Support => (
+                "tea_cup",
+                t!("Support Task Control"),
+                t!("It is free and has no ads. If you like it, buy me a coffee."),
+            ),
         };
         (icon, title, text.into())
     }
@@ -831,6 +841,10 @@ impl Settings {
                 ai_panel::from_settings();
                 self.out.push(Cmd::Open(Panel::Ai));
             }
+            (Row::Support, _) => self.run(row, |_| {
+                let failed = launch::open_page(SUPPORT).err();
+                failed.map(|why| Got::Note(Row::Support, why)).into_iter().collect()
+            }),
             (Row::Pause, _) => self.shared.paused.store(true, Relaxed),
             (Row::History, AGAIN) => self.do_place(t!("Trying\u{2026}"), |shared, place| {
                 place::try_again(shared, place)

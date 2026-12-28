@@ -7206,6 +7206,12 @@ de: Task Control beenden
 en: Recording stops until you start it again.
 de: Die Aufzeichnung stoppt, bis Sie es wieder starten.
 
+en: Support Task Control
+de: Task Control unterstützen
+
+en: It is free and has no ads. If you like it, buy me a coffee.
+de: Es ist kostenlos und ohne Werbung. Wenn es Ihnen gefällt, spendieren Sie mir einen Kaffee.
+
 en: Installing…
 de: Wird installiert…
 
@@ -7581,6 +7587,9 @@ de: beenden schließen stoppen verlassen aus
 
 en: artificial intelligence claude chatgpt gpt assistant mcp connect
 de: künstliche intelligenz ki claude chatgpt gpt assistent mcp verbinden chatbot
+
+en: donate donation coffee tip money help thanks sponsor pay buy maker developer
+de: spende spenden kaffee trinkgeld geld hilfe helfen danke sponsor zahlen kaufen entwickler unterstützung
 
 en: delete remove crash files space
 de: löschen entfernen absturz dateien speicherplatz speicherabbild dump dumps

@@ -7206,6 +7206,12 @@ es: Salir de Task Control
 en: Recording stops until you start it again.
 es: El registro se detiene hasta que vuelvas a iniciar Task Control.
 
+en: Support Task Control
+es: Apoyar Task Control
+
+en: It is free and has no ads. If you like it, buy me a coffee.
+es: Es gratis y no tiene anuncios. Si te gusta, invítame a un café.
+
 en: Installing…
 es: Instalando…
 
@@ -7581,6 +7587,9 @@ es: salir cerrar detener finalizar terminar apagar
 
 en: artificial intelligence claude chatgpt gpt assistant mcp connect
 es: inteligencia artificial ia claude chatgpt gpt asistente mcp conectar
+
+en: donate donation coffee tip money help thanks sponsor pay buy maker developer
+es: donar donación café propina dinero ayuda ayudar gracias patrocinar pagar comprar creador desarrollador
 
 en: delete remove crash files space
 es: eliminar borrar quitar bloqueo fallo archivos espacio volcado

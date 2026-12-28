@@ -334,6 +334,7 @@ macro_rules! icons {
 /// | wrench (there is none) | `toolbox` |
 /// | puzzle piece (there is none) | `blocks` |
 /// | refresh, keyboard, database | `refresh`, `keyboard`, `database` |
+/// | coffee | `tea_cup` |
 pub const ICONS: &[(&str, &str)] = icons![
     "alt_arrow_down",
     "alt_arrow_left",
@@ -386,6 +387,7 @@ pub const ICONS: &[(&str, &str)] = icons![
     "speedometer_middle",
     "ssd_round",
     "sun",
+    "tea_cup",
     "temperature",
     "toolbox",
     "user",
@@ -415,7 +417,7 @@ mod tests {
 
     #[test]
     fn every_shipped_icon_parses() {
-        assert_eq!(ICONS.len(), 57);
+        assert_eq!(ICONS.len(), 58);
         for (name, xml) in ICONS {
             let icon = parse(xml).unwrap_or_else(|e| panic!("{name}: {e:?}"));
             assert_eq!(icon.viewport, 24.0, "{name}");

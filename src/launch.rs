@@ -89,6 +89,23 @@ pub(crate) fn run_held(
     Ok((pid, process))
 }
 
+/// Opens a page in the browser of the user. Explorer does it, with the rights of the desktop, so that
+/// a browser never gets ours. `page` is one of our own, never what somebody typed or sent.
+pub fn open_page(page: &'static str) -> Result<(), String> {
+    let path = format!(r"{}\explorer.exe", crate::apps::windows_dir());
+    let found = Found {
+        line: format!("\"{path}\" \"{page}\""),
+        path,
+        writable: false,
+    };
+    // No test opens a window.
+    if cfg!(test) {
+        return Ok(());
+    }
+    let donors: Vec<u32> = shell_pid().into_iter().collect();
+    run(&found, false, &donors).map(|_| ())
+}
+
 /// The process of the taskbar and desktop. `None` when no shell runs.
 pub fn shell_pid() -> Option<u32> {
     let mut pid = 0;
