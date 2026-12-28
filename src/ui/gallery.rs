@@ -18,6 +18,7 @@ use crate::ui::monitor::tests::{busy_rows, entry, shared, T0};
 use crate::ui::screens::{Page, Screen, TitleIcon};
 use crate::ui::theme::{resolve, Accent, Mode, Theme};
 use crate::ui::widgets::{Event, Menu, Ui};
+use crate::ui::window::{RAIL_EDGE, RAIL_W};
 
 /// Name, signer, exe in the Windows folder for its icon, CPU in 0.01%, memory in MB, disk KB/s,
 /// GPU in 0.01%, network KB/s, processes.
@@ -276,15 +277,15 @@ pub fn frame_with(
     let mut ui = Ui::default();
     icons(&mut ui, zoom);
     (ui.hot, ui.menu) = (front.hot, front.menu);
-    let r = rect(68.0, 44.0, w - 68.0, h - 44.0);
+    let r = rect(RAIL_W, 44.0, w - RAIL_W, h - 44.0);
     for _ in 0..3 {
         g.begin(t.bg_bottom);
         let all = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
         g.gradient_fill(&all, t.bg_top, t.bg_bottom);
-        g.rrect(rect(0.0, 44.0, 68.0, h - 44.0), 0.0, Some(t.nav), None);
+        g.rrect(rect(0.0, 44.0, RAIL_W, h - 44.0), 0.0, Some(t.nav), None);
         g.text(
             "Task Control",
-            rect(68.0, 0.0, 200.0, 44.0),
+            rect(RAIL_W, 0.0, 200.0, 44.0),
             font(14, 600),
             t.text,
             Align::Left,
@@ -293,14 +294,23 @@ pub fn frame_with(
             .into_iter()
             .filter(|p| crate::ui::screens::ready(*p));
         for (i, p) in ready.enumerate() {
-            let at = rect(6.0, 52.0 + i as f32 * 58.0, 56.0, 52.0);
+            let at = rect(
+                RAIL_EDGE,
+                52.0 + i as f32 * 56.0,
+                RAIL_W - 2.0 * RAIL_EDGE,
+                52.0,
+            );
             if p == page {
                 g.rrect(at, 8.0, Some(t.nav_pill), None);
             }
-            g.icon(p.icon(), rect(24.0, at.y + 8.0, 20.0, 20.0), t.text);
+            g.icon(
+                p.icon(),
+                rect(RAIL_W / 2.0 - 10.0, at.y + 8.0, 20.0, 20.0),
+                t.text,
+            );
             g.text(
                 p.name(),
-                rect(0.0, at.y + 30.0, 68.0, 16.0),
+                rect(0.0, at.y + 30.0, RAIL_W, 16.0),
                 font(11, 500),
                 t.text,
                 Align::Center,
@@ -308,8 +318,8 @@ pub fn frame_with(
         }
         for (name, icon, up) in [("Run", "play", 116.0), ("Settings", "settings", 60.0)] {
             let y = h - up;
-            g.icon(icon, rect(24.0, y + 8.0, 20.0, 20.0), t.text);
-            let at = rect(6.0, y + 30.0, 56.0, 16.0);
+            g.icon(icon, rect(RAIL_W / 2.0 - 10.0, y + 8.0, 20.0, 20.0), t.text);
+            let at = rect(0.0, y + 30.0, RAIL_W, 16.0);
             g.text(name, at, font(11, 400), t.text_secondary, Align::Center);
         }
         ui.begin();
