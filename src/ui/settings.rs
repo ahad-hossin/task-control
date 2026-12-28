@@ -146,6 +146,7 @@ const REPAIR: u32 = MORE + 1;
 const STANDARD: u32 = MORE + 2;
 /// The bar of a move.
 const BAR: u32 = MORE + 3;
+const CHOOSE: u32 = MORE + 4;
 /// Tags of the questions, apart from those that are a `Row`.
 const MOVE: u32 = 0x100;
 const ASK_REPAIR: u32 = 0x101;
@@ -263,6 +264,8 @@ enum Got {
     Note(Row, String),
     /// The folder that was chosen. `None`: the user has closed the window.
     Plan(Option<Plan>),
+    /// What a repair of the data folder takes away, in words.
+    Rules(Vec<String>),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -751,17 +754,12 @@ impl Settings {
             (Row::History, AGAIN) => self.do_place("Trying\u{2026}", |shared, place| {
                 place::try_again(shared, place)
             }),
+            (Row::History, CHOOSE) => self.choose(),
             (Row::History, REPAIR) => {
-                let dir = self.place().dir;
-                self.ask_tag(
-                    ASK_REPAIR,
-                    "Repair the data folder?",
-                    format!(
-                        "{}\n\nOther programs were given rights to this folder, for example by \"Continue\" in Explorer. Since then they could have read or changed the history, and Task Control cannot tell whether they did.\n\nRepairing lets only administrators in again. Recording goes on with the history that is there.",
-                        dir.display()
-                    ),
-                    ("Repair", Look::Main),
-                );
+                let place = self.place();
+                self.placing("Looking\u{2026}", move |_| {
+                    vec![Got::Rules(place::rules_to_go(&place))]
+                });
             }
             (Row::History, STANDARD) => {
                 let dir = self.place().dir;
@@ -890,13 +888,17 @@ impl Settings {
                 fmt::bytes(m.total)
             );
         }
-        let link;
+        let why_not;
         let off = match &place.trouble {
             Some(Trouble::Link(at)) => {
-                link = format!("{} is a link to another place, and other programs could change where it leads. So nothing is recorded. Use a folder without a link.", at.display());
-                &link
+                why_not = format!("{} is a link to another place, and other programs could change where it leads. So nothing is recorded. Use a folder without a link.", at.display());
+                &why_not
             }
             Some(Trouble::Missing) => "This folder cannot be found, so nothing is recorded. Connect its drive and try again.",
+            Some(Trouble::NotOurs(why)) => {
+                why_not = format!("Other programs can change this folder, and {why}. So nothing is recorded, and its rights are left as they are. Choose another folder.");
+                &why_not
+            }
             Some(Trouble::Rights) => "Other programs were let into this folder, so nothing is recorded until it is repaired.",
             _ if self.shared.data_dir.is_none() => "This folder is a link, belongs to somebody else or cannot be opened, so nothing is recorded.",
             _ => "",
@@ -938,17 +940,44 @@ impl Settings {
 
     /// Lets the user choose a folder and looks at it.
     fn choose(&mut self) {
-        let from = self.place().dir;
+        let Place {
+            dir: from, trouble, ..
+        } = self.place();
+        let plan = match trouble {
+            None => place::plan,
+            Some(_) => place::plan_without,
+        };
         self.placing("Choosing\u{2026}", move |shared| {
             if let Err(why) = place::nothing_suspended(shared) {
                 return vec![Got::Note(Row::History, why)];
             }
-            let plan = locks::pick(true).map(|dir| place::plan(&dir, &from));
+            let plan = locks::pick(true).map(|dir| plan(&dir, &from));
             vec![match plan.transpose() {
                 Ok(plan) => Got::Plan(plan),
                 Err(why) => Got::Note(Row::History, why),
             }]
         });
+    }
+
+    fn ask_repair(&mut self, rules: &[String]) {
+        // With more, the text is cut in the smallest window.
+        const SHOWN: usize = 4;
+        let mut text = format!("{}\n\nOther programs were given rights to this folder, for example by \"Continue\" in Explorer. Since then they could have read or changed the history, and Task Control cannot tell whether they did.\n\nRepairing lets only administrators in again. Recording goes on with the history that is there.", self.place().dir.display());
+        if !rules.is_empty() {
+            text += "\n\nThese rules are removed, as another program could have made them. You can set them again:";
+            for rule in rules.iter().take(SHOWN) {
+                text += &format!("\n{rule}");
+            }
+            if rules.len() > SHOWN {
+                text += &format!("\nand {} more", rules.len() - SHOWN);
+            }
+        }
+        self.ask_tag(
+            ASK_REPAIR,
+            "Repair the data folder?",
+            text,
+            ("Repair", Look::Main),
+        );
     }
 
     fn ask_move(&mut self, plan: Plan) {
@@ -961,6 +990,9 @@ impl Settings {
                 text,
                 ("Use it", Look::Main),
             );
+        } else if plan.begin {
+            let text = format!("A new history begins in {to}.\n\nThe folder {from} stays as it is and is not used any more. The window closes for a moment.");
+            self.ask_tag(MOVE, "Begin a new history?", text, ("Begin", Look::Main));
         } else {
             let dumps = if plan.dumps {
                 ", with the memory dumps"
@@ -990,24 +1022,33 @@ impl Settings {
             return bar.y + bar.h + 8.0;
         }
         let place = self.place();
-        let first = match place.trouble {
+        let choose = (CHOOSE, "Choose another folder\u{2026}");
+        let (first, second) = match place.trouble {
             None => return r.y,
-            Some(Trouble::Rights) => (REPAIR, "Repair\u{2026}"),
-            Some(_) => (AGAIN, "Try again"),
+            // Nothing can be done with this one.
+            Some(Trouble::NotOurs(_)) if !place.given => (choose, (AGAIN, "Try again")),
+            Some(Trouble::Rights) => ((REPAIR, "Repair\u{2026}"), choose),
+            Some(_) => ((AGAIN, "Try again"), choose),
         };
-        let mut x = r.x;
-        let other = (STANDARD, "Use the standard folder\u{2026}");
-        for (part, text) in [Some(first), (!place.may_make()).then_some(other)]
-            .into_iter()
-            .flatten()
-        {
-            let look = if x == r.x { Look::Main } else { Look::Plain };
+        let second = (second.0 != CHOOSE || !place.given).then_some(second);
+        let standard = (STANDARD, "Use the standard folder\u{2026}");
+        let standard = (!place.may_make()).then_some(standard);
+        let (mut x, mut y) = (r.x, r.y + 4.0);
+        for (part, text) in [Some(first), second, standard].into_iter().flatten() {
+            let look = if part == first.0 {
+                Look::Main
+            } else {
+                Look::Plain
+            };
             let w = kit::button_width(g, text);
-            let at = rect(x, r.y + 4.0, w, 28.0);
+            if x > r.x && x + w > r.x + r.w {
+                (x, y) = (r.x, y + 34.0);
+            }
+            let at = rect(x, y, w, 28.0);
             kit::button(g, ui, id(part), at, text, look, self.placing.is_none(), t);
             x += w + 8.0;
         }
-        r.y + 40.0
+        y + 36.0
     }
 
     /// Lets Task Control stand in for Task Manager or ends that, and reads what is then.
@@ -1505,6 +1546,7 @@ impl Screen for Settings {
                 Got::Note(row, text) => self.note(row, text),
                 Got::Plan(Some(plan)) => self.ask_move(plan),
                 Got::Plan(None) => {}
+                Got::Rules(rules) => self.ask_repair(&rules),
             }
         }
         if reply == Reply::Failed {
@@ -2020,6 +2062,7 @@ mod tests {
             bytes: 3_328_599_654,
             dumps: true,
             there,
+            begin: false,
         }
     }
 
@@ -2042,11 +2085,20 @@ mod tests {
         // What helps depends on what is wrong and on whether there is another place.
         let e = r"E:\Task Control";
         let mut p = placed(e, false, Some(Trouble::Missing));
-        assert_eq!(buttons(&mut p), [AGAIN, STANDARD]);
+        assert_eq!(buttons(&mut p), [AGAIN, CHOOSE, STANDARD]);
         let mut p = placed(single::DATA_DIR, false, Some(Trouble::Rights));
-        assert_eq!(buttons(&mut p), [REPAIR]);
-        let mut p = placed(single::DATA_DIR, false, Some(Trouble::Unsafe));
+        assert_eq!(buttons(&mut p), [REPAIR, CHOOSE]);
+        let not_ours =
+            || Trouble::NotOurs(r"E:\Task Control\a.txt is not from Task Control".into());
+        let mut p = placed(e, false, Some(not_ours()));
+        assert_eq!(buttons(&mut p), [CHOOSE, AGAIN, STANDARD]);
+        assert!(p
+            .history_text()
+            .contains("a.txt is not from Task Control. So"));
+        let mut p = placed(e, true, Some(not_ours()));
         assert_eq!(buttons(&mut p), [AGAIN]);
+        let mut p = placed(single::DATA_DIR, false, Some(Trouble::Unsafe));
+        assert_eq!(buttons(&mut p), [AGAIN, CHOOSE]);
 
         // Choosing, a refusal, and the question. Nothing happens before its answer.
         let mut p = placed(single::DATA_DIR, false, None);
@@ -2089,10 +2141,23 @@ mod tests {
         // The repair tells what may have happened.
         let mut p = placed(single::DATA_DIR, false, Some(Trouble::Rights));
         p.on_event(&Event::Action(Row::History.id(REPAIR)));
+        assert!(
+            p.commands().is_empty() && p.busy.len() == 1,
+            "the rules are read first"
+        );
+        let id = p.busy.last().unwrap().0;
+        let rules = (1..=8).map(|n| format!("app{n}.exe: priority High"));
+        p.to.send(Got::Rules(rules.collect())).unwrap();
+        assert!(p.on_reply(id, Reply::Done));
         let Some(Cmd::Ask(d)) = p.commands().pop() else {
             panic!("no question");
         };
         assert!(d.text.contains("could have read or changed the history"));
+        assert!(
+            d.text.contains("app4.exe: priority High\nand 4 more"),
+            "{}",
+            d.text
+        );
         assert!(p.busy.is_empty());
 
         // While it moves: how far, a way back, and no clearing.
@@ -2169,15 +2234,22 @@ mod tests {
             let mut p = placed(single::DATA_DIR, false, Some(Trouble::Rights));
             p.ask_move(a_plan(false));
             p.ask_move(a_plan(true));
-            p.act(Row::History.id(REPAIR));
+            p.ask_move(Plan {
+                begin: true,
+                ..a_plan(false)
+            });
+            p.ask_repair(&[
+                "game.exe: priority High".into(),
+                "render.exe: processor cores".into(),
+            ]);
             p.act(Row::History.id(STANDARD));
             for (i, cmd) in p.commands().into_iter().enumerate() {
                 let Cmd::Ask(d) = cmd else { continue };
-                let mut g = Gfx::offscreen(700, 420, 96.0).expect("gfx");
+                let mut g = Gfx::offscreen(640, 560, 96.0).expect("gfx");
                 let mut ui = Ui::default();
                 g.begin(t.panel);
                 ui.begin();
-                d.draw(&mut g, &mut ui, (700.0, 420.0), false, &t);
+                d.draw(&mut g, &mut ui, (640.0, 560.0), false, &t);
                 assert!(!g.end());
                 let path = out_dir().join(format!("place-{name}-ask{i}.bmp"));
                 g.save_bmp(&path);

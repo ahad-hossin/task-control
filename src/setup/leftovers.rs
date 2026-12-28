@@ -272,6 +272,30 @@ pub(crate) fn data_files(dir: &Path) -> Done<Vec<DataFile>> {
     Ok(files)
 }
 
+/// Why this is not surely a data folder of ours, as the end of a sentence. `None`: it is one.
+pub(crate) fn not_ours(dir: &Path, needs_history: bool) -> Option<String> {
+    let look = || -> Done<Option<String>> {
+        let known = data_files(dir)?;
+        let subs = [dir.join(DUMP_DIR), dir.join(DRIVER_DIR)];
+        for folder in subs.iter().map(PathBuf::as_path).chain([dir]) {
+            if !fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir()) {
+                continue; // if it is there, it is found below as something else
+            }
+            for entry in fs::read_dir(folder).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let path = entry.path();
+                let sub = subs.contains(&path) && entry.file_type().is_ok_and(|t| t.is_dir());
+                if !sub && !known.iter().any(|f| f.path == path) {
+                    return Ok(Some(format!("{} is not from Task Control", path.display())));
+                }
+            }
+        }
+        let history = known.iter().any(|f| f.path == dir.join("history.db"));
+        Ok((needs_history && !history).then(|| "there is no history in it".into()))
+    };
+    look().unwrap_or_else(|e| Some(format!("it could not be read ({e})")))
+}
+
 /// The names that `db`, `app`, `single` and `measure` give.
 fn kind_of_history(name: &str) -> Option<&'static str> {
     let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit() || b == b'-');

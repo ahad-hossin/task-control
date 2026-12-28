@@ -53,6 +53,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::setup::{self, name};
+use crate::system::locks;
 
 /// The data folder unless the user has chosen another: see `place`. Fixed, not read from the environment: an elevated copy
 /// started from a normal one gets that program's environment.
@@ -433,17 +434,24 @@ pub(crate) fn hold(dir: &Path) -> std::result::Result<Owned<HANDLE>, Why> {
 /// one that others were let into (`Why::Rule`, `Why::Inherits`), and for no other.
 ///
 /// Until the last step the folder has a rule that `claim` refuses, so what ends in between leaves a
-/// folder that is not used.
+/// folder that is not used. `clean` runs before that step, when nobody else can change anything in
+/// the folder any more; its error is one of the repair.
 ///
-/// shortcut: a program that has opened the folder only to change its rights is not noticed; copy
-/// everything into a new folder instead if that has to be kept out too.
-pub(crate) fn repair(dir: &Path) -> std::result::Result<(), String> {
-    repair_as(dir, FOLDER_SDDL, |who| {
-        matches!(who, Who::Admins | Who::System)
-    })
+/// What another program has open keeps the rights it was opened with, also the one to change the
+/// rights. So the folder is not taken as long as anybody has something in it open.
+pub(crate) fn repair(dir: &Path, clean: &dyn Fn() -> Repaired) -> Repaired {
+    let trusted = |who| matches!(who, Who::Admins | Who::System);
+    repair_as(dir, FOLDER_SDDL, trusted, clean)
 }
 
-fn repair_as(dir: &Path, sddl: &str, trusted: fn(Who) -> bool) -> std::result::Result<(), String> {
+type Repaired = std::result::Result<(), String>;
+
+fn repair_as(
+    dir: &Path,
+    sddl: &str,
+    trusted: fn(Who) -> bool,
+    clean: &dyn Fn() -> Repaired,
+) -> Repaired {
     let folder = open_alone(dir)?;
     let owner = describe_handle(*folder.0, SE_FILE_OBJECT).map(|d| d.owner);
     if !folder.1 || !owner.is_some_and(trusted) || hold(dir).is_err() {
@@ -459,6 +467,10 @@ fn repair_as(dir: &Path, sddl: &str, trusted: fn(Who) -> bool) -> std::result::R
     each(dir, &|(h, is_dir), path| {
         give(**h, if *is_dir { sddl } else { &file }, path)
     })?;
+    // Nobody can open anything any more, so who has nothing open now stays out.
+    each(dir, &|(h, _), path| only_we_use(**h, path))?;
+    only_we_use(*folder.0, dir)?;
+    clean()?;
     give(*folder.0, sddl, dir)
 }
 
@@ -489,10 +501,7 @@ fn open_alone(path: &Path) -> std::result::Result<Opened, String> {
                 // An antivirus program holds it for a moment.
                 Err(e) if e.code() == ERROR_SHARING_VIOLATION.to_hresult() => {
                     if Instant::now() >= give_up {
-                        return Err(format!(
-                            "Another program is using {}. Close it and try again.",
-                            path.display()
-                        ));
+                        return Err(in_use(path));
                     }
                     std::thread::sleep(Duration::from_millis(50));
                 }
@@ -531,6 +540,26 @@ fn each(
         }
     }
     Ok(())
+}
+
+/// Sharing does not tell of a program that opened it only to change its rights; this does.
+fn only_we_use(h: HANDLE, path: &Path) -> Repaired {
+    let give_up = Instant::now() + Duration::from_secs(2);
+    loop {
+        let users = locks::users(h).map_err(setup::plain)?;
+        if users.iter().all(|pid| *pid == std::process::id()) {
+            return Ok(());
+        }
+        if Instant::now() >= give_up {
+            return Err(in_use(path));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn in_use(path: &Path) -> String {
+    let path = path.display();
+    format!("Another program is using {path}. Close it and try again.")
 }
 
 /// Sets owner and rules to exactly those of `sddl`.
@@ -1143,7 +1172,7 @@ pub(crate) mod tests {
         let real = firm(&dir);
         assert!(real.is_absolute() && real.ends_with("Data"));
         assert_eq!(
-            firm(&dir.to_string_lossy().to_uppercase()[..].as_ref()),
+            firm(dir.to_string_lossy().to_uppercase()[..].as_ref()),
             real
         );
 
@@ -1213,7 +1242,7 @@ pub(crate) mod tests {
         for file in &files {
             fs::write(file, "x").unwrap();
         }
-        let again = || repair_as(&dir, &good, |_| true);
+        let again = || repair_as(&dir, &good, |_| true, &|| Ok(()));
         let is_open = |path: &Path| {
             let rules = rights(path).rules.unwrap();
             rules.iter().any(|r| r.2 == Who::Users)
@@ -1240,7 +1269,7 @@ pub(crate) mod tests {
         fs::remove_dir(&link).unwrap();
         fs::remove_dir(&target).unwrap();
         // Not ours.
-        assert!(repair_as(&dir, &good, |_| false).is_err() && is_open(&dir));
+        assert!(repair_as(&dir, &good, |_| false, &|| Ok(())).is_err() && is_open(&dir));
 
         assert_eq!(again(), Ok(()));
         assert_eq!(rights(&dir), desc(&good));
@@ -1248,7 +1277,57 @@ pub(crate) mod tests {
         let file = desc(&good.replace("OICI", ""));
         assert!(files.iter().all(|f| rights(f) == file));
         assert_eq!(fs::read(&files[0]).unwrap(), b"x");
+
+        // What has to be done before it is used fails: it stays one that `claim` refuses.
+        let failed = repair_as(&dir, &good, |_| true, &|| Err("No.".into()));
+        assert_eq!(failed, Err("No.".into()));
+        assert!(is_open(&dir) && !is_open(&files[0]));
+        assert_eq!(again(), Ok(()));
+
+        // A program that may still change the rights, although nothing else tells of it.
+        for path in [&dir.join("dumps"), &files[0]] {
+            let mut other = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "single::tests::keeps_the_right",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(CHILD_VAR, path)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let said = std::io::BufReader::new(other.stdout.take().unwrap());
+            let mut lines = std::io::BufRead::lines(said).map_while(|l| l.ok());
+            assert!(lines.any(|l| l.contains("holds it")));
+            let said = again().unwrap_err();
+            assert!(said.contains(&*path.to_string_lossy()), "{said}");
+            assert!(is_open(&dir), "it must not be used");
+            drop(other.stdin.take());
+            other.wait().unwrap();
+        }
+        assert_eq!(again(), Ok(()));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "helper of the test above, in a process of its own"]
+    fn keeps_the_right() {
+        let Some(path) = std::env::var_os(CHILD_VAR) else {
+            return;
+        };
+        let (path, all) = (wide(path), FILE_SHARE_READ | FILE_SHARE_WRITE);
+        let flags = FILE_FLAG_BACKUP_SEMANTICS;
+        // SAFETY: `path` ends with NUL, and the handle is closed once.
+        let _held = unsafe {
+            let name = PCWSTR(path.as_ptr());
+            Owned::new(
+                CreateFileW(name, WRITE_DAC.0, all, None, OPEN_EXISTING, flags, None).unwrap(),
+            )
+        };
+        println!("holds it");
+        let _ = std::io::stdin().read_line(&mut String::new());
     }
 
     #[test]
@@ -1257,7 +1336,7 @@ pub(crate) mod tests {
         let dir = made("admin-repair", &format!("{FOLDER_SDDL}(A;OICI;FA;;;BU)")).unwrap();
         fs::write(dir.join("history.db"), "kept").unwrap();
         assert!(matches!(claim(&dir, false), Folder::Refused(Why::Rule)));
-        repair(&dir).unwrap();
+        repair(&dir, &|| Ok(())).unwrap();
         assert_eq!(rights(&dir), desc(FOLDER_SDDL));
         let file = rights(&dir.join("history.db"));
         assert_eq!(file, desc(&FOLDER_SDDL.replace("OICI", "")));
@@ -1271,7 +1350,7 @@ pub(crate) mod tests {
             &format!("O:{me}D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;{me})"),
         );
         let other = other.unwrap();
-        assert!(repair(&other).is_err());
+        assert!(repair(&other, &|| Ok(())).is_err());
         fs::remove_dir_all(&other).unwrap();
     }
 

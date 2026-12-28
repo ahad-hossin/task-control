@@ -19,7 +19,8 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
-use rusqlite::{ffi, Connection};
+use rusqlite::config::DbConfig;
+use rusqlite::{ffi, Connection, OpenFlags};
 use windows::core::{Owned, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::Storage::FileSystem::{
@@ -30,6 +31,7 @@ use windows::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOTE};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 
 use crate::apps::windows_dir;
+use crate::control::{self, Prio, Rule, RuleKind};
 use crate::db::{self, Db, OpenOutcome};
 use crate::dump;
 use crate::recorder::{lock, Notice, Reply, Shared, WriterMsg};
@@ -38,6 +40,7 @@ use crate::sensors::temps::property;
 use crate::setup::leftovers;
 use crate::setup::{self, name, STATE_KEY};
 use crate::single::{self, lower, same_path as same, wide, Folder, Why, DATA_DIR};
+use crate::ui::actions::prio_name;
 use crate::ui::fmt;
 
 /// The folder that is made in the one that the user chooses.
@@ -276,6 +279,8 @@ pub enum Trouble {
     Missing,
     /// Others have rights to it: `repair` helps.
     Rights,
+    /// The same, but it is not surely ours, and why: its rights are left alone.
+    NotOurs(String),
     /// This folder is a link, and the data folder is it or below it.
     Link(PathBuf),
     /// Anything else that makes it unsafe.
@@ -316,7 +321,10 @@ impl Place {
     pub(crate) fn refused(&mut self, why: Why) {
         self.trouble = Some(match why {
             Why::Open if !self.may_make() => Trouble::Missing,
-            Why::Rule | Why::Inherits => Trouble::Rights,
+            Why::Rule | Why::Inherits => match leftovers::not_ours(&self.dir, !self.standard) {
+                Some(why) => Trouble::NotOurs(why),
+                None => Trouble::Rights,
+            },
             Why::Link => {
                 Trouble::Link(single::link_in(&self.dir).unwrap_or_else(|| self.dir.clone()))
             }
@@ -329,7 +337,7 @@ impl Place {
         Some(match self.trouble.as_ref()? {
             Trouble::Missing => Notice::FolderMissing(dir),
             Trouble::Rights => Notice::FolderRights(dir),
-            Trouble::Link(_) | Trouble::Unsafe => Notice::FolderRefused(dir),
+            Trouble::NotOurs(_) | Trouble::Link(_) | Trouble::Unsafe => Notice::FolderRefused(dir),
         })
     }
 }
@@ -563,10 +571,21 @@ pub(crate) struct Plan {
     pub dumps: bool,
     /// A history is there already, as after `use_standard`: it is used, and nothing is copied.
     pub there: bool,
+    /// The data in `from` cannot be used, so nothing is copied and a new history begins.
+    pub begin: bool,
 }
 
 /// Whether the data in `from` can go into a folder in `chosen`, and how.
 pub(crate) fn plan(chosen: &Path, from: &Path) -> Done<Plan> {
+    look(chosen, from, true)
+}
+
+/// The same for another folder than one that cannot be used.
+pub(crate) fn plan_without(chosen: &Path, from: &Path) -> Done<Plan> {
+    look(chosen, from, false)
+}
+
+fn look(chosen: &Path, from: &Path, copy: bool) -> Done<Plan> {
     let (_held, chosen) = parent(chosen)?;
     if inside(&chosen, from) {
         return Err("This folder belongs to Task Control. Choose another one.".into());
@@ -586,7 +605,10 @@ pub(crate) fn plan(chosen: &Path, from: &Path) -> Done<Plan> {
     }
     let unfinished = Book::real().list(NEW).iter().any(|p| same(p, &to));
     let there = there(&to, unfinished, &|dir| single::ours(dir).is_ok())?;
-    let files = leftovers::data_files(from)?;
+    let files = match copy {
+        true => leftovers::data_files(from)?,
+        false => Vec::new(),
+    };
     let bytes = files.iter().map(|f| f.bytes).sum();
     if !there {
         room(bytes, db::free_bytes(&chosen))?;
@@ -597,6 +619,7 @@ pub(crate) fn plan(chosen: &Path, from: &Path) -> Done<Plan> {
         bytes,
         dumps: files.iter().any(|f| f.kind == leftovers::DUMPS),
         there,
+        begin: !copy && !there,
     })
 }
 
@@ -771,7 +794,7 @@ pub(crate) fn go(shared: &Arc<Shared>, agreed: &Plan) -> Done {
     let chosen = agreed.to.parent().ok_or("There is no such folder.")?;
     // Held to the end, and all of it looked at again: the question may have been open for long.
     let (_parent, _) = parent(chosen)?;
-    let now = plan(chosen, &agreed.from)?;
+    let now = look(chosen, &agreed.from, !agreed.begin)?;
     if now.there != agreed.there {
         return Err("The folder has changed. Choose it again.".into());
     }
@@ -789,15 +812,30 @@ pub(crate) fn go(shared: &Arc<Shared>, agreed: &Plan) -> Done {
             empty: leftovers::delete_left,
             at: Arc::new(|_| Ok(())),
         };
-        carry(&way, shared, &now)?;
+        match agreed.begin {
+            true => begin(&way, &now)?,
+            false => carry(&way, shared, &now)?,
+        }
     }
     drop(claim);
     let news = match agreed.there {
         true => "This history is used now, and recording goes on.",
+        false if agreed.begin => "A new history begins here, and recording goes on.",
         false => "The history has moved, and recording goes on.",
     };
     begin_again(shared, news);
     Ok(())
+}
+
+/// A new, empty folder instead of one that cannot be used. The next start makes the history in it.
+fn begin(way: &Way, plan: &Plan) -> Done {
+    // What a move has left there is no whole history.
+    if way.book.list(NEW).iter().any(|p| same(p, &plan.to)) {
+        (way.empty)(&plan.to)?;
+        way.book.remove(NEW, &plan.to)?;
+    }
+    let _held = (way.make)(&plan.to)?;
+    way.book.leave(&plan.from, &plan.to)
 }
 
 /// The two folders of a `Plan` by their `firm_path`.
@@ -1043,10 +1081,71 @@ pub(crate) fn use_standard(shared: &Shared, place: &Place) -> Done {
     Ok(())
 }
 
-/// Sets the rights of the folder again and begins again.
+/// The rules that `take_rules` takes, in words, for the question before `repair`. They are read from
+/// a file that others can still change.
+pub(crate) fn rules_to_go(place: &Place) -> Vec<String> {
+    let file = place.dir.join("history.db");
+    let read = || -> rusqlite::Result<Vec<Rule>> {
+        let conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        control::rules_of_ours_alone(&conn)
+    };
+    let words = |r: Rule| {
+        let app = r.path.rsplit('\\').next().unwrap_or_default().to_string();
+        match Prio::from_stored(r.value).filter(|_| r.kind == RuleKind::Priority) {
+            Some(prio) => format!("{app}: priority {}", prio_name(prio)),
+            None => format!("{app}: processor cores"),
+        }
+    };
+    read().unwrap_or_default().into_iter().map(words).collect()
+}
+
+/// Windows has the other rules too, and one that it does not have is not carried out. Priority and
+/// cores are in the history alone: any program could have written them there, to be carried out with
+/// our rights.
+fn take_rules(dir: &Path) -> rusqlite::Result<()> {
+    let file = dir.join("history.db");
+    if !file.exists() {
+        return Ok(());
+    }
+    let conn = Connection::open(file)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
+    // We make neither. A trigger could put back what is deleted here.
+    let sql = "SELECT type,name FROM sqlite_master WHERE type IN ('trigger','view')";
+    let foreign: Vec<(String, String)> = conn
+        .prepare(sql)?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (kind, name) in foreign {
+        conn.execute_batch(&format!("DROP {kind} \"{}\"", name.replace('"', "\"\"")))?;
+    }
+    for rule in control::rules_of_ours_alone(&conn)? {
+        conn.execute("DELETE FROM rule WHERE id=?1", [rule.id])?;
+    }
+    if !control::rules_of_ours_alone(&conn)?.is_empty() {
+        return Err(rusqlite::Error::StatementChangedRows(0));
+    }
+    // The whole file is checked at the next start, whatever it says of itself.
+    conn.execute("UPDATE meta SET value=0 WHERE key='clean'", [])?;
+    Ok(())
+}
+
+/// Sets the rights of the folder again, takes the rules and begins again.
 pub(crate) fn repair(shared: &Shared, place: &Place) -> Done {
     nothing_suspended(shared)?;
-    single::repair(&place.dir)?;
+    // Again after nobody else can add anything.
+    let ours = || match leftovers::not_ours(&place.dir, !place.standard) {
+        Some(why) => Err(format!(
+            "This folder is not repaired: {why}. Choose another one."
+        )),
+        None => Ok(()),
+    };
+    ours()?;
+    single::repair(&place.dir, &|| {
+        ours()?;
+        take_rules(&place.dir).map_err(|e| {
+            format!("The rules in the history could not be removed, so it is not used. {e}")
+        })
+    })?;
     begin_again(
         shared,
         "Repaired. Only administrators can open the folder, and recording goes on.",

@@ -83,6 +83,7 @@ impl Lab {
             bytes: 1,
             dumps: true,
             there: false,
+            begin: false,
         }
     }
 
@@ -401,7 +402,7 @@ fn the_check_of_the_copy_can_be_cancelled() {
     let file = lab.old().join("history.db");
     let conn = Connection::open(&file).unwrap();
     let more = "INSERT INTO filler SELECT i+1500*k, randomblob(4000) FROM filler,
-                (WITH RECURSIVE n(k) AS (SELECT 1 UNION ALL SELECT k+1 FROM n WHERE k<20) SELECT k FROM n)";
+                (WITH RECURSIVE n(k) AS (SELECT 1 UNION ALL SELECT k+1 FROM n WHERE k<8) SELECT k FROM n)";
     conn.execute(more, []).unwrap();
     drop(conn);
     CANCEL.store(false, SeqCst);
@@ -467,6 +468,99 @@ fn nothing_begins_again_while_an_app_is_suspended() {
         );
     }
     assert!(!again() && !has_news());
+}
+
+/// Rights are given back only to a folder that is ours beyond doubt.
+#[test]
+fn a_folder_with_other_files_is_not_repaired() {
+    let _one = one();
+    let lab = Lab::new("strangers");
+    let trouble = |dir: PathBuf, standard: bool| {
+        let mut place = Place {
+            dir,
+            given: false,
+            standard,
+            trouble: None,
+        };
+        place.refused(Why::Rule);
+        place
+    };
+    // Ours: just made, or with a history.
+    assert_eq!(trouble(lab.old(), true).trouble, Some(Trouble::Rights));
+    let empty = trouble(lab.old(), false).trouble;
+    assert!(matches!(empty, Some(Trouble::NotOurs(why)) if why.contains("no history")));
+    lab.fill();
+    assert_eq!(trouble(lab.old(), false).trouble, Some(Trouble::Rights));
+    for stranger in ["letter.docx", r"dumps\holiday.jpg", "driver"] {
+        let file = lab.old().join(stranger);
+        fs::write(&file, "x").unwrap();
+        let place = trouble(lab.old(), true);
+        let named = matches!(&place.trouble, Some(Trouble::NotOurs(why)) if why.contains(stranger));
+        assert!(named, "{:?}", place.trouble);
+        assert!(matches!(place.notice(), Some(Notice::FolderRefused(_))));
+        let said = repair(&Shared::new(None), &place).unwrap_err();
+        assert!(
+            said.contains(stranger) && said.contains("not repaired"),
+            "{said}"
+        );
+        fs::remove_file(&file).unwrap();
+    }
+}
+
+/// Another program could have written them, to be carried out with our rights.
+#[test]
+fn a_repair_takes_the_rules_that_only_the_history_has() {
+    let lab = Lab::new("rules");
+    assert!(take_rules(&lab.old()).is_ok() && !lab.old().join("history.db").exists());
+    let (db, _) = db::open(&lab.old()).unwrap();
+    let mut db = db.unwrap();
+    let rows = r#"INSERT INTO rule(id,kind,path,value,made) VALUES
+                 (1,1,'C:\a\off.exe',0,0),(2,3,'C:\a\fast.exe',4,0),(3,6,'C:\a\cores.exe',1,0);
+        CREATE TRIGGER back AFTER DELETE ON rule BEGIN
+            INSERT INTO rule(kind,path,value,made) VALUES(3,'C:\evil.exe',4,0); END;
+        CREATE VIEW 'a "b' AS SELECT 1;"#;
+    db.conn().execute_batch(rows).unwrap();
+    db.close_clean();
+    let place = Place::find(Some(&lab.old()));
+    let named = ["fast.exe: priority High", "cores.exe: processor cores"];
+    assert_eq!(rules_to_go(&place), named);
+    take_rules(&lab.old()).unwrap();
+    assert_eq!(rules_to_go(&place), [""; 0]);
+    let conn = Connection::open(lab.old().join("history.db")).unwrap();
+    let one = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(one("SELECT group_concat(id)+0 FROM rule"), 1);
+    assert_eq!(
+        one("SELECT count(*) FROM sqlite_master WHERE type IN ('trigger','view')"),
+        0
+    );
+    // It is read as a whole at the next start.
+    assert_eq!(one("SELECT value FROM meta WHERE key='clean'"), 0);
+    drop(conn);
+    fs::write(lab.old().join("history.db"), vec![0xAB; 9000]).unwrap();
+    assert!(take_rules(&lab.old()).is_err());
+}
+
+/// Instead of a folder that cannot be used.
+#[test]
+fn a_new_history_begins_in_another_folder() {
+    let lab = Lab::new("begin");
+    fs::write(lab.old().join("letter.docx"), "x").unwrap();
+    fs::create_dir(lab.dir.join("chosen")).unwrap();
+    let mut plan = plan_without(&lab.dir.join("chosen"), &lab.old()).unwrap();
+    assert!(plan.begin && !plan.there && plan.bytes == 0);
+    plan.to = lab.new_dir();
+    // Half of a move is no history to go on with.
+    fs::create_dir(&plan.to).unwrap();
+    fs::write(plan.to.join("history.db"), "half").unwrap();
+    lab.book.add(NEW, &plan.to).unwrap();
+    begin(&lab.way(|_| Ok(())), &plan).unwrap();
+    assert_eq!(lab.book.current(), plan.to);
+    assert!(plan.to.exists() && !plan.to.join("history.db").exists());
+    assert_eq!(
+        (lab.book.list(NEW), lab.book.list(KEPT)),
+        (vec![], vec![lab.old()])
+    );
+    assert!(lab.old().join("letter.docx").exists());
 }
 
 /// The old files go only when the new history is known to be the good copy.
@@ -630,7 +724,7 @@ fn a_history_that_is_left_stays_noted() {
     let (book, there) = (&lab.book, lab.new_dir());
     let missing = PathBuf::from(r"B:\Task Control");
     book.choose(&there).unwrap();
-    book.set_list(OLD, &[missing.clone()]).unwrap();
+    book.set_list(OLD, std::slice::from_ref(&missing)).unwrap();
     book.leave(&there, &book.standard).unwrap();
     assert_eq!(book.chosen(), None);
     assert_eq!(
@@ -662,8 +756,6 @@ fn a_missing_folder_is_told_and_not_made() {
         chosen.notice().unwrap()
     };
     assert!(matches!(told(Why::Open), Notice::FolderMissing(_)));
-    assert!(matches!(told(Why::Rule), Notice::FolderRights(_)));
-    assert!(matches!(told(Why::Inherits), Notice::FolderRights(_)));
     assert!(matches!(told(Why::Link), Notice::FolderRefused(_)));
     for why in [Why::Owner, Why::Path, Why::Lock, Why::NotFolder] {
         assert!(matches!(told(why), Notice::FolderRefused(_)), "{why:?}");

@@ -742,6 +742,23 @@ impl Drop for Load {
     }
 }
 
+/// The stored rules that Windows does not have, so that nothing tells whether we made them.
+pub(crate) fn rules_of_ours_alone(conn: &Connection) -> rusqlite::Result<Vec<Rule>> {
+    // Not in version 1.
+    let sql = "SELECT count(*) FROM sqlite_master WHERE name='rule'";
+    if conn.query_row(sql, [], |r| r.get::<_, i64>(0))? == 0 {
+        return Ok(Vec::new());
+    }
+    let mut rules = stored(conn)?.0;
+    rules.retain(|r| ours_alone(r.kind));
+    Ok(rules)
+}
+
+/// Windows has nothing to compare them with.
+fn ours_alone(kind: RuleKind) -> bool {
+    matches!(kind, RuleKind::Priority | RuleKind::Cores)
+}
+
 fn stored(conn: &Connection) -> rusqlite::Result<Stored> {
     let mut stmt = conn.prepare("SELECT id,kind,path,value,undo,origin FROM rule ORDER BY id")?;
     let rows = stmt.query_map([], |r| {
@@ -1663,9 +1680,7 @@ impl Worker {
         }
         let has = |kind, path: &str| found.whole.iter().any(|(k, p)| *k == kind && same(p, path));
         for (_, rule) in &mut self.rules {
-            // Priority and cores are ours alone: Windows has nothing to compare them with.
-            let ours = matches!(rule.kind, RuleKind::Priority | RuleKind::Cores);
-            rule.holds = ours || has(rule.kind, &rule.path);
+            rule.holds = ours_alone(rule.kind) || has(rule.kind, &rule.path);
         }
         for (kind, path) in &found.whole {
             // We were ended before it was stored, or the history was lost. The user has to see it.
