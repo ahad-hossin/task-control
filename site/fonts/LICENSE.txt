@@ -1,6 +1,7 @@
-The fonts in this folder hold only the characters the page needs. Both families are under the SIL Open Font License 1.1, below.
+The fonts in this folder hold only the characters the page needs. All three families are under the SIL Open Font License 1.1, below.
 
 Copyright 2018 The Crimson Pro Project Authors (https://github.com/Fonthausen/CrimsonPro)
+Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic)
 Copyright 2022 The Instrument Sans Project Authors (https://github.com/Instrument/instrument-sans)
 
 
