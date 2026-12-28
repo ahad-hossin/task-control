@@ -12,7 +12,9 @@ A light Windows 11 task manager with permanent history, written in Rust.
 - Estimate electricity use and cost per app
 - Replace Windows Task Manager, if you choose to
 
-It makes no network requests. History stays on your PC.
+It makes no network requests unless you turn on updates. History stays on your PC.
+
+Updates are not available until the first release.
 
 ## Targets
 

@@ -28,7 +28,7 @@ slowdown finder; crash and restart log; startup apps; services; disk health; fil
 accent colors; custom shortcuts; pause; Task Manager replacement; the eight
 advanced features in section 18.
 
-**Out:** remote PCs, AI/MCP, online insights and threat checks, licensing, auto-update, other languages,
+**Out:** remote PCs, AI/MCP, online insights and threat checks, licensing, updates that install without being asked, other languages,
 mascot, external widgets, drag-and-drop customization, custom alert popups, Do Not Disturb, first network
 connection event, disabling or blocking a whole publisher, tray gauges, graph pins, idle shading,
 Admin Lock, battery monitoring.
@@ -42,7 +42,7 @@ Admin Lock, battery monitoring.
 - **CPU cores for an app:** limit an app to chosen logical processors, optionally kept each time it starts.
 - **Memory dump:** save a process's memory to a file. The file may hold passwords, so the program warns first.
 
-The app makes no network requests.
+The app makes no network requests unless the user turns on updates (section 19).
 
 ## 3. Structure
 
@@ -435,3 +435,46 @@ owner's PC:
 
 **Stored data stays compatible.** Packed rows carry a format version and a field mask, so later phases can add
 fields without rewriting old history.
+
+## 19. Updates
+
+Updates are not available until the first release: the program carries no key and no address yet, so it
+never asks the network. Making the keys and the public place for releases comes before it.
+
+**What is asked.** Updates are off until the user turns them on, and only the installed copy takes them. It
+looks once a day; only "no connection" is tried again after an hour. A new version is stored and named in one
+tray message. Nothing is downloaded before the user asks for it. A release is two fixed files in the releases of
+a public GitHub repository that holds only the finished program: `update.txt` and `taskcontrol.exe`. GitHub
+sees the internet address of the PC, and nothing else: no version and no ID.
+
+**How it is asked.** A short-lived child process without administrator rights does the network part with
+WinHTTP, and what it returns is treated as untrusted. HTTPS on port 443 only, TLS 1.2 or 1.3, the user's proxy
+(one that needs a password is not supported), no cookies, no sign-in. It follows at most 5 redirects, only to
+`github.com` and names ending in `.githubusercontent.com`.
+
+**What is believed.** `update.txt` is at most 8 KB. Its first line is the signature of all the rest (ECDSA
+P-256 with SHA-256, as 128 hex digits); then `Task Control update 1`, `version`, `size`, `sha256`,
+`min_schema` and one `new` line for each thing that is new. It names no address. A version is offered only if
+it is newer than the program and not older than the highest signed version that was seen. If the history of
+this PC is older than `min_schema`, the version has to be installed by hand.
+
+**Installing.** The program is downloaded into its own folder, which only administrators change, as
+`taskcontrol.update.exe` (at most 32 MB). Its size and hash are checked through a handle that stays open, so
+that what was checked is what starts. It then installs itself with `--install --quiet`. An update is refused
+while an app is suspended or being uninstalled, a memory dump is saved or the data is moved.
+
+**The way back** exists only during the installation. The new copy has to report that it runs and whether the
+history is open, within 5 minutes. If it ends, does not answer, or cannot take over a history that had to be
+changed, it is closed, the history from before (`history.v<N>.bak`) is put back and the old program is
+restored and started. The newer history file is kept under another name; what was recorded in between is only
+there. After a successful update there is no automatic way back. After a power cut late in the installation the
+new version stays.
+
+**Keys.** The program carries two public keys, a main and a spare one; either is enough. The private keys are
+password-protected files outside the repository, the spare one kept elsewhere. A lost or leaked main key is
+replaced by a release signed with the spare. With both lost, everyone installs by hand. Whoever has a signing
+key and the GitHub account can run code as administrator on every PC that installs the update.
+
+**Releases.** `tools/release.ps1 -NewKey` makes a key. Otherwise it builds, signs and checks a release from a
+clean `main` with the program's own code, into `.claude/cache/release/<version>`. It uploads nothing. A bad
+release is replaced by a higher version, never withdrawn. Someone who only withholds updates is not noticed.

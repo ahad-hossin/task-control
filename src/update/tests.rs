@@ -925,3 +925,23 @@ fn admin_a_child_uses_the_proxy_of_the_user() {
     }
     panic!("the child did not ask the proxy");
 }
+
+/// For `tools/release.ps1`: would installed copies take the release in the folder `TC_RELEASE`?
+/// `TC_RELEASE_KEY`: the key they have, if this build no longer carries it.
+#[test]
+#[ignore = "started by tools/release.ps1"]
+fn release_folder() {
+    let folder = std::env::var_os("TC_RELEASE").expect("TC_RELEASE names the folder");
+    let folder = std::path::PathBuf::from(folder);
+    let other = std::env::var("TC_RELEASE_KEY").ok();
+    let other = other.map(|hex| bytes::<64>(hex.as_bytes()).expect("TC_RELEASE_KEY"));
+    let keys = other.as_ref().map_or(KEYS, std::slice::from_ref);
+    let text = std::fs::read(folder.join("update.txt")).unwrap();
+    let news =
+        verify(&text, keys).expect("update.txt is not signed by a trusted key, or unreadable");
+    assert_eq!(news.version, Version::ours());
+    assert!(news.min_schema <= db::VERSION);
+    let mut exe = File::open(folder.join("taskcontrol.exe")).unwrap();
+    assert_eq!(exe.metadata().unwrap().len(), news.size);
+    assert_eq!(crate::facts::sha256(&mut exe), Some(news.sha256));
+}
