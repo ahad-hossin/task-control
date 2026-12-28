@@ -68,6 +68,11 @@ const TOOLS: &str = r#"[
 ]"#;
 
 pub fn run() -> i32 {
+    run_with(&|bytes| pipe::ask(pipe::NAME, bytes))
+}
+
+/// `send` takes a request to the running program and brings its answer.
+pub(super) fn run_with(send: &impl Fn(&[u8]) -> Result<Vec<u8>, Absent>) -> i32 {
     let key = std::env::var(KEY_VARIABLE).ok().and_then(|k| key_of(&k));
     let ask = move |ask: Ask| -> Answer {
         let none = |status| Ok((status, String::new()));
@@ -77,7 +82,7 @@ pub fn run() -> i32 {
         let Some(bytes) = wire::encode(&key, &ask) else {
             return none(Status::Bad);
         };
-        let reply = pipe::ask(pipe::NAME, &bytes)?;
+        let reply = send(&bytes)?;
         match wire::decode_answer(&reply) {
             Some((status, json)) => Ok((status, json.to_string())),
             None => none(Status::Failed),
@@ -243,8 +248,12 @@ fn call(params: Option<&JsonObject>, ask: &dyn Fn(Ask) -> Answer) -> Result<Stri
             let space = if json.is_empty() { "" } else { " " };
             content(&format!("{why}{space}{json}"), true)
         }
-        Err(Absent) => content(
-            "Task Control is not running, or AI access is switched off in it. Ask the user to open Task Control.",
+        Err(Absent::NotRunning) => content(
+            "Task Control is not running. Ask the user to open it.",
+            true,
+        ),
+        Err(Absent::Off) => content(
+            "Task Control is running, but AI access is switched off or not available in it. Ask the user to look in its Settings, under Your AI.",
             true,
         ),
     })
@@ -616,7 +625,7 @@ mod tests {
     }
 
     fn out(line: &str) -> String {
-        say(line, Err(Absent)).0.expect(line)
+        say(line, Err(Absent::NotRunning)).0.expect(line)
     }
 
     const META: &str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"c","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}"#;
@@ -669,7 +678,7 @@ mod tests {
             out(r#"{"id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#);
         assert!(newest.contains(r#""protocolVersion":"2025-11-25""#));
         let ready = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
-        assert_eq!(say(ready, Err(Absent)).0, None);
+        assert_eq!(say(ready, Err(Absent::NotRunning)).0, None);
         assert_eq!(
             out(r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#),
             r#"{"jsonrpc":"2.0","id":2,"result":{}}"#
@@ -702,7 +711,7 @@ mod tests {
             let line = format!(
                 r#"{{"id":1,"method":"tools/call","params":{{"name":"{name}","arguments":{args}}}}}"#
             );
-            let asked = say(&line, Err(Absent)).1;
+            let asked = say(&line, Err(Absent::NotRunning)).1;
             assert_eq!(asked.len(), 1, "{name}");
             assert!(wire::encode(&[0; 16], &asked[0]).is_some(), "{name}");
             tags.push(asked[0].tag());
@@ -828,14 +837,17 @@ mod tests {
             assert!(out(bad).contains("-32600"), "{bad}");
         }
         assert!(out(r#"{"id":1,"method":"no/such"}"#).contains("-32601"));
-        assert_eq!(say(r#"{"id":1,"result":{}}"#, Err(Absent)).0, None);
+        assert_eq!(
+            say(r#"{"id":1,"result":{}}"#, Err(Absent::NotRunning)).0,
+            None
+        );
 
         let mut input = vec![b'x'; 3 * MAX_INPUT];
         input.extend(
             b"\n\xff\n\r\n{\"id\":1,\"method\":\"ping\"}\r\n{\"id\":2,\"method\":\"ping\"}",
         );
         let mut answers = Vec::new();
-        serve(input.as_slice(), &mut answers, &|_| Err(Absent));
+        serve(input.as_slice(), &mut answers, &|_| Err(Absent::NotRunning));
         let answers = String::from_utf8(answers).unwrap();
         let answers: Vec<_> = answers.split_terminator('\n').collect();
         assert_eq!(answers.len(), 4, "{answers:?}");

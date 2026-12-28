@@ -32,7 +32,7 @@ use windows::Win32::System::SystemInformation::{
 };
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
-    WaitForMultipleObjects, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    SetEvent, WaitForMultipleObjects, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
@@ -139,7 +139,47 @@ pub struct Caller {
 
 /// There is no server of ours to talk to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Absent;
+pub enum Absent {
+    NotRunning,
+    /// Task Control runs, but AI access is switched off in it or not to be had.
+    Off,
+}
+
+fn absent() -> Absent {
+    if single::running(single::SHOW_EVENT) {
+        Absent::Off
+    } else {
+        Absent::NotRunning
+    }
+}
+
+/// What ends the server, also in the middle of a connection.
+pub struct Stop(Owned<HANDLE>);
+
+// SAFETY: an event handle is a number valid in every thread.
+unsafe impl Send for Stop {}
+unsafe impl Sync for Stop {}
+
+impl Stop {
+    pub fn new() -> Option<Arc<Stop>> {
+        Some(Arc::new(Stop(new_event()?)))
+    }
+
+    pub fn handle(&self) -> HANDLE {
+        *self.0
+    }
+
+    pub fn set(&self) {
+        // SAFETY: the handle is open. With a valid one this does not fail.
+        let _ = unsafe { SetEvent(*self.0) };
+    }
+
+    /// Waits so long. True, and at once, when it is to stop.
+    pub fn wait(&self, at_most: Duration) -> bool {
+        let end = Some(Instant::now() + at_most);
+        !matches!(wait(&[*self.0], end), Err(Cut::Late))
+    }
+}
 
 impl Server {
     /// `sddl` is `rights()`, except in tests.
@@ -309,7 +349,12 @@ pub fn ask(name: &str, bytes: &[u8]) -> Result<Vec<u8>, Absent> {
 
 /// Sends nothing before it is certain that `owner` owns the pipe. Only a program with administrator
 /// rights can make Administrators the owner.
-fn talk(name: &str, bytes: &[u8], owner: Who, limit: Duration) -> Result<Vec<u8>, Absent> {
+pub(super) fn talk(
+    name: &str,
+    bytes: &[u8],
+    owner: Who,
+    limit: Duration,
+) -> Result<Vec<u8>, Absent> {
     let end = Instant::now() + limit;
     let name = wide(name);
     let name = PCWSTR(name.as_ptr());
@@ -341,11 +386,11 @@ fn talk(name: &str, bytes: &[u8], owner: Who, limit: Duration) -> Result<Vec<u8>
                     std::thread::sleep(Duration::from_millis(10));
                 }
             }
-            Err(_) => return Err(Absent),
+            Err(_) => return Err(absent()),
         }
     };
     if describe_handle(*pipe, SE_KERNEL_OBJECT).is_none_or(|d| d.owner != owner) {
-        return Err(Absent);
+        return Err(absent());
     }
     let answer = new_event().and_then(|event| {
         send(*pipe, *event, None, end, bytes).ok()?;
@@ -647,7 +692,7 @@ fn long_path(path: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
@@ -670,7 +715,7 @@ mod tests {
         DELETE, FILE_SHARE_DELETE, FILE_SHARE_WRITE, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
     };
     use windows::Win32::System::Ioctl::FSCTL_REQUEST_BATCH_OPLOCK;
-    use windows::Win32::System::Threading::{GetProcessHandleCount, SetEvent, CREATE_NO_WINDOW};
+    use windows::Win32::System::Threading::{GetProcessHandleCount, CREATE_NO_WINDOW};
     use windows::Win32::System::IO::DeviceIoControl;
 
     use crate::single::tests::{run_child_unelevated, CHILD_VAR};
@@ -679,14 +724,14 @@ mod tests {
     const CHILD: &str = "ai::pipe::tests::child";
     const MS: fn(u64) -> Duration = Duration::from_millis;
 
-    fn new_name() -> String {
+    pub(in crate::ai) fn new_name() -> String {
         static N: AtomicU32 = AtomicU32::new(0);
         let n = N.fetch_add(1, Ordering::Relaxed);
         format!(r"\\.\pipe\TaskControl.Test.{}.{n}", std::process::id())
     }
 
     /// This process came over the network, as a build machine's may have.
-    fn from_network() -> bool {
+    pub(in crate::ai) fn from_network() -> bool {
         let (mut sid, mut yes) = ([0u32; 17], BOOL(0));
         let mut len = size_of_val(&sid) as u32;
         let to = PSID(sid.as_mut_ptr() as _);
@@ -698,7 +743,7 @@ mod tests {
     }
 
     /// The real rules, but owned by the user, which needs no administrator rights.
-    fn test_rights() -> String {
+    pub(in crate::ai) fn test_rights() -> String {
         let user = user_sid().unwrap();
         let rules = rules(&user);
         let rules = if from_network() {
@@ -709,22 +754,6 @@ mod tests {
         format!("O:{user}{rules}")
     }
 
-    /// The stop event, for two threads.
-    struct Stop(Owned<HANDLE>);
-    unsafe impl Send for Stop {}
-    unsafe impl Sync for Stop {}
-    impl Stop {
-        fn new() -> Arc<Stop> {
-            Arc::new(Stop(new_event().unwrap()))
-        }
-        fn handle(&self) -> HANDLE {
-            *self.0
-        }
-        fn set(&self) {
-            unsafe { SetEvent(self.handle()) }.unwrap();
-        }
-    }
-
     /// A server in its own thread, until it is stopped.
     struct Running {
         name: String,
@@ -733,7 +762,7 @@ mod tests {
     }
     impl Running {
         fn new(sddl: &str, mut each: impl FnMut(Conn) + Send + 'static) -> Running {
-            let (name, stop) = (new_name(), Stop::new());
+            let (name, stop) = (new_name(), Stop::new().unwrap());
             let mut server = Server::open(&name, sddl).unwrap();
             let until = stop.clone();
             let thread = thread::spawn(move || {
@@ -981,7 +1010,7 @@ mod tests {
 
     #[test]
     fn the_translator_tells_only_our_server() {
-        assert_eq!(ask(&new_name(), b"secret"), Err(Absent));
+        assert_eq!(ask(&new_name(), b"secret"), Err(absent()));
         let (tx, rx) = mpsc::channel();
         let server = Running::new(&test_rights(), move |conn| {
             if let Some(bytes) = conn.read() {
@@ -989,7 +1018,7 @@ mod tests {
             }
         });
         // It is the user's own, as that of any program of the user would be.
-        assert_eq!(ask(&server.name, b"secret"), Err(Absent));
+        assert_eq!(ask(&server.name, b"secret"), Err(absent()));
         let _ = say(&server.name, b"first");
         assert_eq!(rx.recv().unwrap(), b"first");
         server.end();
@@ -1109,7 +1138,7 @@ mod tests {
 
         // Set before, and never a server that waits for good.
         let mut server = Server::open(&new_name(), &sddl).unwrap();
-        let stop = Stop::new();
+        let stop = Stop::new().unwrap();
         stop.set();
         assert!(server.next(stop.handle()).is_none());
         assert!(server.next(HANDLE::default()).is_none());
@@ -1204,7 +1233,7 @@ mod tests {
         match mode {
             "echo" => assert_eq!(say(name, b"hello").unwrap(), b"hello"),
             // The server hangs up without an answer, or is gone already.
-            "gone" => assert!([failed, Err(Absent)].contains(&say(name, b"hello"))),
+            "gone" => assert!([failed, Err(absent())].contains(&say(name, b"hello"))),
             "leave" => drop(translator(name, "late").id()),
             "late" => {
                 sleep(MS(1500));

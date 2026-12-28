@@ -43,12 +43,17 @@ fn starts_and_lists_its_tools() {
     assert!(answers[1].contains(r#""name":"overview""#));
 }
 
-/// The test build of the pipe's name is not used by the real program, so this must not run while
-/// Task Control with AI access is on.
+/// Also while the user's own Task Control runs, which hears of it only if AI access is on there: then
+/// it gets a key that it does not know, and refuses it without a word to the user.
 #[test]
-#[ignore = "needs pipe::ask (T3) and Task Control not running"]
-fn a_call_without_task_control_says_so() {
+fn a_call_without_access_says_so() {
     let answers = talk(&[HELLO, READY, CALL]);
     assert_eq!(answers.len(), 2, "{answers:?}");
-    assert!(answers[1].contains("not running"), "{}", answers[1]);
+    assert!(answers[1].contains(r#""isError":true"#), "{}", answers[1]);
+    let why = [
+        "Task Control is not running",
+        "AI access is switched off",
+        "did not accept this AI's key",
+    ];
+    assert!(why.iter().any(|w| answers[1].contains(w)), "{}", answers[1]);
 }

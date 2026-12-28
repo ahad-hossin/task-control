@@ -67,6 +67,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::ai;
 use crate::place;
 use crate::recorder::{lock, Notice, Query, Shared, WriterMsg};
 use crate::sample::SamplerCmd;
@@ -183,6 +184,9 @@ fn run(shared: Arc<Shared>, show: HANDLE, dpi: Option<u32>, stop: Box<dyn FnOnce
         let power = RegisterSuspendResumeNotification(HANDLE(hwnd.0), DEVICE_NOTIFY_WINDOW_HANDLE);
         ctl.shared.ui_hwnd.store(hwnd.0 as isize, Relaxed);
         ctl.shortcuts();
+        // The settings may have been read before there was a window to tell.
+        ai::follow(&ctl.shared);
+        ai::decide::refresh(&ctl.shared);
         // Also shows the notices from before there was a window to post to.
         ctl.add_icon();
 
@@ -349,6 +353,7 @@ impl Controller {
             WM_TICK => self.pass_on(msg, w, l),
             WM_SETTINGS => {
                 self.shortcuts();
+                ai::follow(&self.shared);
                 self.pass_on(msg, w, l);
             }
             WM_KEYS if w.0 != 0 => self.release_keys(),
@@ -412,6 +417,8 @@ impl Controller {
             Window::close(main);
         }
         self.tray(NIM_DELETE, &self.icon_data(NOTIFY_ICON_DATA_FLAGS(0)));
+        // First, while the writer can still take what it has to store.
+        ai::stop();
         stop();
     }
 

@@ -1,6 +1,6 @@
 //! What the AI can read, as JSON. All of `Shared` it can reach is in here. T4.
 //!
-//! Nothing here changes anything but `flag`. A list gives at most one page; its `next` goes back
+//! Nothing here changes anything but `flag`, and `came` and `log` for the client itself. A list gives at most one page; its `next` goes back
 //! as `after`. Every function blocks, and a failed read says so in `error`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -17,11 +17,13 @@ use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
+use crate::ai::clients;
 use crate::ai::flags::{self, No};
 use crate::ai::json::{shown, Obj, Page, Pc};
 use crate::ai::net;
+use crate::ai::pipe::Caller;
 use crate::ai::wire::Status;
-use crate::ai::{About, Flag, FlagState, Level, NewFlag, Subject, Suggest};
+use crate::ai::{About, Client, ClientState, Flag, FlagState, Level, NewFlag, Subject, Suggest};
 use crate::apps::{fold, is_file_path, AppMeta};
 use crate::control;
 use crate::events::store::{self, Filter};
@@ -37,6 +39,8 @@ use crate::reg::{self, Root};
 use crate::system::services::{self, Care, Run, Service};
 use crate::system::startup::{self, Item, Source};
 
+/// The setting that switches AI access on. On when it is "1".
+pub const ON: &str = "ai_on";
 /// The setting that lets command lines out. On when it is "1".
 pub const COMMANDS: &str = "ai_commands";
 
@@ -70,8 +74,36 @@ impl View {
         View { shared }
     }
 
+    /// The user has AI access switched on.
+    pub fn on(&self) -> bool {
+        self.is_set(ON)
+    }
+
+    /// The client with this key. `Some(None)`: there is none. `None`: that cannot be told now.
+    pub fn client(&self, key: &[u8; 16]) -> Option<Option<Client>> {
+        let hash = clients::key_hash(key);
+        self.db(move |db| clients::by_key(db, &hash))
+    }
+
+    /// This program has come with the key of the client: may it look? The user is asked once if
+    /// that is not decided.
+    pub fn came(&self, client: &Client, caller: Caller) -> Option<ClientState> {
+        let id = client.id;
+        let state = self.db(move |db| clients::came(db, id, &caller, unix_now()))?;
+        if state == ClientState::Asked && client.state != ClientState::Asked {
+            self.shared.flags_gen.fetch_add(1, Relaxed);
+            self.shared.notify(Notice::AiAsks(client.name.clone()));
+        }
+        Some(state)
+    }
+
+    /// Writes down one question: `ask` is `Ask::tag`, `bytes` the length of the answer.
+    pub fn log(&self, client: i64, ask: u8, about: String, bytes: usize, status: Status) {
+        let bytes = u32::try_from(bytes).unwrap_or(u32::MAX);
+        self.db(move |db| clients::log(db, client, ask, &about, bytes, status, unix_now()));
+    }
+
     pub fn overview(&self) -> String {
-        let s = &self.shared;
         let mut out = Obj::new();
         let key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
         let mut windows = Pc::new();
@@ -86,7 +118,7 @@ impl View {
         }
         out.pc(windows);
         let running: HashSet<u32> = {
-            let live = lock(&s.live);
+            let live = lock(&self.shared.live);
             if let Some(up) = live.details.uptime_s {
                 out.num("uptime_s", up);
             }
@@ -108,7 +140,7 @@ impl View {
             live.proc_now.iter().map(|p| p.app).collect()
         };
         {
-            let apps = lock(&s.apps);
+            let apps = lock(&self.shared.apps);
             let unsigned = running
                 .iter()
                 .filter_map(|&id| apps.meta(id))
@@ -128,8 +160,8 @@ impl View {
         if let Ok(items) = startup::list() {
             out.num("startup_items", items.len() as u64);
         }
-        out.bool("recording_paused", s.paused.load(Relaxed))
-            .num("waiting_flags", s.flags_waiting.load(Relaxed));
+        out.bool("recording_paused", self.shared.paused.load(Relaxed))
+            .num("waiting_flags", self.shared.flags_waiting.load(Relaxed));
         out.done()
     }
 
@@ -371,7 +403,7 @@ impl View {
         }
     }
 
-    /// The only function that writes.
+    /// The only function that writes something the AI has said.
     pub fn flag(&self, client: i64, flag: &NewFlag) -> (Status, String) {
         let Some(subject) = self.subject(&flag.about) else {
             return (Status::Bad, error("there is nothing with this ID"));
@@ -379,6 +411,12 @@ impl View {
         let flag = flag.clone();
         let shared = self.shared.clone();
         let added = self.db(move |db| {
+            // Making out what the flag is about takes a while, and the user decides on this thread.
+            let on = lock(&shared.settings).get(ON).is_some_and(|v| v == "1");
+            let mut all = clients::list(db)?.into_iter();
+            if !on || !all.any(|c| c.id == client && c.state == ClientState::Allowed) {
+                return Ok(None);
+            }
             let added = flags::add(db, client, &flag, &subject, unix_now())?;
             if added.is_ok() {
                 let n = flags::count_waiting(db)?;
@@ -386,12 +424,13 @@ impl View {
                 shared.flags_gen.fetch_add(1, Relaxed);
                 shared.notify(Notice::Flags(n));
             }
-            Ok(added)
+            Ok(Some(added))
         });
         let mut out = Obj::new();
         match added {
-            Some(Ok(id)) => out.id("flag", "flag", id),
-            Some(Err(no)) => out.str(
+            Some(None) => return (Status::Refused, String::new()),
+            Some(Some(Ok(id))) => out.id("flag", "flag", id),
+            Some(Some(Err(no))) => out.str(
                 "refused",
                 match no {
                     No::Kept => "the user has decided to keep this",
@@ -449,8 +488,12 @@ impl View {
     }
 
     fn commands(&self) -> bool {
+        self.is_set(COMMANDS)
+    }
+
+    fn is_set(&self, setting: &str) -> bool {
         lock(&self.shared.settings)
-            .get(COMMANDS)
+            .get(setting)
             .is_some_and(|v| v == "1")
     }
 

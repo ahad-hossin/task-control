@@ -14,7 +14,171 @@ mod tests;
 pub mod view;
 pub mod wire;
 
-pub use serve::follow;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use crate::recorder::{join_within, lock, Shared};
+
+/// How it stands with AI access.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Access {
+    Off,
+    /// For a moment only.
+    Starting,
+    On,
+    /// Another program has our name. Tried again until it is free.
+    Taken,
+    /// Task Control was started with the password of another account than the one signed in here,
+    /// whose programs it could not tell apart.
+    OtherUser,
+    Failed,
+}
+
+impl Access {
+    /// What the user has to know while the switch is on.
+    pub fn trouble(self) -> Option<&'static str> {
+        match self {
+            Access::Off | Access::Starting | Access::On => None,
+            Access::Taken => Some(
+                "AI access does not work: another program uses the name that Task Control needs \
+                 for it. Task Control keeps trying.",
+            ),
+            Access::OtherUser => Some(
+                "AI access is not available: Task Control was started with the password of another \
+                 account than the one you are signed in with.",
+            ),
+            Access::Failed => {
+                Some("AI access does not work: Windows refused it. Task Control keeps trying.")
+            }
+        }
+    }
+}
+
+/// How long the end of the program waits for a question that is being answered.
+const END: Duration = Duration::from_millis(500);
+/// The name may be held for a moment by our own thread of before, so the first tries are quick.
+const QUICK: (u32, Duration) = (20, Duration::from_millis(100));
+const SLOW: Duration = Duration::from_secs(5);
+
+struct Running {
+    stop: Arc<pipe::Stop>,
+    thread: JoinHandle<()>,
+}
+
+/// The server thread, if there is one, and how it is doing.
+struct Switch {
+    state: Mutex<(Option<Running>, Access)>,
+    name: &'static str,
+    /// The rights of the pipe, or why there can be none.
+    rights: fn() -> Result<String, Access>,
+}
+
+static SWITCH: Switch = Switch {
+    state: Mutex::new((None, Access::Off)),
+    name: pipe::NAME,
+    rights: || {
+        if !crate::setup::session_is_ours() {
+            return Err(Access::OtherUser);
+        }
+        pipe::rights().ok_or(Access::Failed)
+    },
+};
+
+/// Starts or stops the server by the setting `view::ON`. Does not wait for either.
+pub fn follow(shared: &Arc<Shared>) {
+    SWITCH.follow(shared);
+}
+
+/// For the end of the program, before the writer thread ends. Takes at most half a second.
+pub fn stop() {
+    SWITCH.stop(END);
+}
+
+pub fn access() -> Access {
+    lock(&SWITCH.state).1
+}
+
+impl Switch {
+    fn follow(&'static self, shared: &Arc<Shared>) {
+        let on = lock(&shared.settings).get(view::ON).map(String::as_str) == Some("1");
+        let mut state = lock(&self.state);
+        if on == state.0.is_some() {
+            return;
+        }
+        if !on {
+            // It ends by itself: a question that is being answered must not hold up the window.
+            if let Some(running) = state.0.take() {
+                running.stop.set();
+            }
+            state.1 = Access::Off;
+            return;
+        }
+        let started = pipe::Stop::new().and_then(|stop| {
+            let (shared, until) = (shared.clone(), stop.clone());
+            let thread = std::thread::Builder::new()
+                .name("ai".into())
+                .spawn(move || self.serve(&shared, &until))
+                .ok()?;
+            Some(Running { stop, thread })
+        });
+        state.1 = match started {
+            Some(_) => Access::Starting,
+            None => Access::Failed,
+        };
+        state.0 = started;
+    }
+
+    fn stop(&self, at_most: Duration) -> bool {
+        let running = {
+            let mut state = lock(&self.state);
+            state.1 = Access::Off;
+            state.0.take()
+        };
+        running.is_none_or(|r| {
+            r.stop.set();
+            join_within(r.thread, at_most)
+        })
+    }
+
+    fn serve(&self, shared: &Arc<Shared>, stop: &Arc<pipe::Stop>) {
+        let tell = |access| {
+            let mut state = lock(&self.state);
+            // Not over the state of the thread that came after this one.
+            if state.0.as_ref().is_some_and(|r| Arc::ptr_eq(&r.stop, stop)) && state.1 != access {
+                state.1 = access;
+                shared
+                    .flags_gen
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        };
+        let rights = match (self.rights)() {
+            Ok(rights) => rights,
+            Err(why) => return tell(why),
+        };
+        let mut tries = 0;
+        loop {
+            let why = match pipe::Server::open(self.name, &rights) {
+                Ok(mut server) => {
+                    tell(Access::On);
+                    return serve::run(&view::View::new(shared.clone()), &mut server, stop);
+                }
+                Err(pipe::NoServer::Taken) => Access::Taken,
+                Err(pipe::NoServer::Failed) => Access::Failed,
+            };
+            let wait = if tries < QUICK.0 {
+                tries += 1;
+                QUICK.1
+            } else {
+                tell(why);
+                SLOW
+            };
+            if stop.wait(wait) {
+                return;
+            }
+        }
+    }
+}
 
 // The number of a variant, on the wire and in the database, is `as u8`; `ALL` leads back.
 

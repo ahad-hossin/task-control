@@ -1191,7 +1191,7 @@ fn only_one() -> Done<Owned<HANDLE>> {
 
 /// The user of this process is the one who is signed in here. With the password of another
 /// administrator, the task would be for that account and never start.
-fn session_is_ours() -> bool {
+pub(crate) fn session_is_ours() -> bool {
     let (Some(domain), Some(name)) = (session_text(WTSDomainName), session_text(WTSUserName))
     else {
         return false;
