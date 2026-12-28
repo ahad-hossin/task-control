@@ -3785,926 +3785,926 @@ en: All groups are closed
 es: Todos los grupos están cerrados
 
 en: Show older apps
-es:
+es: Mostrar aplicaciones antiguas
 
 en: Not seen in the last 30 days
-es:
+es: No vistas en los últimos 30 días
 
 en: Filter
-es:
+es: Filtrar
 
 en: Search
-es:
+es: Buscar
 
 en: Search apps
-es:
+es: Buscar aplicaciones
 
 en: No app matches “{query}”
-es:
+es: Ninguna aplicación coincide con “{query}”
 
 en: Clear search
-es:
+es: Borrar búsqueda
 
 en: No app matches this filter
-es:
+es: Ninguna aplicación coincide con este filtro
 
 en: Show all apps
-es:
+es: Mostrar todas las aplicaciones
 
 en: Waiting for values from Windows
-es:
+es: Esperando los valores de Windows
 
 en: 1 process
-es:
+es: 1 proceso
 
 en: {n} processes
-es:
+es: {n} procesos
 
 en(state): open
-es:
+es: abierto
 
 en: closed
-es:
+es: cerrado
 
 en: 1 app
-es:
+es: 1 aplicación
 
 en: {n} apps
-es:
+es: {n} aplicaciones
 
 en: Menu of {name}
-es:
+es: Menú de {name}
 
 en: not running
-es:
+es: no se está ejecutando
 
 en: running
-es:
+es: en ejecución
 
 en: running, {n} processes
-es:
+es: en ejecución, {n} procesos
 
 [src/ui/badges.rs]
 
 en: And {more} more
-es:
+es: Y {more} más
 
 en: All events
-es:
+es: Todos los eventos
 
 en: {n} events
-es:
+es: {n} eventos
 
 [src/ui/choices.rs]
 
 en: Windows does not tell programs the CPU temperature. To read it, Task Control installs PawnIO, a small signed driver that comes with Task Control.\n\nIt is removed again when you switch this off or uninstall Task Control. If another program has installed PawnIO already, that one is used and stays.
-es:
+es: Windows no dice a los programas la temperatura de la CPU. Para leerla, Task Control instala PawnIO, un pequeño controlador firmado que viene con Task Control.\n\nSe quita de nuevo al desactivar esto o al desinstalar Task Control. Si otro programa ya ha instalado PawnIO, se usa ese y se queda.
 
 en: Enter a whole number from {min} to {max}.
-es:
+es: Escribe un número entero de {min} a {max}.
 
 en: Enter a number from 0 to {max}.
-es:
+es: Escribe un número de 0 a {max}.
 
 en: Enter up to {most} characters.
-es:
+es: Escribe hasta {most} caracteres.
 
 en: Like Windows
-es:
+es: Como Windows
 
 en: Theme: {name}
-es:
+es: Tema: {name}
 
 en: Accent color: {name}
-es:
+es: Color de énfasis: {name}
 
 en: What does this PC cost?
-es:
+es: ¿Cuánto cuesta este PC?
 
 en: Enter the price of one kWh, and you see it here.
-es:
+es: Escribe el precio de un kWh y lo verás aquí.
 
 en: At this price the last hour cost about {cost}.
-es:
+es: A este precio, la última hora costó unos {cost}.
 
 en: At this price an hour like now costs about {cost}.
-es:
+es: A este precio, una hora como la actual cuesta unos {cost}.
 
 en: A PC that takes 100 W costs about {cost} an hour.
-es:
+es: Un PC que consume 100 W cuesta unos {cost} por hora.
 
 en: On for 8 hours a day, that is about {month} a month.
-es:
+es: Encendido 8 horas al día, son unos {month} al mes.
 
 en: Days
-es:
+es: Días
 
 en: Months
-es:
+es: Meses
 
 en: {value} month
-es:
+es: {value} mes
 
 en: {value} months
-es:
+es: {value} meses
 
 en: {value} day
-es:
+es: {value} día
 
 en: {value} days
-es:
+es: {value} días
 
 [src/ui/compare.rs]
 
 en: the 5 minutes before
-es:
+es: los 5 minutos anteriores
 
 en: the hour before
-es:
+es: la hora anterior
 
 en: the 3 hours before
-es:
+es: las 3 horas anteriores
 
 en: the day before
-es:
+es: el día anterior
 
 en: the 3 days before
-es:
+es: los 3 días anteriores
 
 en: the 30 days before
-es:
+es: los 30 días anteriores
 
 en: the year before
-es:
+es: el año anterior
 
 en: the time before
-es:
+es: el tiempo anterior
 
 en: now about the same
-es:
+es: ahora casi igual
 
 en: now {size} more
-es:
+es: ahora {size} más
 
 en: now {size} less
-es:
+es: ahora {size} menos
 
 en: then {then}, now {now}
-es:
+es: antes {then}, ahora {now}
 
 en: now {p}% more
-es:
+es: ahora un {p}% más
 
 en: now {p}% less
-es:
+es: ahora un {p}% menos
 
 en: now more
-es:
+es: ahora más
 
 en: not enough recorded
-es:
+es: no hay suficiente registrado
 
 en: Compared with
-es:
+es: Comparado con
 
 en: Dashed line:
-es:
+es: Línea discontinua:
 
 en: Gray line:
-es:
+es: Línea gris:
 
 en: Compare with the time before
-es:
+es: Comparar con el tiempo anterior
 
 [src/ui/cost.rs]
 
 en: Today
-es:
+es: Hoy
 
 en: Yesterday
-es:
+es: Ayer
 
 en: This month
-es:
+es: Este mes
 
 en: Last 31 days
-es:
+es: Últimos 31 días
 
 en: Unknown app
-es:
+es: Aplicación desconocida
 
 en: The CPU and NVIDIA graphics cards are measured. Memory, disks, motherboard, fans and the loss of the power supply are an estimate, and so is the share of each app. The monitor and other devices are not included.
-es:
+es: La CPU y las tarjetas gráficas NVIDIA se miden. La memoria, los discos, la placa base, los ventiladores y la pérdida de la fuente de alimentación son una estimación, igual que la parte de cada aplicación. El monitor y otros dispositivos no se incluyen.
 
 en: Idle and system
-es:
+es: Inactividad y sistema
 
 en: Energy and cost (estimate)
-es:
+es: Energía y coste (estimación)
 
 en: Reading the history…
-es:
+es: Leyendo el historial…
 
 en: The history cannot be read now
-es:
+es: Ahora no se puede leer el historial
 
 en: It is tried again by itself.
-es:
+es: Se vuelve a intentar solo.
 
 en: No cost to show yet
-es:
+es: Aún no hay ningún coste que mostrar
 
 en: The watts of the CPU were not recorded in the last 31 days.
-es:
+es: Los vatios de la CPU no se registraron en los últimos 31 días.
 
 en: Without an electricity price, only kWh are shown.
-es:
+es: Sin precio de la electricidad, solo se muestran kWh.
 
 en: Set price
-es:
+es: Fijar precio
 
 en: Recorded {have} of {all} hours. The rest is not counted.
-es:
+es: Registradas {have} de {all} horas. El resto no se cuenta.
 
 en: Without the graphics card: its watts are not known.
-es:
+es: Sin la tarjeta gráfica: no se conocen sus vatios.
 
 en: Not known
-es:
+es: Se desconoce
 
 en: not recorded
-es:
+es: no registrado
 
 en: Per day
-es:
+es: Por día
 
 en: Most: {value}
-es:
+es: Máximo: {value}
 
 en: Apps, last 31 days
-es:
+es: Aplicaciones, últimos 31 días
 
 en: {n} other app
-es:
+es: {n} aplicación más
 
 en: {n} other apps
-es:
+es: {n} aplicaciones más
 
 [src/ui/details.rs]
 
 en: Reading
-es:
+es: Lectura
 
 en: {now} on {device}
-es:
+es: {now} en {device}
 
 en: CPU priority: {prio}
-es:
+es: Prioridad de CPU: {prio}
 
 en: CPU cores: {cores}
-es:
+es: Núcleos de CPU: {cores}
 
 en: Unknown user
-es:
+es: Usuario desconocido
 
 en: {from} to {to}
-es:
+es: De {from} a {to}
 
 en: Not the same for all of its processes
-es:
+es: No es igual en todos sus procesos
 
 en: All {n}
-es:
+es: Los {n}
 
 en: {count} of {n}: {cores}
-es:
+es: {count} de {n}: {cores}
 
 en: Download
-es:
+es: Descarga
 
 en: Upload
-es:
+es: Subida
 
 en: In use now
-es:
+es: En uso ahora
 
 en: Verified
-es:
+es: Verificada
 
 en: Signature not valid
-es:
+es: Firma no válida
 
 en: Core {i}
-es:
+es: Núcleo {i}
 
 en: What this is
-es:
+es: Qué es esto
 
 en: Windows packs memory that has not been used for a while, so that more fits in. This is that memory, not a program.
-es:
+es: Windows comprime la memoria que no se ha usado durante un tiempo para que quepa más. Esto es esa memoria, no un programa.
 
 en: Uses now
-es:
+es: Usa ahora
 
 en: Windows writes many files a little later, from its own memory. That disk use counts here and not for the app that saved the file.
-es:
+es: Windows escribe muchos archivos un poco más tarde, desde su propia memoria. Ese uso de disco cuenta aquí y no para la aplicación que guardó el archivo.
 
 en: Windows names no file for this, so nothing more is known about it.
-es:
+es: Windows no indica ningún archivo para esto, así que no se sabe nada más.
 
 en: File
-es:
+es: Archivo
 
 en: Rules you have set
-es:
+es: Reglas que has puesto
 
 en: Turn on again: {name}
-es:
+es: Activar de nuevo: {name}
 
 en: Turn on again
-es:
+es: Activar de nuevo
 
 en: Remove rule: {name}
-es:
+es: Quitar regla: {name}
 
 en: Not in force: another program has removed it from Windows.
-es:
+es: Sin efecto: otro programa la ha quitado de Windows.
 
 en: Waits until efficiency mode is off.
-es:
+es: Espera hasta que se desactive el modo de eficiencia.
 
 en: Waits while the automatic rule acts.
-es:
+es: Espera mientras actúa la regla automática.
 
 en: It runs slower and saves power. A program that it starts may keep a low priority.
-es:
+es: Va más lento y ahorra energía. Un programa que inicie puede conservar una prioridad baja.
 
 en: Taken over from {from}. Removing it here removes it there too.
-es:
+es: Tomada de {from}. Si la quitas aquí, también se quita allí.
 
 en: The file cannot be read now. It may have been moved or deleted.
-es:
+es: Ahora no se puede leer el archivo. Puede que se haya movido o eliminado.
 
 en: Not named. The app package is signed.
-es:
+es: Sin nombre. El paquete de la aplicación está firmado.
 
 en: Publisher
-es:
+es: Editor
 
 en: Country
-es:
+es: País
 
 en: Says it is from
-es:
+es: Dice que es de
 
 en: Description
-es:
+es: Descripción
 
 en: Product
-es:
+es: Producto
 
 en: Copyright
-es:
+es: Copyright
 
 en: File name
-es:
+es: Nombre de archivo
 
 en: Version
-es:
+es: Versión
 
 en: Created
-es:
+es: Creado
 
 en: Modified
-es:
+es: Modificado
 
 en: First seen
-es:
+es: Visto por primera vez
 
 en: Reading the rest…
-es:
+es: Leyendo el resto…
 
 en: More could not be read now.
-es:
+es: Ahora no se pudo leer más.
 
 en: Open folder
-es:
+es: Abrir carpeta
 
 en: The folder was not opened: {why}
-es:
+es: No se abrió la carpeta: {why}
 
 en: SHA-256 hash
-es:
+es: Hash SHA-256
 
 en: Reading…
-es:
+es: Leyendo…
 
 en: Show fewer
-es:
+es: Mostrar menos
 
 en: Show fewer: processes
-es:
+es: Mostrar menos: procesos
 
 en: Show all
-es:
+es: Mostrar todo
 
 en: Show all: processes
-es:
+es: Mostrar todo: procesos
 
 en: {n} process
-es:
+es: {n} proceso
 
 en: Runs as
-es:
+es: Se ejecuta como
 
 en: CPU cores
-es:
+es: Núcleos de CPU
 
 en: They could not be read now.
-es:
+es: Ahora no se pudieron leer.
 
 en: They cannot be chosen on a PC with more than 64 logical processors.
-es:
+es: No se pueden elegir en un PC con más de 64 procesadores lógicos.
 
 en: Choose at least one core.
-es:
+es: Elige al menos un núcleo.
 
 en: Choose the logical processors it may use. What it starts gets the same.
-es:
+es: Elige los procesadores lógicos que puede usar. Lo que inicie usará los mismos.
 
 en: Also each time it starts
-es:
+es: También cada vez que se inicie
 
 en: Apply
-es:
+es: Aplicar
 
 en: Apply: CPU cores
-es:
+es: Aplicar: núcleos de CPU
 
 en: Choose all
-es:
+es: Elegir todos
 
 en: Choose all cores
-es:
+es: Elegir todos los núcleos
 
 en: Cancel: CPU cores
-es:
+es: Cancelar: núcleos de CPU
 
 en: Change
-es:
+es: Cambiar
 
 en: Change CPU cores
-es:
+es: Cambiar núcleos de CPU
 
 en: {cores}. Set at each start.
-es:
+es: {cores}. Se aplica en cada inicio.
 
 en: Task Control is not ready. Try again.
-es:
+es: Task Control no está listo. Inténtalo de nuevo.
 
 en: Has used
-es:
+es: Ha usado
 
 en: No use of the network, microphone, camera or location seen so far.
-es:
+es: Hasta ahora no se ha visto ningún uso de la red, el micrófono, la cámara ni la ubicación.
 
 en: Unblock
-es:
+es: Desbloquear
 
 en: Block
-es:
+es: Bloquear
 
 en: More
-es:
+es: Más
 
 en: Running
-es:
+es: En ejecución
 
 en: Unblock network
-es:
+es: Desbloquear red
 
 en: More actions
-es:
+es: Más acciones
 
 en: Show in Alerts: {text}
-es:
+es: Mostrar en Alertas: {text}
 
 en: {why}. It cannot be ended, disabled or blocked.
-es:
+es: {why}. No se puede finalizar, deshabilitar ni bloquear.
 
 en: {why}. It cannot be disabled or blocked.
-es:
+es: {why}. No se puede deshabilitar ni bloquear.
 
 en: Some of its processes kept theirs. {why}.
-es:
+es: Algunos de sus procesos conservaron los suyos. {why}.
 
 en: They were not changed. {why}.
-es:
+es: No se cambiaron. {why}.
 
 en: Windows gave no answer
-es:
+es: Windows no respondió
 
 en: Task Control is not ready
-es:
+es: Task Control no está listo
 
 [src/ui/details/auto.rs]
 
 en: not known
-es:
+es: se desconoce
 
 en: {time}, when it used {amount}
-es:
+es: {time}, cuando usó {amount}
 
 en: Over the limit since {since}
-es:
+es: Por encima del límite desde {since}
 
 en: Acting since {since}
-es:
+es: Actuando desde {since}
 
 en: Rests while recording is paused
-es:
+es: En reposo mientras el registro está en pausa
 
 en: Waits until the app runs
-es:
+es: Espera a que la aplicación se ejecute
 
 en: Watching, now {now}
-es:
+es: Vigilando, ahora {now}
 
 en: Events of this app
-es:
+es: Eventos de esta aplicación
 
 en: Everything is as before once it has been under {under} {time} or more.
-es:
+es: Todo vuelve a estar como antes cuando haya estado por debajo de {under} {time} o más.
 
 en: You get a notification. Nothing about the app is changed.
-es:
+es: Recibes una notificación. No se cambia nada de la aplicación.
 
 en: Efficiency mode is on for this app already, so this changes nothing until you turn it off.
-es:
+es: El modo de eficiencia ya está activado para esta aplicación, así que esto no cambia nada hasta que lo desactives.
 
 en: Other apps go first when the processor is busy.
-es:
+es: Las otras aplicaciones van primero cuando el procesador está ocupado.
 
 en: It runs slower and saves power.
-es:
+es: Va más lento y ahorra energía.
 
 en: Another program that it starts meanwhile may keep a low priority.
-es:
+es: Otro programa que inicie mientras tanto puede conservar una prioridad baja.
 
 en: Remove the automatic rule
-es:
+es: Quitar la regla automática
 
 en: New rule
-es:
+es: Nueva regla
 
 en: Automatic rule
-es:
+es: Regla automática
 
 en(rule): When
-es:
+es: Cuando
 
 en: What is watched
-es:
+es: Qué se vigila
 
 en(rule): is
-es:
+es: es
 
 en: Limit
-es:
+es: Límite
 
 en: For how long
-es:
+es: Durante cuánto tiempo
 
 en(rule): then
-es:
+es: entonces
 
 en: What happens
-es:
+es: Qué pasa
 
 en: Set rule
-es:
+es: Establecer regla
 
 en: Cancel the new rule
-es:
+es: Cancelar la nueva regla
 
 en: The rule was not changed. {why}.
-es:
+es: No se cambió la regla. {why}.
 
 [src/ui/details/frames.rs]
 
 en: Waiting for the next frames.
-es:
+es: Esperando los siguientes fotogramas.
 
 en: {fps} FPS
-es:
+es: {fps} FPS
 
 en: This game does not tell its frame rate.
-es:
+es: Este juego no indica su frecuencia de fotogramas.
 
 en: The frame rate cannot be read. {why}
-es:
+es: No se puede leer la frecuencia de fotogramas. {why}
 
 en: {day}, {from} to {to}
-es:
+es: {day}, de {from} a {to}
 
 en: Frame rate
-es:
+es: Frecuencia de fotogramas
 
 en: Slowest 1%
-es:
+es: 1 % más lento
 
 en: Now
-es:
+es: Ahora
 
 en: Average
-es:
+es: Media
 
 en: Measured from the next time this is in front.
-es:
+es: Se medirá la próxima vez que esté en primer plano.
 
 en: {n} stutter in {time}, the longest {ms} ms.
-es:
+es: {n} tirón en {time}; el más largo, de {ms} ms.
 
 en: {n} stutters in {time}, the longest {ms} ms.
-es:
+es: {n} tirones en {time}; el más largo, de {ms} ms.
 
 en: Frame rate from {time}: {all}, slowest 1% {slow}
-es:
+es: Frecuencia de fotogramas desde {time}: {all}, 1 % más lento {slow}
 
 en: {time}, up to {most} FPS. Generated frames count too.
-es:
+es: {time}, hasta {most} FPS. Los fotogramas generados también cuentan.
 
 en: This is a game
-es:
+es: Esto es un juego
 
 [src/ui/details/freeze.rs]
 
 en: What is it waiting for?
-es:
+es: ¿A qué está esperando?
 
 en: Give it a moment. If it does not come back, End closes it.
-es:
+es: Dale un momento. Si no vuelve, Finalizar lo cierra.
 
 en: Two parts wait for each other. It will not recover by itself.
-es:
+es: Dos partes se esperan una a otra. No se recuperará solo.
 
 en: End closes it. Work that is not saved there is lost.
-es:
+es: Finalizar lo cierra. Se pierde el trabajo que no esté guardado.
 
 en: {name} waits for another part of itself
-es:
+es: {name} espera a otra parte de sí mismo
 
 en: {name} waits for {other}
-es:
+es: {name} espera a {other}
 
 en: It sent a message to a window there and waits for the reply.
-es:
+es: Envió un mensaje a una ventana de allí y espera la respuesta.
 
 en: The other has something locked that it needs.
-es:
+es: El otro tiene bloqueado algo que necesita.
 
 en: It asked for something there and waits for the reply.
-es:
+es: Pidió algo allí y espera la respuesta.
 
 en: It goes on when the other program has ended.
-es:
+es: Continuará cuando el otro programa haya terminado.
 
 en: It goes on when the other has finished.
-es:
+es: Continuará cuando el otro haya acabado.
 
 en: It waits for the network.
-es:
+es: Espera a la red.
 
 en: It waits for a file on another computer.
-es:
+es: Espera un archivo de otro equipo.
 
 en: {name} is working and not waiting for another program.
-es:
+es: {name} está trabajando y no espera a otro programa.
 
 en: Windows cannot tell what it waits for.
-es:
+es: Windows no puede saber a qué espera.
 
 en: That is common. Give it a moment. If it does not come back, End closes it.
-es:
+es: Es habitual. Dale un momento. Si no vuelve, Finalizar lo cierra.
 
 en: It responds again.
-es:
+es: Vuelve a responder.
 
 en: It has ended.
-es:
+es: Ha terminado.
 
 en: Not responding
-es:
+es: No responde
 
 en: Ask again
-es:
+es: Preguntar de nuevo
 
 en: Details of {name}
-es:
+es: Detalles de {name}
 
 en: Windows gives no answer.
-es:
+es: Windows no responde.
 
 en: Asking Windows…
-es:
+es: Preguntando a Windows…
 
 [src/ui/details/links.rs]
 
 en: this PC
-es:
+es: este PC
 
 en: your network
-es:
+es: tu red
 
 en: internet
-es:
+es: internet
 
 en: {what}, {n} times
-es:
+es: {what}, {n} veces
 
 en: Waits for messages
-es:
+es: Espera mensajes
 
 en: port {port} (UDP)
-es:
+es: puerto {port} (UDP)
 
 en: Waits to be contacted
-es:
+es: Espera a que lo contacten
 
 en: port {port}
-es:
+es: puerto {port}
 
 en: web, {near}
-es:
+es: web, {near}
 
 en: {near}, port {port}
-es:
+es: {near}, puerto {port}
 
 en: {what}, connecting
-es:
+es: {what}, conectando
 
 en: {what}, closing
-es:
+es: {what}, cerrando
 
 en: Connections
-es:
+es: Conexiones
 
 en: Looking…
-es:
+es: Buscando…
 
 en: No connections.
-es:
+es: No hay conexiones.
 
 en: No connection now
-es:
+es: Ahora no hay conexión
 
 en: {n} connection
-es:
+es: {n} conexión
 
 en: {n} connections
-es:
+es: {n} conexiones
 
 en: Hide
-es:
+es: Ocultar
 
 en: Hide: connections
-es:
+es: Ocultar: conexiones
 
 en: Show
-es:
+es: Mostrar
 
 en: Show: connections
-es:
+es: Mostrar: conexiones
 
 en: Show fewer: connections
-es:
+es: Mostrar menos: conexiones
 
 en: Show all {rows}
-es:
+es: Mostrar las {rows}
 
 en: Show all {rows}: connections
-es:
+es: Mostrar las {rows}: conexiones
 
 en: UDP has no fixed other side.
-es:
+es: UDP no tiene un extremo fijo al otro lado.
 
 en: A port is a number for one service at an address. Only addresses are shown: no names are looked up and nothing is kept.
-es:
+es: Un puerto es un número para un servicio en una dirección. Solo se muestran direcciones: no se buscan nombres ni se guarda nada.
 
 [src/ui/details/totals.rs]
 
 en: Time running
-es:
+es: Tiempo en ejecución
 
 en: CPU time
-es:
+es: Tiempo de CPU
 
 en: Received
-es:
+es: Recibido
 
 en: Sent
-es:
+es: Enviado
 
 en: Since {time}.
-es:
+es: Desde {time}.
 
 en: Energy
-es:
+es: Energía
 
 en: The energy cost about {price}.
-es:
+es: La energía costó unos {price}.
 
 en: In total
-es:
+es: En total
 
 [src/ui/event_panel.rs]
 
 en: Show on graph
-es:
+es: Mostrar en el gráfico
 
 en: What this means
-es:
+es: Qué significa
 
 en: App
-es:
+es: Aplicación
 
 en: This event was deleted.
-es:
+es: Se eliminó este evento.
 
 en: This event cannot be read now
-es:
+es: Ahora no se puede leer este evento
 
 en: Reading the event…
-es:
+es: Leyendo el evento…
 
 en: Event
-es:
+es: Evento
 
 en: {n} times
-es:
+es: {n} veces
 
 en: An unknown app
-es:
+es: Una aplicación desconocida
 
 en: {name} ran for the first time.
-es:
+es: {name} se ejecutó por primera vez.
 
 en: {name} was updated.
-es:
+es: {name} se actualizó.
 
 en: {name} used the camera.
-es:
+es: {name} usó la cámara.
 
 en: {name} used the microphone.
-es:
+es: {name} usó el micrófono.
 
 en: {name} asked for the location of this PC.
-es:
+es: {name} pidió la ubicación de este PC.
 
 en: This starts with Windows from now on
-es:
+es: Desde ahora esto se inicia con Windows
 
 en: What starts with Windows was changed
-es:
+es: Se cambió lo que se inicia con Windows
 
 en: A service was added
-es:
+es: Se añadió un servicio
 
 en: A service was removed
-es:
+es: Se quitó un servicio
 
 en: A driver was added
-es:
+es: Se añadió un controlador
 
 en: A driver was removed
-es:
+es: Se quitó un controlador
 
 en: The hosts file of Windows was changed.
-es:
+es: Se cambió el archivo hosts de Windows.
 
 en: A browser extension was added
-es:
+es: Se añadió una extensión del navegador
 
 en: A browser extension asks for more permissions
-es:
+es: Una extensión del navegador pide más permisos
 
 en: A part of this PC got too hot
-es:
+es: Una pieza de este PC se calentó demasiado
 
 en: A part of this PC is cool enough again
-es:
+es: Una pieza de este PC ya está lo bastante fría
 
 en: The PC was almost fully busy.
-es:
+es: El PC estuvo casi totalmente ocupado.
 
 en: The PC was almost fully busy, most of all with {name}.
-es:
+es: El PC estuvo casi totalmente ocupado, sobre todo con {name}.
 
 en: {name} ended because of an error.
-es:
+es: {name} se cerró por un error.
 
 en: {name} did not react any more and was closed.
-es:
+es: {name} dejó de reaccionar y se cerró.
 
 en: The PC went to sleep.
 es:
