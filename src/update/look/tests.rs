@@ -74,6 +74,12 @@ impl Case {
         self.has_text(&text().replace("0.2.0", version));
     }
 
+    /// `update.txt` of this version, as it is stored.
+    pub fn signed(&self, version: &str) -> String {
+        let signed = self.signer.sign(&text().replace("0.2.0", version));
+        String::from_utf8(signed).unwrap()
+    }
+
     pub fn has_text(&self, text: &str) {
         *self.says.borrow_mut() = Ok(self.signer.sign(text));
     }
@@ -219,6 +225,25 @@ fn a_look_that_is_asked_for_is_one_look() {
     assert_eq!(case.at(NOW + 60), 1);
     assert_eq!(case.at(NOW + DAY), 0);
     assert_eq!(case.at(NOW + DAY + 60), 1);
+}
+
+/// The installer has closed the copy that said so, and put it back.
+#[test]
+fn an_installation_that_did_not_finish_is_told() {
+    let case = Case::new("back");
+    case.has("900.0.0");
+    assert_eq!(case.at(NOW), 1);
+    set(&case.shared, TRIED, "900.0.0".into());
+    let why = "The installation did not finish. Task Control is as it was before.";
+    assert_eq!(case.failed(), Some(why.into()));
+    assert!(case.shown().is_new() && arrived(&case.shared).is_none());
+    // It stays until the user has seen to it.
+    assert_eq!(case.failed(), Some(why.into()));
+    forget_failure(&case.shared);
+    assert_eq!(case.ready(), ready("900.0.0"));
+    // A later version is another matter.
+    set(&case.shared, TRIED, "899.0.0".into());
+    assert_eq!(case.ready(), ready("900.0.0"));
 }
 
 #[test]

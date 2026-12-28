@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use super::fetch::{fetch, Failure, Wanted};
 use super::load::{cancel, claim, finish, reason, Fetch, Gate};
 use super::{
-    is_on, is_shown, offered, set, setting, verify, News, Now, Refused, Trust, LAST, LATER,
-    MAX_NEWS, MISSED, NEWS, ON, ONCE,
+    is_on, is_shown, offered, set, setting, verify, News, Now, Refused, Trust, Version, LAST,
+    LATER, MAX_NEWS, MISSED, NEWS, ON, ONCE, TRIED,
 };
 use crate::lang;
 use crate::place::Progress;
@@ -91,6 +91,14 @@ fn shown_with(shared: &Shared, trust: &Trust, installed: bool) -> Shown {
             let news = found.and_then(|(news, offer)| offer.is_ok().then_some(news));
             Shown::Failed { why, news }
         }
+        // This copy was closed for it and is back.
+        (_, Some((news, Ok(())))) if setting(shared, TRIED) == Some(news.version.to_string()) => {
+            Shown::Failed {
+                why: t!("The installation did not finish. Task Control is as it was before.")
+                    .into(),
+                news: Some(news),
+            }
+        }
         (_, Some((news, Ok(())))) => {
             let later = later(&news);
             Shown::Ready { news, later }
@@ -145,6 +153,21 @@ fn forget_failure(shared: &Shared) {
     if let failed @ (Now::Failed(_) | Now::NotLooked(_)) = &mut lock(&shared.update).now {
         *failed = Now::Idle;
     }
+    if setting(shared, TRIED).is_some_and(|tried| !tried.is_empty()) {
+        set(shared, TRIED, String::new());
+    }
+}
+
+/// This version has just come by an update: what is new in it, line by line. Said only once.
+pub fn arrived(shared: &Shared) -> Option<Vec<String>> {
+    let ours = Version::ours();
+    if setting(shared, TRIED)? != ours.to_string() {
+        return None;
+    }
+    set(shared, TRIED, String::new());
+    let news = setting(shared, NEWS).and_then(|text| verify(text.as_bytes(), Trust::real().keys));
+    let news = news.filter(|news| news.version == ours);
+    Some(news.map_or(Vec::new(), |news| news.new))
 }
 
 /// "Later": the version that is offered now.
@@ -261,8 +284,8 @@ fn keep(shared: &Shared, trust: &Trust, text: Vec<u8>) -> Result<Option<Notice>,
     }
     let what = match offer {
         // lang: max 255
-        Ok(()) => t!("Open Settings to install it."),
-        Err(_) => t!("It has to be installed by hand. Settings says where to get it."),
+        Ok(()) => t!("Open Task Control and click \"Update now\"."),
+        Err(_) => t!("It has to be installed by hand. Task Control says where to get it."),
     };
 
     Ok(Some(Notice::Say {

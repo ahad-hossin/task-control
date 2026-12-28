@@ -10,9 +10,10 @@
 //! - `looked` says when that was found out.
 //! - `check` for "Check now": one look, also while updates are off, which they stay.
 //! - `switch` for the switch. Switching on looks at once, and off cancels a download.
-//! - `start` for the click on "Update", with `Shown::Ready` or a `Shown::Failed` that has news. Its
+//! - `start` for the click on "Update now", with `Shown::Ready` or a `Shown::Failed` that has news. Its
 //!   error is for the user. If all goes well, the installer closes this copy.
 //! - `cancel` while `Shown::Downloading` is not `last`.
+//! - `arrived` once after an update: what is new.
 //! - `later` for "Later": from then on `Shown::Ready` and `Shown::ByHand` say `later`, which hides
 //!   the card and leaves the row.
 //!
@@ -36,13 +37,13 @@ use crate::setup::{self, STATE_KEY};
 pub use load::{cancel, start};
 pub(crate) use load::{installing, INSTALLING};
 pub(crate) use look::daily;
-pub use look::{check, later, looked, shown, switch, Shown};
+pub use look::{arrived, check, later, looked, shown, switch, Shown};
 
 pub mod fetch;
 pub(crate) mod load;
 pub(crate) mod look;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// A public key: `x` and `y` of a point on the curve P-256, 32 bytes each.
 pub type Key = [u8; 64];
@@ -297,6 +298,9 @@ const NEWS: &str = "update_news";
 const ONCE: &str = "updates_once";
 /// The version that the user does not want to be reminded of.
 const LATER: &str = "updates_later";
+/// The version whose installation has begun, until its end was seen: by the new copy, or by this one
+/// if it did not come to that.
+const TRIED: &str = "updates_tried";
 
 /// What is being done about updates now, in `Shared::update`.
 #[derive(Default)]

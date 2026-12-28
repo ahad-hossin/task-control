@@ -17,7 +17,7 @@ mod start;
 mod tests;
 mod update;
 
-pub use update::in_short;
+pub use update::{in_short, in_words, Offer, AWAY, COPY, GO, LOOK, WHAT};
 
 use std::mem::take;
 use std::sync::atomic::Ordering::Relaxed;

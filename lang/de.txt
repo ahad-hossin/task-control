@@ -7724,11 +7724,11 @@ de: Jetzt prüfen
 en: Version {version} is ready
 de: Version {version} ist bereit
 
-en: Your history and settings stay. Task Control restarts once.
-de: Verlauf und Einstellungen bleiben. Task Control startet einmal neu.
+en: Task Control restarts once, your history stays.
+de: Task Control startet einmal neu, Ihr Verlauf bleibt.
 
-en(verb): Update
-de: Aktualisieren
+en: Update now
+de: Jetzt aktualisieren
 
 en: Version {version} has to be installed by hand
 de: Version {version} muss von Hand installiert werden
@@ -8600,6 +8600,11 @@ de: Bewegung und Glas
 en: Run the setup again
 de: Einrichtung erneut ausführen
 
+[src/ui/window/offer.rs]
+
+en: Task Control is now version {version}.
+de: Task Control ist jetzt Version {version}.
+
 [src/uninstall/find.rs]
 
 en: Has a similar name
@@ -8899,11 +8904,14 @@ de: Abgebrochen.
 
 [src/update/look.rs]
 
-en: Open Settings to install it.
-de: Öffnen Sie die Einstellungen, um sie zu installieren.
+en: The installation did not finish. Task Control is as it was before.
+de: Die Installation wurde nicht abgeschlossen. Task Control ist wie vorher.
 
-en: It has to be installed by hand. Settings says where to get it.
-de: Sie muss von Hand installiert werden. In den Einstellungen steht, wo Sie sie bekommen.
+en: Open Task Control and click "Update now".
+de: Öffnen Sie Task Control und klicken Sie auf "Jetzt aktualisieren".
+
+en: It has to be installed by hand. Task Control says where to get it.
+de: Sie muss von Hand installiert werden. Task Control sagt, wo Sie sie bekommen.
 
 en: Task Control {version} is available
 de: Task Control {version} ist verfügbar

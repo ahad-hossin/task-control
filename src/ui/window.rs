@@ -46,12 +46,13 @@ use crate::ui::widgets::{
     high_contrast_theme, inside, popup, rule, Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID,
     WINDOW_IDS,
 };
-use crate::ui::{ai_panel, make_icon, notifications, settings, uia};
+use crate::ui::{actions, ai_panel, make_icon, notifications, settings, uia};
 use crate::ui::{WM_QUERY_DONE, WM_SETTINGS, WM_TICK};
-use crate::update::{self, Shown};
+use crate::update::{self, Shown, Version};
 use ground::Ground;
 
 mod ground;
+mod offer;
 
 /// Runs (`lparam` 0) or focuses (`lparam` 1) the widget whose ID is `wparam`. For `uia`.
 pub const WM_WIDGET: u32 = WM_APP + 16;
@@ -132,11 +133,12 @@ pub const ABOUT: u32 = WINDOW_IDS + 0x40;
 pub const EXIT: u32 = WINDOW_IDS + 0x41;
 /// Action of "Run the setup again" in the About card.
 const SETUP: u32 = WINDOW_IDS + 0x42;
-/// "Check now" in the About card, and what stands there instead when there is more to see.
+/// "Check now" in the About card, and what stands there instead when there is something to do. See
+/// `offer.rs`.
 const CHECK: u32 = WINDOW_IDS + 0x43;
-const UPDATE: u32 = WINDOW_IDS + 0x44;
-/// What the About card says of updates.
-const UPDATE_TEXT: u32 = WINDOW_IDS + 0x45;
+/// What the About card says of updates, and how much of a download is here.
+const UPDATE_TEXT: u32 = WINDOW_IDS + 0x44;
+const UPDATE_LOADED: u32 = WINDOW_IDS + 0x45;
 /// Plus the place in `MODES`.
 pub const THEME: u32 = WINDOW_IDS + 0x50;
 /// Plus the place in `ACCENTS`. Changes the accent of the theme that is shown.
@@ -359,8 +361,8 @@ pub struct Window {
     reveal: bool,
     /// What the strip over the page says, until it is closed or Notifications is opened.
     strip: Option<notifications::Strip>,
-    /// What there is to see of updates, read only when it can have changed.
-    update: Option<Shown>,
+    /// Updates: what there is to see, and the strip above the page.
+    update: offer::State,
     /// Numbers in the navigation bar, as last drawn.
     badges: [u32; 5],
     /// Made by the first paint, and again after it was lost.
@@ -479,7 +481,7 @@ impl Window {
             restore: false,
             reveal: false,
             strip: None,
-            update: None,
+            update: offer::State::default(),
             badges: [0; 5],
             gfx: None,
             lost: 0,
@@ -716,13 +718,6 @@ impl Window {
         self.clear = self.ground.is_some();
     }
 
-    /// Checks a signature, so not for every frame.
-    fn read_update(&mut self) {
-        let new = update::shown(&self.shared);
-        self.dirty |= new != self.update;
-        self.update = new;
-    }
-
     // --- Actions ---
 
     /// A menu, dialog or card is in front, and the rest cannot be used.
@@ -809,16 +804,6 @@ impl Window {
                 let setup = welcome::again(&self.shared);
                 self.open_setup(setup);
             }
-            CHECK => {
-                update::check(&self.shared);
-                self.read_update();
-            }
-            UPDATE => {
-                self.about = false;
-                self.ui.focus = Some(COG); // where it comes back to
-                self.close_panel(false);
-                self.open_panel(Panel::Setting(settings::Row::Updates));
-            }
             EXIT => self.shared.post(WM_CLOSE),
             a if (THEME..THEME + MODES.len() as u32).contains(&a) => {
                 let (key, _, mode) = MODES[(a - THEME) as usize];
@@ -836,6 +821,7 @@ impl Window {
             a if owner(a) == Some(welcome::OWNER) => {
                 self.send(Spot::Setup, &Event::Action(a));
             }
+            a if self.act_update(a) => {}
             a => {
                 if let Some(screen) = self.holder(a) {
                     screen.on_event(&Event::Action(a));
@@ -1242,7 +1228,7 @@ impl Window {
         if self.panel_rect(size).is_some_and(|r| inside(r, x, y)) {
             Some(Spot::Panel)
         } else {
-            inside(content(size), x, y).then_some(Spot::Page)
+            inside(self.below_strip(size), x, y).then_some(Spot::Page)
         }
     }
 
@@ -1559,7 +1545,7 @@ impl Window {
         g.begin(self.under(&t, self.clear));
         self.ui.down = self.press;
         let page = self.draw_page(g, size, zoomed, self.clear, &t);
-        let r = content(size);
+        let r = self.below_strip(size);
         let panel = self.panel_rect(size);
         if let Some(p) = panel {
             self.ui.cover(page, p);
@@ -1570,7 +1556,7 @@ impl Window {
         let aside = (1.0 - slide) * (panel_area(size).w + SHADE);
         if let Some(p) = panel {
             g.moved((aside, 0.0), 1.0);
-            self.draw_panel(g, p, r, &t);
+            self.draw_panel(g, p, content(size), &t);
             g.moved((0.0, 0.0), 1.0);
         }
         self.draw_strip(g, beside(r, panel), &t);
@@ -1686,7 +1672,7 @@ impl Window {
         g.frost(Some(usize::from(g.has_glass(1))));
         let mut draw = |ui: &mut Ui| match &front {
             Front::Menu(menu) => menu.draw(g, ui, size, t),
-            Front::About => draw_about(g, ui, size, (&self.shared, self.update.as_ref()), t),
+            Front::About => draw_about(g, ui, size, self.update.in_about(&self.shared), t),
             Front::Dialog(dialog, checked) => dialog.draw(g, ui, size, *checked, t),
         };
         if open {
@@ -1771,6 +1757,8 @@ impl Window {
         self.draw_rail(g, h, t);
         let page = self.ui.widgets.len();
         g.push_clip(r);
+        self.draw_offer(g, r, t);
+        let r = self.below_strip(size);
         self.screen.draw(g, &mut self.ui, r, t);
         g.pop_clip();
         page
@@ -1934,7 +1922,7 @@ impl Window {
     /// when `dirty` is set, a menu or card is open, the screen does not say `over`, or `Gfx` has
     /// let it go, which it does for a new size or scale.
     fn frame_over(&mut self, g: &mut Gfx, size: (f32, f32)) -> bool {
-        let r = beside(content(size), self.panel_rect(size));
+        let r = beside(self.below_strip(size), self.panel_rect(size));
         if self.top_layer(r).is_none() || !g.begin_over() {
             return false;
         }
@@ -2066,7 +2054,7 @@ impl Window {
             let look = font(if fits { 11 } else { 10 }, weight);
             g.text(name, label, look, ink, Align::Center);
             // The number of a page; Settings has only a dot.
-            let new = id == COG && self.update.as_ref().is_some_and(Shown::is_new);
+            let new = id == COG && self.update.is_new();
             if new {
                 let dot = rect(at.x + 13.0, at.y - 3.0, 10.0, 10.0);
                 g.rrect(dot, 5.0, Some(t.event_badge), Some((t.panel, 1.5)));
@@ -2335,7 +2323,7 @@ fn draw_about(
     g: &mut Gfx,
     ui: &mut Ui,
     (w, h): (f32, f32),
-    (shared, update): (&Shared, Option<&Shown>),
+    news: Option<offer::InAbout>,
     t: &Theme,
 ) {
     // Credits and licences stay as their owners word them.
@@ -2354,13 +2342,8 @@ fn draw_about(
     ];
     g.dim();
     let cw = 400.0f32.min(w - 16.0);
-    let small = font(12, 400);
-    let news = update.map(|shown| (shown, settings::in_short(shared, shown)));
-    let said_h = news.as_ref().map_or(0.0, |(_, (said, _))| {
-        let high = g.paragraph(said, (0.0, 0.0), cw - 48.0, small, None);
-        high.max(32.0) + 8.0 // two lines, so that the card seldom changes under the pointer
-    });
-    let ch = (458.0 + said_h).min(h - 16.0);
+    let news_h = news.as_ref().map_or(0.0, |n| n.height(g, cw - 48.0));
+    let ch = (458.0 + news_h).min(h - 16.0);
     let card = rect(((w - cw) / 2.0).round(), ((h - ch) / 2.0).round(), cw, ch);
     ui.begin_modal(card);
     popup(g, card, 12.0, t);
@@ -2395,21 +2378,9 @@ fn draw_about(
         let id = CARD + 1 + i as u32;
         ui.add(Widget::new(id, Role::Text, r, line));
         y += 22.0;
-        if let Some((shown, (said, more))) = news.as_ref().filter(|_| i == 0) {
-            let at = rect(x, y + 6.0, wide, said_h - 8.0);
-            g.paragraph(said, (at.x, at.y), at.w, small, Some(t.text_secondary));
-            ui.add(Widget::new(UPDATE_TEXT, Role::Text, at, said.as_str()));
-            if **shown != Shown::NotInstalled {
-                let label = if *more { t!("Show") } else { t!("Check now") };
-                let bw = kit::button_width(g, label);
-                let at = rect(x + wide - bw, r.y - 3.0, bw, 28.0);
-                let can = **shown != Shown::Looking;
-                kit::button(g, ui, CHECK, at, label, Look::Plain, can, t);
-                if let Some(w) = ui.widgets.last_mut().filter(|_| *more) {
-                    w.action = UPDATE;
-                }
-            }
-            y += said_h;
+        if let Some(news) = news.as_ref().filter(|_| i == 0) {
+            news.draw(g, ui, r, t);
+            y += news_h;
         }
     }
     let text = t!("Run the setup again");
@@ -3208,6 +3179,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 screen.on_event(&Event::QueryDone);
             }
             win.dirty |= win.send(Spot::Panel, &Event::QueryDone);
+            win.read_progress();
             win.obey();
             let redraw = win.dirty || win.moved;
             let dpi_override = win.dpi_override;

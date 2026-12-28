@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::mpsc::Receiver;
 
 use super::*;
 use crate::recorder::test_dir;
@@ -10,6 +11,41 @@ use crate::uninstall::{App, Flow, How, Origin};
 use crate::update::Version;
 
 const NAME: &str = "taskcontrol.update.exe";
+
+thread_local! {
+    /// What the next `start` of this thread runs. Nothing: it refuses.
+    pub(super) static INSTEAD: Cell<Option<super::Run>> = const { Cell::new(None) };
+}
+
+/// The next `start` of this thread gets `file`, and an installer that ends with `done`. It waits for
+/// `go`: in the middle of the download, before its last byte, and in the installer.
+pub(crate) fn pretend_update(test: &str, file: Vec<u8>, go: Receiver<()>, done: Done) {
+    let dir = test_dir(&format!("update-{test}"));
+    INSTEAD.set(Some(Box::new(move |shared, news| {
+        let next = || go.recv_timeout(Duration::from_secs(20)).is_ok();
+        let fetch = |_, _, out: &mut dyn Write| {
+            let (first, second) = file.split_at(file.len() / 2);
+            let sent = out.write_all(first).is_ok() && next();
+            let sent = sent && out.write_all(second).is_ok() && next();
+            sent.then_some(()).ok_or(Failure::NotWritten)
+        };
+        let install = |path: &Path| {
+            assert!(installing(shared) && fs::read(path).unwrap() == file);
+            next();
+            done.clone()
+        };
+        let way = Way {
+            hold: &|| single::hold(&dir).map_err(|why| format!("{why:?}")),
+            file: &dir.join(NAME),
+            fetch: &fetch,
+            may: &|_| Ok(()),
+            install: &install,
+        };
+        let done = load(shared, news, &way);
+        let _ = fs::remove_dir_all(&dir);
+        done
+    })));
+}
 
 /// What `update.txt` would say about this file.
 pub(crate) fn news(file: &[u8]) -> News {

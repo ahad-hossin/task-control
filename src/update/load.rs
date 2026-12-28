@@ -19,8 +19,8 @@ use windows::core::Owned;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{FILE_SHARE_NONE, FILE_SHARE_READ};
 
-use super::fetch::{fetch, Failure, Wanted};
-use super::{is_shown, offered, News, Now, State, Trust, BASE};
+use super::fetch::{Failure, Wanted};
+use super::{is_shown, offered, set, News, Now, State, Trust, BASE, TRIED};
 use crate::dump;
 use crate::facts::sha256;
 use crate::lang;
@@ -87,21 +87,36 @@ const WRONG: &str = n!("What came is not the file that we have signed, so it was
 /// Installs the version that is offered. Call it only when the user has clicked. It goes on in a
 /// thread of its own, one at a time; an error says why it does not even begin.
 pub fn start(shared: &Arc<Shared>) -> Done {
-    if !setup::installed() || !is_shown(shared) {
+    let Some(run) = installs().filter(|_| is_shown(shared)) else {
         return Err(t!("Updates are off.").into());
-    }
+    };
     let Some((news, Ok(()))) = offered(shared, &Trust::real()) else {
         return Err(t!("There is no new version.").into());
     };
     may_update(shared)?;
     claim(shared, Now::Loading(progress(&news)))?;
+    set(shared, TRIED, String::new());
     let theirs = shared.clone();
-    let run = move || finish(&theirs, run(&theirs, &news, &fetch));
+    let run = move || finish(&theirs, run(&theirs, &news));
     let thread = std::thread::Builder::new().name("update".into()).spawn(run);
     if let Err(e) = thread {
         finish(shared, Err(e.to_string()));
     }
     Ok(())
+}
+
+type Run = Box<dyn FnOnce(&Shared, &News) -> Done + Send>;
+
+/// `run`, in the installed copy. A test has something else instead, or nothing.
+#[cfg(not(test))]
+fn installs() -> Option<Run> {
+    let run: Run = Box::new(|shared, news| run(shared, news, &super::fetch::fetch));
+    setup::installed().then_some(run)
+}
+
+#[cfg(test)]
+fn installs() -> Option<Run> {
+    tests::INSTEAD.take()
 }
 
 /// Downloads and installs it, and returns only if this copy is not ended by that.
@@ -210,7 +225,15 @@ fn load(shared: &Shared, news: &News, way: &Way) -> Done {
         Ok(held)
     });
     // The installer says itself how it leaves things.
-    let done = held.map_err(same).and_then(|_held| (way.install)(way.file));
+    let done = held.map_err(same).and_then(|_held| {
+        // Before it, as that ends this copy.
+        set(shared, TRIED, news.version.to_string());
+        let done = (way.install)(way.file);
+        if done.is_err() {
+            set(shared, TRIED, String::new()); // `finish` says why
+        }
+        done
+    });
     // If it stays, `daily` deletes it.
     let _ = setup::remove(way.file);
     done

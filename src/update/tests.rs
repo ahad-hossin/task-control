@@ -71,7 +71,7 @@ impl Drop for Signer {
     }
 }
 
-pub(super) fn text() -> String {
+pub(crate) fn text() -> String {
     let hash = "0f".repeat(32);
     format!(
         "Task Control update 1\nversion 0.2.0\nsize 4711\nsha256 {hash}\nmin_schema 5\n\

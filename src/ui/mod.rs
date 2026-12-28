@@ -643,9 +643,10 @@ impl Controller {
                     self.toggle(true);
                 }
             }
-            NIN_BALLOONUSERCLICK if self.tray.leads_to_alerts() => {
+            // Where a new version is offered is above every page.
+            NIN_BALLOONUSERCLICK => {
                 self.show();
-                if let Some(main) = self.main() {
+                if let Some(main) = self.main().filter(|_| self.tray.leads_to_alerts()) {
                     window::show_page(main, screens::Page::Notifications);
                 }
             }
@@ -1656,6 +1657,17 @@ mod tests {
         });
         assert_eq!(out, 1);
         assert!(!in_tray(ctl), "the icon was left behind");
+    }
+
+    #[test]
+    fn a_click_on_a_notification_opens_the_window() {
+        let shared = Shared::new(None);
+        // It is not run, so there is no icon.
+        let ctl = Controller::new(shared, None, HWND::default(), Box::new(|| ()));
+        assert!(!ctl.tray.leads_to_alerts() && ctl.main().is_none());
+        ctl.tray_event(NIN_BALLOONUSERCLICK, WPARAM(0));
+        Window::close(ctl.main().expect("a window"));
+        ctl.tray.stop();
     }
 
     #[test]

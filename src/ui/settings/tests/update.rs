@@ -176,7 +176,7 @@ fn check_now_looks_once_while_updates_are_off() {
     p.on_event(&Event::QueryDone);
     assert_eq!(p.focus, Some(id(GO)), "the button is gone");
     assert_eq!(has(&mut p, HEAD).unwrap(), "Version 900.0.0 is ready");
-    assert_eq!(buttons(&mut p), ["Update", "Later"]);
+    assert_eq!(buttons(&mut p), ["Update now", "Later"]);
     // The daily look is as it was.
     assert_eq!(p.setting("updates"), "");
     assert_eq!(p.control(Row::Updates), Control::Choice("Off"));
@@ -217,9 +217,9 @@ fn a_new_version_has_a_card_until_later() {
         assert_eq!(has(&mut p, HEAD).unwrap(), "Version 900.0.0 is ready");
         assert_eq!(
             has(&mut p, WORDS).unwrap(),
-            "Your history and settings stay. Task Control restarts once."
+            "Task Control restarts once, your history stays."
         );
-        assert_eq!(buttons(&mut p), ["Update", "What is new", "Later"]);
+        assert_eq!(buttons(&mut p), ["Update now", "What is new", "Later"]);
     }
     assert!(says(&p).starts_with("Looked today, "));
 
@@ -242,10 +242,9 @@ fn a_new_version_has_a_card_until_later() {
     assert_eq!(p.focus, Some(FIND));
     assert!(seen(&mut p).is_empty());
     p.open_topic(Topic::Start, FIND);
-    let text =
-        "Version 900.0.0 is ready. Your history and settings stay. Task Control restarts once.";
+    let text = "Version 900.0.0 is ready. Task Control restarts once, your history stays.";
     assert_eq!(says(&p), format!("{text}\n{GITHUB}"));
-    assert_eq!(buttons(&mut p), ["Update", "What is new", "Check now"]);
+    assert_eq!(buttons(&mut p), ["Update now", "What is new", "Check now"]);
     assert_eq!(has(&mut p, HEAD), None);
 
     // Only for that version.
@@ -253,7 +252,7 @@ fn a_new_version_has_a_card_until_later() {
     case.has_text(&news(5, &[]).replace("900.0.0", "900.1.0"));
     look(&mut p, &case);
     assert_eq!(has(&mut p, HEAD).unwrap(), "Version 900.1.0 is ready");
-    assert_eq!(buttons(&mut p), ["Update", "Later"]);
+    assert_eq!(buttons(&mut p), ["Update now", "Later"]);
 }
 
 #[test]
@@ -303,7 +302,7 @@ fn a_download_is_seen_and_its_failure_too() {
     p.on_event(&Event::QueryDone);
     // The keyboard goes on where it was, and all is as before.
     assert_eq!(p.focus, Some(id(GO)));
-    assert_eq!(buttons(&mut p), ["Update", "Later"]);
+    assert_eq!(buttons(&mut p), ["Update now", "Later"]);
 
     case.loads(now);
     now.last = true;

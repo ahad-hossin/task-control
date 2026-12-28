@@ -7724,11 +7724,11 @@ es: Buscar ahora
 en: Version {version} is ready
 es: La versión {version} está lista
 
-en: Your history and settings stay. Task Control restarts once.
-es: Tu historial y tu configuración se conservan. Task Control se reinicia una vez.
+en: Task Control restarts once, your history stays.
+es: Task Control se reinicia una vez y tu historial se conserva.
 
-en(verb): Update
-es: Actualizar
+en: Update now
+es: Actualizar ahora
 
 en: Version {version} has to be installed by hand
 es: La versión {version} hay que instalarla a mano
@@ -8600,6 +8600,11 @@ es: Movimiento y cristal
 en: Run the setup again
 es: Repetir la configuración
 
+[src/ui/window/offer.rs]
+
+en: Task Control is now version {version}.
+es: Task Control ya es la versión {version}.
+
 [src/uninstall/find.rs]
 
 en: Has a similar name
@@ -8899,11 +8904,14 @@ es: Cancelado.
 
 [src/update/look.rs]
 
-en: Open Settings to install it.
-es: Abre Configuración para instalarla.
+en: The installation did not finish. Task Control is as it was before.
+es: La instalación no terminó. Task Control está como antes.
 
-en: It has to be installed by hand. Settings says where to get it.
-es: Hay que instalarla a mano. Configuración dice dónde conseguirla.
+en: Open Task Control and click "Update now".
+es: Abre Task Control y haz clic en "Actualizar ahora".
+
+en: It has to be installed by hand. Task Control says where to get it.
+es: Hay que instalarla a mano. Task Control dice dónde conseguirla.
 
 en: Task Control {version} is available
 es: Task Control {version} está disponible

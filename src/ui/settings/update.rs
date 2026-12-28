@@ -25,29 +25,30 @@ pub(super) const WORDS: u32 = MORE + 3;
 pub(super) const LOADED: u32 = MORE + 4;
 pub(super) const SAID: u32 = NOTE;
 /// "Check now".
-pub(super) const LOOK: u32 = MORE + 5;
-pub(super) const GO: u32 = MORE + 6;
-pub(super) const COPY: u32 = MORE + 7;
-pub(super) const WHAT: u32 = MORE + 8;
+pub const LOOK: u32 = MORE + 5;
+/// "Update now", which does all the rest.
+pub const GO: u32 = MORE + 6;
+pub const COPY: u32 = MORE + 7;
+pub const WHAT: u32 = MORE + 8;
 /// Puts the card away, or stops the download.
-pub(super) const AWAY: u32 = MORE + 9;
+pub const AWAY: u32 = MORE + 9;
 pub(super) const LINES: u32 = MORE + 10;
 
 const COPY_IT: &str = n!("Copy address");
 
 /// A version and what can be done about it.
 #[derive(Default)]
-pub(super) struct Offer {
+pub struct Offer {
     /// A card. Otherwise the row says it, with only the buttons below.
     pub card: bool,
-    title: String,
-    text: String,
+    pub title: String,
+    pub text: String,
     /// How much of it is here.
-    part: Option<f32>,
+    pub part: Option<f32>,
     /// Part and label. The first is the main one.
-    buttons: Vec<(u32, &'static str)>,
+    pub buttons: Vec<(u32, &'static str)>,
     /// What is new in it.
-    new: Vec<String>,
+    pub new: Vec<String>,
 }
 
 impl Offer {
@@ -61,8 +62,8 @@ impl Offer {
             Shown::Ready { news, later } => {
                 o.card = !later;
                 o.title = tf!("Version {version} is ready", version = news.version);
-                o.text = t!("Your history and settings stay. Task Control restarts once.").into();
-                o.buttons = vec![(GO, t!("Update", "verb"))];
+                o.text = t!("Task Control restarts once, your history stays.").into();
+                o.buttons = vec![(GO, t!("Update now"))];
                 (news, !later)
             }
             Shown::ByHand { news, later } => {
@@ -162,17 +163,27 @@ fn said(shared: &Shared, shown: &Shown) -> String {
     }
 }
 
-/// The same for the About card, and whether there is more to see or to do in Settings.
-pub fn in_short(shared: &Shared, shown: &Shown) -> (String, bool) {
-    match shown {
+/// For outside Settings, where only what has to be done has room. `note`: why the click on "Update
+/// now" or "Copy address" did nothing.
+pub fn in_short(shown: &Shown, note: &str) -> Option<Offer> {
+    let mut o = Offer::of(shown)?;
+    o.buttons.retain(|b| b.0 != WHAT);
+    if !note.is_empty() {
+        o.text = note.into();
+        if let Some(go) = o.buttons.iter_mut().find(|b| b.0 == GO) {
+            go.1 = t!("Try again");
+        }
+    }
+    Some(o)
+}
+
+/// What the About card says.
+pub fn in_words(shared: &Shared, shown: &Shown, note: &str) -> String {
+    match (shown, in_short(shown, note)) {
         // Before the click that does it.
-        Shown::Off => (
-            t!("GitHub sees your internet address, nothing else.").into(),
-            false,
-        ),
-        Shown::Failed { why, news: None } => (why.clone(), why.contains(BASE)),
-        Shown::NotInstalled | Shown::Looking | Shown::NothingNew => (said(shared, shown), false),
-        _ => (Offer::of(shown).map_or(String::new(), |o| o.title), true),
+        (Shown::Off, _) => t!("GitHub sees your internet address, nothing else.").into(),
+        (_, Some(o)) if !o.title.is_empty() => format!("{}. {}", o.title, o.text),
+        _ => said(shared, shown),
     }
 }
 
