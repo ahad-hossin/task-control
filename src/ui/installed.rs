@@ -320,6 +320,8 @@ struct Installed {
     reveal: Option<u32>,
     scroll: Scroll,
     view: Rect,
+    /// Width of each column with values.
+    column: f32,
     /// Seconds since the last frame.
     unseen: u32,
     out: Vec<Cmd>,
@@ -354,6 +356,7 @@ impl Installed {
             reveal: None,
             scroll: Scroll::default(),
             view: Rect::default(),
+            column: 0.0,
             // Nothing is read before it is looked at.
             unseen: OLD,
             out: Vec::new(),

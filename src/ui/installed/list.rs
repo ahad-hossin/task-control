@@ -11,18 +11,34 @@ use crate::uninstall::How;
 
 use super::*;
 
-/// Width of a column, and the space before it.
+/// The least width of a column.
 const COLUMN: f32 = 88.0;
 const HEAD_H: f32 = 28.0;
-/// In less, the day of the installation is only in the open row.
-const WIDE: f32 = 620.0;
+/// What the names keep when all columns are there.
+const NAMES: f32 = 332.0;
 
-/// The columns with values, with their right ends for a list as wide as `r`.
-fn columns(r: Rect) -> Vec<(Sort, f32)> {
+/// The columns with values, each `w` wide, with their right ends for a list as wide as `r`.
+fn columns(r: Rect, w: f32) -> Vec<(Sort, f32)> {
     let all = [Sort::Size, Sort::Used, Sort::Installed];
-    let n = if r.w < WIDE { 2 } else { 3 };
-    let end = |(i, c)| (c, r.x + r.w - i as f32 * (COLUMN + 8.0));
+    let n = if narrow(r.w, w) { 2 } else { 3 };
+    let end = |(i, c)| (c, r.x + r.w - i as f32 * (w + 8.0));
     all.into_iter().take(n).enumerate().map(end).collect()
+}
+
+/// The day of the installation is only in the open row.
+fn narrow(list: f32, column: f32) -> bool {
+    list < NAMES + 3.0 * (column + 8.0)
+}
+
+/// Room for each head with its arrow and for the longest values.
+fn column_width(g: &mut Gfx) -> f32 {
+    let heads = [Sort::Size, Sort::Used, Sort::Installed];
+    let heads = heads.map(|s| g.text_width(s.name(), COUNT) + 23.0);
+    let cells = words::longest(unix_now()).map(|c| g.text_width(&c, SMALL) + 1.0);
+    heads
+        .into_iter()
+        .chain(cells)
+        .fold(COLUMN, |a, w| a.max(w.ceil()))
 }
 
 impl Installed {
@@ -309,7 +325,7 @@ impl Installed {
         let card = |i: &usize| {
             let a = &self.all[*i];
             match self.open.as_ref() == Some(&a.id) {
-                true => card(a, unix_now(), self.view.w < WIDE),
+                true => card(a, unix_now(), narrow(self.view.w, self.column)),
                 false => Vec::new(),
             }
         };
@@ -368,6 +384,7 @@ impl Installed {
             parts::say(g, ui, NOTE, self.view, (title, text), button, t);
             return;
         }
+        self.column = column_width(g);
         self.draw_heads(g, ui, rect(r.x, y, r.w, HEAD_H), t);
         self.view.y += HEAD_H;
         self.view.h = (self.view.h - HEAD_H).max(0.0);
@@ -376,7 +393,7 @@ impl Installed {
 
     /// The names of the columns. A click sorts, another one the other way round.
     fn draw_heads(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
-        let all = columns(r);
+        let all = columns(r, self.column);
         for (i, sort) in Sort::ALL.into_iter().enumerate() {
             let end = all.iter().find(|c| c.0 == sort).map(|c| c.1);
             if end.is_none() && sort != Sort::Name {
@@ -452,14 +469,14 @@ impl Installed {
         let now = unix_now();
         let mut end = r.x + r.w;
         let mut said = Vec::new();
-        for (column, right) in columns(r) {
+        for (column, right) in columns(r, self.column) {
             // What it is sorted by is what one compares.
             let ink = if self.sort.0 == column {
                 t.text
             } else {
                 t.text_secondary
             };
-            let at = rect(right - COLUMN, r.y, COLUMN, r.h);
+            let at = rect(right - self.column, r.y, self.column, r.h);
             g.text(&words::cell(a, column, now), at, SMALL, ink, Align::Right);
             end = at.x - 8.0;
             said.insert(
