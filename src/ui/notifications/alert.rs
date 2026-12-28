@@ -1,6 +1,6 @@
 //! What Task Control itself tells: what stands in the entry of an alert, and what its buttons do.
 
-use crate::ai::FlagState;
+use crate::ai::{About, FlagState};
 use crate::alerts::{Act, Alert, Cause};
 use crate::apps::clean;
 use crate::model::Measure;
@@ -34,9 +34,13 @@ pub(super) enum On {
     Graph,
     /// Its details, which ask what it waits for.
     Waits,
+    /// The details of the app that was busy when the game stuttered.
+    Blamed,
+    /// The drivers, where the stutter check can be started.
+    Check,
 }
 
-const ONS: [On; 18] = [
+const ONS: [On; 20] = [
     On::Act(Act::End),
     On::Act(Act::Restart),
     On::Act(Act::Open),
@@ -55,7 +59,12 @@ const ONS: [On; 18] = [
     On::Events,
     On::Graph,
     On::Waits,
+    On::Blamed,
+    On::Check,
 ];
+
+/// Letters of the name of another app in a button.
+const SHORT: usize = 24;
 
 /// What it is called in a button. The same thing has the same word everywhere, but some causes
 /// need another one to make sense.
@@ -75,7 +84,9 @@ pub(super) fn label(act: Act, cause: Cause) -> &'static str {
         (Act::Later, _) => "Later",
         (Act::Normal, Cause::Unsafe) => "Keep",
         (Act::Normal, Cause::Restarted) => "OK",
-        (Act::Normal, Cause::Crash | Cause::DiskFull | Cause::DiskHealth) => "Don't tell me again",
+        (Act::Normal, Cause::Crash | Cause::DiskFull | Cause::DiskHealth | Cause::Stutter) => {
+            "Don't tell me again"
+        }
         (Act::Normal, _) => "It is normal",
     }
 }
@@ -98,7 +109,7 @@ fn follows(act: Act, cause: Cause) -> &'static str {
         (Act::Later, _) => "Later puts it aside, without another reminder.",
         (Act::Normal, Cause::Unsafe) => "Keep leaves it alone and remembers that for this file.",
         (Act::Normal, Cause::Restarted) => "",
-        (Act::Normal, Cause::Crash | Cause::DiskFull | Cause::DiskHealth) => "",
+        (Act::Normal, Cause::Crash | Cause::DiskFull | Cause::DiskHealth | Cause::Stutter) => "",
         (Act::Normal, _) => "With \"It is normal\" you are not told about this again.",
         (Act::SetLimit | Act::Details, _) => "",
     }
@@ -147,7 +158,7 @@ pub(super) fn outcome(a: &Alert) -> &'static str {
         (FlagState::Kept, _) => match a.cause {
             Cause::Restarted => "Seen",
             Cause::Unsafe => "Kept",
-            Cause::Crash | Cause::DiskFull | Cause::DiskHealth => "Not told again",
+            Cause::Crash | Cause::DiskFull | Cause::DiskHealth | Cause::Stutter => "Not told again",
             _ => "Normal",
         },
         (FlagState::Acted, Some(Act::End)) => "Ended",
@@ -228,10 +239,31 @@ impl Notifications {
     pub(super) fn alert_button(&self, a: &Alert, on: On, label: &'static str) -> Button {
         Button {
             id: button_id(a.id, on),
-            label,
+            label: label.into(),
             name: format!("{label}: {}", a.name),
             enabled: true,
             main: false,
+        }
+    }
+
+    /// For a game that stuttered: what leads on, in place of its own details.
+    fn leads_on(&self, a: &Alert) -> Button {
+        if !a.named() {
+            return self.alert_button(a, On::Check, "Find the driver");
+        }
+        let apps = lock(&self.shared.apps);
+        let Some(app) = blamed(a).and_then(|app| apps.meta(app)) else {
+            // What helps against the heat, or a full memory, is said already.
+            return self.alert_button(a, On::Act(Act::Details), "Details");
+        };
+        let mut short = clean(&app.name, SHORT);
+        if short.len() < app.name.len() {
+            short.push('\u{2026}');
+        }
+        Button {
+            label: format!("Show {short}").into(),
+            name: format!("Show {}: {}", app.name, a.name),
+            ..self.alert_button(a, On::Blamed, "")
         }
     }
 
@@ -287,7 +319,8 @@ impl Notifications {
             all.push(self.alert_button(a, On::Events, "Its events"));
         }
         // What a drive reports and what is new on the PC is not seen there.
-        let seen = passes(a.cause) || matches!(a.cause, Cause::Crash | Cause::Restarted);
+        let seen =
+            passes(a.cause) || matches!(a.cause, Cause::Crash | Cause::Restarted | Cause::Stutter);
         if seen {
             all.push(self.alert_button(a, On::Graph, "That time on the graph"));
         }
@@ -302,8 +335,9 @@ impl Notifications {
         let (mut act, mut leave) = (Vec::new(), Vec::new());
         let mut words: Vec<String> = Vec::new();
         // Seen is enough for what is past.
-        let past =
-            !a.live && (passes(a.cause) || matches!(a.cause, Cause::Crash | Cause::Restarted));
+        let past = !a.live
+            && (passes(a.cause)
+                || matches!(a.cause, Cause::Crash | Cause::Restarted | Cause::Stutter));
         if past {
             leave.push(self.alert_button(a, On::Fine, "OK"));
         }
@@ -320,7 +354,10 @@ impl Notifications {
             if what == Act::Later && aside {
                 continue;
             }
-            let mut b = self.alert_button(a, On::Act(what), label(what, a.cause));
+            let mut b = match (what, a.cause) {
+                (Act::Details, Cause::Stutter) => self.leads_on(a),
+                _ => self.alert_button(a, On::Act(what), label(what, a.cause)),
+            };
             let why = match (verb(what), a.app) {
                 (Some(verb), Some(app)) => actions::why_not(&self.shared, app, verb),
                 (Some(_), None) => Some("The app is not known".into()),
@@ -448,6 +485,15 @@ impl Notifications {
                     self.out.push(Cmd::Open(Panel::App(app)));
                 }
             }
+            On::Blamed => self
+                .out
+                .extend(blamed(a).map(|app| Cmd::Open(Panel::App(app)))),
+            // Only leads there: the check is started by the user, while the game runs. Without a name
+            // all drivers are listed.
+            On::Check => {
+                let drivers = About::Driver(String::new());
+                self.out.push(Cmd::Find(drivers, String::new()));
+            }
             On::App => self.out.extend(a.app.map(|app| Cmd::Open(Panel::App(app)))),
             On::Events => self
                 .out
@@ -455,13 +501,23 @@ impl Notifications {
             On::Graph => {
                 self.out.push(Cmd::Moment {
                     t: a.last,
-                    measure: picture::measure(a.cause).unwrap_or(Measure::Cpu),
+                    measure: match a.cause {
+                        // Where the frame rate is.
+                        Cause::Stutter => Measure::Gpu,
+                        _ => picture::measure(a.cause).unwrap_or(Measure::Cpu),
+                    },
                 });
                 let row = a.app.map(|app| Cmd::Filter(Page::Monitor, app));
                 self.out.extend(row);
             }
         }
     }
+}
+
+/// The app that was busy when the game stuttered.
+fn blamed(a: &Alert) -> Option<u32> {
+    let app = a.usual.filter(|_| a.cause == Cause::Stutter)?;
+    u32::try_from(app).ok()
 }
 
 /// `today, 14:30`, inside a sentence. Names of months stay as they are.

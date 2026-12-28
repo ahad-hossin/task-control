@@ -9,6 +9,7 @@ use crate::apps::AppMeta;
 use crate::control::{Guard, State};
 use crate::events::Kind;
 use crate::facts::Sign;
+use crate::model::Measure;
 use crate::ui::gallery::{self, desk, frame, frame_with, Front, DEFAULT, SMALLEST};
 
 thread_local! {
@@ -1008,6 +1009,123 @@ fn every_cause_can_be_read_and_every_button_does_something() {
     let mut p = told(&shared, vec![busy(&shared), crash(&shared)]);
     let other = alert::button_id(1, On::Act(Act::Open));
     assert!(!p.on_event(&Event::Action(other)));
+}
+
+/// The game is the video editor.
+fn stutters(shared: &Shared, beside: Option<(&str, Option<u32>)>) -> Alert {
+    let mut a = alert(shared, 7, EDITOR, Cause::Stutter, 25 * 60);
+    (a.level, a.value, a.first) = (Level::Look, Some(14), a.last - 590);
+    let fact = |n: &str, t: String| (n.into(), t);
+    a.facts = vec![
+        fact("Stutters", "14 in 52 minutes".into()),
+        fact("Longest", "210 ms".into()),
+        fact("Worst time", "21:14 to 21:24".into()),
+    ];
+    if let Some((what, app)) = beside {
+        a.usual = app.map(u64::from);
+        a.facts
+            .push(fact("At the same time", format!("{what}, 9 of 14")));
+        a.facts.push(fact("Otherwise", "4% of the time".into()));
+    }
+    a
+}
+
+const DRIVE_BUSY: (&str, Option<u32>) = ("Cloud Drive used the disk", Some(DRIVE));
+/// The app with the longest name.
+const ASSIST: u32 = 12;
+
+#[test]
+fn a_game_that_stuttered_leads_to_the_app_or_to_the_drivers() {
+    let shared = desk(true);
+    let labels = |p: &Notifications, a: &Alert| -> Vec<String> {
+        let card = p.alert_card(a);
+        let full = card.iter().find_map(|part| match part {
+            Part::Buttons(all, super::part::Line::Full) => Some(all),
+            _ => None,
+        });
+        let all = full.unwrap().iter().flatten();
+        all.map(|b| format!("{}{}", b.label, if b.main { "!" } else { "" }))
+            .collect()
+    };
+    let drivers = Cmd::Find(About::Driver(String::new()), String::new());
+    let full = "The graphics memory was full";
+    let long = "Quick Assist used the processor";
+    for (beside, first, goes) in [
+        (
+            Some(DRIVE_BUSY),
+            "Show Cloud Drive",
+            Cmd::Open(Panel::App(DRIVE)),
+        ),
+        (
+            Some((long, Some(ASSIST))),
+            "Show Quick Assist and Remote\u{2026}",
+            Cmd::Open(Panel::App(ASSIST)),
+        ),
+        (None, "Find the driver", drivers),
+        (Some((full, None)), "Details", Cmd::Open(Panel::App(EDITOR))),
+    ] {
+        let a = stutters(&shared, beside);
+        let mut p = told(&shared, vec![a.clone()]);
+        let want = [&format!("{first}!"), "OK", "Don't tell me again"];
+        assert_eq!(labels(&p, &a), want);
+        let name = match beside {
+            Some((_, Some(ASSIST))) => "Show Quick Assist and Remote Support Session Host for \
+                                        Enterprise Desktops: Video Editor"
+                .into(),
+            _ => format!("{first}: Video Editor"),
+        };
+        press(&mut p, &name);
+        assert_eq!((p.commands(), decided()), (vec![goes], vec![]));
+        // It waits until the user says so.
+        assert_eq!(state_of(&p, 7), FlagState::Waiting);
+    }
+    let mut p = told(&shared, vec![stutters(&shared, Some(DRIVE_BUSY))]);
+    press(&mut p, "That time on the graph");
+    let gpu = |c: &Cmd| {
+        matches!(
+            c,
+            Cmd::Moment {
+                measure: Measure::Gpu,
+                ..
+            }
+        )
+    };
+    assert!(p.commands().iter().any(gpu));
+    press(&mut p, "OK:");
+    assert_eq!(decided(), [Choice::Alert(7, FlagState::Acted, None)]);
+    let mut p = told(&shared, vec![stutters(&shared, None)]);
+    press(&mut p, "Don't tell me again:");
+    assert_eq!(decided(), [Choice::Alert(7, FlagState::Kept, None)]);
+    let said = "Video Editor stuttered: You will not be told again";
+    find(&draw(&mut p, DEFAULT), said);
+}
+
+#[test]
+#[ignore = "writes pictures to the temp folder"]
+fn alert_of_stutters_visual() {
+    let shared = desk(true);
+    let long = "Quick Assist and Remote Support Session Host for Enterprise Desktops used the \
+                processor";
+    for (name, beside) in [
+        ("app", Some(DRIVE_BUSY)),
+        ("long", Some((long, Some(ASSIST)))),
+        ("memory", Some(("The graphics memory was full", None))),
+        ("nothing", None),
+    ] {
+        let mut a = stutters(&shared, beside);
+        a.count = 1 + u32::from(name == "memory");
+        let mut p = told(&shared, [vec![a], older(&shared)].concat());
+        for (look, size, zoom) in [
+            ("", DEFAULT, 100),
+            ("-small", SMALLEST, 100),
+            ("-150", DEFAULT, 150),
+        ] {
+            for (theme, t) in gallery::themes() {
+                let name = format!("alerts-stutter-{name}{look}-{theme}");
+                frame(&name, Page::Notifications, &mut p, None, size, zoom, &t);
+            }
+        }
+    }
 }
 
 #[test]

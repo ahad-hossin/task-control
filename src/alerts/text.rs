@@ -118,6 +118,11 @@ impl Alert {
             && self.fact("Runs") != Some(HIDDEN)
     }
 
+    /// Of a game that stuttered: something was busy at the same time.
+    pub fn named(&self) -> bool {
+        self.fact(BESIDE).is_some()
+    }
+
     fn hosts(&self) -> bool {
         self.cause == Cause::Unsafe && self.fact("Leads to").is_some()
     }
