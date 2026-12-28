@@ -79,6 +79,11 @@ pub trait Screen {
     fn height(&self) -> f32 {
         0.0
     }
+    /// Panels only: how far the content is scrolled, asked before and after `draw`. An answer
+    /// scrolls it there.
+    fn scroll(&mut self, _now: f32) -> Option<f32> {
+        None
+    }
     /// Pages only: the number on the item in the navigation bar, 0 for none.
     fn badge(&self) -> u32 {
         0
@@ -98,6 +103,8 @@ pub enum TitleIcon {
     None,
     /// Name in `icons::ICONS`.
     Icon(&'static str),
+    /// A button with this ID and action that leads back to the start of Settings.
+    Back(u32),
     /// The app's own icon.
     App { app: u32, path: String },
 }
@@ -161,6 +168,8 @@ pub enum Panel {
     Event(i64),
     Cost,
     Settings,
+    /// The same, open at one of its settings.
+    Setting(settings::Row),
     /// Starts a program.
     Run,
     /// The page file.
@@ -174,7 +183,7 @@ impl Panel {
         match self {
             Panel::App(_) => 4,
             Panel::Event(_) => 5,
-            Panel::Settings => 6,
+            Panel::Settings | Panel::Setting(_) => 6,
             Panel::Cost => 9,
             Panel::Run => 10,
             Panel::PageFile => 11,
@@ -265,7 +274,8 @@ pub fn panel(p: &Panel, shared: &Arc<Shared>) -> Option<Box<dyn Screen>> {
         Panel::App(app) => details::open(shared, app),
         Panel::Event(event) => event_panel::open(shared, event),
         Panel::Cost => cost::open(shared),
-        Panel::Settings => settings::open(shared),
+        Panel::Settings => settings::open(shared, None),
+        Panel::Setting(row) => settings::open(shared, Some(row)),
         Panel::Run => run::open(shared),
         Panel::PageFile => pagefile::open(shared),
         Panel::Ai => ai_panel::open(shared),

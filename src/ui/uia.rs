@@ -230,17 +230,21 @@ fn tell(hwnd: HWND) {
                 }
                 News::Selected => (api.event)(from, UIA_SelectionItem_ElementSelectedEventId),
                 News::Focus => (api.event)(from, UIA_AutomationFocusChangedEventId),
-                News::Dialog | News::Strip => {
+                News::Dialog | News::Strip | News::Value => {
                     let Some(notify) = api.notify else { continue };
                     let text = with_ui(hwnd, |ui| match what {
                         News::Dialog => ui.dialog.clone(),
+                        News::Value => slider_value(ui),
                         _ => ui.strip.clone(),
                     });
                     let text = text.unwrap_or_default();
                     // Both are only read, and outlive the call.
                     let (text, id) = (BSTR::from(text.as_str()), BSTR::from("dialog"));
                     let kind = NotificationKind_Other;
-                    let how = NotificationProcessing_ImportantAll;
+                    let how = match what {
+                        News::Value => NotificationProcessing_MostRecent,
+                        _ => NotificationProcessing_ImportantAll,
+                    };
                     (notify)(from, kind, how, text.as_ptr(), id.as_ptr())
                 }
             }
@@ -257,6 +261,8 @@ enum News {
     Dialog,
     /// The same for the strip over the page.
     Strip,
+    /// The slider with the focus stands elsewhere.
+    Value,
 }
 
 /// The parts of a frame whose change is worth an event.
@@ -272,6 +278,8 @@ struct Seen {
     marks: Vec<(u32, bool)>,
     dialog: String,
     strip: String,
+    /// Of the slider with the focus.
+    value: String,
 }
 
 impl Seen {
@@ -286,6 +294,7 @@ impl Seen {
             marks: marks.map(|w| (w.id, w.selected)).collect(),
             dialog: ui.dialog.clone(),
             strip: ui.strip.clone(),
+            value: slider_value(ui),
         }
     }
 
@@ -307,8 +316,10 @@ impl Seen {
         if !new.strip.is_empty() && self.strip != new.strip {
             news.push((0, News::Strip));
         }
-        if let Some(id) = new.focus.filter(|_| self.focus != new.focus) {
-            news.push((id, News::Focus));
+        match new.focus {
+            Some(id) if self.focus != new.focus => news.push((id, News::Focus)),
+            Some(id) if self.value != new.value => news.push((id, News::Value)),
+            _ => {}
         }
         news
     }
@@ -320,15 +331,22 @@ fn has_keyboard(hwnd: HWND) -> bool {
     unsafe { GetFocus() == hwnd }
 }
 
+fn slider_value(ui: &Ui) -> String {
+    let slider = ui.focused().filter(|w| w.role == Role::Slider);
+    slider.map_or(String::new(), |w| w.value.clone())
+}
+
 fn selectable(w: &Widget) -> bool {
-    matches!(w.role, Role::Tab | Role::ListItem)
+    matches!(w.role, Role::Tab | Role::Radio | Role::ListItem)
 }
 
 fn role_to_control_type(role: Role) -> UIA_CONTROLTYPE_ID {
     match role {
         Role::Button => UIA_ButtonControlTypeId,
         Role::Tab => UIA_TabItemControlTypeId,
+        Role::Radio => UIA_RadioButtonControlTypeId,
         Role::ListItem => UIA_ListItemControlTypeId,
+        Role::Slider => UIA_SliderControlTypeId,
         Role::Edit => UIA_EditControlTypeId,
         Role::MenuItem => UIA_MenuItemControlTypeId,
         Role::Text => UIA_TextControlTypeId,
@@ -361,7 +379,7 @@ fn property(ui: &Ui, w: &Widget, id: UIA_PROPERTY_ID, keyboard: bool) -> VARIANT
         UIA_ControlTypePropertyId => role_to_control_type(w.role).0.into(),
         // A value is part of the name, which every screen reader reads out. That of a text box
         // has its own pattern.
-        UIA_NamePropertyId if w.value.is_empty() || w.role == Role::Edit => {
+        UIA_NamePropertyId if w.value.is_empty() || has_pattern(w, UIA_ValuePatternId) => {
             VARIANT::from(w.name.as_str())
         }
         UIA_NamePropertyId => VARIANT::from(format!("{}, {}", w.name, w.value).as_str()),
@@ -375,10 +393,12 @@ fn property(ui: &Ui, w: &Widget, id: UIA_PROPERTY_ID, keyboard: bool) -> VARIANT
 
 fn has_pattern(w: &Widget, pattern: UIA_PATTERN_ID) -> bool {
     match pattern {
-        UIA_InvokePatternId => w.action != 0 && !matches!(w.role, Role::Tab | Role::Switch),
+        UIA_InvokePatternId => {
+            w.action != 0 && !matches!(w.role, Role::Tab | Role::Radio | Role::Switch)
+        }
         UIA_SelectionItemPatternId => selectable(w),
         UIA_ExpandCollapsePatternId => w.expanded.is_some(),
-        UIA_ValuePatternId => w.role == Role::Edit,
+        UIA_ValuePatternId => matches!(w.role, Role::Edit | Role::Slider),
         // Only the checked row of a menu is known to be one that can be checked.
         UIA_TogglePatternId => w.role == Role::Switch || w.role == Role::MenuItem && w.selected,
         _ => false,
@@ -661,7 +681,7 @@ impl IValueProvider_Impl for Provider_Impl {
     }
 
     fn IsReadOnly(&self) -> Result<BOOL> {
-        self.widget(|_, w| (!w.enabled).into())
+        self.widget(|_, w| (!w.enabled || w.role == Role::Slider).into())
     }
 }
 
@@ -837,6 +857,8 @@ mod tests {
             (Role::Tab, 50019),
             (Role::Text, 50020),
             (Role::Switch, 50002),
+            (Role::Radio, 50013),
+            (Role::Slider, 50015),
         ] {
             assert_eq!(role_to_control_type(role).0, number, "{role:?}");
         }

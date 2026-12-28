@@ -44,7 +44,8 @@ use crate::ui::widgets::{
     high_contrast_theme, inside, popup, rule, Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID,
     WINDOW_IDS,
 };
-use crate::ui::{ai_panel, make_icon, notifications, uia, WM_QUERY_DONE, WM_SETTINGS, WM_TICK};
+use crate::ui::{ai_panel, make_icon, notifications, settings, uia};
+use crate::ui::{WM_QUERY_DONE, WM_SETTINGS, WM_TICK};
 use ground::Ground;
 
 mod ground;
@@ -472,7 +473,7 @@ impl Window {
         win.retheme();
         // Something was done there that made the program begin again.
         if place::has_news() {
-            win.open_panel(Panel::Settings);
+            win.open_panel(Panel::Setting(settings::Row::History));
         }
         win
     }
@@ -665,7 +666,7 @@ impl Window {
             a if (dialog::BUTTON..dialog::BUTTON + 0x10).contains(&a) => {
                 self.answer((a - dialog::BUTTON) as u8);
             }
-            COG | RUN if self.panel.as_ref().is_some_and(|p| p.what == below(action)) => {
+            COG | RUN if self.owner_of_panel() == Some(below(action).owner()) => {
                 self.close_panel(true);
             }
             RUN => _ = self.open_panel(Panel::Run),
@@ -958,6 +959,10 @@ impl Window {
         self.slide.go(0.0, motion::RETREAT);
         self.ui.hot = None;
         self.dirty = true;
+    }
+
+    fn owner_of_panel(&self) -> Option<u8> {
+        self.panel.as_ref().map(|p| p.what.owner())
     }
 
     /// The panel gets no more of the mouse.
@@ -1678,6 +1683,13 @@ impl Window {
         match &title.icon {
             TitleIcon::None => {}
             TitleIcon::Icon(name) => g.icon(name, rect(x - 1.0, mid - 10.0, 20.0, 20.0), t.text),
+            TitleIcon::Back(id) => {
+                let (at, icon) = (
+                    rect(x - 5.0, mid - 14.0, 28.0, 28.0),
+                    ("alt_arrow_left", 20.0),
+                );
+                kit::icon_button(g, &mut self.ui, *id, at, icon, "Back to Settings", t);
+            }
             TitleIcon::App { app, path } => self.ui.icons.draw(g, *app, path, icon, t),
         }
         if title.icon != TitleIcon::None {
@@ -1706,12 +1718,18 @@ impl Window {
             (p.w - 32.0).max(0.0),
             (p.h - HEAD_H).max(0.0),
         );
+        if let Some(y) = side.screen.scroll(side.scroll.y) {
+            side.scroll.y = y;
+        }
         let y = side.scroll.y;
         let from = self.ui.widgets.len();
         g.push_clip(rect(p.x + 1.0, view.y, p.w - 1.0, view.h));
         let all = rect(view.x, view.y - y, view.w, view.h);
         side.screen.draw(g, &mut self.ui, all, t);
         g.pop_clip();
+        if let Some(y) = side.screen.scroll(y) {
+            side.scroll.y = y;
+        }
         side.scroll.set(view, side.screen.height());
         if take(&mut self.reveal) {
             let body = self.ui.widgets[from..].iter();
@@ -1824,7 +1842,7 @@ impl Window {
             g.line((RAIL_W, TITLE_H), (RAIL_W, h), t.text, 1.0, false);
         }
         self.badges = Page::ALL.map(|p| self.badge(p));
-        let panel = self.panel.as_ref().map(|p| p.what);
+        let panel = self.owner_of_panel();
         let menu = self.ui.menu.as_ref().is_some_and(|m| m.owner == COG);
         // The mark of the chosen page glides to it.
         if self.make.ready.contains(&self.page) {
@@ -1855,7 +1873,7 @@ impl Window {
         items.push((None, RUN, "play", "Run", y - RAIL_ITEM.1));
         items.push((None, COG, "settings", "Settings", y));
         for (page, id, icon, name, y) in items {
-            let open = panel == Some(below(id)) || menu && id == COG;
+            let open = panel == Some(below(id).owner()) || menu && id == COG;
             let on = page.map_or(open, |p| p == self.page);
             let r = rect(RAIL_EDGE, y, RAIL_W - 2.0 * RAIL_EDGE, RAIL_ITEM.0);
             if on && page.is_none() {
@@ -3223,7 +3241,8 @@ mod tests {
             Panel::App(_) => Some(Panel::Event(1)),
             Panel::Event(_) => Some(Panel::Cost),
             Panel::Cost => Some(Panel::Settings),
-            Panel::Settings => Some(Panel::Run),
+            Panel::Settings => Some(Panel::Setting(settings::Row::Price)),
+            Panel::Setting(_) => Some(Panel::Run),
             Panel::Run => Some(Panel::PageFile),
             Panel::PageFile => Some(Panel::Ai),
             Panel::Ai => None,

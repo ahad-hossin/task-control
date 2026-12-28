@@ -890,6 +890,50 @@ fn seconds(axis: &Axis, part: (i64, i64), grip: Grip, dx: f64) -> i64 {
     }
 }
 
+/// `part` after `grip` has moved by `dx` on the axis.
+fn moved_px(axis: &Axis, part: (i64, i64), grip: Grip, dx: f64) -> (i64, i64) {
+    match grip {
+        Grip::All => slid(axis, part, dx),
+        _ => moved(axis.range(), part, grip, seconds(axis, part, grip, dx)),
+    }
+}
+
+/// `part` moved as a whole by `dx` on the axis. It keeps its width there, and with it how much
+/// recorded time it shows: a break is narrow, so the same hours would shrink the frame in it.
+/// A frame that a break would fill by half or more goes on to the other side of it.
+fn slid(axis: &Axis, part: (i64, i64), dx: f64) -> (i64, i64) {
+    if dx == 0.0 {
+        return part;
+    }
+    let left = axis.x(part.0);
+    let wide = axis.x(part.1) - left;
+    let last = (axis.width() - wide).max(0.0);
+    let mut x = (left + dx).clamp(0.0, last);
+    let hole = axis
+        .parts()
+        .iter()
+        .find(|p| p.empty && p.right - p.left > wide / 2.0 && x < p.right && x + wide > p.left);
+    if let Some(p) = hole {
+        let (before, after) = (p.left - wide, p.right);
+        let on = if dx > 0.0 {
+            after <= last
+        } else {
+            before < 0.0
+        };
+        x = if on { after } else { before }.clamp(0.0, last);
+    }
+    let from = axis.time(x).round() as i64;
+    let to = axis.time(x + wide).round() as i64;
+    let cut = |(from, to): (i64, i64)| axis.breaks().any(|b| b.0 < to && b.1 > from);
+    if cut(part) || cut((from, to)) {
+        return within(axis.range(), (from, to));
+    }
+    // To the second, without a rounding, and never stuck on a very narrow slider.
+    let by = from - part.0;
+    let by = if dx > 0.0 { by.max(1) } else { by.min(-1) };
+    moved(axis.range(), part, Grip::All, by)
+}
+
 /// Lets the graph follow the frame that is being dragged, one answer at a time.
 fn drive(m: &mut Monitor) {
     if let Some(Drag::Frame { range, .. }) = m.timebar.drag {
@@ -1091,8 +1135,7 @@ fn mouse_move(m: &mut Monitor, x: f32, y: f32) -> bool {
             range,
         }) => {
             let axis = axis.expect("the frame is dragged");
-            let by = seconds(&axis, *start, *grip, (x - *x0).into());
-            *range = moved(axis.range(), *start, *grip, by);
+            *range = moved_px(&axis, *start, *grip, (x - *x0).into());
             drive(m);
             return true;
         }
@@ -1158,7 +1201,7 @@ fn mouse_down(m: &mut Monitor, x: f32, y: f32) -> bool {
     if m.timebar.down != Some(SLIDER) {
         return false;
     }
-    let (whole, mut start) = (span(m), m.visible());
+    let mut start = m.visible();
     let (a, b) = frame_px(m, start);
     let near = ((b - a) / 3.0).min(8.0);
     let grip = if x < a - near || x > b + near {
@@ -1166,12 +1209,7 @@ fn mouse_down(m: &mut Monitor, x: f32, y: f32) -> bool {
         let axis = slider_axis(m);
         let mid = (axis.x(start.0) + axis.x(start.1)) / 2.0;
         let by = f64::from(x - m.timebar.track.x) - mid;
-        start = moved(
-            whole,
-            start,
-            Grip::All,
-            seconds(&axis, start, Grip::All, by),
-        );
+        start = slid(&axis, start, by);
         Grip::All
     } else if x < a + near {
         Grip::Left
@@ -1295,7 +1333,7 @@ fn graph_key(m: &mut Monitor, vk: VIRTUAL_KEY, ctrl: bool) -> bool {
 }
 
 fn slider_key(m: &mut Monitor, vk: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
-    let (whole, now) = (span(m), m.visible());
+    let now = m.visible();
     let grip = match (ctrl, shift) {
         (true, _) => Grip::Left,
         (_, true) => Grip::Right,
@@ -1303,14 +1341,14 @@ fn slider_key(m: &mut Monitor, vk: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool
     };
     let axis = slider_axis(m);
     let tenth = (axis.x(now.1) - axis.x(now.0)) / 10.0;
-    let by = match vk {
-        VK_LEFT => seconds(&axis, now, grip, -tenth),
-        VK_RIGHT => seconds(&axis, now, grip, tenth),
-        VK_HOME => whole.0 - now.1,
-        VK_END => whole.1 - now.0,
+    let dx = match vk {
+        VK_LEFT => -tenth,
+        VK_RIGHT => tenth,
+        VK_HOME => -axis.width(),
+        VK_END => axis.width(),
         _ => return false,
     };
-    let part = moved(whole, now, grip, by);
+    let part = moved_px(&axis, now, grip, dx);
     if part != now {
         settle(m, part);
         m.timebar.moves += 1;
@@ -2611,6 +2649,77 @@ mod tests {
         assert_eq!(m.view.range, Range::Live(10_800));
     }
 
+    /// Hours with values, each of them `(from, to)`, on a slider of 800 DIPs.
+    fn with_breaks(hours: &[(i64, i64)]) -> Axis {
+        let mut pts = Vec::new();
+        for m in 0..=hours.last().unwrap().1 * 60 {
+            let on = hours.iter().any(|h| (h.0 * 60..h.1 * 60).contains(&m));
+            pts.push(pt(m * 60, 1000.0, if on { 60 } else { 0 }));
+        }
+        Axis::of(&pts, 60, 800.0).unwrap()
+    }
+
+    fn recorded(axis: &Axis, part: (i64, i64)) -> i64 {
+        let holes = axis.breaks();
+        let lost = holes.map(|b| (b.1.min(part.1) - b.0.max(part.0)).max(0));
+        part.1 - part.0 - lost.sum::<i64>()
+    }
+
+    #[test]
+    fn a_wide_frame_keeps_its_width_over_a_break() {
+        let axis = with_breaks(&[(0, 10), (20, 30), (31, 40)]);
+        assert_eq!(axis.breaks().count(), 1, "one hour is to scale");
+        let start = (3600, 5 * 3600);
+        let wide = axis.x(start.1) - axis.x(start.0);
+        assert!(wide > 56.0);
+        for dx in 0..800 {
+            let part = slid(&axis, start, dx.into());
+            let now = axis.x(part.1) - axis.x(part.0);
+            // A second in the break is less than this too.
+            assert!((now - wide).abs() < 0.1, "{dx}: {now} instead of {wide}");
+            let least = recorded(&axis, start) - (28.0 * axis.per_px) as i64 - 60;
+            assert!(recorded(&axis, part) >= least, "{dx}: {part:?}");
+        }
+        // Over it and back again is where it was, to within a second.
+        let back = slid(&axis, slid(&axis, start, 400.0), -400.0);
+        assert!((back.0 - start.0).abs() <= 1 && (back.1 - start.1).abs() <= 1);
+    }
+
+    #[test]
+    fn a_narrow_frame_never_stands_in_a_break() {
+        let axis = with_breaks(&[(0, 10), (20, 30)]);
+        let len = 1200;
+        let mut part = (0, len);
+        let whole = axis.range();
+        for dx in 0..800 {
+            let part = slid(&axis, (0, len), dx.into());
+            assert!((recorded(&axis, part) - len).abs() <= 1, "{dx}: {part:?}");
+        }
+        for dx in 0..800 {
+            let part = slid(&axis, (whole.1 - len, whole.1), (-dx).into());
+            assert!((recorded(&axis, part) - len).abs() <= 1, "-{dx}: {part:?}");
+        }
+        // Small steps, as of a key, get to the other side in both directions.
+        for (dx, end) in [(1.0, whole.1), (-1.0, whole.0)] {
+            for _ in 0..2000 {
+                part = slid(&axis, part, dx);
+                assert!((recorded(&axis, part) - len).abs() <= 60, "{part:?}");
+            }
+            assert!(part.0 == end || part.1 == end, "{part:?}");
+        }
+    }
+
+    #[test]
+    fn a_break_at_the_end_does_not_take_the_frame() {
+        // Begins and ends without values.
+        let axis = with_breaks(&[(10, 20), (30, 40), (50, 50)]);
+        let breaks: Vec<_> = axis.breaks().collect();
+        assert_eq!(breaks.len(), 3);
+        let start = (12 * 3600, 12 * 3600 + 600);
+        assert_eq!(slid(&axis, start, -800.0).0, breaks[0].1);
+        assert_eq!(slid(&axis, start, 800.0).1, breaks[2].0);
+    }
+
     #[test]
     fn a_new_tab_gets_points_for_the_slider_too() {
         let (mut m, rx) = screen();
@@ -3425,6 +3534,54 @@ mod tests {
         let (from, to) = m.visible();
         assert!((axis.x(from) - axis.width() / 2.0).abs() < 1.0, "{from}");
         assert_eq!(to, T0);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dragging_over_a_closed_time_keeps_the_frame_and_a_full_graph() {
+        let closed = [
+            (40_000, 30_000, true),
+            (20_000, 12_000, true),
+            (9000, 0, true),
+        ];
+        let (dir, mut db, ring) = history("break-drag", &closed);
+        // A narrow frame, as wide as a finger, and one over a fifth of the slider.
+        for secs in [900, 5400] {
+            let (mut m, rx) = open_on(ring.clone());
+            look_at(&mut m, &rx, &mut db, (Measure::Cpu, Period::AllTime));
+            show_part(&mut m, (T0 - 39_000, T0 - 39_000 + secs));
+            work(&mut m, &rx, &mut db);
+            lay_slider(&mut m);
+            assert_eq!(slider_axis(&m).breaks().count(), 2);
+            let px = |m: &Monitor| {
+                let (a, b) = frame_px(m, m.visible());
+                (a, b - a)
+            };
+            let (left, wide) = px(&m);
+            let (x, y) = (left + wide / 2.0, m.timebar.track.y + 9.0);
+            m.on_event(&Event::MouseDown { x, y });
+            let (mut last, mut places) = (left, 0);
+            for dx in (0..500).step_by(5) {
+                let x = x + dx as f32;
+                m.on_event(&Event::MouseMove { x, y });
+                work(&mut m, &rx, &mut db);
+                let (left, now) = px(&m);
+                assert!((now - wide).abs() < 0.2, "{secs} {dx}: {now}, not {wide}");
+                assert!(left >= last - 0.1, "{secs} {dx}: it goes back");
+                places += u32::from(left > last);
+                last = left;
+                let shown: i64 = m.points().iter().map(|p| i64::from(p.n)).sum();
+                assert!(
+                    shown > secs / 2,
+                    "{secs} {dx}: {shown} seconds on the graph"
+                );
+                assert!(m.headline().0 != "Not known", "{secs} {dx}");
+            }
+            m.on_event(&Event::MouseUp { x: x + 495.0, y });
+            assert!(places > 40, "it follows the mouse");
+            assert_eq!(m.visible().1, T0, "at the end");
+        }
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }

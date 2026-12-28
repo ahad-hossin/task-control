@@ -1,10 +1,20 @@
 //! Side panel with the settings. S9.
 //!
+//! A start page with a few topics, each with how it is set now, and one topic open at a time. Here
+//! is what the settings are and do; `find.rs` has the topics, their summaries and the search,
+//! `start.rs` draws the start page and `draw.rs` the topics.
+//!
 //! Widget IDs and actions from `0x6000_0000`, requests with owner 6: see `screens.rs`.
 //!
 //! What is stored is read from `Shared::settings` for each frame, so a change from elsewhere is
 //! seen too. What belongs to Windows is read on a thread of its own, when the panel opens and
 //! after each change: a switch shows what is, not what was wished.
+
+mod draw;
+mod find;
+mod start;
+#[cfg(test)]
+mod tests;
 
 use std::mem::take;
 use std::os::windows::process::CommandExt;
@@ -16,9 +26,9 @@ use std::sync::Arc;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetActiveWindow, GetKeyState, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VIRTUAL_KEY,
-    VK_CONTROL, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN, VK_RIGHT,
-    VK_RWIN, VK_SHIFT,
+    GetActiveWindow, GetKeyState, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VIRTUAL_KEY, VK_BACK,
+    VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_UP,
 };
 
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
@@ -33,47 +43,19 @@ use crate::setup::{self, task};
 use crate::single;
 use crate::system::locks;
 use crate::ui::dialog::{Dialog, Look};
-use crate::ui::gfx::{Align, Gfx, Rect};
+use crate::ui::gfx::{Gfx, Rect};
 use crate::ui::keys::{self, Chord};
-use crate::ui::kit::{self, edge, font, rect};
-use crate::ui::parts::{self, INDENT, NAME, SMALL, TEXT as BODY};
+use crate::ui::kit::rect;
+use crate::ui::motion::{self, Animated};
 use crate::ui::screens::{Cmd, Panel, Screen, Title, TitleIcon};
-use crate::ui::theme::{self, Mode, Theme};
-use crate::ui::widgets::{high_contrast_theme, Event, Menu, MenuItem, Role, TextBox, Ui, Widget};
-use crate::ui::{ai_panel, fmt, window, WM_KEYS};
+use crate::ui::settings::find::Topic;
+use crate::ui::theme::Theme;
+use crate::ui::widgets::{high_contrast_theme, inside, Event, TextBox, Ui, Widget};
+use crate::ui::{ai_panel, cost, fmt, strip, WM_KEYS};
 
-// Rows that would do nothing yet. True shows the row; whoever builds what is named does that.
-/// `taskmgr::state` and `set`: S3.
-const TASKMGR: bool = true;
-/// Whoever reads `tabs_hidden`: S12.
-const TABS: bool = true;
-/// Whoever reads `hotkey_show` and `hotkey_pause`, and `keys.rs`: S10.
-const SHORTCUTS: bool = true;
-/// Whoever reads `confirm_kill`: A6.
-const ASK_KILL: bool = true;
-/// Whoever reads `confirm_disable`: A6.
-const ASK_DISABLE: bool = true;
-/// `sensors::set_cpu_temp`: P4, with the driver of P2.
-const CPU_TEMP: bool = true;
-/// The first temperature on the screen: P5.
-const TEMP_UNIT: bool = true;
-/// Whoever reads `temp_max_cpu`, `temp_max_gpu` and `temp_max_disk`: phase 4's event.
-const LIMITS: bool = true;
-/// Whoever reads `price_kwh` and `currency`: P6.
-const PRICE: bool = true;
-/// Whoever reads `psu_efficiency`: P4.
-const SUPPLY: bool = true;
-/// `sensors::calibrate`: P4.
-const WALL: bool = true;
-/// Whoever reads `pause_rules`: S10.
-const PAUSE_RULES: bool = true;
-/// Whoever reads `Shared::paused`: S10.
-const PAUSE: bool = true;
-/// `taskmgr::open_original`: S3.
-const ORIGINAL: bool = true;
-
+/// Everything that can be set or done here. Its number is part of widget IDs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Row {
+pub enum Row {
     Start,
     Taskmgr,
     Theme,
@@ -101,35 +83,8 @@ enum Row {
     Clear,
 }
 
-/// From top to bottom, and whether it is shown. What most people look for comes first.
-const ROWS: [(Row, bool); 23] = [
-    (Row::Start, true),
-    (Row::Taskmgr, TASKMGR),
-    (Row::Theme, true),
-    (Row::Accent, true),
-    (Row::TempUnit, TEMP_UNIT),
-    (Row::Tabs, TABS),
-    (Row::Shortcuts, SHORTCUTS),
-    (Row::Ai, ai_panel::READY),
-    (Row::AskKill, ASK_KILL),
-    (Row::AskDisable, ASK_DISABLE),
-    (Row::Pause, PAUSE),
-    (Row::History, true),
-    (Row::Dumps, true),
-    (Row::Clear, true),
-    (Row::CpuTemp, CPU_TEMP),
-    (Row::Limits, LIMITS),
-    (Row::Price, PRICE),
-    (Row::PauseRules, PAUSE_RULES),
-    (Row::Supply, SUPPLY),
-    (Row::Wall, WALL),
-    (Row::Original, ORIGINAL),
-    (Row::About, true),
-    (Row::Exit, true),
-];
-
-/// The group that is closed until it is asked for.
-const RARE: &str = "More settings";
+/// "0" once the card with the first steps was put away.
+const STEPS_KEY: &str = "first_steps";
 
 const IDS: u32 = 0x6000_0000;
 /// Of what a row has: its control, its title, its gray text, a message, and from `MORE` the rest.
@@ -139,8 +94,32 @@ const NOTE: u32 = 3;
 const MORE: u32 = 4;
 /// The heading above the first row of a group.
 const HEADING: u32 = 0xF;
-/// Opens and closes `RARE`.
-const UNFOLD: u32 = IDS + 0x1000;
+// What belongs to no row. Those of the start page:
+const FIND: u32 = IDS + 0x1000;
+const CLEAR_FIND: u32 = IDS + 0x1001;
+const NOTHING: u32 = IDS + 0x1002;
+const STEPS: u32 = IDS + 0x1003;
+const STEPS_CLOSE: u32 = IDS + 0x1004;
+/// Plus the place in `Topic::ALL`.
+const TOPIC: u32 = IDS + 0x1010;
+/// Plus the number of the row: a result of the search, and text and button of a first step.
+const RESULT: u32 = IDS + 0x1100;
+const STEP: u32 = IDS + 0x1200;
+const STEP_DO: u32 = IDS + 0x1300;
+/// And how far its light is on, which is no widget.
+const LIGHT: u32 = IDS + 0x1400;
+/// In the title of a topic.
+const BACK: u32 = IDS + 0x1500;
+/// What the price means.
+const EXAMPLE: u32 = IDS + 0x1501;
+
+/// Of `Row::Limits`, plus 0 to 2: where the warning begins, whether there is one, and what is
+/// measured now.
+const SLIDE: u32 = MORE;
+const WARN: u32 = MORE + 3;
+const NOW: u32 = MORE + 6;
+/// What a limit can be, in °C.
+const LIMITS: std::ops::RangeInclusive<u32> = 40..=120;
 
 // The buttons below the text of `Row::History`, and the questions about it: from `MORE`.
 const AGAIN: u32 = MORE;
@@ -157,25 +136,6 @@ const ASK_STANDARD: u32 = 0x102;
 impl Row {
     fn id(self, part: u32) -> u32 {
         IDS + self as u32 * 0x10 + part
-    }
-
-    /// The heading under which it stands.
-    fn group(self) -> &'static str {
-        match self {
-            Row::Start
-            | Row::Taskmgr
-            | Row::Theme
-            | Row::Accent
-            | Row::TempUnit
-            | Row::Tabs
-            | Row::Shortcuts
-            | Row::Ai => "General",
-            Row::AskKill | Row::AskDisable => "Apps",
-            Row::Pause | Row::History | Row::Dumps | Row::Clear => "Recording",
-            Row::CpuTemp | Row::Limits | Row::Price => "Temperature and power",
-            Row::PauseRules | Row::Supply | Row::Wall | Row::Original => RARE,
-            Row::About | Row::Exit => "Task Control",
-        }
     }
 
     /// The setting behind a switch that is on unless it was switched off.
@@ -205,29 +165,22 @@ struct Field {
     key: &'static str,
     /// For the screen reader.
     name: &'static str,
-    /// Before and after the box.
-    label: &'static str,
+    /// After the box.
     unit: &'static str,
     hint: &'static str,
     takes: Takes,
 }
 
 #[rustfmt::skip]
-const FIELDS: [Field; 7] = [
-    Field { row: Row::Limits, part: MORE, key: "temp_max_cpu", name: "Critical temperature of the CPU in \u{b0}C",
-        label: "CPU", unit: "\u{b0}C", hint: "None", takes: Takes::Whole(40, 120) },
-    Field { row: Row::Limits, part: MORE + 1, key: "temp_max_gpu", name: "Critical temperature of the GPU in \u{b0}C",
-        label: "GPU", unit: "\u{b0}C", hint: "None", takes: Takes::Whole(40, 120) },
-    Field { row: Row::Limits, part: MORE + 2, key: "temp_max_disk", name: "Critical temperature of disks in \u{b0}C",
-        label: "Disks", unit: "\u{b0}C", hint: "None", takes: Takes::Whole(40, 120) },
+const FIELDS: [Field; 4] = [
     Field { row: Row::Price, part: 0, key: "price_kwh", name: "Price of one kWh",
-        label: "", unit: "", hint: "None", takes: Takes::Decimal(1_000_000) },
+        unit: "", hint: "None", takes: Takes::Decimal(1_000_000) },
     Field { row: Row::Price, part: MORE, key: "currency", name: "Currency",
-        label: "", unit: "", hint: "Auto", takes: Takes::Text(8) },
+        unit: "", hint: "Auto", takes: Takes::Text(8) },
     Field { row: Row::Supply, part: 0, key: "psu_efficiency", name: "Power supply efficiency in percent",
-        label: "", unit: "%", hint: "90", takes: Takes::Whole(50, 100) },
+        unit: "%", hint: "90", takes: Takes::Whole(50, 100) },
     Field { row: Row::Wall, part: 0, key: "wall_watts", name: "Wall meter reading in watts",
-        label: "", unit: "W", hint: "None", takes: Takes::Whole(1, 5000) },
+        unit: "W", hint: "None", takes: Takes::Whole(1, 5000) },
 ];
 
 /// Setting and name of what `tabs_hidden` can have.
@@ -242,7 +195,8 @@ pub const TAB_NAMES: [(&str, &str); 8] = [
     ("power", "Power"),
 ];
 
-const UNITS: [(&str, &str); 2] = [("c", "Celsius (\u{b0}C)"), ("f", "Fahrenheit (\u{b0}F)")];
+const UNITS: [(&str, &str, &str); 2] =
+    [("c", "Celsius", "\u{b0}C"), ("f", "Fahrenheit", "\u{b0}F")];
 
 const SHORTCUT: [(&str, &str, Option<Chord>); 2] = [
     (
@@ -280,19 +234,15 @@ enum Control {
         on: bool,
         enabled: bool,
     },
-    Choice(&'static str),
     Button {
         text: &'static str,
         name: &'static str,
         look: Look,
-        /// 0 is the ID of the control.
-        action: u32,
     },
 }
 
 struct Settings {
     shared: Arc<Shared>,
-    rows: Vec<Row>,
     /// This is the installed copy.
     installed: bool,
     /// `None` until it is read.
@@ -315,19 +265,61 @@ struct Settings {
     /// The place in `SHORTCUT` that waits for keys.
     /// Only `wait` changes it.
     waits: Option<usize>,
-    /// `RARE` is open.
-    more: bool,
     /// The last result or complaint of a row.
     notes: Vec<(Row, String)>,
-    /// A menu to open with the next frame.
-    menu: Option<Row>,
+    /// A limit that is being pulled: which, and to where.
+    pull: Option<(usize, u32)>,
+    /// Where the scales of the limits were drawn last.
+    scales: [Rect; 3],
+    /// Energy of the last hour in 0.1 J and the seconds of it that are known, once a price is
+    /// looked at.
+    hour: Option<(u64, u32)>,
+    hour_asked: Option<u64>,
+    /// The sign of Windows' currency.
+    sign: String,
+
+    /// The open topic. `None` is the start page.
+    topic: Option<Topic>,
+    /// The one that is seen until the way back to the start page is over.
+    seen: Topic,
+    /// How far in the topic is: 0 is the start page.
+    turn: Animated,
+    /// What has led to the topic, for the way back.
+    came: u32,
+    /// How far the window has scrolled, and was on the page that is not shown.
+    now: f32,
+    other: f32,
+    /// How far it shall.
+    to_y: Option<f32>,
+    /// Gets the focus with the next frame, if the keyboard is in use.
+    focus: Option<u32>,
+    /// What has it.
+    focused: Option<u32>,
+    find: TextBox,
+    /// What it has found, as drawn last.
+    results: Vec<Row>,
+    /// The keyboard was used, whatever the window thinks.
+    typed: bool,
+    /// What the arrow keys go between on the start page.
+    places: Vec<(u32, Rect)>,
+    /// To bring into view with the next frame.
+    seek: Option<Row>,
+    /// What was looked for is lit, for so many more ticks.
+    lit: Option<(Row, u8)>,
+    /// Place and height of what was drawn last, from the top of the page.
+    spots: Vec<(Row, f32, f32)>,
     out: Vec<Cmd>,
     height: f32,
 }
 
-pub fn open(shared: &Arc<Shared>) -> Option<Box<dyn Screen>> {
+/// `at`: the setting that is wanted.
+pub fn open(shared: &Arc<Shared>, at: Option<Row>) -> Option<Box<dyn Screen>> {
     let mut panel = Settings::new(shared, setup::installed());
     panel.read();
+    if let Some(row) = at {
+        panel.lead(row);
+        panel.turn.set(panel.turn.target());
+    }
     if let Some(news) = place::take_news().filter(|n| !n.is_empty()) {
         panel.note(Row::History, news);
     }
@@ -409,7 +401,6 @@ impl Settings {
         let (to, from) = channel();
         Settings {
             shared: shared.clone(),
-            rows: ROWS.iter().filter(|r| r.1).map(|r| r.0).collect(),
             installed,
             logon: None,
             redirect: None,
@@ -423,9 +414,28 @@ impl Settings {
             to,
             edit: None,
             waits: None,
-            more: false,
             notes: Vec::new(),
-            menu: None,
+            pull: None,
+            scales: Default::default(),
+            hour: None,
+            hour_asked: None,
+            sign: cost::system_sign(),
+            topic: None,
+            seen: Topic::Look,
+            turn: Animated::new(0.0),
+            came: FIND,
+            now: 0.0,
+            other: 0.0,
+            to_y: None,
+            focus: None,
+            focused: None,
+            find: TextBox::default(),
+            results: Vec::new(),
+            typed: false,
+            places: Vec::new(),
+            seek: None,
+            lit: None,
+            spots: Vec::new(),
             out: Vec::new(),
             height: 0.0,
         }
@@ -438,9 +448,7 @@ impl Settings {
         if self.installed {
             self.run(Row::Start, |_| vec![Got::Logon(logon())]);
         }
-        if self.rows.contains(&Row::Taskmgr) {
-            self.run(Row::Taskmgr, |_| vec![Got::Redirect(taskmgr::state())]);
-        }
+        self.run(Row::Taskmgr, |_| vec![Got::Redirect(taskmgr::state())]);
         self.run(Row::History, |s| vec![Got::Size(history_size(s))]);
         self.run(Row::Dumps, |s| dumps(s));
     }
@@ -518,24 +526,36 @@ impl Settings {
             Row::Theme if high_contrast_theme(t) => {
                 ("sun", "Theme", "Seen once Windows' contrast theme is switched off.")
             }
-            Row::Theme => (if t.dark { "moon" } else { "sun" }, "Theme", ""),
-            Row::Accent => ("", "Accent color", ""),
-            Row::Tabs => ("widget", "Visible tabs", ""),
+            Row::Theme => ("sun", "Theme", ""),
+            Row::Accent => ("sun", "Accent color", ""),
+            Row::Tabs => (
+                "widget",
+                "Tabs on Monitor",
+                "Click one to hide or show it. What is hidden is still recorded.",
+            ),
             Row::Shortcuts => (
                 "keyboard",
                 "Keyboard shortcuts",
-                "Choose one, then press the new keys. Esc keeps the old ones.",
+                "They work in every program. Click one, then press the new keys. Esc keeps the old ones.",
             ),
             Row::Ai => (
                 "user",
                 "Your AI",
                 match ai_panel::is_on(&self.shared) {
-                    true => "It can look at this PC and flag what seems wrong. Only you can act.",
-                    false => "Let Claude or another AI look at this PC. Only you can act.",
+                    true => "On. It can look at this PC, but only you can act.",
+                    false => "Off. Lets Claude or another AI look at this PC.",
                 },
             ),
-            Row::AskKill => ("close_square", "Ask before ending an app", ""),
-            Row::AskDisable => ("forbidden_circle", "Ask before disabling an app", ""),
+            Row::AskKill => (
+                "close_square",
+                "Ask before ending an app",
+                "A wrong click then loses nothing.",
+            ),
+            Row::AskDisable => (
+                "forbidden_circle",
+                "Ask before disabling an app",
+                "A disabled app cannot start until you enable it again.",
+            ),
             Row::CpuTemp => {
                 let state = lock(&self.shared.cpu_temp).clone();
                 return ("cpu", "CPU temperature", cpu_text(&state));
@@ -543,13 +563,13 @@ impl Settings {
             Row::TempUnit => ("temperature", "Temperature unit", ""),
             Row::Limits => (
                 "danger_triangle",
-                "Critical temperature",
-                "Hotter than this is an event. Leave a box empty for no warning.",
+                "Warn when it gets too hot",
+                "You get a message, and it is noted in Events.",
             ),
             Row::Price => (
                 "dollar_minimalistic",
                 "Electricity price",
-                "Of one kWh, and its currency. Without a price, only kWh are shown.",
+                "For one kWh, as on your electricity bill. Without it, only kWh are shown.",
             ),
             Row::Supply => (
                 "plug_circle",
@@ -572,14 +592,18 @@ impl Settings {
                 "Closes the window. Opening it again ends the pause.",
             ),
             Row::History => {
-                return ("database", "History", self.history_text());
+                return ("database", "Where the history is", self.history_text());
             }
-            Row::Clear => ("history", "Clear the history", ""),
+            Row::Clear => (
+                "history",
+                "Clear the history",
+                "Asks first. What is cleared cannot be brought back.",
+            ),
             Row::Dumps => {
                 let (files, bytes) = self.dumps;
                 let s = if files == 1 { "file" } else { "files" };
                 let text = format!("{files} {s}, {}", fmt::bytes(bytes));
-                return ("database", "Memory dumps", text);
+                return ("file", "Memory dumps", text);
             }
             Row::Original => (
                 "monitor",
@@ -596,13 +620,12 @@ impl Settings {
         (icon, title, text.into())
     }
 
-    fn control(&self, row: Row, t: &Theme) -> Control {
+    fn control(&self, row: Row) -> Control {
         let enabled = !self.busy.iter().any(|b| b.1 == row);
         let button = |text, name| Control::Button {
             text,
             name,
             look: Look::Plain,
-            action: 0,
         };
         if let Some(key) = row.switch_key() {
             let on = self.setting(key) != "0";
@@ -624,23 +647,10 @@ impl Settings {
                     enabled,
                 },
             },
-            Row::Theme => {
-                let mode = window::chosen(t).0;
-                let known = window::MODES.iter().find(|m| m.2 == mode);
-                Control::Choice(known.map_or("", |m| m.1))
-            }
-            Row::Accent => {
-                let accent = window::chosen(t).1;
-                let known = window::ACCENTS.iter().find(|a| a.2 == accent);
-                Control::Choice(known.map_or("", |a| a.1))
-            }
             Row::CpuTemp => Control::Switch {
                 on: self.setting("cpu_temp") == "1",
                 enabled: enabled && *lock(&self.shared.cpu_temp) != pawnio::State::Working,
             },
-            Row::TempUnit => {
-                Control::Choice(UNITS[usize::from(self.setting("temp_unit") == "f")].1)
-            }
             Row::Pause => button("Pause", "Pause recording"),
             Row::History => {
                 let moving = place::shown();
@@ -660,25 +670,11 @@ impl Settings {
                 name: "Clear the history",
                 // The question before it is the warning.
                 look: Look::Plain,
-                action: 0,
             },
             Row::Dumps if !enabled => Control::Word("Deleting\u{2026}"),
             Row::Dumps if self.dumps.0 == 0 => Control::None,
             Row::Dumps => button("Delete all", "Delete all memory dumps"),
-            Row::Ai => button("Open", "Open Your AI"),
             Row::Original => button("Open", "Open Windows Task Manager"),
-            Row::About => Control::Button {
-                text: "Show",
-                name: "About Task Control",
-                look: Look::Plain,
-                action: window::ABOUT,
-            },
-            Row::Exit => Control::Button {
-                text: "Exit",
-                name: "Exit Task Control",
-                look: Look::Plain,
-                action: window::EXIT,
-            },
             _ => Control::None,
         }
     }
@@ -699,12 +695,29 @@ impl Settings {
     }
 
     fn act(&mut self, id: u32) {
-        if id == UNFOLD {
-            self.more = !self.more;
+        match id {
+            BACK => {
+                self.back();
+                return;
+            }
+            CLEAR_FIND => {
+                self.find.clear();
+                self.focus = Some(FIND);
+                return;
+            }
+            STEPS_CLOSE => return self.store(STEPS_KEY, "0".into()),
+            _ => {}
+        }
+        let topic = id.checked_sub(TOPIC).map(|i| i as usize);
+        if let Some(topic) = topic.and_then(|i| Topic::ALL.get(i)) {
+            return self.open_topic(*topic, id);
+        }
+        if let Some(row) = find::rows().find(|r| RESULT + *r as u32 == id) {
+            self.lead(row);
+            self.came = id;
             return;
         }
-        let mut rows = self.rows.iter().copied();
-        let Some(row) = rows.find(|r| (r.id(0)..r.id(0x10)).contains(&id)) else {
+        let Some(row) = find::rows().find(|r| (r.id(0)..r.id(0x10)).contains(&id)) else {
             return;
         };
         self.notes.retain(|n| n.0 != row);
@@ -744,7 +757,6 @@ impl Settings {
             (Row::TempUnit, MORE..) => {
                 self.store("temp_unit", UNITS[(part - MORE) as usize % 2].0.into());
             }
-            (Row::Theme | Row::Accent | Row::TempUnit, _) => self.menu = Some(row),
             (Row::Tabs, MORE..) => {
                 let hidden = self.setting("tabs_hidden");
                 let new = flip(&hidden, TAB_NAMES[(part - MORE) as usize % 8].0);
@@ -754,6 +766,8 @@ impl Settings {
                     self.note(row, "One tab has to stay.");
                 }
             }
+            // Again: not after all.
+            (Row::Shortcuts, MORE..) if self.waits == Some((part - MORE) as usize) => self.wait(None),
             (Row::Shortcuts, MORE..) => self.wait(Some((part - MORE) as usize % 2)),
             (Row::CpuTemp, _) if self.setting("cpu_temp") == "1" => self.switch_cpu_temp(false),
             (Row::CpuTemp, _) => self.ask(
@@ -762,7 +776,18 @@ impl Settings {
                 "Windows does not tell programs the CPU temperature. To read it, Task Control installs PawnIO, a small signed driver that comes with Task Control.\n\nIt is removed again when you switch this off or uninstall Task Control. If another program has installed PawnIO already, that one is used and stays.",
                 ("Turn on", Look::Main),
             ),
-            (Row::Ai, _) => self.out.push(Cmd::Open(Panel::Ai)),
+            (Row::Limits, WARN..NOW) => {
+                let i = (part - WARN) as usize;
+                let new = match self.limit(i) {
+                    None => (strip::LIMITS[i].1 as u32).to_string(),
+                    Some(_) => String::new(),
+                };
+                self.store(strip::LIMITS[i].0, new);
+            }
+            (Row::Ai, _) => {
+                ai_panel::from_settings();
+                self.out.push(Cmd::Open(Panel::Ai));
+            }
             (Row::Pause, _) => self.shared.paused.store(true, Relaxed),
             (Row::History, AGAIN) => self.do_place("Trying\u{2026}", |shared, place| {
                 place::try_again(shared, place)
@@ -920,16 +945,16 @@ impl Settings {
             return format!("{dir}\n{off}");
         }
         let size = match self.size {
-            None => "Reading its size\u{2026}".into(),
-            Some(None) => "Its size could not be read.".into(),
-            Some(Some(bytes)) => fmt::bytes(bytes),
+            None => "\nReading its size\u{2026}",
+            Some(None) => "\nIts size could not be read.",
+            Some(Some(_)) => "", // the title says it
         };
         let given = if place.given {
             "\nThis folder was given with --data at the start, so it cannot be changed here."
         } else {
             ""
         };
-        format!("{dir}\n{size}{given}")
+        format!("{dir}{size}{given}")
     }
 
     /// Runs `job` for the data folder and shows `word` meanwhile.
@@ -1019,51 +1044,6 @@ impl Settings {
         self.plan = Some(plan);
     }
 
-    /// What `Row::History` has below its text. Returns where it ends.
-    fn draw_place(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
-        let id = |part| Row::History.id(part);
-        if let Some(m) = place::shown() {
-            let part = m.done as f32 / m.total.max(1) as f32;
-            let bar = rect(r.x, r.y + 4.0, r.w, 4.0);
-            g.rrect(bar, 2.0, Some(t.nav_pill), edge(t));
-            let done = rect(bar.x, bar.y, (bar.w * part.min(1.0)).max(4.0), bar.h);
-            g.rrect(done, 2.0, Some(t.accent), None);
-            ui.add(Widget {
-                value: format!("{:.0} %", part * 100.0),
-                ..Widget::new(id(BAR), Role::Text, bar, "Copied")
-            });
-            return bar.y + bar.h + 8.0;
-        }
-        let place = self.place();
-        let choose = (CHOOSE, "Choose another folder\u{2026}");
-        let (first, second) = match place.trouble {
-            None => return r.y,
-            // Nothing can be done with this one.
-            Some(Trouble::NotOurs(_)) if !place.given => (choose, (AGAIN, "Try again")),
-            Some(Trouble::Rights) => ((REPAIR, "Repair\u{2026}"), choose),
-            Some(_) => ((AGAIN, "Try again"), choose),
-        };
-        let second = (second.0 != CHOOSE || !place.given).then_some(second);
-        let standard = (STANDARD, "Use the standard folder\u{2026}");
-        let standard = (!place.may_make()).then_some(standard);
-        let (mut x, mut y) = (r.x, r.y + 4.0);
-        for (part, text) in [Some(first), second, standard].into_iter().flatten() {
-            let look = if part == first.0 {
-                Look::Main
-            } else {
-                Look::Plain
-            };
-            let w = kit::button_width(g, text);
-            if x > r.x && x + w > r.x + r.w {
-                (x, y) = (r.x, y + 34.0);
-            }
-            let at = rect(x, y, w, 28.0);
-            kit::button(g, ui, id(part), at, text, look, self.placing.is_none(), t);
-            x += w + 8.0;
-        }
-        y + 36.0
-    }
-
     /// Lets Task Control stand in for Task Manager or ends that, and reads what is then.
     fn replace(&mut self, on: bool) {
         self.run(Row::Taskmgr, move |_| {
@@ -1082,6 +1062,141 @@ impl Settings {
                 .into_iter()
                 .collect()
         });
+    }
+
+    // --- Where the user is ---
+
+    /// Shows a topic. `came` had led there.
+    fn open_topic(&mut self, topic: Topic, came: u32) {
+        (self.topic, self.seen, self.came) = (Some(topic), topic, came);
+        (self.other, self.to_y) = (self.now, Some(0.0));
+        self.turn.go(1.0, motion::PANEL);
+        self.focus = Some(BACK);
+        if topic == Topic::Power && self.hour_asked.is_none() {
+            let now = cost::unix_now();
+            let job = cost::job(now - 3600, now);
+            self.hour_asked = self.shared.ask_db(Panel::Settings.owner(), job);
+        }
+    }
+
+    /// Goes to a setting and lights it up.
+    fn lead(&mut self, row: Row) {
+        match row.topic() {
+            Some(topic) => {
+                let came = Topic::ALL.iter().position(|t| *t == topic).unwrap_or(0);
+                self.open_topic(topic, TOPIC + came as u32);
+            }
+            // At the foot of the start page.
+            None => _ = self.find.clear(),
+        }
+        (self.seek, self.lit) = (Some(row), Some((row, 2)));
+    }
+
+    /// One step back. False when there is none.
+    fn back(&mut self) -> bool {
+        if self.topic.is_none() {
+            let had = self.find.clear();
+            if had {
+                self.focus = Some(FIND);
+            }
+            return had;
+        }
+        self.commit();
+        self.edit = None;
+        self.wait(None);
+        self.topic = None;
+        (self.to_y, self.other) = (Some(self.other), self.now);
+        self.turn.go(0.0, motion::RETREAT);
+        (self.focus, self.lit) = (Some(self.came), None);
+        true
+    }
+
+    /// The arrow keys among the search, the topics or results, and what is below them.
+    fn arrow(&mut self, vk: VIRTUAL_KEY) -> bool {
+        let Some(from) = self.focused.filter(|_| self.topic.is_none()) else {
+            return false;
+        };
+        let at = |id: u32| self.places.iter().find(|p| p.0 == id).map(|p| p.1);
+        let Some(r) = at(from) else { return false };
+        let mid = |r: &Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        // How far on in the direction of the key, and how far beside it.
+        let away = |o: &Rect| {
+            let (dx, dy) = (mid(o).0 - mid(&r).0, mid(o).1 - mid(&r).1);
+            let side = (r.x - (o.x + o.w)).max(o.x - (r.x + r.w)).max(0.0);
+            match vk {
+                VK_UP if o.y + o.h <= r.y + 1.0 => Some((-dy, side)),
+                VK_DOWN if o.y >= r.y + r.h - 1.0 => Some((dy, side)),
+                VK_LEFT if dy.abs() < 1.0 && dx < 0.0 => Some((-dx, 0.0)),
+                VK_RIGHT if dy.abs() < 1.0 && dx > 0.0 => Some((dx, 0.0)),
+                _ => None,
+            }
+        };
+        let near = self.places.iter().filter_map(|(id, o)| {
+            let (on, side) = away(o)?;
+            Some((on + 4.0 * side + mid(o).0 * 0.001, *id))
+        });
+        let to = near.min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, id)) = to {
+            (self.focus, self.typed) = (Some(id), true);
+        }
+        to.is_some()
+    }
+
+    // --- The limits ---
+
+    /// The limit whose scale has the focus.
+    fn on_scale(&self) -> Option<usize> {
+        let part = self.focused?.checked_sub(Row::Limits.id(SLIDE))?;
+        (part < 3).then_some(part as usize)
+    }
+
+    /// Moves the limit with the focus by key.
+    fn slide(&mut self, vk: VIRTUAL_KEY) -> bool {
+        let Some(i) = self.on_scale() else {
+            return false;
+        };
+        let (low, high) = LIMITS.into_inner();
+        let step = match vk {
+            VK_LEFT | VK_DOWN => -1,
+            VK_RIGHT | VK_UP => 1,
+            VK_PRIOR => 5,
+            VK_NEXT => -5,
+            VK_HOME => -100,
+            VK_END => 100,
+            _ => return false,
+        };
+        // Without a warning, the first key begins one where it makes sense.
+        let new = match self.limit(i) {
+            Some(v) => (v as i32 + step).clamp(low as i32, high as i32) as u32,
+            None => strip::LIMITS[i].1 as u32,
+        };
+        self.store(strip::LIMITS[i].0, new.to_string());
+        true
+    }
+
+    /// The mouse on a scale. True when it was used.
+    fn pulled(&mut self, ev: &Event) -> bool {
+        match *ev {
+            Event::MouseDown { x, y } if self.topic == Some(Topic::Heat) => {
+                let at = self.scales.iter().position(|r| inside(*r, x, y));
+                self.pull = at.map(|i| (i, draw::limit_at(self.scales[i], x)));
+            }
+            Event::MouseMove { x, .. } if self.pull.is_some() => {
+                self.pull = self
+                    .pull
+                    .map(|(i, _)| (i, draw::limit_at(self.scales[i], x)));
+            }
+            Event::MouseUp { .. } => {
+                let Some((i, v)) = self.pull.take() else {
+                    return false;
+                };
+                self.store(strip::LIMITS[i].0, v.to_string());
+                return true;
+            }
+            Event::MouseLeave => return self.pull.take().is_some(),
+            _ => return false,
+        }
+        self.pull.is_some()
     }
 
     // --- Text boxes ---
@@ -1156,8 +1271,30 @@ impl Settings {
             self.wait(None);
             return true;
         }
+        if self.focused == Some(FIND) && !matches!(vk, VK_ESCAPE | VK_UP | VK_DOWN) {
+            if vk == VK_RETURN {
+                let first = self.results.first().copied();
+                if let Some(row) = first {
+                    self.act(RESULT + row as u32);
+                    self.typed = true;
+                }
+                return first.is_some();
+            }
+            // The ends of the text are no reason to scroll.
+            let inside = matches!(vk, VK_LEFT | VK_RIGHT | VK_HOME | VK_END);
+            return self.find.on_event(ev) || inside;
+        }
         let Some((f, text)) = &mut self.edit else {
-            return false;
+            return match vk {
+                VK_ESCAPE => self.back(),
+                VK_BACK if self.back() => true,
+                VK_BACK => {
+                    self.out.push(Cmd::Close);
+                    true
+                }
+                _ if ctrl || shift => false,
+                _ => self.arrow(vk) || self.slide(vk),
+            };
         };
         match vk {
             VK_RETURN => self.commit(),
@@ -1165,7 +1302,7 @@ impl Settings {
                 let (f, text) = (*f, take(&mut text.text));
                 if text == self.setting(f.key) {
                     self.edit = Some((f, self.box_for(f)));
-                    return false;
+                    return self.back();
                 }
                 let fresh = self.box_for(f);
                 self.edit = Some((f, fresh));
@@ -1177,269 +1314,6 @@ impl Settings {
             }
         }
         true
-    }
-
-    // --- Drawing ---
-
-    /// The line that opens and closes `RARE`. Returns where it ends.
-    fn draw_unfold(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
-        parts::ground(g, ui, UNFOLD, r, false, t);
-        let icon = if self.more {
-            "alt_arrow_down"
-        } else {
-            "alt_arrow_right"
-        };
-        let mid = r.y + r.h / 2.0;
-        g.icon(icon, rect(r.x + 3.0, mid - 7.0, 14.0, 14.0), t.text);
-        let at = rect(r.x + INDENT, r.y, r.w - INDENT, r.h);
-        g.text(RARE, at, NAME, t.text, Align::Left);
-        ui.add(Widget {
-            action: UNFOLD,
-            expanded: Some(self.more),
-            ..Widget::new(UNFOLD, Role::Button, r, RARE)
-        });
-        r.y + r.h
-    }
-
-    /// Draws a row from `top` down and returns where it ends.
-    fn draw_row(&mut self, g: &mut Gfx, ui: &mut Ui, at: Rect, row: Row, t: &Theme) -> f32 {
-        let (x, w, end) = (at.x, at.w, at.x + at.w);
-        let (icon, title, text) = self.words(row, t);
-        let control = self.control(row, t);
-        let note = self.notes.iter().find(|n| n.0 == row).map(|n| n.1.clone());
-        let more = matches!(row, Row::Tabs | Row::Shortcuts | Row::Limits);
-        let band = rect(x, at.y + 6.0, w, 28.0);
-
-        if row == Row::Accent {
-            let dot = rect(x + 2.0, band.y + 6.0, 16.0, 16.0);
-            g.rrect(dot, 8.0, Some(t.accent), edge(t));
-        } else {
-            g.icon(icon, rect(x, band.y + 4.0, 20.0, 20.0), t.text);
-        }
-        let id = row.id(0);
-        let mut left = end;
-        match control {
-            Control::None => {}
-            Control::Word(word) => {
-                left -= g.text_width(word, SMALL).ceil() + 1.0;
-                let r = rect(left, band.y, end - left, band.h);
-                g.text(word, r, SMALL, t.text_secondary, Align::Left);
-                ui.add(Widget::new(id, Role::Text, r, word));
-            }
-            Control::Switch { on, enabled } => {
-                left -= 40.0;
-                kit::switch(g, ui, id, band, title, on, enabled, t);
-            }
-            Control::Choice(text) => {
-                left -= kit::choice_width(g, text);
-                let r = rect(left, band.y, end - left, band.h);
-                kit::choice(g, ui, id, r, text, format!("{title}, {text}"), t);
-                if self.menu == Some(row) {
-                    self.menu = None;
-                    let items = self.items(row, t);
-                    let owner = id;
-                    ui.open_menu(Menu {
-                        owner,
-                        anchor: r,
-                        items,
-                    });
-                }
-            }
-            Control::Button {
-                text,
-                name,
-                look,
-                action,
-            } => {
-                left -= kit::button_width(g, text);
-                let r = rect(left, band.y, end - left, band.h);
-                kit::button(g, ui, id, r, text, look, true, t);
-                if let Some(w) = ui.widgets.last_mut() {
-                    w.name = name.into();
-                    w.action = if action == 0 { id } else { action };
-                }
-            }
-        }
-        if !more {
-            let mine = FIELDS.iter().filter(|f| f.row == row);
-            for f in mine.collect::<Vec<_>>().into_iter().rev() {
-                left = self.draw_field(g, ui, f, left, band.y, t) - 8.0;
-            }
-        }
-        let head = rect(
-            x + INDENT,
-            band.y,
-            (left - 8.0 - x - INDENT).max(0.0),
-            band.h,
-        );
-        g.text(title, head, NAME, t.text, Align::Left);
-        if !matches!(control, Control::Switch { .. }) {
-            ui.add(Widget::new(row.id(TITLE), Role::Text, head, title));
-        }
-
-        // Everything else stands below the title, not below the icon.
-        let (x, w) = (x + INDENT, (w - INDENT).max(0.0));
-        let boxed = FIELDS.iter().any(|f| f.row == row);
-        let mut y = band.y + band.h + if boxed { 3.0 } else { 0.0 };
-        if more {
-            y = self.draw_more(g, ui, rect(x, y + 4.0, w, 0.0), row, t);
-        }
-        for (part, text, weight, ink) in [
-            (TEXT, text, 400, t.text_secondary),
-            (NOTE, note.unwrap_or_default(), 500, t.text),
-        ] {
-            if text.is_empty() {
-                continue;
-            }
-            let h = g.paragraph(&text, (x, y), w, font(13, weight), Some(ink));
-            ui.add(Widget::new(
-                row.id(part),
-                Role::Text,
-                rect(x, y, w, h),
-                text,
-            ));
-            y += h + 4.0;
-        }
-        if row == Row::History {
-            y = self.draw_place(g, ui, rect(x, y, w, 0.0), t);
-        }
-        y + 6.0
-    }
-
-    /// The part of a row that needs lines of its own, from `r.y` down. Returns where it ends.
-    fn draw_more(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, row: Row, t: &Theme) -> f32 {
-        match row {
-            Row::Tabs => {
-                let hidden = self.setting("tabs_hidden");
-                let col = r.w / 4.0;
-                for (i, (key, name)) in TAB_NAMES.iter().enumerate() {
-                    let at = rect(
-                        r.x + (i % 4) as f32 * col,
-                        r.y + (i / 4) as f32 * 32.0,
-                        col - 8.0,
-                        28.0,
-                    );
-                    let on = !hidden.split(',').any(|h| h == *key);
-                    kit::check(g, ui, row.id(MORE + i as u32), at, name, on, t);
-                }
-                r.y + 64.0
-            }
-            Row::Shortcuts => {
-                let mut y = r.y;
-                for (i, (_, name, _)) in SHORTCUT.iter().enumerate() {
-                    let at = rect(r.x, y, r.w, 28.0);
-                    g.text(name, at, BODY, t.text, Align::Left);
-                    let text = match self.chord(i) {
-                        _ if self.waits == Some(i) => "Press the new keys\u{2026}".into(),
-                        Some(chord) => keys::show(chord),
-                        None => "None".into(),
-                    };
-                    let w = kit::button_width(g, &text);
-                    let at = rect(r.x + r.w - w, y, w, 28.0);
-                    let id = row.id(MORE + i as u32);
-                    let look = match self.waits == Some(i) {
-                        true => Look::Main,
-                        false => Look::Plain,
-                    };
-                    kit::button(g, ui, id, at, &text, look, true, t);
-                    if let Some(w) = ui.widgets.last_mut() {
-                        w.name = format!("{name}, {text}");
-                    }
-                    y += 32.0;
-                }
-                y
-            }
-            _ => {
-                let col = (r.w - 40.0) / 3.0;
-                for (i, f) in FIELDS.iter().filter(|f| f.row == row).enumerate() {
-                    let x = r.x + i as f32 * (col + 20.0);
-                    let left = self.draw_field(g, ui, f, x + col, r.y, t);
-                    let at = rect(x, r.y, (left - 6.0 - x).max(0.0), 28.0);
-                    g.text(f.label, at, BODY, t.text, Align::Left);
-                }
-                r.y + 36.0
-            }
-        }
-    }
-
-    /// A box and its unit, which end at `end`. Returns where they begin.
-    fn draw_field(
-        &mut self,
-        g: &mut Gfx,
-        ui: &mut Ui,
-        f: &'static Field,
-        end: f32,
-        y: f32,
-        t: &Theme,
-    ) -> f32 {
-        let unit = g.text_width(f.unit, SMALL).ceil();
-        let unit = if unit > 0.0 { unit + 7.0 } else { 0.0 };
-        let at = rect(end - unit + 6.0, y, unit, 28.0);
-        g.text(f.unit, at, SMALL, t.text_secondary, Align::Left);
-        let w = 68.0;
-        let r = rect(end - unit - w, y, w, 28.0);
-        let id = f.row.id(f.part);
-        let line = if ui.hot == Some(id) {
-            t.text
-        } else {
-            t.text_secondary
-        };
-        g.rrect(r, 6.0, Some(t.search), Some((line, 1.0)));
-        let inner = rect(r.x + 10.0, r.y, r.w - 18.0, r.h);
-        let shown = match &self.edit {
-            Some((mine, text)) if mine.key == f.key => {
-                text.draw(g, inner, f.hint, true, t);
-                text.text.clone()
-            }
-            _ => {
-                let text = self.box_for(f);
-                // Without a caret, a long text shows its beginning.
-                let ink = if text.text.is_empty() {
-                    t.text_secondary
-                } else {
-                    t.text
-                };
-                let words = if text.text.is_empty() {
-                    f.hint
-                } else {
-                    &text.text
-                };
-                g.text(words, inner, BODY, ink, Align::Left);
-                text.text
-            }
-        };
-        ui.add(Widget {
-            value: shown,
-            ..Widget::new(id, Role::Edit, r, f.name)
-        });
-        r.x
-    }
-
-    fn items(&self, row: Row, t: &Theme) -> Vec<MenuItem> {
-        let (mode, accent) = window::chosen(t);
-        match row {
-            Row::Theme => {
-                let all = window::MODES.iter().enumerate();
-                all.map(|(i, m)| MenuItem::new(m.1, window::THEME + i as u32).checked(m.2 == mode))
-                    .collect()
-            }
-            Row::Accent => {
-                let shade = if t.dark { Mode::Dark } else { Mode::Light };
-                let all = window::ACCENTS.iter().enumerate();
-                all.map(|(i, a)| {
-                    MenuItem::new(a.1, window::ACCENT + i as u32)
-                        .checked(a.2 == accent)
-                        .swatch(theme::resolve(shade, a.2).accent)
-                })
-                .collect()
-            }
-            _ => {
-                let f = usize::from(self.setting("temp_unit") == "f");
-                let all = UNITS.iter().enumerate();
-                all.map(|(i, u)| MenuItem::new(u.1, row.id(MORE + i as u32)).checked(i == f))
-                    .collect()
-            }
-        }
     }
 }
 
@@ -1473,35 +1347,58 @@ impl Drop for Settings {
     }
 }
 
+/// How far beside its place a topic begins to come in.
+pub(super) const WAY: f32 = 56.0;
+
 impl Screen for Settings {
     fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
-        let mut y = r.y;
-        // Groups by heading and space, no lines.
-        let mut group = "";
-        for row in self.rows.clone() {
-            // Without dumps only what was just said about them stays.
-            if row == Row::Dumps && self.dumps.0 == 0 && !self.notes.iter().any(|n| n.0 == row) {
-                continue;
-            }
-            if row == Row::Clear && (self.shared.data_dir.is_none() || place::shown().is_some()) {
-                continue;
-            }
-            if row.group() != group {
-                group = row.group();
-                y += if y > r.y { 16.0 } else { 8.0 };
-                if group == RARE {
-                    y = self.draw_unfold(g, ui, rect(r.x, y, r.w, parts::ROW_H), t);
-                } else {
-                    kit::heading(g, ui, row.id(HEADING), rect(r.x, y, r.w, 20.0), group, t);
-                    y += 24.0;
-                }
-            }
-            if group != RARE || self.more {
-                y = self.draw_row(g, ui, rect(r.x, y, r.w, 0.0), row, t).round();
+        let part = self.turn.value();
+        let there = self.topic.is_some();
+        // Each comes in from its side, and is there when the other has nearly gone.
+        let aside = |topic: bool| {
+            let (away, side) = if topic {
+                (1.0 - part, 1.0)
+            } else {
+                (part, -0.5)
+            };
+            ((side * WAY * away, 0.0), 1.0 - 1.4 * away)
+        };
+        if part != f32::from(u8::from(there)) {
+            // What goes is only seen any more, where it was.
+            let at = rect(r.x, r.y + self.now - self.other, r.w, r.h);
+            let (shift, alpha) = aside(!there);
+            if alpha > 0.0 {
+                ui.only_drawn(|ui| g.aside(shift, alpha, |g| _ = self.page(g, ui, at, !there, t)));
             }
         }
-        y += 8.0;
-        self.height = y - r.y;
+        self.spots.clear();
+        self.places.clear();
+        let (shift, alpha) = aside(there);
+        let from = ui.widgets.len();
+        let mut height = 0.0;
+        g.aside(shift, alpha, |g| height = self.page(g, ui, r, there, t));
+        self.height = height;
+
+        if let Some(row) = self.seek.take() {
+            let spot = self.spots.iter().find(|s| s.0 == row);
+            if let Some(&(_, y, h)) = spot.filter(|s| s.1 < self.now || s.1 + s.2 > self.now + r.h)
+            {
+                self.to_y = Some((y + h / 2.0 - r.h / 2.0).min(y - 8.0).max(0.0));
+            }
+            let mine = |w: &&Widget| (row.id(0)..row.id(0x10)).contains(&w.id) && w.focusable();
+            let first = ui.widgets[from..].iter().find(mine);
+            self.focus = first.map(|w| w.id).or(self.focus);
+        }
+        ui.keyboard |= take(&mut self.typed);
+        if let Some(id) = self.focus.take().filter(|_| ui.keyboard) {
+            ui.focus = Some(id);
+        }
+    }
+
+    fn scroll(&mut self, now: f32) -> Option<f32> {
+        let to = self.to_y.take();
+        self.now = to.unwrap_or(now);
+        to
     }
 
     fn on_event(&mut self, ev: &Event) -> bool {
@@ -1513,15 +1410,26 @@ impl Screen for Settings {
             }
             // The progress of a move.
             Event::Tick if place::shown().is_some() => {}
+            Event::Tick => {
+                self.lit = self.lit.and_then(|(row, n)| Some((row, n.checked_sub(1)?)));
+                // What is measured now is on the scales.
+                return self.lit.is_some() || self.topic == Some(Topic::Heat);
+            }
+            Event::MouseDown { .. }
+            | Event::MouseMove { .. }
+            | Event::MouseUp { .. }
+            | Event::MouseLeave => return self.pulled(ev),
             Event::Action(id) => self.act(id),
             Event::Answer { tag, button: 1, .. } => self.agreed(tag),
             Event::Focus(id) => {
                 self.commit();
                 let field = FIELDS.iter().find(|f| Some(f.row.id(f.part)) == id);
                 self.edit = field.map(|f| (f, self.box_for(f)));
+                self.focused = id;
                 self.wait(None);
             }
             Event::Key { vk, ctrl, shift } => return self.key(vk, ctrl, shift, ev),
+            Event::Char(_) if self.focused == Some(FIND) => _ = self.find.on_event(ev),
             Event::Char(_) => {
                 let Some((f, text)) = &mut self.edit else {
                     return false;
@@ -1542,6 +1450,12 @@ impl Screen for Settings {
                 self.run(Row::History, |s| vec![Got::Size(history_size(s))]);
             } else {
                 self.note(Row::Clear, NOT_CLEARED);
+            }
+            return true;
+        }
+        if self.hour_asked == Some(id) {
+            if let Reply::Costs(c) = reply {
+                self.hour = Some((c.total, c.secs)).filter(|h| h.1 >= 60 && h.0 > 0);
             }
             return true;
         }
@@ -1573,749 +1487,15 @@ impl Screen for Settings {
     }
 
     fn title(&self) -> Title {
-        Title {
-            icon: TitleIcon::Icon("settings"),
-            text: "Settings".into(),
-        }
+        let (icon, text) = match self.topic {
+            Some(topic) => (TitleIcon::Back(BACK), topic.name()),
+            None => (TitleIcon::Icon("settings"), "Settings"),
+        };
+        let text = text.into();
+        Title { icon, text }
     }
 
     fn height(&self) -> f32 {
         self.height
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use windows::Win32::UI::Input::KeyboardAndMouse::VK_BACK;
-
-    use super::*;
-    use crate::model::{Row as Second, SysVals};
-    use crate::ui::gfx::testutil::out_dir;
-    use crate::ui::theme::{resolve, Accent, Color};
-
-    fn panel(rows: &[Row]) -> (Settings, Receiver<WriterMsg>) {
-        let shared = Shared::new(Some(out_dir()));
-        let (tx, rx) = channel();
-        shared.writer.set(tx).ok().unwrap();
-        let mut p = Settings::new(&shared, true);
-        p.rows = rows.to_vec();
-        (p, rx)
-    }
-
-    fn all() -> Vec<Row> {
-        ROWS.iter().map(|r| r.0).collect()
-    }
-
-    fn stored(rx: &Receiver<WriterMsg>) -> Vec<(String, String)> {
-        let msgs = rx.try_iter().map(|m| match m {
-            WriterMsg::Setting(key, value) => (key, value),
-            _ => panic!("not a setting"),
-        });
-        msgs.collect()
-    }
-
-    fn set(p: &Settings, key: &str, value: &str) {
-        lock(&p.shared.settings).insert(key.into(), value.into());
-    }
-
-    fn press(p: &mut Settings, vk: VIRTUAL_KEY) -> bool {
-        p.on_event(&Event::Key {
-            vk: vk.0,
-            ctrl: false,
-            shift: false,
-        })
-    }
-
-    fn light() -> Theme {
-        resolve(Mode::Light, Accent::Teal)
-    }
-
-    #[test]
-    fn numbers_are_checked() {
-        let whole = |s| check(Takes::Whole(40, 120), s);
-        for (text, value) in [
-            ("", ""),
-            (" ", ""),
-            ("40", "40"),
-            ("120", "120"),
-            ("090", "90"),
-        ] {
-            assert_eq!(whole(text), Ok(value.into()), "{text}");
-        }
-        for text in ["39", "121", "90.5", "90,5", "-50", "x", "99999999999"] {
-            assert_eq!(
-                whole(text),
-                Err("Enter a whole number from 40 to 120.".into())
-            );
-        }
-        let price = |s| check(Takes::Decimal(1000), s);
-        for (text, value) in [
-            ("0,30", "0.3"),
-            ("0.305", "0.305"),
-            (".5", "0.5"),
-            ("12", "12"),
-        ] {
-            assert_eq!(price(text), Ok(value.into()), "{text}");
-        }
-        for text in [",", "1001", "NaN", "inf", "-1"] {
-            assert!(price(text).is_err(), "{text}");
-        }
-        assert_eq!(check(Takes::Text(3), " kr "), Ok("kr".into()));
-        assert!(check(Takes::Text(3), "kr\u{e4}n").is_err());
-    }
-
-    /// Each switch, choice and tab: shows what somebody else has stored, and stores the other.
-    #[test]
-    fn what_can_be_switched_is_stored() {
-        let (mut p, rx) = panel(&all());
-        let t = light();
-        for row in [Row::AskKill, Row::AskDisable, Row::PauseRules] {
-            let key = row.switch_key().unwrap();
-            let shown = |p: &Settings| p.control(row, &t);
-            let is = |on| Control::Switch { on, enabled: true };
-            assert_eq!(shown(&p), is(true), "{key}: the default");
-            set(&p, key, "0");
-            assert_eq!(shown(&p), is(false), "{key}");
-            p.on_event(&Event::Action(row.id(0)));
-            assert_eq!(shown(&p), is(true), "{key}");
-            assert_eq!(stored(&rx), [(key.into(), "1".into())]);
-        }
-        assert_eq!(p.control(Row::TempUnit, &t), Control::Choice(UNITS[0].1));
-        p.on_event(&Event::Action(Row::TempUnit.id(MORE + 1)));
-        assert_eq!(p.control(Row::TempUnit, &t), Control::Choice(UNITS[1].1));
-        assert_eq!(stored(&rx), [("temp_unit".into(), "f".into())]);
-
-        for i in 0..8 {
-            p.on_event(&Event::Action(Row::Tabs.id(MORE + i)));
-        }
-        let hidden = p.setting("tabs_hidden");
-        assert_eq!(hidden, "cpu,memory,disk,gpu,net,processes,temp");
-        assert_eq!(p.notes, [(Row::Tabs, "One tab has to stay.".into())]);
-        p.on_event(&Event::Action(Row::Tabs.id(MORE + 1)));
-        assert_eq!(p.setting("tabs_hidden"), "cpu,disk,gpu,net,processes,temp");
-    }
-
-    #[test]
-    fn boxes_store_what_is_right_and_put_back_what_is_not() {
-        let (mut p, rx) = panel(&all());
-        for f in FIELDS.iter().filter(|f| f.row != Row::Wall) {
-            let id = f.row.id(f.part);
-            set(&p, f.key, "80");
-            p.on_event(&Event::Focus(Some(id)));
-            assert_eq!(p.edit.as_ref().unwrap().1.text, "80", "{}", f.key);
-            p.on_event(&Event::Char('7'));
-            press(&mut p, VK_LEFT);
-            press(&mut p, VK_BACK);
-            press(&mut p, VK_BACK);
-            // Leaving the box is enough.
-            p.on_event(&Event::Focus(None));
-            let wrong = matches!(f.takes, Takes::Whole(..));
-            assert_eq!(p.notes.iter().any(|n| n.0 == f.row), wrong, "{}", f.key);
-            assert_eq!(p.setting(f.key), if wrong { "80" } else { "7" });
-            assert_eq!(stored(&rx).len(), usize::from(!wrong));
-            p.notes.clear();
-        }
-        // Enter stores and stays. Esc puts back first, and then is for the panel.
-        p.on_event(&Event::Focus(Some(Row::Supply.id(0))));
-        press(&mut p, VK_BACK);
-        p.on_event(&Event::Char('5'));
-        assert!(press(&mut p, VK_RETURN));
-        assert_eq!(stored(&rx), [("psu_efficiency".into(), "85".into())]);
-        p.on_event(&Event::Char('5'));
-        assert!(press(&mut p, VK_ESCAPE));
-        assert_eq!(p.edit.as_ref().unwrap().1.text, "85");
-        assert!(!press(&mut p, VK_ESCAPE));
-        p.on_event(&Event::Focus(None));
-        assert!(stored(&rx).is_empty() && !press(&mut p, VK_RETURN));
-    }
-
-    #[test]
-    fn what_changes_much_asks_first() {
-        let (mut p, rx) = panel(&all());
-        p.installed = false;
-        p.redirect = Some(Redirect::Off);
-        for (row, title) in [
-            (Row::Start, "Install Task Control?"),
-            (Row::Taskmgr, "Replace Task Manager?"),
-            (Row::CpuTemp, "Turn on CPU temperature?"),
-            (Row::Clear, "Clear the history?"),
-            (Row::Dumps, "Delete all memory dumps?"),
-        ] {
-            p.on_event(&Event::Action(row.id(0)));
-            let Some(Cmd::Ask(d)) = p.commands().pop() else {
-                panic!("{row:?} does not ask");
-            };
-            assert_eq!((d.title.as_str(), d.owner), (title, 6));
-            p.on_event(&Event::Answer {
-                tag: d.tag,
-                button: 0,
-                checked: false,
-            });
-            assert!(p.busy.is_empty() && p.clearing.is_none(), "{row:?}");
-        }
-        assert_eq!(rx.try_iter().count(), 0);
-
-        // What the user has to know before saying yes.
-        let text = |p: &mut Settings, row: Row| {
-            p.on_event(&Event::Action(row.id(0)));
-            match p.commands().pop() {
-                Some(Cmd::Ask(d)) => d.text,
-                _ => panic!("{row:?} does not ask"),
-            }
-        };
-        let replace = text(&mut p, Row::Taskmgr);
-        assert!(replace.contains("Some antivirus programs report this setting"));
-        assert!(replace.contains("Win+Ctrl+A opens Task Control without it"));
-        let driver = text(&mut p, Row::CpuTemp);
-        assert!(
-            driver.contains("installs PawnIO, a small signed driver that comes with Task Control")
-        );
-        assert!(driver.contains("removed again when you switch this off or uninstall Task Control"));
-
-        // Yes does it; switching off again does not ask.
-        let yes = |p: &mut Settings, row: Row| {
-            p.on_event(&Event::Answer {
-                tag: row as u32,
-                button: 1,
-                checked: false,
-            });
-            p.busy.drain(..).map(|b| b.1).collect::<Vec<_>>()
-        };
-        assert_eq!(yes(&mut p, Row::Taskmgr), [Row::Taskmgr]);
-        assert_eq!(yes(&mut p, Row::CpuTemp), [Row::CpuTemp]);
-        assert_eq!(yes(&mut p, Row::Dumps), [Row::Dumps]);
-        p.redirect = Some(Redirect::On);
-        set(&p, "cpu_temp", "1");
-        for row in [Row::Taskmgr, Row::CpuTemp] {
-            p.on_event(&Event::Action(row.id(0)));
-            assert!(p.commands().is_empty(), "{row:?}");
-            assert_eq!(p.busy.drain(..).count(), 1, "{row:?}");
-        }
-    }
-
-    #[test]
-    fn clearing_empties_the_file_and_the_ring() {
-        let dir = std::env::temp_dir().join(format!("tc-settings-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut db = db::open(&dir).unwrap().0.unwrap();
-        let (mut p, rx) = panel(&all());
-        lock(&p.shared.live).ring.push_back(Second {
-            t: 1,
-            sys: SysVals::default(),
-            dev: Vec::new(),
-            by_dev: Vec::new(),
-            apps: Vec::new(),
-        });
-        p.on_event(&Event::Answer {
-            tag: Row::Clear as u32,
-            button: 1,
-            checked: false,
-        });
-        assert_eq!(
-            p.control(Row::Clear, &light()),
-            Control::Word("Clearing\u{2026}")
-        );
-        let Ok(WriterMsg::Db(job, id)) = rx.try_recv() else {
-            panic!("no job");
-        };
-        let reply = job(&mut db).unwrap();
-        assert!(lock(&p.shared.live).ring.is_empty());
-        assert!(p.on_reply(id, reply));
-        assert_eq!(p.notes[0].1, "The history is cleared.");
-        // And when it does not work:
-        p.clearing = Some(9);
-        p.on_reply(9, Reply::Failed);
-        assert_eq!(p.notes[0].1, NOT_CLEARED);
-        drop(db);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// Never with real keys: a message-only window of this test takes the messages.
-    #[test]
-    fn our_shortcuts_are_released_while_new_ones_are_pressed() {
-        use windows::core::w;
-        use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, PeekMessageW, HWND_MESSAGE, MSG, PM_REMOVE,
-        };
-        let (mut p, rx) = panel(&all());
-        // SAFETY: a window of this thread, destroyed below.
-        let hwnd = unsafe {
-            CreateWindowExW(
-                Default::default(),
-                w!("STATIC"),
-                None,
-                Default::default(),
-                0,
-                0,
-                0,
-                0,
-                Some(HWND_MESSAGE),
-                None,
-                None,
-                None,
-            )
-        }
-        .unwrap();
-        p.shared.ui_hwnd.store(hwnd.0 as isize, Relaxed);
-        let told = || {
-            let mut all = Vec::new();
-            let mut m = MSG::default();
-            // SAFETY: plain call for our own window.
-            while unsafe { PeekMessageW(&mut m, Some(hwnd), WM_KEYS, WM_KEYS, PM_REMOVE) }.as_bool()
-            {
-                all.push(m.wParam.0);
-            }
-            all
-        };
-        let button = |i: u32| Event::Action(Row::Shortcuts.id(MORE + i));
-        p.on_event(&button(1));
-        assert_eq!(told(), [1]);
-        p.on_event(&button(0));
-        assert!(told().is_empty(), "it waits already");
-        // Esc keeps the old ones, and they work again.
-        assert!(press(&mut p, VK_ESCAPE));
-        assert_eq!((told(), stored(&rx).len()), (vec![0], 0));
-        // New ones are stored first.
-        p.on_event(&button(1));
-        let key = |vk: u16| Event::Key {
-            vk,
-            ctrl: true,
-            shift: true,
-        };
-        p.on_event(&key(b'P' as u16));
-        assert_eq!(told(), [1, 0]);
-        assert_eq!(stored(&rx).len(), 1);
-        // The same for the other one is refused.
-        p.on_event(&button(0));
-        p.on_event(&key(b'P' as u16));
-        assert!(p.notes[0].1.contains("already has these keys"));
-        assert!(stored(&rx).is_empty());
-        // Leaving the button and closing the panel end it too.
-        told();
-        p.on_event(&button(0));
-        p.on_event(&Event::Focus(None));
-        assert_eq!(told(), [1, 0]);
-        p.on_event(&button(0));
-        // No window of this test is the active one.
-        p.on_event(&Event::Tick);
-        assert_eq!(told(), [1, 0]);
-        p.on_event(&button(0));
-        drop(p);
-        assert_eq!(told(), [1, 0]);
-        // SAFETY: ours, from this thread.
-        let _ = unsafe { DestroyWindow(hwnd) };
-    }
-
-    #[test]
-    fn a_switch_shows_what_windows_has() {
-        let (mut p, _rx) = panel(&[Row::Start]);
-        let t = light();
-        assert_eq!(p.control(Row::Start, &t), Control::Word("Reading\u{2026}"));
-        let answer = |p: &mut Settings, got: Vec<Got>| {
-            p.busy.push((5, Row::Start));
-            got.into_iter().for_each(|g| p.to.send(g).unwrap());
-            assert!(p.on_reply(5, Reply::Done));
-        };
-        answer(&mut p, vec![Got::Logon(Ok(false))]);
-        let off = Control::Switch {
-            on: false,
-            enabled: true,
-        };
-        assert_eq!(p.control(Row::Start, &t), off);
-        // It was refused: still off, and the reason is there.
-        let why = Got::Note(Row::Start, "Access is denied.".into());
-        answer(&mut p, vec![Got::Logon(Ok(false)), why]);
-        assert_eq!(p.control(Row::Start, &t), off);
-        assert_eq!(p.notes, [(Row::Start, "Access is denied.".into())]);
-        answer(&mut p, vec![Got::Logon(Err("Not ours".into()))]);
-        assert_eq!(p.control(Row::Start, &t), Control::None);
-        assert_eq!(p.words(Row::Start, &t).2, "Not ours");
-        assert!(!p.on_reply(77, Reply::Done), "not asked here");
-    }
-
-    #[test]
-    fn rows_without_an_engine_are_hidden() {
-        let p = Settings::new(&Shared::new(None), false);
-        let shown = [
-            Row::Start,
-            Row::Taskmgr,
-            Row::Theme,
-            Row::Accent,
-            Row::TempUnit,
-            Row::Tabs,
-            Row::Shortcuts,
-            Row::Ai,
-            Row::AskKill,
-            Row::AskDisable,
-            Row::Pause,
-            Row::History,
-            Row::Dumps,
-            Row::Clear,
-            Row::CpuTemp,
-            Row::Limits,
-            Row::Price,
-            Row::PauseRules,
-            Row::Supply,
-            Row::Wall,
-            Row::Original,
-            Row::About,
-            Row::Exit,
-        ];
-        assert_eq!(p.rows, shown);
-        assert_eq!(
-            p.control(Row::History, &light()),
-            Control::None,
-            "history is off"
-        );
-    }
-
-    /// Draws the panel as the window does and checks its widgets.
-    fn draw(p: &mut Settings, focus: Option<u32>, zoom: u32, t: &Theme) -> (Gfx, Ui) {
-        let s = zoom as f32 / 100.0;
-        let (w, mut h) = (500.0, 400.0);
-        let mut ui = Ui::default();
-        if focus.is_some() {
-            p.on_event(&Event::Focus(focus));
-            ui.focus = focus;
-        }
-        // Twice: the first time the height is not known.
-        let mut picture = None;
-        for _ in 0..2 {
-            let mut g = Gfx::offscreen((w * s) as u32, (h * s) as u32, 96.0 * s).expect("gfx");
-            g.begin(t.panel);
-            ui.begin();
-            p.draw(&mut g, &mut ui, rect(16.0, 0.0, w - 32.0, h), t);
-            if let Some(menu) = ui.menu.take() {
-                menu.draw(&mut g, &mut ui, (w, h), t);
-                ui.menu = Some(menu);
-            }
-            assert!(!g.end(), "lost target");
-            picture = Some(g);
-            h = p.height();
-        }
-        for (i, a) in ui.widgets.iter().enumerate() {
-            if ui.menu.is_some() {
-                break;
-            }
-            let r = a.rect;
-            assert!(r.x >= 15.9 && r.x + r.w <= w - 15.9, "{a:?}");
-            assert!(r.y >= 0.0 && r.y + r.h <= h && r.w > 8.0, "{a:?}");
-            assert!(!a.name.is_empty(), "{a:?}");
-            for b in &ui.widgets[i + 1..] {
-                let o = b.rect;
-                assert_ne!(a.id, b.id, "{a:?}");
-                let apart = r.x + r.w <= o.x + 0.01
-                    || o.x + o.w <= r.x + 0.01
-                    || r.y + r.h <= o.y + 0.01
-                    || o.y + o.h <= r.y + 0.01;
-                assert!(apart, "{a:?} over {b:?}");
-            }
-        }
-        (picture.unwrap(), ui)
-    }
-
-    /// Every row, with the longest texts, by its widgets alone.
-    #[test]
-    fn every_control_can_be_reached() {
-        let (mut p, _rx) = panel(&all());
-        p.logon = Some(Ok(true));
-        p.redirect = Some(Redirect::On);
-        // Without dumps there is no row for them.
-        let (_, ui) = draw(&mut p, None, 100, &light());
-        assert!(ui.get(Row::Dumps.id(TITLE)).is_none());
-        p.dumps = (2, 3_328_599_654);
-        let (_, ui) = draw(&mut p, None, 100, &light());
-        assert_eq!(ui.get(Row::Dumps.id(TEXT)).unwrap().name, "2 files, 3.1 GB");
-        // The rare ones are one click away.
-        let (_, ui) = draw(&mut p, None, 100, &light());
-        assert!(ui.get(Row::Wall.id(0)).is_none());
-        assert_eq!(ui.get(UNFOLD).unwrap().expanded, Some(false));
-        p.on_event(&Event::Action(UNFOLD));
-        p.note(Row::Supply, "Enter a whole number from 50 to 100.");
-        set(&p, "price_kwh", "123456.789123");
-        let (_, ui) = draw(&mut p, None, 100, &light());
-        for row in all() {
-            let mine = |w: &&Widget| (row.id(0)..row.id(0x10)).contains(&w.id);
-            let usable = ui.widgets.iter().filter(mine).filter(|w| w.focusable());
-            assert!(usable.count() > 0, "{row:?}");
-        }
-        for f in &FIELDS {
-            assert_eq!(ui.get(f.row.id(f.part)).unwrap().role, Role::Edit);
-        }
-        assert_eq!(ui.get(Row::Exit.id(0)).unwrap().action, window::EXIT);
-        for (row, items) in [(Row::Theme, 3), (Row::Accent, 6), (Row::TempUnit, 2)] {
-            p.on_event(&Event::Action(row.id(0)));
-            let (_, ui) = draw(&mut p, None, 100, &light());
-            assert_eq!(ui.active().len(), items);
-            assert_eq!(ui.active().iter().filter(|w| w.selected).count(), 1);
-        }
-    }
-
-    /// The panel with the data folder `dir` in this state.
-    fn placed(dir: &str, given: bool, trouble: Option<Trouble>) -> Settings {
-        let shared = Shared::new(trouble.is_none().then(|| dir.into()));
-        let standard = !given && dir == single::DATA_DIR;
-        let place = Place {
-            dir: dir.into(),
-            given,
-            standard,
-            trouble,
-        };
-        shared.place.set(place).unwrap();
-        let mut p = Settings::new(&shared, true);
-        p.rows = vec![Row::Pause, Row::History, Row::Dumps, Row::Clear];
-        p.size = Some(Some(1_288_490_188));
-        p
-    }
-
-    fn a_plan(there: bool) -> Plan {
-        Plan {
-            from: single::DATA_DIR.into(),
-            to: r"D:\Data\Task Control".into(),
-            bytes: 3_328_599_654,
-            dumps: true,
-            there,
-            begin: false,
-        }
-    }
-
-    #[test]
-    fn the_data_folder_is_shown_and_changed() {
-        let t = light();
-        let buttons = |p: &mut Settings| {
-            let (_, ui) = draw(p, None, 100, &light());
-            let mine = ui.widgets.iter().filter(|w| {
-                (Row::History.id(0)..Row::History.id(0x10)).contains(&w.id) && w.focusable()
-            });
-            mine.map(|w| w.id - Row::History.id(0)).collect::<Vec<_>>()
-        };
-        let mut p = placed(r"D:\Data\Task Control", false, None);
-        assert_eq!(p.history_text(), "D:\\Data\\Task Control\n1.2 GB");
-        assert_eq!(buttons(&mut p), [0]);
-        // Given at the start: no button, and the reason.
-        let mut p = placed(r"D:\x", true, None);
-        assert!(p.history_text().contains("--data") && buttons(&mut p).is_empty());
-        // What helps depends on what is wrong and on whether there is another place.
-        let e = r"E:\Task Control";
-        let mut p = placed(e, false, Some(Trouble::Missing));
-        assert_eq!(buttons(&mut p), [AGAIN, CHOOSE, STANDARD]);
-        let mut p = placed(single::DATA_DIR, false, Some(Trouble::Rights));
-        assert_eq!(buttons(&mut p), [REPAIR, CHOOSE]);
-        let not_ours =
-            || Trouble::NotOurs(r"E:\Task Control\a.txt is not from Task Control".into());
-        let mut p = placed(e, false, Some(not_ours()));
-        assert_eq!(buttons(&mut p), [CHOOSE, AGAIN, STANDARD]);
-        assert!(p
-            .history_text()
-            .contains("a.txt is not from Task Control. So"));
-        let mut p = placed(e, true, Some(not_ours()));
-        assert_eq!(buttons(&mut p), [AGAIN]);
-        let mut p = placed(single::DATA_DIR, false, Some(Trouble::Unsafe));
-        assert_eq!(buttons(&mut p), [AGAIN, CHOOSE]);
-
-        // Choosing, a refusal, and the question. Nothing happens before its answer.
-        let mut p = placed(single::DATA_DIR, false, None);
-        let answer = |p: &mut Settings, got: Got| {
-            p.on_event(&Event::Action(Row::History.id(0)));
-            assert_eq!(
-                p.control(Row::History, &t),
-                Control::Word("Choosing\u{2026}")
-            );
-            let id = p.busy.last().unwrap().0;
-            p.to.send(got).unwrap();
-            assert!(p.on_reply(id, Reply::Done) && p.placing.is_none());
-        };
-        answer(&mut p, Got::Plan(None));
-        assert!(p.commands().is_empty() && p.notes.is_empty());
-        answer(&mut p, Got::Note(Row::History, "No.".into()));
-        assert_eq!(p.notes, [(Row::History, "No.".into())]);
-        for (there, title) in [
-            (false, "Move the history?"),
-            (true, "Use the history that is there?"),
-        ] {
-            answer(&mut p, Got::Plan(Some(a_plan(there))));
-            let Some(Cmd::Ask(d)) = p.commands().pop() else {
-                panic!("no question");
-            };
-            assert_eq!(d.title, title);
-            assert!(d.text.contains(single::DATA_DIR) && d.text.contains(r"D:\Data"));
-            assert_eq!(there, !d.text.contains("3.1 GB"));
-            assert!(there || d.text.contains("Recording pauses"));
-            assert!(p.busy.is_empty());
-            p.on_event(&Event::Answer {
-                tag: d.tag,
-                button: 1,
-                checked: false,
-            });
-            assert_eq!(p.busy.drain(..).count(), 1);
-            p.placing = None;
-        }
-
-        // The repair tells what may have happened.
-        let mut p = placed(single::DATA_DIR, false, Some(Trouble::Rights));
-        p.on_event(&Event::Action(Row::History.id(REPAIR)));
-        assert!(
-            p.commands().is_empty() && p.busy.len() == 1,
-            "the rules are read first"
-        );
-        let id = p.busy.last().unwrap().0;
-        let rules = (1..=8).map(|n| format!("app{n}.exe: priority High"));
-        p.to.send(Got::Rules(rules.collect())).unwrap();
-        assert!(p.on_reply(id, Reply::Done));
-        let Some(Cmd::Ask(d)) = p.commands().pop() else {
-            panic!("no question");
-        };
-        assert!(d.text.contains("could have read or changed the history"));
-        assert!(
-            d.text.contains("app4.exe: priority High\nand 4 more"),
-            "{}",
-            d.text
-        );
-        assert!(p.busy.is_empty());
-
-        // While it moves: how far, a way back, and no clearing.
-        let mut p = placed(single::DATA_DIR, false, None);
-        let mut far = place::Progress {
-            done: 1 << 30,
-            total: 4 << 30,
-            last: false,
-        };
-        place::pretend(Some(far));
-        let (_, ui) = draw(&mut p, None, 100, &t);
-        assert_eq!(ui.get(Row::History.id(BAR)).unwrap().value, "25 %");
-        assert_eq!(ui.get(Row::History.id(0)).unwrap().name, "Cancel the move");
-        assert!(ui.get(Row::Clear.id(0)).is_none());
-        far.last = true;
-        place::pretend(Some(far));
-        assert!(buttons(&mut p).is_empty());
-        place::pretend(None);
-        assert_eq!(buttons(&mut p), [0]);
-    }
-
-    #[test]
-    #[ignore = "writes pictures to the temp folder"]
-    fn place_visual() {
-        let dark = resolve(Mode::Dark, Accent::Teal);
-        let long = r"D:\Games and other large things\Data of programs that do not belong on C\2026\Task Control";
-        for (name, t) in [("light", light()), ("dark", dark)] {
-            let save = |what: &str, p: &mut Settings, zoom| {
-                let path = out_dir().join(format!("place-{name}-{what}.bmp"));
-                draw(p, None, zoom, &t).0.save_bmp(&path);
-                println!("{}", path.display());
-            };
-            save("good", &mut placed(single::DATA_DIR, false, None), 100);
-            let mut p = placed(long, false, None);
-            p.note(
-                Row::History,
-                "The history has moved, and recording goes on.",
-            );
-            save("moved", &mut p, 100);
-            let mut p = placed(single::DATA_DIR, false, None);
-            p.placing = Some((1, "Choosing\u{2026}"));
-            p.size = None;
-            save("choosing", &mut p, 100);
-            let mut p = placed(single::DATA_DIR, false, None);
-            p.note(Row::History, "This drive can be taken out, and the history with it. Choose a drive that stays in the PC.");
-            save("refused", &mut p, 100);
-            let far = |last| place::Progress {
-                done: 1_288_490_188,
-                total: 3_328_599_654,
-                last,
-            };
-            let mut p = placed(single::DATA_DIR, false, None);
-            place::pretend(Some(far(false)));
-            save("moving", &mut p, 100);
-            place::pretend(Some(far(true)));
-            save("last", &mut p, 100);
-            place::pretend(None);
-            save("given", &mut placed(r"D:\test", true, None), 100);
-            let e = r"E:\Task Control";
-            for (what, dir, trouble) in [
-                ("missing", e, Trouble::Missing),
-                ("rights", single::DATA_DIR, Trouble::Rights),
-                ("rights-chosen", e, Trouble::Rights),
-                ("unsafe", single::DATA_DIR, Trouble::Unsafe),
-            ] {
-                save(what, &mut placed(dir, false, Some(trouble)), 100);
-            }
-            save(
-                "missing-150",
-                &mut placed(e, false, Some(Trouble::Missing)),
-                150,
-            );
-
-            let mut p = placed(single::DATA_DIR, false, Some(Trouble::Rights));
-            p.ask_move(a_plan(false));
-            p.ask_move(a_plan(true));
-            p.ask_move(Plan {
-                begin: true,
-                ..a_plan(false)
-            });
-            p.ask_repair(&[
-                "game.exe: priority High".into(),
-                "render.exe: processor cores".into(),
-            ]);
-            p.act(Row::History.id(STANDARD));
-            for (i, cmd) in p.commands().into_iter().enumerate() {
-                let Cmd::Ask(d) = cmd else { continue };
-                let mut g = Gfx::offscreen(640, 560, 96.0).expect("gfx");
-                let mut ui = Ui::default();
-                g.begin(t.panel);
-                ui.begin();
-                d.draw(&mut g, &mut ui, (640.0, 560.0), false, &t);
-                assert!(!g.end());
-                let path = out_dir().join(format!("place-{name}-ask{i}.bmp"));
-                g.save_bmp(&path);
-                println!("{}", path.display());
-            }
-        }
-    }
-
-    #[test]
-    #[ignore = "writes pictures to the temp folder"]
-    fn settings_visual() {
-        let mut contrast = resolve(Mode::Dark, Accent::Teal);
-        window::contrast_theme(&mut contrast, |i| {
-            use windows::Win32::Graphics::Gdi::{COLOR_HIGHLIGHT, COLOR_WINDOWTEXT};
-            Color(match i {
-                COLOR_WINDOWTEXT => 0xFFFF_FFFF,
-                COLOR_HIGHLIGHT => 0xFF1A_EBFF,
-                _ => 0xFF00_0000,
-            })
-        });
-        let dark = resolve(Mode::Dark, Accent::Teal);
-        let save = |name: &str, p: &mut Settings, focus, zoom, t: &Theme| {
-            let path = out_dir().join(format!("settings-{name}.bmp"));
-            draw(p, focus, zoom, t).0.save_bmp(&path);
-            println!("{}", path.display());
-        };
-        for (name, t) in [("light", light()), ("dark", dark), ("contrast", contrast)] {
-            for zoom in [100, 150] {
-                let now = Settings::new(&Shared::new(None), false).rows.clone();
-                let (mut p, _rx) = panel(&now);
-                p.logon = Some(Ok(true));
-                p.size = Some(Some(180 << 20));
-                p.dumps = (2, 3_328_599_654);
-                save(&format!("{name}-now-{zoom}"), &mut p, None, zoom, &t);
-                p.menu = Some(Row::Accent);
-                save(&format!("{name}-menu-{zoom}"), &mut p, None, zoom, &t);
-
-                let (mut p, _rx) = panel(&all());
-                p.logon = Some(Ok(false));
-                p.redirect = Some(Redirect::Other);
-                p.size = Some(Some(3 << 30));
-                p.clearing = Some(1);
-                p.more = true;
-                p.waits = Some(1);
-                set(&p, "tabs_hidden", "disk,power");
-                set(&p, "price_kwh", "0.305");
-                set(&p, "wall_watts", "185");
-                set(&p, "cpu_temp", "1");
-                p.note(Row::Supply, "Enter a whole number from 50 to 100.");
-                let focus = Some(Row::Wall.id(0));
-                save(&format!("{name}-all-{zoom}"), &mut p, focus, zoom, &t);
-            }
-        }
     }
 }
