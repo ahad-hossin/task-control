@@ -19,8 +19,8 @@ use crate::ui::theme::Theme;
 use crate::ui::WM_QUERY_DONE;
 
 /// Side of an app icon in DIPs, everywhere: only one size of each app is kept.
-pub const ICON: f32 = 16.0;
-/// Most icons kept, 1 KB each at 100% scale.
+pub const ICON: f32 = 20.0;
+/// Most icons kept, 1.6 KB each at 100% scale.
 const MAX_ICONS: usize = 128;
 /// Threads, when files do not answer. Otherwise there is one.
 const MAX_LOADERS: usize = 4;
@@ -83,10 +83,10 @@ impl AppIcons {
             Some((px, bgra)) => g.bitmap(app, bgra, px, r),
             None => {
                 let gray = t.text_secondary;
-                let frame = rect(r.x + 1.5, r.y + 2.5, 13.0, 11.0);
-                g.rrect(frame, 2.0, None, Some((gray, 1.0)));
-                let y = r.y + 5.5;
-                g.line((r.x + 2.0, y), (r.x + 14.0, y), gray, 1.0, false);
+                let frame = rect(r.x + 1.5, r.y + 3.5, 17.0, 13.0);
+                g.rrect(frame, 3.0, None, Some((gray, 1.0)));
+                let y = r.y + 7.5;
+                g.line((r.x + 2.0, y), (r.x + 18.0, y), gray, 1.0, false);
             }
         }
     }
@@ -100,7 +100,9 @@ impl AppIcons {
     /// After a frame: has what was missing loaded, from the top down, instead of what was asked
     /// for before.
     pub fn load(&mut self, shared: &Arc<Shared>) {
-        if self.missing.is_empty() {
+        // None from the disk while the PC is overloaded, unless the user wants them. The first frame
+        // after that asks again.
+        if self.missing.is_empty() || shared.steady.waits() {
             return;
         }
         let mut jobs = lock(&self.jobs);

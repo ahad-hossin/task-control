@@ -3,8 +3,10 @@
 use super::*;
 use crate::ui::actions::Verb;
 use crate::ui::dialog::Look;
-use crate::ui::gfx::testutil::out_dir;
+use crate::ui::gfx::testutil::{self, out_dir};
 use crate::ui::widgets::TextBox;
+
+mod setup;
 
 type Log = Rc<RefCell<Vec<(u8, String)>>>;
 
@@ -136,6 +138,10 @@ impl Bench {
     }
 
     fn sized(size: (f32, f32), scale: f32) -> Bench {
+        Bench::with(Shared::new(None), size, scale)
+    }
+
+    fn with(shared: Arc<Shared>, size: (f32, f32), scale: f32) -> Bench {
         let log = Log::default();
         let commands = Rc::<RefCell<Vec<(u8, Cmd)>>>::default();
         let make = |rows: u32| {
@@ -152,7 +158,7 @@ impl Bench {
             page: Box::new(move |p, _| pages(p.owner())),
             panel: Box::new(move |p, _| panels(p.owner())),
         };
-        let mut win = Window::new(Shared::new(None), make, Some((96.0 * scale) as u32));
+        let mut win = Window::new(shared, make, Some((96.0 * scale) as u32));
         win.active = true;
         win.dirty = true;
         let px = |v: f32| (v * scale) as u32;
@@ -447,6 +453,20 @@ fn keys_go_to_the_owner_of_the_focus_or_the_panel() {
 }
 
 #[test]
+fn the_items_below_open_and_close_their_panel() {
+    let mut b = Bench::new();
+    let mut open = |id| {
+        b.win.run(id);
+        b.win.panel.as_ref().map(|p| p.what)
+    };
+    assert_eq!(open(RUN), Some(Panel::Run));
+    assert_eq!(open(COG), Some(Panel::Settings));
+    assert_eq!(open(COG), None);
+    assert_eq!(open(RUN), Some(Panel::Run));
+    assert_eq!(open(RUN), None);
+}
+
+#[test]
 fn tab_goes_through_what_can_be_seen() {
     let round = |b: &mut Bench| {
         b.win.ui.focus = None;
@@ -464,13 +484,13 @@ fn tab_goes_through_what_can_be_seen() {
         }
     };
     let mut b = Bench::new();
-    let bars = [NAV, COG, MIN, MAX, CLOSE];
+    let bars = [MIN, MAX, CLOSE, NAV, RUN, COG];
     // One stop for all rows, although each has a menu button.
     let page = [SEARCH_ID, id(0, ROWS), id(0, PUSH)];
-    assert_eq!(round(&mut b), [&page[..], &bars].concat());
+    assert_eq!(round(&mut b), [&bars[..], &page].concat());
     b.cmd(0, Cmd::Open(Panel::App(1)));
     let panel = [PANEL_CLOSE, id(4, ROWS), id(4, PUSH)];
-    assert_eq!(round(&mut b), [&page[..], &panel, &bars].concat());
+    assert_eq!(round(&mut b), [&bars[..], &page, &panel].concat());
     // The page with only its right part covered keeps what can be seen of it.
     let edge = b.win.panel_rect(b.size).unwrap().x;
     for w in b.win.ui.widgets.iter().filter(|w| owner(w.id) == Some(0)) {
@@ -696,6 +716,321 @@ fn layers_visual() {
             b.ask(0, 1);
             b.win.checked = true;
             save(&mut b, "dialog");
+        }
+    }
+}
+
+#[test]
+fn a_moving_panel_acts_as_if_it_were_there_already() {
+    let mut b = Bench::new();
+    motion::set_on(true);
+    b.cmd(0, Cmd::Open(Panel::App(1)));
+    b.draw();
+    let close = b.win.ui.get(PANEL_CLOSE).unwrap().rect;
+    assert!(motion::moving());
+    std::thread::sleep(Duration::from_secs(1));
+    b.win.dirty = true; // as `paint` does
+    b.draw();
+    assert!(!motion::moving(), "nothing moves at rest");
+    assert_eq!(b.win.ui.get(PANEL_CLOSE).unwrap().rect, close);
+
+    // Closed: gone for input at once, still drawn on its way out.
+    b.key(VK_ESCAPE);
+    b.draw();
+    assert!(b.win.ui.get(PANEL_CLOSE).is_none() && b.win.leaving.is_some());
+    assert!(motion::moving());
+    std::thread::sleep(Duration::from_secs(1));
+    b.win.dirty = true; // as `paint` does
+    b.draw();
+    assert!(b.win.leaving.is_none() && !motion::moving());
+    motion::set_on(false);
+}
+
+/// The real settings in a window of `size`, over a dummy page.
+fn settings_in(size: (f32, f32), scale: f32) -> (Bench, std::sync::mpsc::Receiver<WriterMsg>) {
+    let mut b = Bench::sized(size, scale);
+    let (tx, rx) = std::sync::mpsc::channel();
+    b.win.shared.writer.set(tx).ok().unwrap();
+    b.win.make.panel = Box::new(screens::panel);
+    (b, rx)
+}
+
+impl Bench {
+    /// The widget of the panel with this name.
+    fn named(&self, name: &str) -> Widget {
+        let all = self.win.ui.widgets.iter();
+        let mut mine = all.filter(|w| of_panel(w.id) && w.role != Role::Text);
+        let found = mine.find(|w| w.name.starts_with(name));
+        found.unwrap_or_else(|| panic!("no {name}")).clone()
+    }
+
+    fn there(&self, name: &str) -> bool {
+        let mut all = self.win.ui.widgets.iter();
+        all.any(|w| of_panel(w.id) && w.name.starts_with(name))
+    }
+
+    fn panel_title(&self) -> String {
+        self.win
+            .panel
+            .as_ref()
+            .map_or(String::new(), |p| p.screen.title().text)
+    }
+
+    fn scrolled(&self) -> f32 {
+        self.win.panel.as_ref().unwrap().scroll.y
+    }
+
+    fn typed(&mut self, text: &str) {
+        for c in text.chars() {
+            self.win.char(c as u16);
+            self.draw();
+        }
+    }
+}
+
+#[test]
+fn settings_lead_in_and_back_step_by_step() {
+    let (mut b, _rx) = settings_in(MINIMUM, 1.0);
+    b.click_on(COG);
+    assert_eq!(b.panel_title(), "Settings");
+    // By mouse, from further down: the way back ends where it began.
+    let (x, y) = (600.0, 300.0);
+    b.win.dirty |= b.win.send(Spot::Panel, &Event::Wheel { x, y, delta: -1.0 });
+    b.draw();
+    let from = b.scrolled();
+    assert!(from > 0.0);
+    b.click_on(b.named("Safety").id);
+    assert_eq!((b.panel_title().as_str(), b.scrolled()), ("Safety", 0.0));
+    b.click_on(b.named("Back to Settings").id);
+    assert_eq!((b.panel_title().as_str(), b.scrolled()), ("Settings", from));
+
+    // By keyboard: in, and back to the same topic, one step for each key.
+    let tile = b.named("Safety").id;
+    b.focus(tile);
+    for back in [VK_ESCAPE, VK_BACK] {
+        b.key(VK_RETURN);
+        assert_eq!(b.panel_title(), "Safety");
+        assert_eq!(b.win.ui.focus, Some(b.named("Back to Settings").id));
+        b.key(back);
+        assert_eq!(b.panel_title(), "Settings");
+        assert_eq!(b.win.ui.focus, Some(tile));
+    }
+    b.key(VK_BACK);
+    assert_eq!(b.open(), None);
+
+    // From a search: result, setting, results, nothing typed, closed.
+    b.click_on(COG);
+    b.click_on(b.named("Search settings").id);
+    b.typed("euro");
+    b.key(VK_RETURN);
+    assert_eq!(b.panel_title(), "Power and cost");
+    assert_eq!(b.win.ui.focus, Some(b.named("Price of one kWh").id));
+    b.key(VK_ESCAPE);
+    assert!(b.panel_title() == "Settings" && b.there("Electricity price"));
+    assert!(!b.there("Look"));
+    b.key(VK_ESCAPE);
+    assert!(b.there("Look") && b.win.ui.focus == Some(b.named("Search settings").id));
+    // Backspace in the empty field is for the text and closes nothing.
+    b.key(VK_BACK);
+    assert_eq!(b.open(), Some(Panel::Settings));
+    b.key(VK_ESCAPE);
+    assert_eq!(b.open(), None);
+}
+
+/// A link into a setting shows it, also in the smallest window; the way back is the start page.
+#[test]
+fn links_open_their_setting() {
+    use crate::ui::settings::Row;
+    let (mut b, _rx) = settings_in(MINIMUM, 1.0);
+    for (row, title, name) in [
+        (Row::Price, "Power and cost", "Price of one kWh"),
+        (Row::Wall, "Power and cost", "Wall meter reading"),
+        (Row::CpuTemp, "Temperature", "CPU temperature"),
+        (Row::Tabs, "Look", "Show the tab Power"),
+        (
+            Row::Original,
+            "Start and shortcuts",
+            "Open Windows Task Manager",
+        ),
+        (Row::Exit, "Settings", "Exit Task Control"),
+    ] {
+        b.cmd(0, Cmd::Open(Panel::Setting(row)));
+        assert_eq!(b.panel_title(), title, "{row:?}");
+        let r = b.named(name).rect;
+        assert!(r.h >= 28.0 && r.y + r.h <= MINIMUM.1, "{row:?}: {r:?}");
+        if title != "Settings" {
+            b.key(VK_ESCAPE);
+            assert_eq!(b.panel_title(), "Settings");
+        }
+        // The item of the rail closes it, wherever it was opened.
+        b.click_on(COG);
+        assert_eq!(b.open(), None);
+    }
+    // "Your AI" leads back to where it was opened, and only from there.
+    b.click_on(COG);
+    b.focus(b.named("Your AI").id);
+    b.key(VK_RETURN);
+    assert_eq!(b.open(), Some(Panel::Ai));
+    b.key(VK_ESCAPE);
+    assert_eq!(b.panel_title(), "Settings");
+    b.cmd(0, Cmd::Open(Panel::Ai));
+    b.key(VK_ESCAPE);
+    assert_eq!(b.open(), None);
+}
+
+/// Tab gets to everything in every topic, and what has the focus can be seen.
+#[test]
+fn settings_can_be_used_by_keyboard_alone() {
+    let (mut b, _rx) = settings_in(MINIMUM, 1.0);
+    let topics = [
+        "Look",
+        "Temperature",
+        "Power and cost",
+        "History",
+        "Start and shortcuts",
+        "Safety",
+    ];
+    for topic in [None].into_iter().chain(topics.map(Some)) {
+        b.click_on(COG);
+        if let Some(topic) = topic {
+            b.focus(b.named(topic).id);
+            b.key(VK_RETURN);
+        }
+        let all = b.win.ui.widgets.iter();
+        let mine = all.filter(|w| of_panel(w.id) && w.focusable());
+        let mut left: Vec<Widget> = mine.cloned().collect();
+        assert!(left.len() > 2, "{topic:?}");
+        for _ in 0..60 {
+            b.win.key(VK_TAB.0, false, false, false);
+            b.draw();
+            let Some(w) = b.win.ui.focused().filter(|w| of_panel(w.id)).cloned() else {
+                continue;
+            };
+            assert!(w.rect.h >= 26.0, "{topic:?}: hidden: {w:?}");
+            // One stop for those of which one is chosen.
+            left.retain(|l| l.id != w.id && !(l.role == Role::Radio && w.role == Role::Radio));
+        }
+        assert!(left.is_empty(), "{topic:?}: {left:?}");
+        b.click_on(COG);
+    }
+    // The arrow keys go between the topics as they stand.
+    b.click_on(COG);
+    b.focus(b.named("Search settings").id);
+    for (key, name) in [
+        (VK_DOWN, "Put this away"),
+        (VK_DOWN, "Install Task Control"),
+        (VK_DOWN, "Read the CPU temperature"),
+        (VK_DOWN, "Temperature"),
+        (VK_LEFT, "Look"),
+        (VK_DOWN, "Power and cost"),
+        (VK_RIGHT, "History"),
+        (VK_DOWN, "Safety"),
+        (VK_DOWN, "Your AI"),
+        (VK_DOWN, "About Task Control"),
+        (VK_RIGHT, "Exit Task Control"),
+    ] {
+        b.key(key);
+        let now = b.win.ui.focused().map(|w| w.name.clone());
+        assert_eq!(now.as_deref(), Some(name), "{key:?}");
+    }
+}
+
+#[test]
+fn a_limit_is_pulled_and_stored_once() {
+    let (mut b, rx) = settings_in((853.0, 959.0), 1.0);
+    b.cmd(
+        0,
+        Cmd::Open(Panel::Setting(crate::ui::settings::Row::Limits)),
+    );
+    let scale = b.named("Warn when the CPU is hotter than");
+    assert_eq!(
+        (scale.role, scale.value.as_str()),
+        (Role::Slider, "No warning")
+    );
+    let (r, y) = (scale.rect, scale.rect.y + 13.0);
+    b.win.mouse_down(r.x + 30.0, y);
+    for x in [100.0, 200.0, r.w / 2.0] {
+        b.win.mouse_move(r.x + x, y);
+        b.draw();
+    }
+    assert!(rx.try_recv().is_err(), "nothing is stored on the way");
+    assert_eq!(
+        b.named("Warn when the CPU is hotter than").value,
+        "80 \u{b0}C"
+    );
+    b.win.mouse_up(r.x + r.w / 2.0, y);
+    b.draw();
+    let stored = |rx: &std::sync::mpsc::Receiver<WriterMsg>| {
+        let all = rx.try_iter().filter_map(|m| match m {
+            WriterMsg::Setting(key, value) => Some(format!("{key}={value}")),
+            _ => None,
+        });
+        all.collect::<Vec<_>>()
+    };
+    assert_eq!(stored(&rx), ["temp_max_cpu=80"]);
+    // By keys, and not past the ends.
+    b.focus(scale.id);
+    for key in [VK_RIGHT, VK_PRIOR, VK_END, VK_RIGHT, VK_HOME, VK_LEFT] {
+        b.key(key);
+    }
+    let all = ["81", "86", "120", "120", "40", "40"].map(|v| format!("temp_max_cpu={v}"));
+    assert_eq!(stored(&rx), all);
+    // The switch takes the warning away and begins it where it makes sense.
+    let switch = b.named("Warn when the CPU gets too hot").id;
+    b.click_on(switch);
+    assert_eq!(
+        b.named("Warn when the CPU is hotter than").value,
+        "No warning"
+    );
+    b.click_on(switch);
+    assert_eq!(stored(&rx), ["temp_max_cpu=", "temp_max_cpu=95"]);
+}
+
+/// The settings in the window with its glass, and on the way into a topic.
+#[test]
+#[ignore = "writes pictures to the temp folder"]
+fn settings_window_visual() {
+    for (mode, m) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
+        for (size, scale, s) in [((853.0, 959.0), 1.0, "usual"), (MINIMUM, 1.5, "small")] {
+            let shared = crate::ui::gallery::desk(true);
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let _ = shared.writer.set(tx);
+            let make = Make {
+                ready: Page::ALL.to_vec(),
+                panel: Box::new(screens::panel),
+                ..Make::only(Box::new(crate::ui::monitor::Monitor::new(shared.clone())))
+            };
+            let mut win = Window::new(shared, make, Some((96.0 * scale) as u32));
+            win.mode = mode;
+            (win.active, win.glass, win.clear) = (true, true, true);
+            win.theme = theme::resolve(mode, Accent::Teal).on_glass();
+            let (w, h) = ((size.0 * scale) as u32, (size.1 * scale) as u32);
+            let mut g = Gfx::offscreen_clear(w, h, 96.0 * scale).expect("gfx");
+            let desktop = testutil::desktop(w as usize, h as usize, win.theme.dark);
+            let mut save = |win: &mut Window, what: &str, frames: u32| {
+                for _ in 0..frames {
+                    win.dirty = true;
+                    win.draw(&mut g, size, false);
+                    assert!(!g.end());
+                    win.tell_focus();
+                }
+                g.lay_over(&desktop);
+                g.save_bmp(&out_dir().join(format!("setwin-{m}-{s}-{what}.bmp")));
+            };
+            win.open_panel(Panel::Settings);
+            save(&mut win, "start", 3);
+            win.ui.focus = Some(0x6000_1010);
+            win.ui.keyboard = true;
+            save(&mut win, "focus", 3);
+            crate::ui::motion::set_on(true);
+            win.activate(0x6000_1010);
+            save(&mut win, "way0", 1);
+            std::thread::sleep(Duration::from_millis(45));
+            save(&mut win, "way1", 1);
+            crate::ui::motion::set_on(false);
+            win.close_panel(false);
+            win.open_panel(Panel::Setting(crate::ui::settings::Row::Limits));
+            save(&mut win, "heat", 3);
         }
     }
 }

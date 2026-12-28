@@ -17,6 +17,7 @@
 use std::cell::Cell;
 use std::mem::ManuallyDrop;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use windows::core::{implement, s, w, Error, IUnknown, Result, BOOL, BSTR, HRESULT};
 use windows::core::{ComObject, IUnknownImpl, InterfaceRef, PCSTR, PCWSTR};
@@ -124,6 +125,47 @@ pub fn handle_getobject(hwnd: HWND, wparam: WPARAM, lparam: LPARAM, ui: &Ui) -> 
     (answer.0 != 0).then_some(answer)
 }
 
+/// Answers `WM_GETOBJECT` of a window that only holds pixels of its parent: a screen reader is told
+/// that it is nothing to stop at. `None` as for `handle_getobject`.
+pub fn hide(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    if lparam.0 as i32 != UiaRootObjectId || !APARTMENT.with(|a| *a) {
+        return None;
+    }
+    let api = API.get_or_init(load).as_ref()?;
+    let nothing = ComObject::new(Nothing(hwnd.0 as isize));
+    // SAFETY: `nothing` outlives the call, which takes its own reference.
+    let answer = unsafe { (api.answer)(hwnd, wparam, lparam, Some(nothing.as_interface())) };
+    (answer.0 != 0).then_some(answer)
+}
+
+#[implement(IRawElementProviderSimple, Agile = false)]
+struct Nothing(isize);
+
+impl IRawElementProviderSimple_Impl for Nothing_Impl {
+    fn ProviderOptions(&self) -> Result<ProviderOptions> {
+        Ok(ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading)
+    }
+
+    fn GetPatternProvider(&self, _: UIA_PATTERN_ID) -> Result<IUnknown> {
+        Err(Error::empty())
+    }
+
+    fn GetPropertyValue(&self, id: UIA_PROPERTY_ID) -> Result<VARIANT> {
+        Ok(match id {
+            UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => false.into(),
+            _ => VARIANT::default(),
+        })
+    }
+
+    fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
+        let api = loaded().ok_or_else(gone)?;
+        let mut host = None;
+        // SAFETY: `host` outlives the call, which puts a new reference there.
+        unsafe { (api.host)(HWND(self.0 as _), &mut host) }.ok()?;
+        host.ok_or_else(gone)
+    }
+}
+
 /// Releases every provider of the window. Called from `WM_NCDESTROY`, when the widget list is
 /// gone already, so that no call that still comes in makes a new one.
 ///
@@ -144,7 +186,23 @@ pub fn disconnect(hwnd: HWND) {
 ///
 /// Called after each paint: the focus and the list only change together with one. Changed values
 /// are not reported, as they come every second; they are read when the focus gets there.
+///
+/// Windows waits for the client while it is told, so one that hangs is left alone for a while.
 pub fn frame_drawn(hwnd: HWND) {
+    const SLOW: Duration = Duration::from_millis(250);
+    const REST: Duration = Duration::from_secs(10);
+    thread_local! {
+        static LEFT: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+    if LEFT.get().is_some_and(|at| at.elapsed() < REST) {
+        return;
+    }
+    let begun = Instant::now();
+    tell(hwnd);
+    LEFT.set((begun.elapsed() > SLOW).then(Instant::now));
+}
+
+fn tell(hwnd: HWND) {
     let Some(api) = loaded() else { return };
     // SAFETY: plain call.
     if !unsafe { (api.listening)() }.as_bool() {
@@ -172,13 +230,21 @@ pub fn frame_drawn(hwnd: HWND) {
                 }
                 News::Selected => (api.event)(from, UIA_SelectionItem_ElementSelectedEventId),
                 News::Focus => (api.event)(from, UIA_AutomationFocusChangedEventId),
-                News::Dialog => {
+                News::Dialog | News::Strip | News::Value => {
                     let Some(notify) = api.notify else { continue };
-                    let text = with_ui(hwnd, |ui| ui.dialog.clone()).unwrap_or_default();
+                    let text = with_ui(hwnd, |ui| match what {
+                        News::Dialog => ui.dialog.clone(),
+                        News::Value => slider_value(ui),
+                        _ => ui.strip.clone(),
+                    });
+                    let text = text.unwrap_or_default();
                     // Both are only read, and outlive the call.
                     let (text, id) = (BSTR::from(text.as_str()), BSTR::from("dialog"));
                     let kind = NotificationKind_Other;
-                    let how = NotificationProcessing_ImportantAll;
+                    let how = match what {
+                        News::Value => NotificationProcessing_MostRecent,
+                        _ => NotificationProcessing_ImportantAll,
+                    };
                     (notify)(from, kind, how, text.as_ptr(), id.as_ptr())
                 }
             }
@@ -193,6 +259,10 @@ enum News {
     Focus,
     /// One has opened, and its text is read out.
     Dialog,
+    /// The same for the strip over the page.
+    Strip,
+    /// The slider with the focus stands elsewhere.
+    Value,
 }
 
 /// The parts of a frame whose change is worth an event.
@@ -207,6 +277,9 @@ struct Seen {
     /// Tabs and rows, and whether each is selected.
     marks: Vec<(u32, bool)>,
     dialog: String,
+    strip: String,
+    /// Of the slider with the focus.
+    value: String,
 }
 
 impl Seen {
@@ -220,6 +293,8 @@ impl Seen {
             rows: rows.len(),
             marks: marks.map(|w| (w.id, w.selected)).collect(),
             dialog: ui.dialog.clone(),
+            strip: ui.strip.clone(),
+            value: slider_value(ui),
         }
     }
 
@@ -238,8 +313,13 @@ impl Seen {
         if !new.dialog.is_empty() && self.dialog != new.dialog {
             news.push((0, News::Dialog));
         }
-        if let Some(id) = new.focus.filter(|_| self.focus != new.focus) {
-            news.push((id, News::Focus));
+        if !new.strip.is_empty() && self.strip != new.strip {
+            news.push((0, News::Strip));
+        }
+        match new.focus {
+            Some(id) if self.focus != new.focus => news.push((id, News::Focus)),
+            Some(id) if self.value != new.value => news.push((id, News::Value)),
+            _ => {}
         }
         news
     }
@@ -251,15 +331,22 @@ fn has_keyboard(hwnd: HWND) -> bool {
     unsafe { GetFocus() == hwnd }
 }
 
+fn slider_value(ui: &Ui) -> String {
+    let slider = ui.focused().filter(|w| w.role == Role::Slider);
+    slider.map_or(String::new(), |w| w.value.clone())
+}
+
 fn selectable(w: &Widget) -> bool {
-    matches!(w.role, Role::Tab | Role::ListItem)
+    matches!(w.role, Role::Tab | Role::Radio | Role::ListItem)
 }
 
 fn role_to_control_type(role: Role) -> UIA_CONTROLTYPE_ID {
     match role {
         Role::Button => UIA_ButtonControlTypeId,
         Role::Tab => UIA_TabItemControlTypeId,
+        Role::Radio => UIA_RadioButtonControlTypeId,
         Role::ListItem => UIA_ListItemControlTypeId,
+        Role::Slider => UIA_SliderControlTypeId,
         Role::Edit => UIA_EditControlTypeId,
         Role::MenuItem => UIA_MenuItemControlTypeId,
         Role::Text => UIA_TextControlTypeId,
@@ -292,7 +379,7 @@ fn property(ui: &Ui, w: &Widget, id: UIA_PROPERTY_ID, keyboard: bool) -> VARIANT
         UIA_ControlTypePropertyId => role_to_control_type(w.role).0.into(),
         // A value is part of the name, which every screen reader reads out. That of a text box
         // has its own pattern.
-        UIA_NamePropertyId if w.value.is_empty() || w.role == Role::Edit => {
+        UIA_NamePropertyId if w.value.is_empty() || has_pattern(w, UIA_ValuePatternId) => {
             VARIANT::from(w.name.as_str())
         }
         UIA_NamePropertyId => VARIANT::from(format!("{}, {}", w.name, w.value).as_str()),
@@ -306,10 +393,12 @@ fn property(ui: &Ui, w: &Widget, id: UIA_PROPERTY_ID, keyboard: bool) -> VARIANT
 
 fn has_pattern(w: &Widget, pattern: UIA_PATTERN_ID) -> bool {
     match pattern {
-        UIA_InvokePatternId => w.action != 0 && !matches!(w.role, Role::Tab | Role::Switch),
+        UIA_InvokePatternId => {
+            w.action != 0 && !matches!(w.role, Role::Tab | Role::Radio | Role::Switch)
+        }
         UIA_SelectionItemPatternId => selectable(w),
         UIA_ExpandCollapsePatternId => w.expanded.is_some(),
-        UIA_ValuePatternId => w.role == Role::Edit,
+        UIA_ValuePatternId => matches!(w.role, Role::Edit | Role::Slider),
         // Only the checked row of a menu is known to be one that can be checked.
         UIA_TogglePatternId => w.role == Role::Switch || w.role == Role::MenuItem && w.selected,
         _ => false,
@@ -592,7 +681,7 @@ impl IValueProvider_Impl for Provider_Impl {
     }
 
     fn IsReadOnly(&self) -> Result<BOOL> {
-        self.widget(|_, w| (!w.enabled).into())
+        self.widget(|_, w| (!w.enabled || w.role == Role::Slider).into())
     }
 }
 
@@ -768,6 +857,8 @@ mod tests {
             (Role::Tab, 50019),
             (Role::Text, 50020),
             (Role::Switch, 50002),
+            (Role::Radio, 50013),
+            (Role::Slider, 50015),
         ] {
             assert_eq!(role_to_control_type(role).0, number, "{role:?}");
         }
@@ -1338,7 +1429,7 @@ mod tests {
             }
             assert_eq!(
                 all.len(),
-                7 + 3 + 1 + 4,
+                8 + 3 + 1 + 4,
                 "each widget once, and nothing else"
             );
             let kinds = |kind| {

@@ -199,12 +199,35 @@ impl Gpus {
     /// column also counts memory shared between processes and can be higher.
     /// The handle needs `PROCESS_QUERY_INFORMATION`. With only the limited right the kernel answers
     /// exactly as for a process that never touched the GPU, so such a process reads as zero use.
+    #[cfg(test)]
     pub fn read_process(&self, process: HANDLE, state: &mut ProcGpu) -> Option<ProcGpuUse> {
+        self.read_process_by(process, state, |_, _| {})
+    }
+
+    /// The same. With more than one adapter, `each` gets the use of every one the process has used,
+    /// with its place in the list of `read_total`.
+    pub fn read_process_by(
+        &self,
+        process: HANDLE,
+        state: &mut ProcGpu,
+        mut each: impl FnMut(usize, u64),
+    ) -> Option<ProcGpuUse> {
         let Some((times, vram)) = self.process(process, true) else {
             *state = ProcGpu::default();
             return None;
         };
-        let gpu = state.update(Instant::now(), self.generation, times);
+        let now = Instant::now();
+        if let (true, Some((then, seen))) = (self.adapters.len() > 1, state.then) {
+            for one in times.iter().filter(|_| seen == self.generation) {
+                let elapsed = elapsed_100ns(then, now);
+                let part = process_use(&state.times, std::slice::from_ref(one), elapsed);
+                let at = self.adapters.iter().position(|a| a.luid == one.0);
+                if let (Some(part @ 1..), Some(at)) = (part, at) {
+                    each(at, part);
+                }
+            }
+        }
+        let gpu = state.update(now, self.generation, times);
         Some(ProcGpuUse { gpu, vram })
     }
 
@@ -301,7 +324,11 @@ fn adapter_use(prev: &[i64], cur: &[i64], elapsed_100ns: u64) -> Option<u64> {
 }
 
 /// The busiest node of one process over all adapters, 0.01%.
-fn process_use(prev: &NodeTimes, cur: &NodeTimes, elapsed_100ns: u64) -> Option<u64> {
+fn process_use(
+    prev: &[(LUID, Vec<i64>)],
+    cur: &[(LUID, Vec<i64>)],
+    elapsed_100ns: u64,
+) -> Option<u64> {
     let mut busiest = 0;
     for (luid, times) in cur {
         let before = prev.iter().find(|p| p.0 == *luid).map(|p| p.1.as_slice());
@@ -534,19 +561,19 @@ mod tests {
         assert_eq!(process_use(&prev, &cur, SECOND), Some(7000));
         // First use of an adapter since the previous read starts from zero.
         assert_eq!(
-            process_use(&vec![], &vec![(A, vec![3_000_000])], SECOND),
+            process_use(&[], &[(A, vec![3_000_000])], SECOND),
             Some(3000)
         );
         // The context on A is gone; B goes on.
         assert_eq!(
-            process_use(&prev, &vec![(B, vec![2_000_010])], SECOND),
+            process_use(&prev, &[(B, vec![2_000_010])], SECOND),
             Some(2000)
         );
         // No GPU use at all is a known zero.
-        assert_eq!(process_use(&vec![], &vec![], SECOND), Some(0));
+        assert_eq!(process_use(&[], &[], SECOND), Some(0));
         // A counter went backwards, or the node count changed: unknown.
-        assert_eq!(process_use(&prev, &vec![(B, vec![5])], SECOND), None);
-        assert_eq!(process_use(&prev, &vec![(B, vec![10, 10])], SECOND), None);
+        assert_eq!(process_use(&prev, &[(B, vec![5])], SECOND), None);
+        assert_eq!(process_use(&prev, &[(B, vec![10, 10])], SECOND), None);
     }
 
     #[test]

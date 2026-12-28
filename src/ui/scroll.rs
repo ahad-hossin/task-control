@@ -8,7 +8,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use crate::ui::gfx::{Gfx, Rect};
-use crate::ui::kit::{mix, rect};
+use crate::ui::kit::{faded, rect};
+use crate::ui::motion::{self, Animated};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{high_contrast_theme, inside, Event, Role, Ui, Widget};
 
@@ -26,18 +27,55 @@ pub struct Scroll {
     height: f32,
     /// Distance from the top of the thumb to the pointer that drags it.
     drag: Option<f32>,
+    /// `y` on its way to the end of a wheel turn or page key, and the `y` it gave last: another
+    /// one means somebody else has moved the content.
+    glide: Option<(Animated, f32)>,
 }
 
 impl Scroll {
     /// Where the content is shown and how high all of it is.
     pub fn set(&mut self, view: Rect, height: f32) {
         (self.view, self.height) = (view, height);
+        if let Some((mut to, last)) = self.glide.take() {
+            if last == self.y {
+                let end = to.target().clamp(0.0, self.most());
+                if end != to.target() {
+                    to.set(end);
+                }
+                self.y = to.value();
+                if self.y != end {
+                    self.glide = Some((to, self.y));
+                }
+            }
+        }
         self.y = self.y.clamp(0.0, self.most());
     }
 
     /// The largest `y`; 0 when everything fits.
     pub fn most(&self) -> f32 {
         (self.height - self.view.h).max(0.0)
+    }
+
+    /// Where `y` is going.
+    fn end(&self) -> f32 {
+        match &self.glide {
+            Some((to, last)) if *last == self.y => to.target(),
+            _ => self.y,
+        }
+    }
+
+    /// Moves to `to` smoothly, or at once when motion is off.
+    fn glide_to(&mut self, to: f32) {
+        if !motion::on() {
+            self.y = to;
+            return;
+        }
+        let mut glide = match self.glide.take() {
+            Some((glide, last)) if last == self.y => glide,
+            _ => Animated::new(self.y),
+        };
+        glide.go(to, motion::RETREAT);
+        self.glide = Some((glide, self.y));
     }
 
     /// The mouse is dragging the bar.
@@ -62,7 +100,7 @@ impl Scroll {
     pub fn on_event(&mut self, ev: &Event) -> bool {
         match *ev {
             Event::Wheel { delta, .. } => {
-                self.y = (self.y - delta * NOTCH).clamp(0.0, self.most());
+                self.glide_to((self.end() - delta * NOTCH).clamp(0.0, self.most()));
                 true
             }
             Event::MouseDown { x, y } => {
@@ -100,23 +138,26 @@ impl Scroll {
     /// moved.
     pub fn key(&mut self, vk: u16) -> bool {
         let page = (self.view.h - STEP).max(STEP);
+        let from = self.end();
         let to = match VIRTUAL_KEY(vk) {
-            VK_UP => self.y - STEP,
-            VK_DOWN => self.y + STEP,
-            VK_PRIOR => self.y - page,
-            VK_NEXT => self.y + page,
+            VK_UP => from - STEP,
+            VK_DOWN => from + STEP,
+            VK_PRIOR => from - page,
+            VK_NEXT => from + page,
             VK_HOME => 0.0,
             VK_END => self.most(),
             _ => return false,
         };
         let to = to.clamp(0.0, self.most());
-        std::mem::replace(&mut self.y, to) != to
+        self.glide_to(to);
+        from != to
     }
 
     /// Moves as little as needed to show the content from `top` to `bottom`, counted from the
     /// top of the content; `top` when both do not fit.
     pub fn reveal(&mut self, top: f32, bottom: f32) {
-        self.y = self.y.max(bottom - self.view.h).min(top);
+        self.y = self.end().max(bottom - self.view.h).min(top);
+        self.glide = None;
     }
 
     /// Draws the bar, if there is something to scroll, and adds it to `ui` as `id`.
@@ -124,12 +165,11 @@ impl Scroll {
         let Some((track, y, h)) = self.bar() else {
             return;
         };
-        let hot = self.drag.is_some() || ui.hot == Some(id);
-        let (w, color) = if hot {
-            (6.0, t.text_secondary)
-        } else {
-            (4.0, mix(t.bg_bottom, t.text_secondary, 0.5))
-        };
+        // Under the pointer, and as long as it is dragged, it is wider and clearer.
+        let dragged = f32::from(u8::from(self.drag.is_some()));
+        let heat = ui.heat(id).max(dragged).min(1.0);
+        let w = 4.0 + 3.0 * heat;
+        let color = faded(t.text_secondary, 0.5 + 0.5 * heat);
         let thumb = rect(track.x + (track.w - w) / 2.0, y, w, h);
         let color = if high_contrast_theme(t) {
             t.text

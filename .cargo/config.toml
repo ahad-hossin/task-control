@@ -5,9 +5,12 @@
 # - 0x800 (LOAD_LIBRARY_SEARCH_SYSTEM32): its own libraries come only from System32.
 # - A manifest inside: without one, Windows takes a `.manifest` file or a `.local` folder beside the
 #   program, and both can send it to other libraries all the same.
+# The manifest also asks for the present Common Controls, which have the dialog with own buttons that
+# the uninstallation shows.
 [target.x86_64-pc-windows-msvc]
 rustflags = [
     "-C", "target-feature=+crt-static",
     "-C", "link-arg=/DEPENDENTLOADFLAG:0x800",
     "-C", "link-arg=/MANIFEST:EMBED",
+    "-C", "link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'",
 ]

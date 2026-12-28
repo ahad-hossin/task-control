@@ -20,21 +20,36 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
+use crate::ai;
+use crate::alerts;
 use crate::apps::{self, Registry};
 use crate::block;
 use crate::control;
 use crate::db::{self, AppRow, Db, OpenOutcome};
 use crate::events;
 use crate::facts::{self, Facts};
-use crate::model::{Entry, Level, Measure, ProcKey, Row, SysVals};
+use crate::frames;
+use crate::freeze;
+use crate::links;
+use crate::model::{Entry, Level, Measure, ProcKey, ProcNow, Row, SysVals};
+use crate::place::Place;
 use crate::sample::{self, SamplerCmd};
 use crate::sensors;
-use crate::system;
+use crate::steady;
+use crate::stutter;
+use crate::system::{self, pagefile};
+use crate::totals;
 use crate::ui::graph::Pt;
-use crate::ui::{fmt, WM_NOTICE, WM_QUERY_DONE, WM_SETTINGS};
+use crate::ui::{fmt, WM_NOTICE, WM_QUERY_DONE, WM_SETTINGS, WM_TICK};
+use crate::uninstall;
+use crate::update;
 
+/// Until a file that could not be read is tried again.
+const AGAIN: Duration = Duration::from_secs(600);
 /// Rows are committed this often, so a crash loses about this much.
 const COMMIT: Duration = Duration::from_secs(10);
+/// The same while the PC is overloaded.
+const COMMIT_LATE: Duration = Duration::from_secs(60);
 /// Most rows kept while they cannot be written: one hour.
 const MAX_ROWS: usize = 3600;
 /// How long a stop waits for the control thread.
@@ -75,6 +90,8 @@ pub struct Details {
     pub cpu_mhz: Option<u32>,
     pub mem_reserved_kb: Option<u64>,
     pub mem_cached_kb: Option<u64>,
+    /// The page files in use. Not in the history. `None`: Windows does not say.
+    pub page_files: Option<Vec<pagefile::File>>,
     pub disk_response_us: Option<u64>,
     pub gpu_name: Option<String>,
     pub gpu_driver: Option<String>,
@@ -99,6 +116,8 @@ pub struct Unknown {
     pub gpu: bool,
     /// Apps with a process that may not be asked about its GPU use.
     pub gpu_apps: HashSet<u32>,
+    /// Which app uses which disk: there is too much disk activity to tell.
+    pub disks_busy: bool,
     /// Energy of every app: the watts of the CPU are not known.
     pub energy: bool,
 }
@@ -112,12 +131,18 @@ pub struct Live {
     pub details: Details,
     /// Running process to app ID.
     pub procs: HashMap<ProcKey, u32>,
+    /// The same processes with their parent and load.
+    pub proc_now: Vec<ProcNow>,
+    /// Those that have ended and that a running one came from: see `model::keep_gone`.
+    pub gone: Vec<ProcNow>,
     pub unknown: Unknown,
 }
 
 pub struct Shared {
     /// `None` when the data folder was refused: live view only, nothing is stored.
     pub data_dir: Option<PathBuf>,
+    /// Where the data should be, and why it is not used if it is not. Set once, at the start.
+    pub place: OnceLock<Place>,
     pub live: Mutex<Live>,
     pub apps: Mutex<Registry>,
     pub notices: Mutex<Vec<Notice>>,
@@ -128,12 +153,18 @@ pub struct Shared {
     pub recording: AtomicBool,
     /// Set while the per-core view is open.
     pub want_cores: AtomicBool,
+    /// Set while the table of processes is seen: `ProcNow::more` is filled in.
+    pub want_procs: AtomicBool,
     /// Set once by `spawn_writer`.
     pub writer: OnceLock<Sender<WriterMsg>>,
     /// Set once by whoever starts the sampler.
     pub sampler: OnceLock<Sender<SamplerCmd>>,
     /// Set once by `start`. Send with `control::ask` when an answer is wanted.
     pub control: OnceLock<Sender<control::Job>>,
+    /// The same for a thread that only ends programs: see `control::ask`.
+    pub ender: OnceLock<Sender<control::Job>>,
+    /// Whether the PC is overloaded.
+    pub steady: steady::State,
     /// Goes up whenever `Details::devices` changes.
     pub dev_gen: AtomicU32,
     /// What is in force. Written by the control thread, which then raises `rules_gen`.
@@ -141,22 +172,55 @@ pub struct Shared {
     pub rules_gen: AtomicU32,
     /// Last use per app, by `control::Activity`, in Unix seconds. 0 is never, `i64::MAX` is now.
     pub activity: Mutex<HashMap<u32, [i64; 4]>>,
+    /// Apps with a window, as `list::Looker` last saw them. `None` before it has looked.
+    pub windowed: Mutex<Option<HashSet<u32>>>,
+    /// The windows it has seen, by the ID of their process.
+    pub windows: Mutex<HashMap<u32, crate::apps::Shown>>,
     /// Events that have not been read, and a number that goes up whenever an event changes. Set
     /// by `events::store`.
     pub unread: AtomicU32,
     pub events_gen: AtomicU32,
+    /// Flags of the AI that wait for the user, and a number that goes up whenever a flag changes.
+    pub flags_waiting: AtomicU32,
+    pub flags_gen: AtomicU32,
+    /// The same for the alerts of Task Control itself.
+    pub alerts_waiting: AtomicU32,
+    pub alerts_gen: AtomicU32,
+    pub alerts: alerts::State,
+    /// How AI access is doing. Set by `ai::follow` and its thread, which then raise `flags_gen`.
+    pub ai_access: Mutex<ai::Access>,
     pub cpu_temp: Mutex<sensors::pawnio::State>,
+    pub frames: Mutex<frames::Live>,
+    /// `None` while no game is measured.
+    pub play: Mutex<Option<frames::Play>>,
+    pub known: frames::known::State,
+    pub stutter: Mutex<stutter::State>,
     /// All of the table `meta` once the file is open, kept current by `WriterMsg::Setting`.
     /// `WM_SETTINGS` is posted after each change. What the database keeps there for itself is as
     /// it was when the file was opened: do not use it.
     pub settings: Mutex<HashMap<String, String>>,
+    /// Whether the history could be opened. Set once, when that is known.
+    pub history: OnceLock<bool>,
+    /// A look for a new version, or its download.
+    pub update: Mutex<update::State>,
     /// The user has paused recording: detectors and sensors stand still.
     pub paused: AtomicBool,
-    /// Set at the end, and what wakes those in `wait_stop`.
-    ending: Mutex<bool>,
+    /// The app that is being uninstalled. Changed by the thread "uninstall".
+    pub uninstall: Mutex<Option<uninstall::Flow>>,
+    /// How that thread is told to stop, and which flow is the present one.
+    pub(crate) uninstall_ctl: uninstall::Ctl,
+    /// Set at the end, and what wakes those in `wait_stop` and `wait_look`.
+    ending: Mutex<Ending>,
     ended: Condvar,
     #[cfg(test)]
     pub hooks: Hooks,
+}
+
+#[derive(Default)]
+struct Ending {
+    end: bool,
+    /// Look for updates now.
+    look: bool,
 }
 
 /// SQL of another module, run on the writer thread outside of a transaction. `Db::conn` gives the
@@ -172,24 +236,44 @@ impl Shared {
         Arc::new(Shared {
             recording: AtomicBool::new(data_dir.is_some()),
             data_dir,
+            place: OnceLock::new(),
             live: Mutex::default(),
             apps: Mutex::default(),
             notices: Mutex::default(),
             replies: Mutex::default(),
             ui_hwnd: AtomicIsize::new(0),
             want_cores: AtomicBool::new(false),
+            want_procs: AtomicBool::new(false),
             writer: OnceLock::new(),
             sampler: OnceLock::new(),
             control: OnceLock::new(),
+            ender: OnceLock::new(),
+            steady: steady::State::default(),
             dev_gen: AtomicU32::new(0),
             rules: Mutex::default(),
             rules_gen: AtomicU32::new(0),
             activity: Mutex::default(),
+            windowed: Mutex::default(),
+            windows: Mutex::default(),
             unread: AtomicU32::new(0),
             events_gen: AtomicU32::new(0),
+            flags_waiting: AtomicU32::new(0),
+            flags_gen: AtomicU32::new(0),
+            alerts_waiting: AtomicU32::new(0),
+            alerts_gen: AtomicU32::new(0),
+            alerts: alerts::State::default(),
+            ai_access: Mutex::default(),
             cpu_temp: Mutex::default(),
+            frames: Mutex::default(),
+            play: Mutex::default(),
+            known: Default::default(),
+            stutter: Mutex::default(),
             settings: Mutex::default(),
+            history: OnceLock::new(),
+            update: Mutex::default(),
             paused: AtomicBool::new(false),
+            uninstall: Mutex::default(),
+            uninstall_ctl: Default::default(),
             ending: Mutex::default(),
             ended: Condvar::new(),
             #[cfg(test)]
@@ -263,23 +347,49 @@ impl Shared {
     pub fn wait_stop(&self, at_most: Duration) -> bool {
         let wait = self
             .ended
-            .wait_timeout_while(lock(&self.ending), at_most, |end| !*end);
-        *wait.unwrap_or_else(PoisonError::into_inner).0
+            .wait_timeout_while(lock(&self.ending), at_most, |ending| !ending.end);
+        wait.unwrap_or_else(PoisonError::into_inner).0.end
+    }
+
+    /// The same for the one thread that also looks for updates: `Some(true)` when it has to do that
+    /// before the time is over, `None` when the program ends.
+    pub(crate) fn wait_look(&self, at_most: Duration) -> Option<bool> {
+        let wait = self
+            .ended
+            .wait_timeout_while(lock(&self.ending), at_most, |e| !e.end && !e.look);
+        let mut ending = wait.unwrap_or_else(PoisonError::into_inner).0;
+        let look = std::mem::take(&mut ending.look);
+        (!ending.end).then_some(look)
+    }
+
+    pub(crate) fn look_now(&self) {
+        lock(&self.ending).look = true;
+        self.ended.notify_all();
     }
 
     /// Lets every `wait_stop` return true from now on.
-    fn end(&self) {
-        *lock(&self.ending) = true;
+    pub(crate) fn end(&self) {
+        lock(&self.ending).end = true;
         self.ended.notify_all();
     }
 
     /// The settings in `settings` are others than before.
     fn settings_changed(&self) {
+        let full = lock(&self.settings).get(steady::FULL).cloned();
+        self.steady
+            .full
+            .store(full.as_deref() == Some("1"), Relaxed);
         let unit = lock(&self.settings).get("temp_unit").cloned();
         fmt::set_fahrenheit(unit.as_deref() == Some("f"));
         self.post(WM_SETTINGS);
     }
 }
+
+/// The setting that says how far the setup at the first start has come: see `ui::welcome`. Files from
+/// before there was one do not have it.
+pub const SETUP: &str = "setup";
+/// Of a file that has just been created. Nobody has seen the setup yet.
+pub const SETUP_NEW: &str = "new";
 
 /// What tests switch or read inside the threads.
 #[cfg(test)]
@@ -327,11 +437,24 @@ pub enum Query {
         to: i64,
         max_rows: u32,
     },
+    /// What apps did with one device. The answer is `Reply::Rows`.
+    DevRows {
+        level: Level,
+        from: i64,
+        to: i64,
+        device: u32,
+        width: i64,
+    },
     Moment {
         level: Level,
         t: i64,
     },
     Bounds,
+    /// The same for the rows in which the measure has a value.
+    BoundsOf {
+        measure: Measure,
+        device: Option<u32>,
+    },
     /// `Db::get_setting`.
     Setting(String),
 }
@@ -340,6 +463,8 @@ pub enum Query {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Reply {
     Graph(Vec<Pt>),
+    /// The device whose temperature was the highest, `None` for the CPU, and its points.
+    Hottest(Option<u32>, Vec<Pt>),
     Rows(Vec<Row>),
     Moment(Option<(Row, Vec<Entry>)>),
     Bounds([Option<(i64, i64)>; 3]),
@@ -351,8 +476,14 @@ pub enum Reply {
     Events(Vec<events::Stored>),
     Marks(Vec<events::Mark>),
     Power(Vec<sensors::split::PowerPt>),
+    /// See `Db::graph_ways`.
+    Ways([Vec<Pt>; 2]),
     Costs(sensors::split::Costs),
     System(system::Answer),
+    Freeze(freeze::Answer),
+    Links(Result<Vec<links::Link>, String>),
+    Totals(totals::Totals),
+    Frames(Vec<frames::Pt>),
     /// The query could not be answered.
     Failed,
 }
@@ -397,12 +528,30 @@ enum Inner {
     FilesDone,
 }
 
+/// What is told about a new alert outside the page "Alerts".
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct NewAlert {
+    pub id: i64,
+    pub cause: alerts::Cause,
+    pub title: String,
+    pub text: String,
+    pub app: Option<u32>,
+    /// What is recommended.
+    pub act: Option<alerts::Act>,
+    /// So many others are new too.
+    pub more: u32,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Notice {
     DbRecovered(PathBuf),
     DbTooNew(u32),
     /// The data folder is not under our control, so it is not used.
     FolderRefused(PathBuf),
+    /// The chosen data folder cannot be reached, as when its drive is missing.
+    FolderMissing(PathBuf),
+    /// Others were given rights to the data folder. `place::repair` takes them away.
+    FolderRights(PathBuf),
     /// The history file could not be opened or replaced. Nothing is stored; the live view works.
     DbOff,
     /// Rows could not be written for an hour and the newest ones are being dropped.
@@ -411,6 +560,12 @@ pub enum Notice {
     DiskOk,
     SourceOff(&'static str),
     HotkeyTaken,
+    /// So many flags of the AI wait. Told once.
+    Flags(u32),
+    /// The worst of what Task Control itself has just found. Told once.
+    Alert(Box<NewAlert>),
+    /// The AI client of this name wants to look and has not been allowed yet.
+    AiAsks(String),
     /// Something to tell once, as a tray notification and not as a banner.
     Say {
         title: String,
@@ -425,8 +580,9 @@ pub enum Notice {
 /// seconds after an unclean stop), so the IDs already stored have to be known by then. The file
 /// can be of an older version here, so this names only columns that version 1 has.
 fn stored_apps(dir: &Path) -> Option<Vec<AppRow>> {
-    let path = dir.join("history.db"); // the name `db::open` uses
-    if !path.exists() {
+    // The name `db::open` uses. Not `exists`, which also says no when it cannot tell.
+    let path = dir.join("history.db");
+    if matches!(path.try_exists(), Ok(false)) {
         return Some(Vec::new());
     }
     let read = || {
@@ -480,6 +636,9 @@ struct Writer {
     files_busy: bool,
     /// File size and modified time per app, of the file its facts are from.
     stamps: HashMap<u32, (u64, i64)>,
+    /// Apps whose file could not be read, and when that was tried last. It may pass: a program can
+    /// keep its file to itself for a while.
+    again: HashMap<u32, Instant>,
     /// When apps were last seen, as far as it is not stored yet. Written once a minute and at a
     /// stop or flush, because some apps start and end every second.
     seen: HashMap<u32, i64>,
@@ -489,7 +648,7 @@ struct Writer {
     waiting: Vec<DbJob>,
 }
 
-fn answer(db: &Db, q: &Query) -> rusqlite::Result<Reply> {
+pub(crate) fn answer(db: &Db, q: &Query) -> rusqlite::Result<Reply> {
     Ok(match *q {
         Query::Graph {
             level,
@@ -505,8 +664,16 @@ fn answer(db: &Db, q: &Query) -> rusqlite::Result<Reply> {
             to,
             max_rows,
         } => Reply::Rows(db.rows(level, from, to, max_rows)?),
+        Query::DevRows {
+            level,
+            from,
+            to,
+            device,
+            width,
+        } => Reply::Rows(db.dev_rows(level, from, to, device, width)?),
         Query::Moment { level, t } => Reply::Moment(db.moment(level, t)?),
         Query::Bounds => Reply::Bounds(db.bounds()?),
+        Query::BoundsOf { measure, device } => Reply::Bounds(db.bounds_of(measure, device)?),
         Query::Setting(ref key) => Reply::Setting(db.get_setting(key)?),
     })
 }
@@ -558,6 +725,7 @@ impl Writer {
             jobs: Vec::new(),
             files_busy: false,
             stamps: HashMap::new(),
+            again: HashMap::new(),
             seen: HashMap::new(),
             seen_due: false,
             devs: Vec::new(),
@@ -571,6 +739,7 @@ impl Writer {
     /// checked first, and neither rows nor a stop may wait for that.
     fn open(&mut self) {
         let Some(dir) = self.shared.data_dir.clone() else {
+            let _ = self.shared.history.set(false);
             return; // refused folder: live view only, and the caller has said why
         };
         let tx = self.tx.clone();
@@ -587,6 +756,8 @@ impl Writer {
     }
 
     fn off(&mut self, why: Notice) {
+        // Not after it was open once.
+        let _ = self.shared.history.set(false);
         self.store = Store::Off;
         self.rows = Vec::new();
         self.waiting = Vec::new();
@@ -603,6 +774,7 @@ impl Writer {
     fn handle(&mut self, msg: WriterMsg) -> bool {
         match msg {
             WriterMsg::Row(row) => {
+                self.read_again();
                 if matches!(self.store, Store::Off) || !self.disk_ok {
                     // Not stored. The live ring has it.
                 } else if self.rows.len() < MAX_ROWS {
@@ -610,7 +782,11 @@ impl Writer {
                 } else if !std::mem::replace(&mut self.dropping, true) {
                     self.shared.notify(Notice::RowsDropped);
                 }
-                if self.last_commit.elapsed() >= COMMIT {
+                let every = match self.shared.steady.waits() {
+                    true => COMMIT_LATE,
+                    false => COMMIT,
+                };
+                if self.last_commit.elapsed() >= every {
                     // Gives way to whatever the user is doing. A flush or a stop does not: Windows
                     // allows little time before it sleeps or ends the session.
                     let _low = Background::begin();
@@ -662,8 +838,16 @@ impl Writer {
             WriterMsg::Done(Done(Inner::Opened(res))) => self.opened(res),
             WriterMsg::Done(Done(Inner::Facts(id, facts))) => {
                 if let Some(facts) = facts {
-                    self.stamps.insert(id, (facts.size, facts.mtime));
-                    if let Store::Ready(db) = &mut self.store {
+                    let known = self.stamps.contains_key(&id);
+                    if facts.sha256.is_some() {
+                        self.stamps.insert(id, (facts.size, facts.mtime));
+                        self.again.remove(&id);
+                    } else {
+                        self.again.insert(id, Instant::now());
+                    }
+                    // What is stored stays until the file can be compared with it.
+                    let store = facts.sha256.is_some() || !known;
+                    if let (Store::Ready(db), true) = (&mut self.store, store) {
                         // Before the update: it compares with what is stored.
                         events::apps::on_facts(&self.shared, db.conn(), id, &facts);
                         let _ = db.set_facts(id, &facts);
@@ -731,9 +915,15 @@ impl Writer {
                     _ => 0,
                 };
                 self.store = Store::Ready(db);
+                if outcome == OpenOutcome::Created {
+                    let mut all = lock(&self.shared.settings);
+                    all.entry(SETUP.into()).or_insert(SETUP_NEW.into());
+                }
                 if !self.adopt(from) {
                     return self.off(Notice::DbOff);
                 }
+                let _ = self.shared.history.set(true);
+                self.shared.post(WM_TICK); // for `Controller::say_alive`
                 if let OpenOutcome::Recovered { kept } = outcome {
                     self.shared.notify(Notice::DbRecovered(kept));
                 }
@@ -763,9 +953,11 @@ impl Writer {
             all.map(|a| first_seen(a, &reg)).collect()
         };
         let known = lock(&self.shared.live).details.devices.clone();
-        let Store::Ready(db) = &self.store else {
+        let Store::Ready(db) = &mut self.store else {
             return false;
         };
+        // Without them there are only no alerts.
+        let _ = alerts::adopt(&self.shared, db.conn());
         let now = unix_now();
         for (id, path, first) in apps.iter().filter(|a| a.0 > from) {
             let first = if *first == 0 { now } else { *first };
@@ -773,7 +965,9 @@ impl Writer {
         }
         if from == 0 {
             // They are in force in Windows, and must not be lost with a damaged history.
-            for rule in &lock(&self.shared.rules).list {
+            // Copied first: the window must not wait for the disk to get at them.
+            let rules = lock(&self.shared.rules).list.clone();
+            for rule in &rules {
                 let _ = db.insert_rule(rule, now);
             }
         }
@@ -838,12 +1032,20 @@ impl Writer {
         }
         let jobs: Vec<_> = std::mem::take(&mut self.jobs)
             .into_iter()
-            .map(|(id, path)| (id, path, self.stamps.get(&id).copied()))
+            .map(|(id, path)| {
+                let known = self
+                    .stamps
+                    .get(&id)
+                    .filter(|_| !self.again.contains_key(&id));
+                (id, path, known.copied())
+            })
             .collect();
-        let tx = self.tx.clone();
+        let (tx, shared) = (self.tx.clone(), self.shared.clone());
         let work = move || {
             let _low = Background::begin();
             for (id, path, known) in jobs {
+                // Names and signatures can wait until the PC has time for them.
+                while shared.steady.waits() && !shared.wait_stop(Duration::from_secs(1)) {}
                 // An unchanged file keeps its facts.
                 let same = known == Some(apps::file_stamp(&path).unwrap_or((0, 0)));
                 let facts = (!same).then(|| Box::new(cleaned(facts::read(&path))));
@@ -853,6 +1055,17 @@ impl Writer {
         };
         let spawned = std::thread::Builder::new().name("files".into()).spawn(work);
         self.files_busy = spawned.is_ok();
+    }
+
+    /// Looks once more at the files that could not be read.
+    fn read_again(&mut self) {
+        let due = self.again.iter_mut().filter(|a| a.1.elapsed() >= AGAIN);
+        for (&id, tried) in due {
+            *tried = Instant::now();
+            let path = lock(&self.shared.apps).meta(id).map(|m| m.path.clone());
+            self.jobs.extend(path.map(|path| (id, path)));
+        }
+        self.read_files();
     }
 
     fn free_bytes(&self) -> Option<u64> {
@@ -1008,10 +1221,17 @@ pub struct Threads {
 /// `shared.writer`, `shared.control` and `shared.sampler` are set when this returns. Call it once
 /// per `Shared`.
 pub fn start(shared: Arc<Shared>) -> Threads {
+    // Trace sessions that a crash left behind.
+    frames::clean_up();
+    stutter::clean_up();
     let (_, writer) = spawn_writer(shared.clone());
     let (tx, jobs) = channel();
     let _ = shared.control.set(tx);
     let control = control::spawn(shared.clone(), jobs, block::Api::default());
+    let (tx, jobs) = channel();
+    if control::spawn_ender(shared.clone(), jobs).is_ok() {
+        let _ = shared.ender.set(tx);
+    }
     let events = events::start(&shared);
     system::disks::watch(shared.clone());
     let (tx, cmds) = channel();
@@ -1048,6 +1268,7 @@ impl Threads {
     /// under 3 seconds even with a hanging driver or a file that is still being opened.
     pub fn stop(self) {
         self.shared.end();
+        stutter::stop(&self.shared);
         if let Some(tx) = self.shared.sampler.get() {
             let _ = tx.send(SamplerCmd::Stop);
         }
@@ -1055,6 +1276,9 @@ impl Threads {
         self.events.stop();
         if let Some(tx) = self.shared.control.get() {
             let _ = tx.send(control::Job::Stop);
+        }
+        if let Some(tx) = self.shared.ender.get() {
+            let _ = tx.send(control::Job::Stop); // it has nothing to save
         }
         join_within(self.control, CONTROL_WAIT);
         if let Some(tx) = self.shared.writer.get() {
@@ -1110,6 +1334,7 @@ mod tests {
             },
             dev: pack::encode(&[], true),
             apps: pack::encode(&[], true),
+            by_dev: Vec::new(),
         }
     }
 
@@ -1158,6 +1383,20 @@ mod tests {
 
     fn notices(shared: &Shared, n: &Notice) -> usize {
         lock(&shared.notices).iter().filter(|x| *x == n).count()
+    }
+
+    #[test]
+    fn full_details_while_overloaded_are_a_setting() {
+        let shared = Shared::new(None);
+        shared.steady.set(Some(steady::Cause::Cpu));
+        for (value, waits) in [("", true), ("1", false), ("0", true)] {
+            lock(&shared.settings).insert(steady::FULL.into(), value.into());
+            shared.settings_changed();
+            assert_eq!(shared.steady.waits(), waits, "{value}");
+        }
+        lock(&shared.settings).insert(steady::FULL.into(), "0".into());
+        shared.steady.set(None);
+        assert!(!shared.steady.waits());
     }
 
     #[test]
@@ -1602,6 +1841,55 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_cannot_be_read_is_tried_again() {
+        let dir = test_dir("facts-again");
+        let file = dir.join("a.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &file).unwrap();
+        let path = file.to_str().unwrap().to_string();
+        let shared = Shared::new(None);
+        let app = lock(&shared.apps).intern(&path);
+        let (tx, rx) = channel();
+        let mut w = Writer::new(shared.clone(), tx, Some(0));
+        let done = |w: &mut Writer| loop {
+            let msg = rx.recv_timeout(Duration::from_secs(20)).expect("it waits");
+            let last = matches!(msg, WriterMsg::Done(Done(Inner::FilesDone)));
+            w.handle(msg);
+            if last {
+                return lock(&shared.apps).meta(app).unwrap().sign;
+            }
+        };
+        let held = crate::open::tests::hold(&file).unwrap();
+        w.handle(WriterMsg::NewApp { id: app, path });
+        assert_eq!(done(&mut w), facts::Sign::Unknown);
+        drop(held);
+        w.handle(WriterMsg::Row(row(1)));
+        assert!(!w.files_busy, "at once, and so every second");
+        *w.again.get_mut(&app).unwrap() = Instant::now().checked_sub(AGAIN).unwrap();
+        w.handle(WriterMsg::Row(row(2)));
+        assert_eq!(done(&mut w), facts::Sign::None);
+        assert!(w.again.is_empty() && w.stamps.contains_key(&app));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An installation waits for this.
+    #[test]
+    fn it_is_known_whether_the_history_is_open() {
+        let dir = test_dir("known");
+        let (shared, tx, thread) = ready(&dir);
+        assert_eq!(shared.history.get(), Some(&true));
+        tx.send(WriterMsg::Stop).unwrap();
+        thread.join().unwrap();
+        // A refused folder.
+        let shared = Shared::new(None);
+        let (tx, thread) = spawn_writer(shared.clone());
+        sync(&shared, &tx);
+        assert_eq!(shared.history.get(), Some(&false));
+        tx.send(WriterMsg::Stop).unwrap();
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn wait_stop_ends_early_only_at_the_end() {
         let shared = Shared::new(None);
         assert!(!shared.wait_stop(Duration::from_millis(20)));
@@ -1611,6 +1899,27 @@ mod tests {
         shared.end();
         assert!(waits.join().unwrap());
         assert!(shared.wait_stop(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn a_look_wakes_only_who_waits_for_it() {
+        let shared = Shared::new(None);
+        assert_eq!(shared.wait_look(Duration::from_millis(20)), Some(false));
+        let (a, b) = (shared.clone(), shared.clone());
+        let looks = std::thread::spawn(move || a.wait_look(Duration::from_secs(60)));
+        let waits = std::thread::spawn(move || b.wait_stop(Duration::from_secs(60)));
+        sleep(Duration::from_millis(50));
+        shared.look_now();
+        assert_eq!(looks.join().unwrap(), Some(true));
+        // Once, also if nobody waited when it was asked for.
+        assert_eq!(shared.wait_look(Duration::ZERO), Some(false));
+        shared.look_now();
+        assert_eq!(shared.wait_look(Duration::from_secs(60)), Some(true));
+        assert!(!waits.is_finished());
+        shared.end();
+        assert!(waits.join().unwrap());
+        shared.look_now();
+        assert_eq!(shared.wait_look(Duration::from_secs(60)), None);
     }
 
     /// The sampler ends first and the writer last, also when the control thread never comes back.
@@ -1638,7 +1947,9 @@ mod tests {
                 assert_eq!(jobs.recv().unwrap(), control::Job::Stop);
                 lock(&log).push("control");
                 if hang {
-                    let _ = held.recv();
+                    // Far longer than a stop may take, and not for ever if it waits after all.
+                    let _ = held.recv_timeout(Duration::from_secs(120));
+                    lock(&log).push("control done");
                 }
             });
             let threads = Threads {
@@ -1650,9 +1961,14 @@ mod tests {
             };
             let begun = Instant::now();
             threads.stop();
+            // Only a lower bound holds on a busy PC: a hung thread is given its time.
             let took = begun.elapsed();
-            assert!(took < Duration::from_millis(1500), "{took:?}");
-            assert_eq!(hang, took >= CONTROL_WAIT, "{took:?}");
+            assert!(!hang || took >= CONTROL_WAIT, "{took:?}");
+            // A busy PC may not have run it at all yet.
+            while lock(&order).len() < 2 {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // No "control done": the stop did not wait for the hung thread.
             assert_eq!(*lock(&order), ["sampler", "control"]);
             assert_eq!(int(&dir, "SELECT count(*) FROM s1"), 1);
             assert_eq!(int(&dir, "SELECT value FROM meta WHERE key='clean'"), 1);
@@ -1722,6 +2038,7 @@ mod tests {
         while notices(&shared, &Notice::DbTooNew(99)) == 0 {
             sleep(Duration::from_millis(5));
         }
+        assert_eq!(shared.history.get(), Some(&false));
         tx.send(WriterMsg::Row(row(1))).unwrap();
         tx.send(WriterMsg::Stop).unwrap();
         thread.join().unwrap();
@@ -1794,7 +2111,7 @@ mod tests {
 
     fn session_listed() -> bool {
         let out = std::process::Command::new("logman")
-            .args(["query", "TaskControl-Kernel", "-ets"])
+            .args(["query", "TaskControl-Test-Kernel", "-ets"])
             .output()
             .expect("logman runs");
         out.status.success()

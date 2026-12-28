@@ -16,7 +16,7 @@ Budgets, measured on the owner's PC (Ryzen 9 9900X, RTX 5080, about 345 processe
 | Private memory, tray only | under 15 MB | not measured |
 | Private memory, window open | under 40 MB | about 328 MB |
 | CPU, whole processor | under 0.5% | about 2.3% |
-| Installed size | about 5 MB, including the carried driver files (about 150 KB, section 4) | 78 MB |
+| Installed size | under 7 MB, including the carried driver files (about 150 KB, section 4) | 78 MB |
 
 Each build phase ends by measuring these. A missed budget is reported and fixed before the next phase.
 
@@ -28,12 +28,21 @@ slowdown finder; crash and restart log; startup apps; services; disk health; fil
 accent colors; custom shortcuts; pause; Task Manager replacement; the eight
 advanced features in section 18.
 
-**Out:** remote PCs, AI/MCP, online insights and threat checks, licensing, auto-update, other languages,
+**Out:** remote PCs, AI/MCP, online insights and threat checks, licensing, updates that install without being asked, other languages,
 mascot, external widgets, drag-and-drop customization, custom alert popups, Do Not Disturb, first network
 connection event, disabling or blocking a whole publisher, tray gauges, graph pins, idle shading,
-Admin Lock, command line view, process tree, battery monitoring.
+Admin Lock, battery monitoring.
 
-The app makes no network requests.
+**Added on 2026-12-28, in work (not yet in the program):**
+
+- **Run new task:** start a program or command with arguments, optionally as administrator.
+- **Restart Explorer:** restart the taskbar and the desktop when they hang. Open folder windows close, so it asks first.
+- **Single processes with their IDs:** an app's processes, each with its ID, share and memory, and actions on one of them.
+- **Process tree:** the parent and child processes of an app, in order, with their command lines where Windows allows.
+- **CPU cores for an app:** limit an app to chosen logical processors, optionally kept each time it starts.
+- **Memory dump:** save a process's memory to a file. The file may hold passwords, so the program warns first.
+
+The app makes no network requests unless the user turns on updates (section 19).
 
 ## 3. Structure
 
@@ -164,13 +173,30 @@ SQLite in WAL mode. The writer commits every 10 seconds, so a crash loses at mos
 
 ## 7. Screens
 
-Layout, sizes and behavior follow `ui-notes.md`. The name, logo, icons and default accent are our own.
+Sizes, fonts and colors follow `ui-notes.md`. The arrangement below is the one approved on 2026-12-28. The
+name, logo, icons and default accent are our own.
 
-**Monitor.** Tabs: CPU, Memory, Disk, GPU, Net, Processes, Temp, Power. Memory-style used/total bar on GPU
-for VRAM. Event badges above the graph. Hover popup, click for a past moment, drag to zoom, range slider.
-App list with search, sort (current measure, publisher, app type, CPU priority) and Ctrl to pause. Clicking
-an app row opens its details.
-Disk and GPU tabs total all devices, with a selector when there are several.
+**Window.** A rail at the left, 68 wide, holds Monitor, Apps, System and Events, with Run (once it exists) and
+Settings at the bottom. The chosen item has a rounded fill, and unread events show as a count on Events. There
+is no bottom bar and no cog: About and Exit are in Settings.
+
+**Glass.** Each piece of glass is one rounded shape built from layers: the blurred view behind it, stronger
+color saturation, a tint from top to bottom, a thin light rim and a soft shadow. It is used for the window
+ground and the rail, the side panel, menus, dialogs and tooltips, but not for the graph or the lists, and never
+on top of other glass. The look follows the MIT-licensed parts of the Smooth shell, and screens leave the page
+without a solid fill so that the glass shows what is behind it. Without transparency in Windows, or in high
+contrast, every surface is solid.
+
+**Motion.** Panels, menus, dialogs, hover and scrolling move on short springs that can be interrupted at any
+point. Graphs and numbers do not move, nothing is drawn at rest, and nothing moves when Windows' animations are off.
+
+**Monitor.** Tabs in one row: CPU, Memory, Disk, GPU, Net, Processes, Temp, Power. Each page has one headline,
+the value of the chosen tab with one plain sentence beside it, then the graph, a line of facts and the range
+buttons. Memory-style used/total bar on GPU for VRAM. Event marks are small dots on the graph's bottom line.
+Hover popup, click for a past moment, drag to zoom, and a range slider when the graph is not live. App list
+with search, sort (current measure, publisher, app type, CPU priority) and Ctrl to pause. A row opens in place
+with its actions and processes; Details opens the side panel. Disk and GPU tabs total all devices, with a
+selector when there are several.
 
 **Apps.** Publisher cards with unsigned apps first, search, and filters for activity, disabled, network
 blocked and CPU priority.
@@ -409,3 +435,46 @@ owner's PC:
 
 **Stored data stays compatible.** Packed rows carry a format version and a field mask, so later phases can add
 fields without rewriting old history.
+
+## 19. Updates
+
+Updates are not available until the first release: the program carries no key and no address yet, so it
+never asks the network. Making the keys and the public place for releases comes before it.
+
+**What is asked.** Updates are off until the user turns them on, and only the installed copy takes them. It
+looks once a day; only "no connection" is tried again after an hour. A new version is stored and named in one
+tray message. Nothing is downloaded before the user asks for it. A release is two fixed files in the releases of
+a public GitHub repository that holds only the finished program: `update.txt` and `taskcontrol.exe`. GitHub
+sees the internet address of the PC, and nothing else: no version and no ID.
+
+**How it is asked.** A short-lived child process without administrator rights does the network part with
+WinHTTP, and what it returns is treated as untrusted. HTTPS on port 443 only, TLS 1.2 or 1.3, the user's proxy
+(one that needs a password is not supported), no cookies, no sign-in. It follows at most 5 redirects, only to
+`github.com` and names ending in `.githubusercontent.com`.
+
+**What is believed.** `update.txt` is at most 8 KB. Its first line is the signature of all the rest (ECDSA
+P-256 with SHA-256, as 128 hex digits); then `Task Control update 1`, `version`, `size`, `sha256`,
+`min_schema` and one `new` line for each thing that is new. It names no address. A version is offered only if
+it is newer than the program and not older than the highest signed version that was seen. If the history of
+this PC is older than `min_schema`, the version has to be installed by hand.
+
+**Installing.** The program is downloaded into its own folder, which only administrators change, as
+`taskcontrol.update.exe` (at most 32 MB). Its size and hash are checked through a handle that stays open, so
+that what was checked is what starts. It then installs itself with `--install --quiet`. An update is refused
+while an app is suspended or being uninstalled, a memory dump is saved or the data is moved.
+
+**The way back** exists only during the installation. The new copy has to report that it runs and whether the
+history is open, within 5 minutes. If it ends, does not answer, or cannot take over a history that had to be
+changed, it is closed, the history from before (`history.v<N>.bak`) is put back and the old program is
+restored and started. The newer history file is kept under another name; what was recorded in between is only
+there. After a successful update there is no automatic way back. After a power cut late in the installation the
+new version stays.
+
+**Keys.** The program carries two public keys, a main and a spare one; either is enough. The private keys are
+password-protected files outside the repository, the spare one kept elsewhere. A lost or leaked main key is
+replaced by a release signed with the spare. With both lost, everyone installs by hand. Whoever has a signing
+key and the GitHub account can run code as administrator on every PC that installs the update.
+
+**Releases.** `tools/release.ps1 -NewKey` makes a key. Otherwise it builds, signs and checks a release from a
+clean `main` with the program's own code, into `.claude/cache/release/<version>`. It uploads nothing. A bad
+release is replaced by a higher version, never withdrawn. Someone who only withholds updates is not noticed.

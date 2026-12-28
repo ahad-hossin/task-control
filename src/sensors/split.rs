@@ -427,6 +427,7 @@ mod tests {
                 sys: s,
                 dev: pack::encode(&[], true),
                 apps: pack::encode(&list, full),
+                by_dev: Vec::new(),
             };
             (row, cur)
         };

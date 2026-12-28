@@ -1,23 +1,39 @@
 //! Controller window: tray, hotkey, power, clock, Explorer restart, show/hide. T13.
 
 pub mod actions;
+pub mod ai_panel;
 pub mod appicons;
 pub mod apps;
+pub mod axis;
 pub mod badges;
+pub mod choices;
+pub mod compare;
 pub mod cost;
 pub mod details;
 pub mod dialog;
 pub mod event_panel;
 pub mod events;
 pub mod fmt;
+#[cfg(test)]
+mod gallery;
+pub mod game;
 pub mod gfx;
 pub mod graph;
 pub mod icons;
+pub mod installed;
 pub mod keys;
 pub mod kit;
 pub mod list;
 pub mod monitor;
+pub mod motion;
+pub mod notifications;
+pub mod overload;
+pub mod pace;
+pub mod pagefile;
+pub mod parts;
 pub mod power;
+pub mod procs;
+pub mod run;
 pub mod screens;
 pub mod scroll;
 pub mod settings;
@@ -25,11 +41,14 @@ pub mod strip;
 pub mod system;
 pub mod theme;
 pub mod timebar;
+mod tray;
 pub mod uia;
+pub mod ways;
+pub mod welcome;
 pub mod widgets;
 pub mod window;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
@@ -44,25 +63,26 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{
     RegisterSuspendResumeNotification, UnregisterSuspendResumeNotification,
 };
-use windows::Win32::System::Threading::INFINITE;
+use windows::Win32::System::Threading::{SetEvent, INFINITE};
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetDoubleClickTime, RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_MOUSE,
-    MOD_CONTROL, MOD_NOREPEAT, MOD_WIN,
+    GetDoubleClickTime, RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT,
+    INPUT_MOUSE, MOD_CONTROL, MOD_NOREPEAT, MOD_WIN,
 };
-use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO,
-    NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS,
-    NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICONDATAW_0, NOTIFYICON_VERSION_4,
-    NOTIFY_ICON_DATA_FLAGS, NOTIFY_ICON_MESSAGE,
-};
+use windows::Win32::UI::Shell::{NIN_BALLOONUSERCLICK, NIN_SELECT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::recorder::{lock, Notice, Query, Shared, WriterMsg};
-use crate::sample::SamplerCmd;
-use crate::setup::CLASS;
+use crate::ai;
+use crate::alerts::Cause;
+use crate::place;
+use crate::recorder::{lock, NewAlert, Notice, Query, Shared, WriterMsg};
+use crate::sample::{self, SamplerCmd};
+use crate::setup::{self, CLASS};
 use crate::single::{wide, Guard};
+use crate::steady;
 use icons::Seg;
+use keys::Chord;
+use tray::{Job, Tray};
 
 // Tests run the real loop with a stand-in for the main window that is never shown.
 #[cfg(test)]
@@ -85,25 +105,53 @@ pub const WM_NOTICE: u32 = WM_APP + 2;
 pub const WM_QUERY_DONE: u32 = WM_APP + 3;
 /// Posted when `Shared::settings` has changed. Passed on to the main window.
 pub const WM_SETTINGS: u32 = WM_APP + 5;
+/// Settings waits for a new shortcut (`wParam` 1), so ours are released, or no longer does (0).
+pub const WM_KEYS: u32 = WM_APP + 6;
 /// From Explorer: something was done with the tray icon.
 const WM_TRAY: u32 = WM_APP + 4;
+/// From `steady::hang`: is somebody there?
+pub const WM_PULSE: u32 = WM_APP + 7;
 
 /// Request ID of the query that tells the controller a flush is through. Not for other queries.
 const FLUSHED: u64 = u64::MAX;
 /// How long a suspend waits for the flush. Windows gives a program about 2 seconds.
 const FLUSH_WAIT: Duration = Duration::from_millis(1500);
 
-/// `uID` of the tray icon, `RegisterHotKey` ID and `SetTimer` ID: one of each.
+/// `uID` of the tray icon: there is one.
 const ID: u32 = 1;
 /// Enter or Space on the tray icon: `NIN_SELECT | NINF_KEY`, which the crate leaves out.
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
-/// At logon Explorer may not be ready for the icon. After a minute of tries only
-/// `TaskbarCreated` is waited for, which Explorer sends when its taskbar starts.
-const TRAY_TRIES: u32 = 30;
-const TRAY_RETRY_MS: u32 = 2000;
+/// Flags that come within this time are told by one tray notification.
+const TOGETHER: Duration = Duration::from_secs(60);
+/// At least so long lies between two tray notifications about alerts of our own.
+const SPARING: Duration = Duration::from_secs(600);
 
 const CMD_OPEN: usize = 1;
 const CMD_EXIT: usize = 2;
+const CMD_PAUSE: usize = 3;
+
+/// The setting and default of each shortcut: show the window, pause. Shortcut `i` is registered
+/// as `i + 1` or `i + 3`, so that a new one is taken before the old one is given up.
+const SHORTCUTS: [(&str, Option<Chord>); 2] = [
+    (
+        "hotkey_show",
+        Some(Chord {
+            mods: MOD_WIN.0 | MOD_CONTROL.0,
+            vk: b'A' as u16,
+        }),
+    ),
+    ("hotkey_pause", None),
+];
+
+#[derive(Clone, Default)]
+struct Slot {
+    /// The `RegisterHotKey` ID and keys that work now.
+    held: Option<(i32, Chord)>,
+    /// What was asked for last, so that a refused one is told once.
+    tried: Option<Chord>,
+    /// The setting's text that goes with `held`.
+    text: String,
+}
 
 /// Runs the controller window until Exit and returns the exit code. `dpi_override` comes from `--dpi`.
 ///
@@ -117,10 +165,15 @@ pub fn run_message_loop(
     dpi_override: Option<u32>,
     stop: Box<dyn FnOnce()>,
 ) -> i32 {
+    if place::window_was_open() {
+        // SAFETY: the event is open as long as the guard.
+        let _ = unsafe { SetEvent(guard.show_event()) };
+    }
     run(shared, guard.show_event(), dpi_override, stop)
 }
 
 fn run(shared: Arc<Shared>, show: HANDLE, dpi: Option<u32>, stop: Box<dyn FnOnce()>) -> i32 {
+    sample::go_first();
     let hwnd = match create_window() {
         Ok(hwnd) => hwnd,
         Err(e) => {
@@ -141,10 +194,11 @@ fn run(shared: Arc<Shared>, show: HANDLE, dpi: Option<u32>, stop: Box<dyn FnOnce
         }
         let power = RegisterSuspendResumeNotification(HANDLE(hwnd.0), DEVICE_NOTIFY_WINDOW_HANDLE);
         ctl.shared.ui_hwnd.store(hwnd.0 as isize, Relaxed);
-        let keys = MOD_WIN | MOD_CONTROL | MOD_NOREPEAT;
-        if RegisterHotKey(Some(hwnd), ID as i32, keys, u32::from(b'A')).is_err() {
-            ctl.shared.notify(Notice::HotkeyTaken);
-        }
+        ctl.watch.set(steady::watch(&ctl.shared));
+        ctl.shortcuts();
+        // The settings may have been read before there was a window to tell.
+        ai::follow(&ctl.shared);
+        ai::decide::refresh(&ctl.shared);
         // Also shows the notices from before there was a window to post to.
         ctl.add_icon();
 
@@ -152,12 +206,12 @@ fn run(shared: Arc<Shared>, show: HANDLE, dpi: Option<u32>, stop: Box<dyn FnOnce
 
         ctl.shut_down();
         ctl.shared.ui_hwnd.store(0, Relaxed);
-        let _ = UnregisterHotKey(Some(hwnd), ID as i32);
+        ctl.release_keys();
         if let Ok(power) = power {
             let _ = UnregisterSuspendResumeNotification(power);
         }
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        let _ = DestroyWindow(hwnd); // and its timer
+        let _ = DestroyWindow(hwnd);
     }
     0
 }
@@ -200,7 +254,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
 }
 
 /// Everything that changes is in a `Cell`, and no lock is held across a call into Windows: the
-/// tray menu and the calls to Explorer let other messages in.
+/// tray menu lets other messages in.
 struct Controller {
     shared: Arc<Shared>,
     dpi: Option<u32>,
@@ -217,16 +271,21 @@ struct Controller {
     over: Cell<bool>,
     /// Size the tray icon was made in.
     icon_px: Cell<i32>,
-    icon_shown: Cell<bool>,
-    /// Tries left to add the tray icon.
-    tries: Cell<u32>,
+    tray: Tray,
+    /// Until the recorder stops.
+    watch: Cell<Option<steady::Watch>>,
     /// Message time of the last click on the tray icon that counted.
     last_click: Cell<Option<u32>>,
     in_menu: Cell<bool>,
-    /// How many entries of `Shared::notices` have been shown.
-    seen: Cell<usize>,
-    showing: Cell<bool>,
     suspended: Cell<bool>,
+    paused: Cell<bool>,
+    /// `alerts_gen` as it was last looked at.
+    alerts: Cell<u32>,
+    slots: RefCell<[Slot; 2]>,
+    /// An installation that waits for it has been told that all this works.
+    said_alive: Cell<Option<Option<bool>>>,
+    /// The settings file has been read, so a changed shortcut is the user's doing.
+    loaded: Cell<bool>,
 }
 
 impl Controller {
@@ -236,6 +295,7 @@ impl Controller {
         hwnd: HWND,
         stop: Box<dyn FnOnce()>,
     ) -> Controller {
+        let tray = Tray::start(shared.clone(), hwnd);
         Controller {
             shared,
             dpi,
@@ -248,13 +308,16 @@ impl Controller {
             stop: Cell::new(Some(stop)),
             over: Cell::default(),
             icon_px: Cell::default(),
-            icon_shown: Cell::default(),
-            tries: Cell::default(),
+            tray,
+            watch: Cell::default(),
             last_click: Cell::default(),
             in_menu: Cell::default(),
-            seen: Cell::default(),
-            showing: Cell::default(),
             suspended: Cell::default(),
+            paused: Cell::default(),
+            alerts: Cell::default(),
+            slots: RefCell::default(),
+            said_alive: Cell::default(),
+            loaded: Cell::default(),
         }
     }
 
@@ -288,6 +351,20 @@ impl Controller {
                     self.main(); // forgets a window that has just closed
                 }
             }
+            // Settings only sets the flag, from a window on this thread.
+            if !self.over.get() {
+                self.set_paused(self.shared.paused.load(Relaxed));
+                self.say_alive();
+            }
+        }
+    }
+
+    /// As soon as something was handled here, and once more when the writer knows how it is about the
+    /// history, which can take long. It posts a message then, which leads here.
+    fn say_alive(&self) {
+        let open = self.shared.history.get().copied();
+        if self.said_alive.replace(Some(open)) != Some(open) {
+            setup::alive(open);
         }
     }
 
@@ -297,7 +374,17 @@ impl Controller {
             return None;
         }
         match msg {
-            WM_TICK | WM_SETTINGS => self.pass_on(msg, w, l),
+            WM_TICK => {
+                self.look_for_alerts();
+                self.pass_on(msg, w, l);
+            }
+            WM_SETTINGS => {
+                self.shortcuts();
+                ai::follow(&self.shared);
+                self.pass_on(msg, w, l);
+            }
+            WM_KEYS if w.0 != 0 => self.release_keys(),
+            WM_KEYS => self.shortcuts(),
             WM_QUERY_DONE => {
                 // Drops what nobody will take: our own late answer, or every answer if the window
                 // that asked is gone.
@@ -305,10 +392,15 @@ impl Controller {
                 lock(&self.shared.replies).retain(|r| open && r.0 != FLUSHED);
                 self.pass_on(msg, w, l);
             }
-            WM_NOTICE => self.show_notices(),
+            WM_NOTICE => {
+                self.tell_of_alerts();
+                self.tray.send(Job::Notices);
+            }
+            WM_PULSE => self.shared.steady.pulse.store(w.0 as u32, Relaxed),
+            // Even IDs are the pause shortcut.
+            WM_HOTKEY if w.0 == 2 || w.0 == 4 => self.set_paused(!self.paused.get()),
             WM_HOTKEY => self.toggle(false),
             WM_TRAY => self.tray_event(l.0 as u32 & 0xFFFF, w),
-            WM_TIMER => self.try_icon(),
             WM_DISPLAYCHANGE | WM_DPICHANGED => {
                 if self.icon_px.get() != icon_px() {
                     self.add_icon();
@@ -350,10 +442,14 @@ impl Controller {
             return;
         };
         self.over.set(true);
+        place::note_window(self.main().is_some());
+        self.watch.take(); // from here on the thread may well wait
         if let Some(main) = self.main() {
             Window::close(main);
         }
-        self.tray(NIM_DELETE, &self.icon_data(NOTIFY_ICON_DATA_FLAGS(0)));
+        self.tray.stop();
+        // First, while the writer can still take what it has to store.
+        ai::stop();
         stop();
     }
 
@@ -378,23 +474,31 @@ impl Controller {
 
     /// Opens the main window, or brings it to the front.
     fn show(&self) {
+        self.set_paused(false);
         if let Some(main) = self.main() {
             return bring_forward(main);
         }
         if self.opening.replace(true) {
             return;
         }
-        match Window::open(self.shared.clone(), self.dpi) {
+        let open = || Window::open(self.shared.clone(), self.dpi);
+        let made = open().or_else(|_| {
+            steady::memory::free_reserve();
+            open()
+        });
+        match made {
             Ok(main) => {
                 self.main.set(main);
                 bring_forward(main);
             }
             Err(_) if !self.open_failed.get() => {
-                self.open_failed.set(self.balloon(
-                    "The window could not be opened",
-                    "Task Control keeps running in the tray. You can try to open it again.",
-                    true,
-                ));
+                self.open_failed.set(true);
+                self.shared.notify(Notice::Say {
+                    title: "The window could not be opened".into(),
+                    text: "Task Control keeps running in the tray. You can try to open it again."
+                        .into(),
+                    warning: true,
+                });
             }
             Err(_) => {}
         }
@@ -408,58 +512,98 @@ impl Controller {
         }
     }
 
-    // ----- Tray -----
+    // ----- Pause -----
 
-    fn icon_data(&self, flags: NOTIFY_ICON_DATA_FLAGS) -> NOTIFYICONDATAW {
-        NOTIFYICONDATAW {
-            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: self.hwnd,
-            uID: ID,
-            uFlags: flags,
-            Anonymous: NOTIFYICONDATAW_0 {
-                uVersion: NOTIFYICON_VERSION_4,
-            },
-            ..Default::default()
+    /// Closes the window and stops recording, or records again.
+    fn set_paused(&self, on: bool) {
+        self.shared.paused.store(on, Relaxed);
+        if self.paused.replace(on) == on {
+            return;
+        }
+        if on {
+            if let Some(main) = self.main() {
+                Window::close(main);
+            }
+            let watch = lock(&self.shared.settings)
+                .get("pause_rules")
+                .is_none_or(|v| v != "0");
+            self.sampler(SamplerCmd::Pause { watch });
+        } else {
+            self.sampler(SamplerCmd::Unpause);
+        }
+        self.add_icon(); // for its text
+    }
+
+    // ----- Shortcuts -----
+
+    /// Registers what the settings ask for. A refused shortcut leaves the one before in place.
+    fn shortcuts(&self) {
+        for (i, (key, default)) in SHORTCUTS.into_iter().enumerate() {
+            let settings = lock(&self.shared.settings);
+            let text = settings.get(key).cloned().unwrap_or_default();
+            drop(settings);
+            let want = keys::load(&text).or(default);
+            let mut slot = self.slots.borrow()[i].clone();
+            if want == slot.held.map(|h| h.1) {
+                slot.text = text;
+                slot.tried = want;
+            } else if slot.held.is_none() || want != slot.tried {
+                slot.tried = want;
+                let id = i as i32 + 1;
+                let id = match slot.held {
+                    Some((old, _)) if old == id => id + 2,
+                    _ => id,
+                };
+                let taken = want.is_some_and(|c| {
+                    let mods = HOT_KEY_MODIFIERS(c.mods) | MOD_NOREPEAT;
+                    // SAFETY: our own window, on its thread.
+                    unsafe { RegisterHotKey(Some(self.hwnd), id, mods, u32::from(c.vk)) }.is_err()
+                });
+                if !taken {
+                    if let Some((old, _)) = slot.held {
+                        // SAFETY: as above.
+                        let _ = unsafe { UnregisterHotKey(Some(self.hwnd), old) };
+                    }
+                    slot.held = want.map(|c| (id, c));
+                    slot.text = text;
+                } else {
+                    self.shared.notify(Notice::HotkeyTaken);
+                    // Settings then shows what works.
+                    if self.loaded.get() && slot.held.is_some() {
+                        self.store(key, slot.text.clone());
+                        slot.tried = slot.held.map(|h| h.1);
+                    }
+                }
+            }
+            self.slots.borrow_mut()[i] = slot;
+        }
+        self.loaded
+            .set(self.loaded.get() || !lock(&self.shared.settings).is_empty());
+    }
+
+    fn release_keys(&self) {
+        for slot in self.slots.borrow_mut().iter_mut() {
+            if let Some((id, _)) = slot.held.take() {
+                // SAFETY: our own window, on its thread.
+                let _ = unsafe { UnregisterHotKey(Some(self.hwnd), id) };
+            }
         }
     }
 
-    fn tray(&self, action: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
-        // SAFETY: the struct knows its size and lives through the call.
-        unsafe { Shell_NotifyIconW(action, data) }.as_bool()
+    fn store(&self, key: &str, value: String) {
+        lock(&self.shared.settings).insert(key.into(), value.clone());
+        if let Some(writer) = self.shared.writer.get() {
+            let _ = writer.send(WriterMsg::Setting(key.into(), value));
+        }
     }
+
+    // ----- Tray -----
 
     /// Adds the tray icon, or draws it again, in the size for the taskbar's present scale.
     fn add_icon(&self) {
-        self.tries.set(TRAY_TRIES);
-        self.try_icon();
-    }
-
-    fn try_icon(&self) {
-        let px = icon_px();
-        self.icon_px.set(px);
-        // Explorer makes its own copy of the icon, so ours goes when this statement ends.
-        let shown = make_icon(px).is_ok_and(|icon| {
-            let mut data = self.icon_data(NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
-            data.uCallbackMessage = WM_TRAY;
-            data.hIcon = *icon;
-            put_text(&mut data.szTip, "Task Control");
-            // Adding fails if the icon is there: after a change of scale, or when Explorer was
-            // too slow to answer an earlier try.
-            (self.tray(NIM_ADD, &data) || self.tray(NIM_MODIFY, &data))
-                && self.tray(NIM_SETVERSION, &data)
-        });
-        self.icon_shown.set(shown);
-        let left = self.tries.get();
-        // SAFETY: a timer of our own window. Ending one that does not run fails and does nothing.
-        unsafe {
-            if shown || left == 0 {
-                let _ = KillTimer(Some(self.hwnd), ID as usize);
-            } else {
-                self.tries.set(left - 1);
-                SetTimer(Some(self.hwnd), ID as usize, TRAY_RETRY_MS, None);
-            }
-        }
-        self.show_notices();
+        self.icon_px.set(icon_px());
+        let paused = self.paused.get();
+        self.tray.send(Job::Icon { paused });
     }
 
     /// `at` holds the screen position of the click, or of the icon if the keyboard was used.
@@ -471,6 +615,12 @@ impl Controller {
                 if !repeated(self.last_click.get(), now, limit) {
                     self.last_click.set(Some(now));
                     self.toggle(true);
+                }
+            }
+            NIN_BALLOONUSERCLICK if self.tray.leads_to_alerts() => {
+                self.show();
+                if let Some(main) = self.main() {
+                    window::show_page(main, screens::Page::Notifications);
                 }
             }
             WM_CONTEXTMENU => {
@@ -490,6 +640,11 @@ impl Controller {
             CreatePopupMenu().map_or(0, |menu| {
                 let menu = Owned::new(menu);
                 let _ = AppendMenuW(*menu, MF_STRING, CMD_OPEN, w!("&Open"));
+                let check = match self.paused.get() {
+                    true => MF_CHECKED,
+                    false => MF_UNCHECKED,
+                };
+                let _ = AppendMenuW(*menu, check, CMD_PAUSE, w!("&Pause recording"));
                 let _ = AppendMenuW(*menu, MF_STRING, CMD_EXIT, w!("E&xit"));
                 // The menu closes on a click elsewhere only if its window is in front, and it
                 // opens again properly only if that window gets one more message afterwards.
@@ -510,11 +665,12 @@ impl Controller {
         }
         match chosen {
             CMD_OPEN => self.show(),
+            CMD_PAUSE => self.set_paused(!self.paused.get()),
             CMD_EXIT => self.quit(),
             // Closed with Esc: the keyboard goes back to the tray. After a click elsewhere
             // another window is in front, and keeps it.
             _ if unsafe { GetForegroundWindow() } == self.hwnd => {
-                self.tray(NIM_SETFOCUS, &self.icon_data(NOTIFY_ICON_DATA_FLAGS(0)));
+                self.tray.send(Job::Focus);
             }
             _ => {}
         }
@@ -522,42 +678,42 @@ impl Controller {
 
     // ----- Notices -----
 
-    /// Shows the entries of `Shared::notices` that have not been shown yet. Those that cannot be
-    /// shown now, because Explorer does not run, are tried again when the icon is back.
-    fn show_notices(&self) {
-        if !self.icon_shown.get() || self.showing.replace(true) {
+    /// Has the writer thread tell what is new among the alerts, if they have changed.
+    fn look_for_alerts(&self) {
+        let gen = self.shared.alerts_gen.load(Relaxed);
+        if self.alerts.replace(gen) == gen || self.shared.alerts_waiting.load(Relaxed) == 0 {
             return;
         }
-        loop {
-            let next = lock(&self.shared.notices).get(self.seen.get()).cloned();
-            let Some(notice) = next else { break };
-            let (title, text) = notice_text(&notice);
-            let warning = match notice {
-                Notice::DiskOk => false,
-                Notice::Say { warning, .. } => warning,
-                _ => true,
-            };
-            if !self.balloon(title, &text, warning) {
-                break;
-            }
-            self.seen.set(self.seen.get() + 1);
-        }
-        let mut list = lock(&self.shared.notices);
-        if self.seen.get() == list.len() {
-            settle(&mut list);
-            self.seen.set(list.len());
-        }
-        drop(list);
-        self.showing.set(false);
+        let shared = self.shared.clone();
+        self.shared.write_db(Box::new(move |db| {
+            notifications::tell_new(&shared, db).map(|()| crate::recorder::Reply::Done)
+        }));
     }
 
-    fn balloon(&self, title: &str, text: &str, warning: bool) -> bool {
-        let mut data = self.icon_data(NIF_INFO | NIF_SHOWTIP);
-        put_text(&mut data.szInfoTitle, title);
-        put_text(&mut data.szInfo, text);
-        let icon = if warning { NIIF_WARNING } else { NIIF_INFO };
-        data.dwInfoFlags = icon | NIIF_RESPECT_QUIET_TIME;
-        self.tray(NIM_MODIFY, &data)
+    /// What waits in Alerts is told in the window. If the user does not have that in front of
+    /// them, a tray notification follows.
+    fn tell_of_alerts(&self) {
+        let mut new: Vec<_> = lock(&self.shared.notices)
+            .extract_if(.., |n| to_alerts(n))
+            .collect();
+        let Some(last) = new.last() else { return };
+        let seen = self
+            .main()
+            .is_some_and(|main| window::tell(main, last) && in_front(main, false));
+        let settings = lock(&self.shared.settings);
+        if settings
+            .get(notifications::NOTIFY)
+            .is_some_and(|v| v == "0")
+        {
+            new.retain(of_ai);
+        }
+        drop(settings);
+        // Heat and the health of a disk have tray notifications of their own.
+        let twice = |a: &NewAlert| matches!(a.cause, Cause::Hot | Cause::DiskHealth);
+        new.retain(|n| !matches!(n, Notice::Alert(a) if twice(a)));
+        if !seen && !new.is_empty() {
+            self.tray.send(Job::OfAlerts(new));
+        }
     }
 
     // ----- Sleep and clock -----
@@ -609,6 +765,29 @@ fn repeated(last: Option<u32>, now: u32, limit: u32) -> bool {
     last.is_some_and(|last| now.wrapping_sub(last) < limit)
 }
 
+/// Told once in the window, or else as a tray notification that leads to Alerts.
+fn of_ai(notice: &Notice) -> bool {
+    matches!(notice, Notice::Flags(_) | Notice::AiAsks(_))
+}
+
+/// The same for all that leads to Alerts.
+fn to_alerts(notice: &Notice) -> bool {
+    of_ai(notice) || matches!(notice, Notice::Alert(_))
+}
+
+/// An alert may be shown outside the window: the last one was `since` ago, and nothing fills the
+/// screen. What may not is dropped, as the number in the window still says it.
+fn may_tell_alert(since: Option<Duration>, full_screen: bool) -> bool {
+    !full_screen && since.is_none_or(|t| t >= SPARING)
+}
+
+/// The first of `new` needs no tray notification of its own: one for the AI was shown `since`
+/// ago, or a newer one follows. Each leads to everything that waits.
+fn told_together(new: &[Notice], since: Option<Duration>) -> bool {
+    let just = since.is_some_and(|t| t < TOGETHER);
+    new.first().is_some_and(of_ai) && (just || new[1..].iter().any(of_ai))
+}
+
 /// Title and text of the tray notification.
 fn notice_text(notice: &Notice) -> (&str, String) {
     let (title, text) = match notice {
@@ -630,6 +809,21 @@ fn notice_text(notice: &Notice) -> (&str, String) {
                 ),
             );
         }
+        Notice::FolderMissing(dir) => {
+            return (
+                "History is off",
+                format!(
+                    "Its folder cannot be found: {}. Is the drive connected? Open Settings to try \
+                     again.",
+                    dir.display()
+                ),
+            );
+        }
+        Notice::FolderRights(_) => (
+            "History is off",
+            "Other programs were let into the data folder, so nothing is saved. Open Settings to \
+             repair it.",
+        ),
         Notice::DbTooNew(_) => (
             "History is off",
             "The history was made by a newer version of Task Control. Live values still work, \
@@ -661,9 +855,30 @@ fn notice_text(notice: &Notice) -> (&str, String) {
             "Some values are missing",
             "Windows does not give them right now. Everything else works.",
         ),
+        Notice::Flags(n) => {
+            let text = match n {
+                1 => "One flag is waiting in Alerts.".into(),
+                n => format!("{n} flags are waiting in Alerts."),
+            };
+            return ("Your AI flagged something", text);
+        }
+        Notice::Alert(new) => {
+            let more = match new.more {
+                0 => String::new(),
+                1 => " One more waits in Alerts.".into(),
+                n => format!(" {n} more wait in Alerts."),
+            };
+            return (&new.title, format!("{}{more}", new.text));
+        }
+        Notice::AiAsks(name) => {
+            return (
+                "An AI wants to look at this PC",
+                format!("{name} asks. Allow it or not in Alerts."),
+            );
+        }
         Notice::HotkeyTaken => (
-            "Win+Ctrl+A does not work",
-            "Another program uses this shortcut. Click the tray icon to open Task Control.",
+            "A keyboard shortcut does not work",
+            "It is already in use. Click the tray icon to open Task Control.",
         ),
     };
     (title, text.into())
@@ -676,7 +891,8 @@ fn settle(list: &mut Vec<Notice>) {
             list.retain(|n| *n != Notice::DiskLow);
         } else if matches!(notice, Notice::Say { .. }) {
             // Said once, and over with that.
-        } else if !list.contains(&notice) {
+        } else if to_alerts(&notice) || !list.contains(&notice) {
+            // `tell_of_alerts` takes those.
             list.push(notice);
         }
     }
@@ -886,7 +1102,7 @@ mod tests {
     use std::thread::{self, sleep};
 
     use windows::core::Error;
-    use windows::Win32::System::Threading::{CreateEventW, SetEvent};
+    use windows::Win32::System::Threading::CreateEventW;
     use windows::Win32::UI::Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER};
 
     use super::gfx::testutil::{gui_objects, mb, memory};
@@ -1006,6 +1222,30 @@ mod tests {
 
     // ----- Without a desktop -----
 
+    /// The loop itself, without a window: messages of the thread are enough.
+    #[test]
+    fn an_installation_hears_of_it_once_the_loop_runs() {
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        let shared = Shared::new(None);
+        let none = HWND::default();
+        let ctl = Controller::new(shared.clone(), None, none, Box::new(|| ()));
+        let show = unsafe { Owned::new(CreateEventW(None, false, false, None).unwrap()) };
+        let pump = || {
+            let thread = unsafe { GetCurrentThreadId() };
+            for msg in [WM_NULL, WM_QUIT] {
+                unsafe { PostThreadMessageW(thread, msg, WPARAM(0), LPARAM(0)) }.unwrap();
+            }
+            ctl.pump(*show);
+        };
+        assert_eq!(ctl.said_alive.get(), None);
+        pump();
+        assert_eq!(ctl.said_alive.get(), Some(None), "it is being opened");
+        shared.history.set(true).unwrap();
+        pump();
+        assert_eq!(ctl.said_alive.get(), Some(Some(true)));
+        ctl.tray.stop();
+    }
+
     #[test]
     fn toggle_closes_only_a_window_that_is_in_front() {
         let covered = || false;
@@ -1037,6 +1277,8 @@ mod tests {
             Notice::DbRecovered(PathBuf::from(r"C:\x\history.damaged-1766700000.db")),
             Notice::DbTooNew(9),
             Notice::FolderRefused(PathBuf::from(r"C:\ProgramData\Task Control")),
+            Notice::FolderMissing(PathBuf::from(r"E:\Task Control")),
+            Notice::FolderRights(PathBuf::from(r"C:\ProgramData\Task Control")),
             Notice::DbOff,
             Notice::RowsDropped,
             Notice::DiskLow,
@@ -1049,6 +1291,18 @@ mod tests {
                 text: "Its error count has gone up.".into(),
                 warning: true,
             },
+            Notice::Flags(1),
+            Notice::Flags(3),
+            Notice::AiAsks("Claude Desktop".into()),
+            Notice::Alert(Box::new(crate::recorder::NewAlert {
+                id: 1,
+                cause: crate::alerts::Cause::Crash,
+                title: "Photo Editor crashed 3 times today".into(),
+                text: "It closed by itself. What was not saved there may be lost.".into(),
+                app: Some(1),
+                act: Some(crate::alerts::Act::Open),
+                more: 2,
+            })),
         ]
     }
 
@@ -1072,10 +1326,35 @@ mod tests {
     }
 
     #[test]
+    fn three_flags_at_once_are_one_notification() {
+        let all = [Notice::Flags(1), Notice::Flags(2), Notice::Flags(3)];
+        let told = |list: &[Notice], since| -> Vec<bool> {
+            (0..list.len())
+                .map(|i| told_together(&list[i..], since))
+                .collect()
+        };
+        assert_eq!(told(&all, None), [true, true, false]);
+        assert_eq!(told(&all, Some(TOGETHER / 2)), [true; 3]);
+        assert_eq!(told(&all, Some(TOGETHER)), [true, true, false]);
+        // Nothing else is held back.
+        let mixed = [Notice::DiskLow, Notice::Flags(1), Notice::DiskOk];
+        assert_eq!(told(&mixed, Some(TOGETHER / 2)), [false, true, false]);
+        assert_eq!(told(&mixed, None), [false; 3]);
+    }
+
+    #[test]
+    fn alerts_are_told_sparingly() {
+        assert!(may_tell_alert(None, false) && may_tell_alert(Some(SPARING), false));
+        assert!(!may_tell_alert(Some(SPARING / 2), false), "too soon");
+        assert!(!may_tell_alert(None, true), "over a film or a game");
+    }
+
+    #[test]
     fn standing_notices_stay_in_the_list() {
         let mut list = every_notice();
         settle(&mut list);
         let mut expect = every_notice();
+        // What is said once is gone, and the disk is fine again.
         expect.retain(|n| !matches!(n, Notice::DiskLow | Notice::DiskOk | Notice::Say { .. }));
         assert_eq!(list, expect);
 

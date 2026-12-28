@@ -20,15 +20,20 @@
 
 use std::sync::Arc;
 
-use crate::model::Measure;
+use crate::ai::About;
+use crate::model::{Measure, ProcKey};
 use crate::recorder::{Reply, Shared};
 use crate::ui::actions::Verb;
 use crate::ui::dialog::Dialog;
 use crate::ui::gfx::{Gfx, Rect};
 use crate::ui::monitor::Monitor;
+use crate::ui::notifications::Key;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{Event, Menu, Ui};
-use crate::ui::{apps, cost, details, event_panel, events, settings, system};
+use crate::ui::{
+    ai_panel, apps, cost, details, event_panel, events, installed, notifications, pagefile, run,
+    settings, system,
+};
 
 /// What fills the area between the title bar and the navigation bar, or the panel in it.
 ///
@@ -50,6 +55,11 @@ pub trait Screen {
     fn over(&self, _r: Rect) -> Option<Rect> {
         None
     }
+    /// Pages only: `draw_over` will draw a surface in front of the page. Unlike `over` this is
+    /// known also while everything has to be drawn again.
+    fn floats(&self) -> bool {
+        false
+    }
     /// True when the screen must be redrawn. For a `Key`, also that the window shall not use it:
     /// to move the focus, to scroll, or, for Esc, to close the panel.
     fn on_event(&mut self, ev: &Event) -> bool;
@@ -58,6 +68,10 @@ pub trait Screen {
     fn on_reply(&mut self, _id: u64, _reply: Reply) -> bool {
         false
     }
+    /// For System, after `Cmd::Find`.
+    fn look_for(&mut self, _about: &About, _name: &str) {}
+    /// For Alerts, after `Cmd::Alert`: opens that entry.
+    fn show_alert(&mut self, _key: Key) {}
     /// Hands over what the window shall do, in this order.
     fn commands(&mut self) -> Vec<Cmd> {
         Vec::new()
@@ -69,6 +83,11 @@ pub trait Screen {
     /// Panels only: how high the content was when it was last drawn.
     fn height(&self) -> f32 {
         0.0
+    }
+    /// Panels only: how far the content is scrolled, asked before and after `draw`. An answer
+    /// scrolls it there.
+    fn scroll(&mut self, _now: f32) -> Option<f32> {
+        None
     }
     /// Pages only: the number on the item in the navigation bar, 0 for none.
     fn badge(&self) -> u32 {
@@ -89,6 +108,8 @@ pub enum TitleIcon {
     None,
     /// Name in `icons::ICONS`.
     Icon(&'static str),
+    /// A button with this ID and action that leads back to the start of Settings.
+    Back(u32),
     /// The app's own icon.
     App { app: u32, path: String },
 }
@@ -99,11 +120,18 @@ pub enum Page {
     Apps,
     System,
     Events,
+    Notifications,
 }
 
 impl Page {
     /// In the order of the navigation bar.
-    pub const ALL: [Page; 4] = [Page::Monitor, Page::Apps, Page::System, Page::Events];
+    pub const ALL: [Page; 5] = [
+        Page::Monitor,
+        Page::Apps,
+        Page::System,
+        Page::Events,
+        Page::Notifications,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -111,6 +139,7 @@ impl Page {
             Page::Apps => "Apps",
             Page::System => "System",
             Page::Events => "Events",
+            Page::Notifications => "Alerts",
         }
     }
 
@@ -119,12 +148,20 @@ impl Page {
             Page::Monitor => "pulse",
             Page::Apps => "widget",
             Page::System => "server_square",
-            Page::Events => "bell",
+            Page::Events => "history",
+            Page::Notifications => "bell",
         }
     }
 
     pub fn owner(self) -> u8 {
-        self as u8
+        match self {
+            Page::Monitor => 0,
+            Page::Apps => 1,
+            Page::System => 2,
+            Page::Events => 3,
+            // 4 is the app panel.
+            Page::Notifications => 12,
+        }
     }
 }
 
@@ -136,6 +173,14 @@ pub enum Panel {
     Event(i64),
     Cost,
     Settings,
+    /// The same, open at one of its settings.
+    Setting(settings::Row),
+    /// Starts a program.
+    Run,
+    /// The page file.
+    PageFile,
+    /// "Your AI".
+    Ai,
 }
 
 impl Panel {
@@ -143,8 +188,11 @@ impl Panel {
         match self {
             Panel::App(_) => 4,
             Panel::Event(_) => 5,
-            Panel::Settings => 6,
+            Panel::Settings | Panel::Setting(_) => 6,
             Panel::Cost => 9,
+            Panel::Run => 10,
+            Panel::PageFile => 11,
+            Panel::Ai => 13,
         }
     }
 }
@@ -159,7 +207,7 @@ pub fn owner(id: u32) -> Option<u8> {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Cmd {
     Go(Page),
-    /// Goes to a page, which gets `Event::Filter` with the app.
+    /// Goes to a page, which gets `Event::Filter` with the app. Monitor opens its row.
     Filter(Page, u32),
     /// Opens a panel, in place of the one that is open.
     Open(Panel),
@@ -175,7 +223,33 @@ pub enum Cmd {
         owner: u32,
         anchor: Rect,
     },
+    /// The menu of a row in the table of processes, which is an app with what it has started.
+    RowMenu {
+        app: u32,
+        owner: u32,
+        anchor: Rect,
+    },
+    /// The same for one process of an app.
+    ProcMenu {
+        app: u32,
+        key: ProcKey,
+        owner: u32,
+        anchor: Rect,
+    },
     Act(u32, Verb),
+    /// An action on an app from an entry in Alerts, which is decided once it has worked. For a
+    /// flag of the AI it always asks first. `changed` when the file is not the one the AI looked
+    /// at.
+    ActFor {
+        key: Key,
+        app: u32,
+        verb: Verb,
+        changed: bool,
+    },
+    /// Goes to System and looks there for what a flag is about, by its name.
+    Find(About, String),
+    /// Goes to Alerts and opens this entry.
+    Alert(Key),
     /// Goes to Monitor and shows it at that time.
     Moment {
         t: i64,
@@ -190,16 +264,18 @@ pub fn ready(p: Page) -> bool {
         Page::Apps => apps::READY,
         Page::System => system::READY,
         Page::Events => events::READY,
+        Page::Notifications => notifications::READY,
     }
 }
 
 /// `None` for a page that is not built yet.
 pub fn page(p: Page, shared: &Arc<Shared>) -> Option<Box<dyn Screen>> {
     match p {
-        Page::Monitor => Some(Box::new(Monitor::new(shared.clone()))),
-        Page::Apps => apps::open(shared),
+        Page::Monitor => Some(Box::new(Monitor::open(shared.clone()))),
+        Page::Apps => installed::open(shared),
         Page::System => system::open(shared),
         Page::Events => events::open(shared),
+        Page::Notifications => notifications::open(shared),
     }
 }
 
@@ -209,7 +285,11 @@ pub fn panel(p: &Panel, shared: &Arc<Shared>) -> Option<Box<dyn Screen>> {
         Panel::App(app) => details::open(shared, app),
         Panel::Event(event) => event_panel::open(shared, event),
         Panel::Cost => cost::open(shared),
-        Panel::Settings => settings::open(shared),
+        Panel::Settings => settings::open(shared, None),
+        Panel::Setting(row) => settings::open(shared, Some(row)),
+        Panel::Run => run::open(shared),
+        Panel::PageFile => pagefile::open(shared),
+        Panel::Ai => ai_panel::open(shared),
     }
 }
 
@@ -226,6 +306,10 @@ impl Screen for Monitor {
         Monitor::over(self, r)
     }
 
+    fn floats(&self) -> bool {
+        Monitor::floats(self)
+    }
+
     fn on_event(&mut self, ev: &Event) -> bool {
         Monitor::on_event(self, ev)
     }
@@ -236,5 +320,35 @@ impl Screen for Monitor {
 
     fn commands(&mut self) -> Vec<Cmd> {
         std::mem::take(&mut self.commands)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_page_and_panel_has_its_own_owner_number() {
+        let panels = [
+            Panel::App(1),
+            Panel::Event(1),
+            Panel::Cost,
+            Panel::Settings,
+            Panel::Run,
+            Panel::PageFile,
+            Panel::Ai,
+        ];
+        let pages = Page::ALL.map(Page::owner);
+        let mut all: Vec<u8> = pages.into_iter().chain(panels.map(Panel::owner)).collect();
+        // The panel's frame, the menu of an app, the setup and the window.
+        all.extend([7, crate::ui::actions::OWNER, crate::ui::welcome::OWNER, 15]);
+        let n = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), n);
+        // `window.rs` and `gallery.rs` use the place in `ALL` for a page.
+        for (i, p) in Page::ALL.into_iter().enumerate() {
+            assert_eq!(p as usize, i);
+        }
     }
 }

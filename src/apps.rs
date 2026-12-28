@@ -4,7 +4,7 @@
 //! untrusted: every length is bounded, and every name passes through `clean` before it is stored or shown. Nothing
 //! here checks a signature, so a name or publisher is only what the file claims (phase 2 verifies the signer).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::Metadata;
 use std::mem::{size_of, ManuallyDrop};
 use std::os::windows::fs::MetadataExt;
@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, FILE_ATTRIBUTE_OFFLINE,
-    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_SHARE_READ,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
@@ -29,11 +29,14 @@ use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, SHDefExtractIconW, VirtualDesktopManager};
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, EnumWindows, FindWindowExW, GetClassNameW, GetIconInfo, GetWindow,
-    GetWindowThreadProcessId, InternalGetWindowText, IsWindowVisible, GW_OWNER, HICON, ICONINFO,
+    GetWindowThreadProcessId, InternalGetWindowText, IsHungAppWindow, IsWindowVisible, GW_OWNER,
+    HICON, ICONINFO,
 };
 
+use crate::control::defender;
 use crate::db::{AppRow, StoredFacts};
 use crate::facts::{Facts, Sign};
+use crate::open;
 
 /// Longest stored name or publisher, in characters.
 pub(crate) const MAX_NAME: usize = 128;
@@ -65,6 +68,8 @@ pub struct AppMeta {
     pub signer: String,
     /// Store package family name, or empty.
     pub package: String,
+    /// Made to show windows, as the last process of it said, and not for a console. Not stored.
+    pub gui: bool,
     /// Unix seconds; 0 while the history file is not open. `last_seen` is when the first process
     /// started or the last one ended.
     pub first_seen: i64,
@@ -83,6 +88,10 @@ impl AppMeta {
     }
 }
 
+/// The path of the process in which Windows keeps memory that it has packed. It is no app.
+pub const COMPRESSED: &str = "Memory Compression";
+const COMPRESSED_NAME: &str = "Windows (compressed memory)";
+
 /// App IDs by path, compared without case. Lives behind a mutex in `recorder::Shared`.
 ///
 /// A path is a Win32 path, or a bare image name for a process whose path cannot be read (System, Registry,
@@ -93,17 +102,25 @@ pub struct Registry {
     metas: HashMap<u32, AppMeta>,
     new: Vec<(u32, String)>,
     max: u32,
+    changes: u32,
 }
 
 impl Registry {
+    /// Goes up when there is another app, or something new is known about one other than when it
+    /// was last seen.
+    pub fn changes(&self) -> u32 {
+        self.changes
+    }
+
     /// Fills the registry from `Db::load_apps` at start.
     pub fn load(&mut self, apps: Vec<AppRow>) {
+        self.changes += 1;
         for (id, path, name, publisher) in apps {
             self.ids.entry(fold(&path)).or_insert(id);
             self.max = self.max.max(id);
             let name = name
                 .map(|n| clean(&n, MAX_NAME))
-                .filter(|n| !n.is_empty())
+                .filter(|n| !n.is_empty() && path != COMPRESSED)
                 .unwrap_or_else(|| stem_name(&path));
             let publisher = clean(&publisher.unwrap_or_default(), MAX_NAME);
             self.metas.insert(
@@ -125,6 +142,7 @@ impl Registry {
             return id;
         }
         self.max += 1;
+        self.changes += 1;
         let id = self.max;
         self.ids.insert(key, id);
         self.metas.insert(
@@ -148,11 +166,20 @@ impl Registry {
         self.metas.get(&id)
     }
 
+    /// A process of it has started.
+    pub fn set_gui(&mut self, id: u32, gui: bool) {
+        if let Some(m) = self.metas.get_mut(&id).filter(|m| m.gui != gui) {
+            m.gui = gui;
+            self.changes += 1;
+        }
+    }
+
     /// Stores the name and publisher the writer thread resolved.
     pub fn set_info(&mut self, id: u32, name: &str, publisher: &str) {
+        self.changes += 1;
         if let Some(m) = self.metas.get_mut(&id) {
             let name = clean(name, MAX_NAME);
-            m.name = if name.is_empty() {
+            m.name = if name.is_empty() || m.path == COMPRESSED {
                 stem_name(&m.path)
             } else {
                 name
@@ -174,6 +201,7 @@ impl Registry {
     /// Adds what the file holds about the apps, once it is open. Nothing here is newer than what
     /// this run knows already.
     pub fn load_facts(&mut self, rows: &[StoredFacts]) {
+        self.changes += 1;
         for r in rows {
             let Some(m) = self.metas.get_mut(&r.id) else {
                 continue;
@@ -255,6 +283,9 @@ pub(crate) fn clean(s: &str, max: usize) -> String {
 
 /// File name without folder and extension, cleaned. Never empty.
 fn stem_name(path: &str) -> String {
+    if path == COMPRESSED {
+        return COMPRESSED_NAME.into();
+    }
     let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
     let stem = match file.rfind('.') {
         Some(i) if i > 0 => &file[..i],
@@ -289,7 +320,7 @@ pub fn file_stamp(path: &str) -> Option<(u64, i64)> {
     if !is_file_path(path) {
         return None;
     }
-    stamp_of(&std::fs::metadata(path).ok()?)
+    stamp_of(&open::look(path).ok()?)
 }
 
 /// The same from the metadata of an open file. `None` for a folder.
@@ -336,10 +367,13 @@ pub fn resolve_info(path: &str) -> (String, String, u64, i64) {
 
 /// The file's raw version resource. Windows loads the file as data only; nothing in it runs.
 pub(crate) fn version_block(path: &str) -> Option<Vec<u8>> {
-    if !is_file_path(path) || is_remote(&std::fs::metadata(path).ok()?) {
+    // Windows opens it once more, by its name. Meanwhile nobody can put a link in its place, nor
+    // have anything open that would make that wait.
+    let (held, path) = open::local(path, FILE_SHARE_READ.0).ok()?;
+    if is_remote(&held.metadata().ok()?) {
         return None;
     }
-    let w = wide(path)?;
+    let w = wide(&path)?;
     let p = PCWSTR(w.as_ptr());
     // SAFETY: `w` is NUL-terminated and outlives both calls; the buffer is `len` bytes.
     unsafe {
@@ -601,6 +635,15 @@ fn on_other_desktop(hwnd: HWND) -> bool {
     })
 }
 
+/// The windows of a process.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Shown {
+    /// Of the first one, which is the one used last.
+    pub title: String,
+    /// One of them has not answered Windows for 5 seconds.
+    pub hung: bool,
+}
+
 /// The process to credit for a top-level window, or `None` if the window does not make its process an app.
 fn window_pid(hwnd: HWND) -> Option<u32> {
     // SAFETY: window queries with buffers of the stated size. None of them sends a message, so a hung window
@@ -645,18 +688,29 @@ fn window_pid(hwnd: HWND) -> Option<u32> {
     }
 }
 
-/// Process IDs that own a visible, unowned, titled top-level window.
+/// Processes that own a visible, unowned, titled top-level window.
 ///
 /// Cloaked windows are left out, except those on another virtual desktop. A Store app's window is credited to
 /// the app, not to ApplicationFrameHost. Call it from the window thread, and only while the window is open.
-pub fn windows_pids() -> HashSet<u32> {
+pub fn windows_now() -> HashMap<u32, Shown> {
     unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
-        // SAFETY: `lp` is the set below, alive for the whole `EnumWindows` call.
-        let pids = unsafe { &mut *(lp.0 as *mut HashSet<u32>) };
-        pids.extend(window_pid(hwnd));
+        // SAFETY: `lp` is the map below, alive for the whole `EnumWindows` call.
+        let pids = unsafe { &mut *(lp.0 as *mut HashMap<u32, Shown>) };
+        if let Some(pid) = window_pid(hwnd) {
+            let shown = pids.entry(pid).or_default();
+            // SAFETY: as in `window_pid`.
+            shown.hung |= unsafe { IsHungAppWindow(hwnd) }.as_bool();
+            if shown.title.is_empty() {
+                let mut title = [0u16; 200];
+                // SAFETY: as in `window_pid`.
+                let n = unsafe { InternalGetWindowText(hwnd, &mut title) };
+                let title = String::from_utf16_lossy(&title[..n.clamp(0, 200) as usize]);
+                shown.title = clean(&title, 120);
+            }
+        }
         TRUE
     }
-    let mut pids = HashSet::new();
+    let mut pids = HashMap::new();
     // SAFETY: the callback runs only during this call, on this thread.
     let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut pids as isize)) };
     pids
@@ -684,15 +738,144 @@ pub(crate) fn under(path: &str, dir: &str) -> bool {
         && !path.split(['\\', '/']).any(|part| part == "..")
 }
 
-/// `Windows` for a bare name (System, Registry, Memory Compression) or a file under the Windows folder, else
-/// `App` with a window and `Background` without. Only groups the list: the folder is no proof of who made a file.
-pub fn kind(path: &str, has_window: bool) -> AppKind {
-    if !is_file_path(path) || under(path, windows_dir()) {
-        AppKind::Windows
-    } else if has_window {
-        AppKind::App
+/// What Windows signs its own programs with. `Microsoft Corporation` is also on Office and the like, and
+/// the publisher of "Hardware Compatibility" only passes on the drivers of others.
+const SIGNERS: [&str; 2] = ["Microsoft Windows", "Microsoft Windows Publisher"];
+/// The parts of the kernel, which have no file.
+const KERNEL: [&str; 4] = ["System", "Registry", "Secure System", COMPRESSED];
+/// The folders in that of Windows that its programs start from. Any other is no proof: users can write to
+/// `Temp`, `Tasks`, `tracing` and more.
+const FOLDERS: [&str; 9] = [
+    "System32",
+    "SysWOW64",
+    "SystemApps",
+    "ImmersiveControlPanel",
+    "WinSxS",
+    "servicing",
+    "Microsoft.NET",
+    "PrintDialog",
+    "UUS",
+];
+/// Folders in System32 and SysWOW64 that users can write to, or to a folder in them.
+const WRITABLE: [&str; 6] = [
+    "Com",
+    "FxsTmp",
+    "Microsoft",
+    "spool",
+    "Tasks",
+    "Tasks_Migrated",
+];
+/// The desktop, the taskbar and what belongs to them. Nobody has opened their windows.
+const SHELL: [&str; 11] = [
+    "ApplicationFrameHost",
+    "explorer",
+    "LockApp",
+    "SearchApp",
+    "SearchHost",
+    "ShellExperienceHost",
+    "ShellHost",
+    "sihost",
+    "StartMenuExperienceHost",
+    "TextInputHost",
+    "WidgetBoard",
+];
+/// These run what somebody else has written, which is a usual way to hide.
+const HOSTS: [&str; 7] = [
+    "cmd",
+    "cscript",
+    "mshta",
+    "powershell",
+    "regsvr32",
+    "rundll32",
+    "wscript",
+];
+
+/// More of them, also from others than Windows.
+const RUNTIMES: [&str; 22] = [
+    "bash",
+    "bun",
+    "deno",
+    "dllhost",
+    "dotnet",
+    "java",
+    "javaw",
+    "msbuild",
+    "msiexec",
+    "node",
+    "perl",
+    "php",
+    "powershell_ise",
+    "pwsh",
+    "py",
+    "pyw",
+    "ruby",
+    "sh",
+    "svchost",
+    "taskhostw",
+    "wmiprvse",
+    "wsl",
+];
+
+/// This program runs what others give it, so its signature says nothing about what it does. By its
+/// name only, which is enough for a warning.
+pub(crate) fn runs_others(path: &str) -> bool {
+    let file = path.rsplit('\\').next().unwrap_or(path);
+    let stem = file.rsplit_once('.').map_or(file, |f| f.0).to_lowercase();
+    // `python3.12.exe`
+    HOSTS.contains(&&*stem) || RUNTIMES.contains(&&*stem) || stem.starts_with("python")
+}
+
+/// Whether users cannot put a program where this one is. Without case for ASCII only: a path that is
+/// written in another way is not known.
+fn windows_place(meta: &AppMeta) -> bool {
+    let below = |dir: &str| {
+        let (start, rest) = meta.path.split_at_checked(dir.len())?;
+        let rest = rest.strip_prefix('\\')?;
+        // A colon is a stream of another file, or of a folder.
+        let odd = rest.contains(['/', ':']) || rest.split('\\').any(|part| part == "..");
+        (!dir.is_empty() && !odd && start.eq_ignore_ascii_case(dir)).then_some(rest)
+    };
+    let one_of = |all: &[&str], name: &str| all.iter().any(|a| a.eq_ignore_ascii_case(name));
+    if let Some(rest) = below(windows_dir()) {
+        let mut parts = rest.split('\\');
+        let (first, second, third) = (parts.next(), parts.next(), parts.next());
+        return match (first, second) {
+            (_, None) => true, // in the folder of Windows itself
+            (Some(folder), Some(name)) => {
+                one_of(&FOLDERS, folder) && !(third.is_some() && one_of(&WRITABLE, name))
+            }
+            _ => false,
+        };
+    }
+    // `facts` gives a package only to a file in the `WindowsApps` of Windows.
+    !meta.package.is_empty() || defender().iter().any(|dir| below(dir).is_some())
+}
+
+/// `Windows` for the own work of Windows, which the lists can leave out: a part of the kernel, or a program
+/// with a valid signature of Windows in a place where users cannot write. Else `App` with a window and
+/// `Background` without. A window that the user has opened makes a program of Windows an `App` too.
+///
+/// This is the one rule for what the user is told to be Windows. Neither a folder, a name nor a claimed
+/// company is enough, so what only looks like Windows stays in sight.
+pub fn kind(meta: &AppMeta, has_window: bool) -> AppKind {
+    let windows = if meta.path.contains('\\') {
+        let file = meta.path.rsplit('\\').next().unwrap_or_default();
+        let is = |names: &[&str]| {
+            let stem = file.rsplit_once('.').map_or(file, |f| f.0);
+            names.iter().any(|n| n.eq_ignore_ascii_case(stem))
+        };
+        meta.sign == Sign::Valid
+            && SIGNERS.contains(&meta.signer.as_str())
+            && !is(&HOSTS)
+            && (!has_window || is(&SHELL))
+            && windows_place(meta)
     } else {
-        AppKind::Background
+        KERNEL.contains(&meta.path.as_str())
+    };
+    match (windows, has_window) {
+        (true, _) => AppKind::Windows,
+        (false, true) => AppKind::App,
+        (false, false) => AppKind::Background,
     }
 }
 
@@ -817,7 +1000,11 @@ mod tests {
             assert_eq!(file_stamp(name), None);
             assert_eq!(icon_bgra(name, 20), None);
         }
-        assert_eq!(resolve_info("Memory Compression").0, "Memory Compression");
+        assert_eq!(resolve_info(COMPRESSED).0, COMPRESSED_NAME);
+        // Also when an earlier version has stored the name.
+        let mut r = Registry::default();
+        r.load(vec![(1, COMPRESSED.into(), Some(COMPRESSED.into()), None)]);
+        assert_eq!(r.meta(1).unwrap().name, COMPRESSED_NAME);
         assert_eq!(resolve_info("MsMpEng.exe").0, "MsMpEng");
         // A NUL would cut the path short at the Windows call.
         assert_eq!(wide("C:\\a\0b.exe"), None);
@@ -908,36 +1095,147 @@ mod tests {
         assert_eq!((m.sign, m.first_seen, m.last_seen), (Sign::Bad, 7, 500));
     }
 
-    #[test]
-    fn kinds() {
-        let win = windows_dir();
-        assert!(!win.is_empty());
-        assert_eq!(
-            kind(&format!(r"{win}\explorer.exe"), true),
-            AppKind::Windows
-        );
-        assert_eq!(
-            kind(&format!(r"{}\SYSTEM32\cmd.exe", win.to_lowercase()), false),
-            AppKind::Windows
-        );
-        assert_eq!(kind(r"C:\Program Files\x\y.exe", true), AppKind::App);
-        assert_eq!(
-            kind(r"C:\Program Files\x\y.exe", false),
-            AppKind::Background
-        );
-        for name in ["System", "Registry", "Memory Compression"] {
-            assert_eq!(kind(name, false), AppKind::Windows);
+    /// A program with the signature of Windows. `{win}` in the path is the folder of Windows.
+    fn own(path: &str) -> AppMeta {
+        AppMeta {
+            path: path.replace("{win}", windows_dir()),
+            sign: Sign::Valid,
+            signer: "Microsoft Windows".into(),
+            ..AppMeta::default()
         }
-        // Not the Windows folder: a sibling with the same start, and a path that climbs out of it.
-        assert_eq!(kind(&format!(r"{win}Apps\y.exe"), true), AppKind::App);
+    }
+
+    #[test]
+    fn programs_of_windows() {
+        assert!(!windows_dir().is_empty());
+        let is = |meta: &AppMeta| kind(meta, false) == AppKind::Windows;
+        for path in [
+            r"{win}\explorer.exe",
+            r"{win}\System32\svchost.exe",
+            r"{win}\SYSTEM32\wbem\WmiPrvSE.exe",
+            r"{win}\SysWOW64\dllhost.exe",
+            r"{win}\SystemApps\Some.Part_cw5n1h2txyewy\SearchHost.exe",
+            r"{win}\ImmersiveControlPanel\SystemSettings.exe",
+        ] {
+            assert!(is(&own(path)), "{path}");
+        }
+        let lower = windows_dir().to_lowercase();
+        assert!(is(&own(&format!(r"{lower}\system32\lsass.exe"))));
+        for name in ["System", "Registry", "Secure System", COMPRESSED] {
+            let bare = AppMeta {
+                path: name.into(),
+                ..AppMeta::default()
+            };
+            assert!(is(&bare), "{name}");
+        }
+        // Defender is updated outside of the folder of Windows, by another signer of Windows.
+        let mut defender = own(&format!(r"{}\Platform\1\MsMpEng.exe", defender()[0]));
+        defender.signer = "Microsoft Windows Publisher".into();
+        assert!(is(&defender));
+        let mut widgets =
+            own(r"C:\Program Files\WindowsApps\W_1_x64__cw5n1h2txyewy\WidgetBoard.exe");
+        assert!(!is(&widgets), "nobody has checked that folder");
+        widgets.package = "W_cw5n1h2txyewy".into();
+        assert!(is(&widgets));
+    }
+
+    #[test]
+    fn what_only_looks_like_windows_stays_in_sight() {
+        let seen = |meta: &AppMeta| kind(meta, false) == AppKind::Background;
+        let svchost = own(r"{win}\System32\svchost.exe");
+        // Not signed, not checked yet, changed since, or signed by somebody else.
+        for sign in [Sign::None, Sign::Unknown, Sign::Bad] {
+            let fake = AppMeta {
+                sign,
+                publisher: "Microsoft Windows".into(),
+                ..svchost.clone()
+            };
+            assert!(seen(&fake), "{sign:?}");
+        }
+        for signer in [
+            "",
+            "Skutta Software GmbH",
+            "Microsoft Corporation",
+            "Microsoft Windows Hardware Compatibility Publisher",
+            "Microsoft Windows LLC",
+            "microsoft windows",
+        ] {
+            let fake = AppMeta {
+                signer: signer.into(),
+                publisher: "Microsoft Corporation".into(),
+                ..svchost.clone()
+            };
+            assert!(seen(&fake), "{signer}");
+        }
+        // A copy keeps its signature. These are places where users can write, or that nobody knows.
+        for path in [
+            r"C:\Users\Me\AppData\Local\Temp\svchost.exe",
+            r"D:\svchost.exe",
+            r"\\server\share\Windows\System32\svchost.exe",
+            r"{win}\Temp\svchost.exe",
+            r"{win}\Tasks\svchost.exe",
+            r"{win}\tracing\svchost.exe",
+            r"{win}\Tasks:svchost.exe",
+            r"{win}\System32\Tasks\svchost.exe",
+            r"{win}\System32\spool\drivers\color\svchost.exe",
+            r"{win}\System32\Microsoft\Crypto\RSA\MachineKeys\svchost.exe",
+            r"{win}\SysWOW64\Tasks\svchost.exe",
+            r"{win}\New Folder\svchost.exe",
+            r"{win}Apps\svchost.exe",
+            r"{win} \System32\svchost.exe",
+            r"{win}\System32\..\..\Users\Me\svchost.exe",
+            r"{win}\System32/../../Users/Me/svchost.exe",
+            r"\\?\{win}\System32\svchost.exe",
+        ] {
+            assert!(seen(&own(path)), "{path}");
+        }
+        // A name without a folder is that of a file whose path could not be read.
+        for path in ["svchost.exe", "System.exe", "system", "", "<unknown>"] {
+            assert!(seen(&own(path)), "{path}");
+        }
+        // They run what others have written.
+        for file in ["wscript.exe", r"WindowsPowerShell\v1.0\PowerShell.exe"] {
+            assert!(seen(&own(&format!(r"{{win}}\System32\{file}"))), "{file}");
+        }
+    }
+
+    #[test]
+    fn a_window_of_its_own_shows_a_program() {
+        let app = |path: &str| kind(&own(path), true);
+        assert_eq!(app(r"{win}\System32\notepad.exe"), AppKind::App);
+        assert_eq!(app(r"{win}\System32\cmd.exe"), AppKind::App);
+        let settings = r"{win}\ImmersiveControlPanel\SystemSettings.exe";
+        assert_eq!(app(settings), AppKind::App);
+        assert_eq!(app(r"C:\Program Files\x\y.exe"), AppKind::App);
+        // The desktop and the taskbar have windows that nobody has opened.
+        assert_eq!(app(r"{win}\explorer.exe"), AppKind::Windows);
+        let mut fake = own(r"{win}\explorer.exe");
+        fake.sign = Sign::None;
+        assert_eq!(kind(&fake, true), AppKind::App);
+    }
+
+    /// The same rule on real files, with the signature as it is read for the lists.
+    #[test]
+    fn real_files() {
+        let of = |path: &str| {
+            let facts = crate::facts::read(path);
+            AppMeta {
+                path: path.into(),
+                publisher: facts.company,
+                sign: facts.sign,
+                signer: facts.signer,
+                ..AppMeta::default()
+            }
+        };
+        let real = format!(r"{}\System32\svchost.exe", windows_dir());
+        assert_eq!(kind(&of(&real), false), AppKind::Windows);
+        let copy = temp_file("svchost.exe", &std::fs::read(&real).unwrap());
+        let meta = of(&copy);
         assert_eq!(
-            kind(&format!(r"{win}\..\Users\x\y.exe"), true),
-            AppKind::App
+            (meta.sign, SIGNERS.contains(&meta.signer.as_str())),
+            (Sign::Valid, true)
         );
-        assert_eq!(
-            kind(&format!(r"{win}/../Users/x/y.exe"), true),
-            AppKind::App
-        );
+        assert_eq!(kind(&meta, false), AppKind::Background);
     }
 
     #[test]
@@ -992,7 +1290,7 @@ mod tests {
         assert_eq!(window_pid(titled), Some(me));
         assert_eq!(window_pid(untitled), None);
         assert_eq!(window_pid(owned), None);
-        assert!(windows_pids().contains(&me));
+        assert!(windows_now().contains_key(&me));
         unsafe {
             DestroyWindow(owned).unwrap();
             DestroyWindow(untitled).unwrap();

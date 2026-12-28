@@ -57,11 +57,17 @@ Top to bottom, at the default size:
    on the right. The scale adapts: CPU showed 100%, memory 65%, GPU 30%.
    - Event badges sit above the graph with a thin vertical line. Nearby events merge into a count.
    - No data is a dotted line with a small plug icon.
-   - CPU and GPU have a thin temperature strip under the graph. It gets thicker and redder with heat.
+   - From one hour up, a stretch without data is never wider than 28 px; a longer one becomes a break
+     of that width. Recorded time is to scale. `src/ui/axis.rs` says where each time is, for the graph
+     and everything over and under it. Pointing at a break says from when to when nothing was recorded.
+   - "All" starts at the first value of the measure and device shown. A time without any value says so
+     in words.
+   - CPU, GPU, Disk and Power have a line of the temperature over the graph, from blue at 40 °C to red at the critical temperature, with its own scale at the left. A click on its value below the graph hides it.
    - Memory shows a used/total bar there instead ("16 GB / 32 GB").
    - Net adds a dotted middle line (68 KB/s) under a much higher top label (19 MB/s), so one spike
      does not flatten the rest.
-3. **Time labels** (y 424), sliding with the graph.
+3. **Time labels** (y 424), sliding with the graph. None in a break and none ahead of now; the first
+   after a break says the date again when the day is another.
 4. **Time controls** (y 447-480): period button, then a range slider holding a mini graph, with start
    and end times and a framed, draggable window. When zoomed, the period button becomes "Zoom Out".
 5. **Search and "Sort by"** (y 513).
@@ -88,7 +94,10 @@ Behavior:
   processes per user, detected activities. The GPU tile appears only for some apps.
 - Kill and Disable are grayed out for protected apps such as Windows Explorer.
 - Event details: time and a sentence, App info card, About card.
-- Settings rows: icon, bold title, control at the right, gray description, divider.
+- Settings: a start page with a search, what is worth doing first, and six topics that each say how they
+  are set now; one topic is open at a time, with a way back in the title. What can be seen is chosen by
+  seeing it. Rows: icon, bold title, control at the right, gray description. `src/ui/settings/find.rs`
+  says what is in which topic and by which words it is found.
 
 ## Apps screen
 

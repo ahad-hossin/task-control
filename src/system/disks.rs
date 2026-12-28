@@ -9,7 +9,7 @@ use std::mem::offset_of;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, Row};
 use windows::core::{Owned, BOOL, HSTRING, PCWSTR};
@@ -39,11 +39,13 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::System::IO::DeviceIoControl;
 
+use crate::alerts;
 use crate::apps::clean;
 use crate::db::device_id;
 use crate::events::{self, Event, Kind, Who};
 use crate::recorder::{Notice, Reply, Shared, DEV_DISK, DEV_VOLUME};
 use crate::sample::disk::{identity, unique};
+use crate::update;
 
 // Bits of `Health::state`.
 pub const FAIL_PREDICTED: u32 = 1;
@@ -62,7 +64,7 @@ const LIMIT: Duration = Duration::from_secs(20);
 const MAX_DRIVES: u32 = 32;
 /// `disk_health.state` of a drive whose health is not known.
 const STATE_UNKNOWN: i64 = -1;
-const DRIVE_FIXED: u32 = 3;
+pub(super) const DRIVE_FIXED: u32 = 3;
 /// Missing in the crate.
 const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x56_0000;
 
@@ -94,7 +96,7 @@ pub struct Stored {
     pub health: Health,
 }
 
-fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+pub(super) fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     let bytes = b.get(at..at.checked_add(4)?)?;
     Some(u32::from_le_bytes(bytes.try_into().ok()?))
 }
@@ -186,7 +188,7 @@ fn decode_wear(answer: &[u8]) -> Option<u32> {
 }
 
 /// Opens a drive or volume without the right to read or write.
-fn open(path: &str) -> windows::core::Result<Owned<HANDLE>> {
+pub(super) fn open(path: &str) -> windows::core::Result<Owned<HANDLE>> {
     // SAFETY: the path outlives the call; the handle is new and has no other owner.
     unsafe {
         let handle = CreateFileW(
@@ -206,7 +208,12 @@ fn open_drive(index: u32) -> windows::core::Result<Owned<HANDLE>> {
     open(&format!(r"\\.\PhysicalDrive{index}"))
 }
 
-fn control(h: HANDLE, code: u32, input: &[u32], size: usize) -> windows::core::Result<Vec<u8>> {
+pub(super) fn control(
+    h: HANDLE,
+    code: u32,
+    input: &[u32],
+    size: usize,
+) -> windows::core::Result<Vec<u8>> {
     let mut out = vec![0u8; size];
     let mut len = 0;
     // SAFETY: the pointers and lengths describe `input` and `out`.
@@ -549,7 +556,9 @@ impl<T: Send + 'static> Helpers<T> {
     }
 }
 
-/// Starts a thread that ends with the process. It stores health and free space once an hour.
+/// Starts a thread that ends with the process. It stores health and free space once an hour, unless
+/// recording is paused. After that it looks for updates, which can hold up the next look at the
+/// disks for 2 minutes.
 pub fn watch(shared: Arc<Shared>) {
     let run = move || {
         // SAFETY: plain call on the current thread. Failing leaves the priority as it is.
@@ -557,12 +566,7 @@ pub fn watch(shared: Arc<Shared>) {
         let mut drives = Helpers(HashMap::new());
         let mut spaces = Helpers(HashMap::new());
         let mut unstored = HashMap::new();
-        let mut wait = FIRST;
-        while !shared.wait_stop(wait) {
-            wait = EVERY;
-            if shared.paused.load(Relaxed) {
-                continue;
-            }
+        let mut look_at_disks = || {
             let found = (0..MAX_DRIVES).filter_map(|i| {
                 let answer = drives.ask(&i.to_string(), LIMIT, move || look(i));
                 answer?.ok()?
@@ -574,6 +578,17 @@ pub fn watch(shared: Arc<Shared>) {
             });
             let space = space.collect();
             keep(&shared, found, space, &mut unstored);
+        };
+        let mut due = Instant::now() + FIRST;
+        let left = |due: Instant| due.saturating_duration_since(Instant::now());
+        while let Some(early) = shared.wait_look(left(due)) {
+            if !early {
+                if !shared.paused.load(Relaxed) {
+                    look_at_disks();
+                }
+                due = Instant::now() + EVERY;
+            }
+            update::daily(&shared);
         }
     };
     let _ = std::thread::Builder::new().name("disks".into()).spawn(run);
@@ -595,9 +610,11 @@ fn keep(
     let now = now.map_or(0, |d| d.as_secs() as i64);
     let drives = Arc::new(drives);
     let (tx, rx) = channel();
-    let mine = drives.clone();
+    let (mine, to) = (drives.clone(), shared.clone());
     shared.write_db(Box::new(move |db| {
         let _ = tx.send(store(db.conn(), now, &mine, &spaces)?);
+        let looked: Vec<_> = spaces.into_iter().map(|s| (s.key, s.name)).collect();
+        alerts::space(&to, db.conn(), &looked, now);
         Ok(Reply::Done)
     }));
     let warnings = rx.recv().unwrap_or_else(|_| {

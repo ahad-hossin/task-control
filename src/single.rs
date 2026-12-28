@@ -6,7 +6,7 @@
 //! unless the event carries exactly the access rules we create it with.
 
 use std::ffi::{c_void, OsStr, OsString};
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::{addr_of, null_mut};
 use std::time::{Duration, Instant};
@@ -23,22 +23,25 @@ use windows::Win32::Security::Authorization::{
 use windows::Win32::Security::{
     AclSizeInformation, AdjustTokenPrivileges, GetAce, GetAclInformation,
     GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
-    GetTokenInformation, IsWellKnownSid, LookupAccountSidW, LookupPrivilegeValueW, TokenElevation,
-    TokenElevationType, TokenElevationTypeLimited, TokenUser, WinAuthenticatedUserSid,
-    WinBuiltinAdministratorsSid, WinBuiltinUsersSid, WinLocalSystemSid, WinMediumLabelSid,
-    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION,
-    LUID_AND_ATTRIBUTES, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, SE_DACL_PROTECTED, SE_DEBUG_NAME, SE_PRIVILEGE_ENABLED, TOKEN_ACCESS_MASK,
-    TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS,
-    TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
+    GetTokenInformation, IsWellKnownSid, LookupAccountSidW, LookupPrivilegeValueW,
+    SetKernelObjectSecurity, TokenElevation, TokenElevationType, TokenElevationTypeLimited,
+    TokenUser, WinAuthenticatedUserSid, WinBuiltinAdministratorsSid, WinBuiltinUsersSid,
+    WinLocalSystemSid, WinMediumLabelSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+    ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, LUID_AND_ATTRIBUTES,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SE_DACL_PROTECTED,
+    SE_DEBUG_NAME, SE_PRIVILEGE_ENABLED, TOKEN_ACCESS_MASK, TOKEN_ADJUST_PRIVILEGES,
+    TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    TOKEN_USER,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateDirectoryW, CreateFileW, FileAttributeTagInfo, GetDriveTypeW,
-    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, VOLUME_NAME_DOS,
+    CreateDirectoryW, CreateFileW, FileAttributeTagInfo, GetDriveTypeW, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_ATTRIBUTE_TAG_INFO, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    GETFINALPATHNAMEBYHANDLE_FLAGS, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, VOLUME_NAME_DOS,
+    VOLUME_NAME_GUID, WRITE_DAC, WRITE_OWNER,
 };
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, OpenEventW, OpenProcessToken, SetEvent, EVENT_MODIFY_STATE,
@@ -50,8 +53,9 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::setup::{self, name};
+use crate::system::locks;
 
-/// The data folder `start()` uses. Fixed, not read from the environment: an elevated copy
+/// The data folder unless the user has chosen another: see `place`. Fixed, not read from the environment: an elevated copy
 /// started from a normal one gets that program's environment.
 pub const DATA_DIR: &str = name!(r"C:\ProgramData\Task Control", "");
 pub(crate) const SHOW_EVENT: &str = name!(r"Local\TaskControl.Show", "");
@@ -70,6 +74,8 @@ const EVENT_USER: u32 = 0x20002;
 /// Both are a header, a mask and a SID.
 pub(crate) const RULE_ALLOW: u8 = 0;
 const RULE_LABEL: u8 = 0x11;
+/// `IO_REPARSE_TAG_MOUNT_POINT`, whose feature is not enabled: a junction or a mounted drive.
+const MOUNT_POINT: u32 = 0xA000_0003;
 
 /// Held by the one running copy: the lock file and the show event.
 pub struct Guard {
@@ -78,6 +84,7 @@ pub struct Guard {
     /// The folder handle (opened without delete sharing, so the folder cannot be renamed, deleted
     /// or replaced while we run) and the lock file (opened with no sharing at all).
     _folder: Option<(Owned<HANDLE>, Owned<HANDLE>)>,
+    refused: Option<Why>,
 }
 
 pub enum Start {
@@ -90,18 +97,19 @@ pub enum Start {
     Relaunched,
 }
 
-/// `data` is the folder from `--data`; `None` means `DATA_DIR`. Either one goes through the same
-/// check, so an elevated run only ever writes to a folder that Administrators and SYSTEM alone
+/// `dir` is the folder of `Place`. With `make` it is created if it is not there; without, that is a
+/// refused folder. Wherever it is, it goes through the same check, so an elevated run only ever writes to a folder that Administrators and SYSTEM alone
 /// control. It must be a full path on a local drive (`X:\...`); anything else is a refused folder.
 ///
-/// A given folder may sit under a parent that normal users can write to. That is safe while we run:
-/// our open handle stops the folder and every folder above it from being renamed or swapped. Before
-/// we start, whoever controls the parent chooses what the name points at, but it still has to pass
-/// the check, so the most they can do is point us at some other existing admin-only folder, where
-/// we would create `lock` and the database files.
-pub fn start(data: Option<&Path>) -> Start {
+/// It may sit under a parent that normal users can write to. That is safe while we run: our open
+/// handle stops the folder and every folder above it from being renamed or swapped, and we work with
+/// the name from `firm_path`, on which there is no link. A link in the name we were given is held by
+/// nothing, and is refused. Before we start, whoever controls the parent chooses what the name
+/// means, but it still has to pass the check, so the most they can do is point us at some other
+/// existing admin-only folder, where we would create `lock` and the database files.
+pub fn start(dir: &Path, make: bool) -> Start {
     if is_elevated() {
-        return start_in(data.unwrap_or(Path::new(DATA_DIR)), SHOW_EVENT);
+        return start_in(dir, make, SHOW_EVENT);
     }
     // The installed copy gets its rights from the scheduled task, without a prompt.
     if signal(SHOW_EVENT) || (std::env::args_os().len() == 1 && setup::start_by_task()) {
@@ -115,6 +123,11 @@ impl Guard {
     /// The checked data folder, or `None` if it was refused (see `Notice::FolderRefused`).
     pub fn data_dir(&self) -> Option<&Path> {
         self.dir.as_deref()
+    }
+
+    /// Why there is no `data_dir`.
+    pub(crate) fn refused(&self) -> Option<Why> {
+        self.refused
     }
 
     /// Auto-reset event that another copy sets to ask for the window.
@@ -146,16 +159,25 @@ pub fn enable_debug_privilege() -> Result<()> {
 }
 
 /// The elevated start, with the folder and event name as parameters so tests stay out of ProgramData.
-fn start_in(dir: &Path, event_name: &str) -> Start {
+fn start_in(dir: &Path, make: bool, event_name: &str) -> Start {
     let give_up = Instant::now() + Duration::from_secs(2);
+    let mut refused = None;
     let folder = loop {
-        match claim(dir) {
-            Folder::Held(folder, lock) => break Some((folder, lock)),
+        match claim(dir, make) {
+            Folder::Held(dir, folder, lock) => break Some((dir, (folder, lock))),
+            // At the start of Windows another drive may come a moment later than we do.
+            Folder::Refused(Why::Open) if !make && Instant::now() < give_up => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
             Folder::Refused(why) => {
                 eprintln!(
                     "data folder {} refused ({why:?}): running without recording",
                     dir.display()
                 );
+                if let Some(link) = link_in(dir) {
+                    eprintln!("{} is a link to another place", link.display());
+                }
+                refused = Some(why);
                 break None;
             }
             // Usually a running copy, which we signal. With no event of ours to signal it may be
@@ -173,10 +195,12 @@ fn start_in(dir: &Path, event_name: &str) -> Start {
     let Some(event) = show_event(event_name) else {
         return Start::Signalled;
     };
+    let (dir, folder) = folder.unzip();
     Start::Run(Guard {
-        dir: folder.is_some().then(|| dir.to_path_buf()),
+        dir,
         event,
         _folder: folder,
+        refused,
     })
 }
 
@@ -186,7 +210,7 @@ pub(crate) enum Why {
     Path,
     /// Could not be created or opened.
     Open,
-    /// A junction, symlink or other reparse point.
+    /// A junction, symlink or other reparse point, or below one: see `link_in`.
     Link,
     NotFolder,
     /// Not owned by Administrators or SYSTEM.
@@ -199,19 +223,25 @@ pub(crate) enum Why {
     Lock,
 }
 
-enum Folder {
-    Held(Owned<HANDLE>, Owned<HANDLE>),
+pub(crate) enum Folder {
+    /// The folder's `firm_path`, and the handles of the folder and of the lock file: nobody else can
+    /// use it while they are open.
+    Held(PathBuf, Owned<HANDLE>, Owned<HANDLE>),
     /// The lock file is held: a real copy is running.
     Busy,
     Refused(Why),
 }
 
-/// Creates or opens the folder once, judges that handle, then takes the lock file.
-/// Nothing is repaired: a folder we did not make correctly is refused.
-fn claim(dir: &Path) -> Folder {
-    let folder = match private_folder(dir) {
+/// Creates (only with `make`) or opens the folder once, judges that handle, then takes the lock
+/// file. Nothing is repaired: a folder we did not make correctly is refused.
+pub(crate) fn claim(dir: &Path, make: bool) -> Folder {
+    let folder = if make { private_folder(dir) } else { ours(dir) };
+    let folder = match folder {
         Ok(h) => h,
         Err(why) => return Folder::Refused(why),
+    };
+    let Some(dir) = firm_path(*folder) else {
+        return Folder::Refused(Why::Open);
     };
     // By path, which is safe now: `folder` pins the name, and only Administrators and SYSTEM can
     // write inside. The reparse flag means a link named `lock` is opened itself, never followed.
@@ -228,30 +258,70 @@ fn claim(dir: &Path) -> Folder {
         )
     };
     match opened {
-        Ok(h) => Folder::Held(folder, unsafe { Owned::new(h) }),
+        Ok(h) => Folder::Held(dir, folder, unsafe { Owned::new(h) }),
         Err(e) if e.code() == ERROR_SHARING_VIOLATION.to_hresult() => Folder::Busy,
         Err(_) => Folder::Refused(Why::Lock),
     }
 }
 
 /// `X:\...` only: no UNC, device or relative path, no `..`, no stream name.
-fn local_path(dir: &Path) -> bool {
+pub(crate) fn local_path(dir: &Path) -> bool {
     let mut parts = dir.components();
     matches!(parts.next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
         && parts.next() == Some(Component::RootDir)
         && parts.all(|c| matches!(c, Component::Normal(n) if !n.to_string_lossy().contains(':')))
 }
 
+fn final_path(h: HANDLE, name: GETFINALPATHNAMEBYHANDLE_FLAGS) -> Option<Vec<u16>> {
+    let mut buf = [0u16; 1024];
+    let len = unsafe { GetFinalPathNameByHandleW(h, &mut buf, name) } as usize;
+    let path = buf.get(..len).filter(|p| !p.is_empty())?;
+    Some(path.into())
+}
+
+/// Where the open handle of a local folder really is, with every link on the way followed, in full
+/// names and as they are written: `X:\...`.
+pub(crate) fn real_path(h: HANDLE) -> Option<PathBuf> {
+    let path = final_path(h, VOLUME_NAME_DOS)?;
+    Some(OsString::from_wide(path.strip_prefix(&[92, 92, 63, 92])?).into())
+}
+
+/// The name to work with as long as `h` is open. Nothing on it can be made to point elsewhere: it has
+/// no links, and the open handle keeps every folder on it. A drive that has no letter, only a folder
+/// it is mounted in, is named by its ID, since that folder can be pointed at another place.
+pub(crate) fn firm_path(h: HANDLE) -> Option<PathBuf> {
+    let dos = final_path(h, VOLUME_NAME_DOS)?;
+    // `\\?\X:` and `\\?\Volume{...}`: below its letter a drive has the same names as below its ID.
+    match final_path(h, VOLUME_NAME_GUID) {
+        Some(id) if id.get(48..) != dos.get(6..) => Some(OsString::from_wide(&id).into()),
+        _ => real_path(h),
+    }
+}
+
+/// The first link in `dir`, from the drive down: a folder that is really somewhere else. A folder in
+/// which a drive is mounted is none.
+pub(crate) fn link_in(dir: &Path) -> Option<PathBuf> {
+    let mut all: Vec<_> = dir.ancestors().collect();
+    all.reverse();
+    all.into_iter().find(|p| is_link(p)).map(Into::into)
+}
+
+fn is_link(path: &Path) -> bool {
+    let drive = |to: PathBuf| {
+        let to = to.to_string_lossy();
+        to.starts_with(r"\\?\Volume{") && to.ends_with(r"}\")
+    };
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink())
+        && !std::fs::read_link(path).is_ok_and(drive)
+}
+
 /// Where the open handle really is must be `\\?\X:\...` on a fixed drive. This follows any links
 /// in the folders above, and a drive letter can itself be pointed at a network share, whose server
 /// could report any owner and rules it likes.
 fn on_fixed_drive(h: HANDLE) -> bool {
-    let mut buf = [0u16; 1024];
-    let len = unsafe { GetFinalPathNameByHandleW(h, &mut buf, VOLUME_NAME_DOS) } as usize;
-    let ok = (7..buf.len()).contains(&len)
-        && buf[..4] == [92, 92, 63, 92]
-        && buf[5] == b':' as u16
-        && buf[6] == 92;
+    let buf = final_path(h, VOLUME_NAME_DOS).unwrap_or_default();
+    let ok =
+        buf.len() >= 7 && buf[..4] == [92, 92, 63, 92] && buf[5] == b':' as u16 && buf[6] == 92;
     // DRIVE_FIXED
     ok && unsafe { GetDriveTypeW(PCWSTR([buf[4], buf[5], 92, 0].as_ptr())) } == 3
 }
@@ -259,7 +329,15 @@ fn on_fixed_drive(h: HANDLE) -> bool {
 /// Opens or creates a folder that only Administrators and SYSTEM can use. One that was there with
 /// other rights is refused.
 pub(crate) fn private_folder(dir: &Path) -> std::result::Result<Owned<HANDLE>, Why> {
-    let (folder, _) = open_folder(dir, FOLDER_SDDL)?;
+    judged(open_folder(dir, FOLDER_SDDL)?.0)
+}
+
+/// The same for a folder that has to be there.
+pub(crate) fn ours(dir: &Path) -> std::result::Result<Owned<HANDLE>, Why> {
+    judged(hold(dir)?)
+}
+
+fn judged(folder: Owned<HANDLE>) -> std::result::Result<Owned<HANDLE>, Why> {
     folder_ok(&describe_handle(*folder, SE_FILE_OBJECT).ok_or(Why::Open)?)?;
     Ok(folder)
 }
@@ -283,27 +361,57 @@ pub(crate) fn open_folder(
             Err(_) => return Err(Why::Open),
         };
         // Whether or not we just created it, judge what this handle opened, never the path again.
-        // The reparse flag opens a link itself instead of following it. No delete sharing: from
-        // here on nobody can rename or delete the folder, so the name keeps meaning this folder.
-        let h = CreateFileW(
-            PCWSTR(path.as_ptr()),
-            (READ_CONTROL | FILE_READ_ATTRIBUTES).0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            None,
-        )
-        .map_err(|_| Why::Open)?;
-        let h = Owned::new(h);
-        let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
-        GetFileInformationByHandleEx(
-            *h,
-            FileAttributeTagInfo,
-            &mut tag as *mut _ as *mut c_void,
-            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
-        )
-        .map_err(|_| Why::Open)?;
+        hold(dir).map(|h| (h, new))
+    }
+}
+
+/// The same name, apart from letter case and `\\?\`.
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
+    lower(a) == lower(b)
+}
+
+pub(crate) fn lower(p: &Path) -> PathBuf {
+    let p = p.to_string_lossy().to_lowercase();
+    PathBuf::from(p.strip_prefix(r"\\?\").unwrap_or(&p))
+}
+
+/// Opens a folder that is there. It is no link, not below one, and on a fixed drive; its rights are
+/// not judged. Work in it with its `firm_path`: `dir` can be written in a way that nothing holds.
+pub(crate) fn hold(dir: &Path) -> std::result::Result<Owned<HANDLE>, Why> {
+    if !local_path(dir) {
+        return Err(Why::Path);
+    }
+    let path = wide(dir);
+    // SAFETY: `path` ends with NUL, and the size is that of `tag`.
+    unsafe {
+        // No delete sharing: from here on nobody can rename or delete the folder or one above it.
+        let open = |flags| {
+            let h = CreateFileW(
+                PCWSTR(path.as_ptr()),
+                // With less than the right to list it, Windows does not look at the sharing below.
+                (READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY).0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | flags,
+                None,
+            );
+            let h = Owned::new(h.map_err(|_| Why::Open)?);
+            let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
+            GetFileInformationByHandleEx(
+                *h,
+                FileAttributeTagInfo,
+                &mut tag as *mut _ as *mut c_void,
+                size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+            )
+            .map_err(|_| Why::Open)?;
+            Ok((h, tag))
+        };
+        // The reparse flag opens a link itself instead of following it.
+        let (mut h, mut tag) = open(FILE_FLAG_OPEN_REPARSE_POINT)?;
+        if tag.ReparseTag == MOUNT_POINT && !is_link(dir) {
+            (h, tag) = open(FILE_FLAGS_AND_ATTRIBUTES(0))?; // the drive that is mounted there
+        }
         if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
             return Err(Why::Link);
         }
@@ -313,8 +421,154 @@ pub(crate) fn open_folder(
         if !on_fixed_drive(*h) {
             return Err(Why::Path);
         }
-        Ok((h, new))
+        // Another name for the same place is fine: letter case, a short name, a letter of `subst`.
+        let real = real_path(*h).ok_or(Why::Open)?;
+        if !same_path(&real, dir) && link_in(dir).is_some() {
+            return Err(Why::Link);
+        }
+        Ok(h)
     }
+}
+
+/// Gives a folder of ours, and everything in it, the rights again that `private_folder` gives. For
+/// one that others were let into (`Why::Rule`, `Why::Inherits`), and for no other.
+///
+/// Until the last step the folder has a rule that `claim` refuses, so what ends in between leaves a
+/// folder that is not used. `clean` runs before that step, when nobody else can change anything in
+/// the folder any more; its error is one of the repair.
+///
+/// What another program has open keeps the rights it was opened with, also the one to change the
+/// rights. So the folder is not taken as long as anybody has something in it open.
+pub(crate) fn repair(dir: &Path, clean: &dyn Fn() -> Repaired) -> Repaired {
+    let trusted = |who| matches!(who, Who::Admins | Who::System);
+    repair_as(dir, FOLDER_SDDL, trusted, clean)
+}
+
+type Repaired = std::result::Result<(), String>;
+
+fn repair_as(
+    dir: &Path,
+    sddl: &str,
+    trusted: fn(Who) -> bool,
+    clean: &dyn Fn() -> Repaired,
+) -> Repaired {
+    let folder = open_alone(dir)?;
+    let owner = describe_handle(*folder.0, SE_FILE_OBJECT).map(|d| d.owner);
+    if !folder.1 || !owner.is_some_and(trusted) || hold(dir).is_err() {
+        return Err(format!(
+            "{} is not a folder of Task Control.",
+            dir.display()
+        ));
+    }
+    // Before anything is changed.
+    each(dir, &|_, _| Ok(()))?;
+    give(*folder.0, &format!("{sddl}(A;;RC;;;BU)"), dir)?;
+    let file = sddl.replace("OICI", "");
+    each(dir, &|(h, is_dir), path| {
+        give(**h, if *is_dir { sddl } else { &file }, path)
+    })?;
+    // Nobody can open anything any more, so who has nothing open now stays out.
+    each(dir, &|(h, _), path| only_we_use(**h, path))?;
+    only_we_use(*folder.0, dir)?;
+    clean()?;
+    give(*folder.0, sddl, dir)
+}
+
+/// A file or folder, and whether it is a folder.
+type Opened = (Owned<HANDLE>, bool);
+
+/// Opens a file or folder to change its rights. Fails while another program has it open to write,
+/// which would go on whatever the rights are, and for a link of either kind: what is changed there
+/// would be changed somewhere else.
+fn open_alone(path: &Path) -> std::result::Result<Opened, String> {
+    let name = wide(path);
+    let give_up = Instant::now() + Duration::from_secs(2);
+    let access = READ_CONTROL | WRITE_DAC | WRITE_OWNER | FILE_GENERIC_READ;
+    // SAFETY: `name` ends with NUL, and `info` outlives the call.
+    unsafe {
+        let h = loop {
+            let opened = CreateFileW(
+                PCWSTR(name.as_ptr()),
+                access.0,
+                FILE_SHARE_READ,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                None,
+            );
+            match opened {
+                Ok(h) => break Owned::new(h),
+                // An antivirus program holds it for a moment.
+                Err(e) if e.code() == ERROR_SHARING_VIOLATION.to_hresult() => {
+                    if Instant::now() >= give_up {
+                        return Err(in_use(path));
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(e) => {
+                    let why = setup::plain(e);
+                    return Err(format!("{} could not be opened. {why}", path.display()));
+                }
+            }
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        GetFileInformationByHandle(*h, &mut info).map_err(setup::plain)?;
+        let is_dir = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+        let link = info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
+        if link || (!is_dir && info.nNumberOfLinks > 1) {
+            return Err(format!(
+                "{} is a link to another place. Delete it and try again.",
+                path.display()
+            ));
+        }
+        Ok((h, is_dir))
+    }
+}
+
+/// Runs `job` for everything in `dir`, at any depth, a folder before what is in it.
+fn each(
+    dir: &Path,
+    job: &dyn Fn(&Opened, &Path) -> std::result::Result<(), String>,
+) -> std::result::Result<(), String> {
+    let failed = |e| format!("{} could not be read. {e}", dir.display());
+    for entry in std::fs::read_dir(dir).map_err(failed)? {
+        let path = entry.map_err(failed)?.path();
+        let opened = open_alone(&path)?;
+        job(&opened, &path)?;
+        if opened.1 {
+            each(&path, job)?;
+        }
+    }
+    Ok(())
+}
+
+/// Sharing does not tell of a program that opened it only to change its rights; this does.
+fn only_we_use(h: HANDLE, path: &Path) -> Repaired {
+    let give_up = Instant::now() + Duration::from_secs(2);
+    loop {
+        let users = locks::users(h).map_err(setup::plain)?;
+        if users.iter().all(|pid| *pid == std::process::id()) {
+            return Ok(());
+        }
+        if Instant::now() >= give_up {
+            return Err(in_use(path));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn in_use(path: &Path) -> String {
+    let path = path.display();
+    format!("Another program is using {path}. Close it and try again.")
+}
+
+/// Sets owner and rules to exactly those of `sddl`.
+fn give(h: HANDLE, sddl: &str, path: &Path) -> std::result::Result<(), String> {
+    let failed = |why| format!("The rights of {} could not be set. {why}", path.display());
+    let sd = Sd::parse(sddl).ok_or_else(|| failed(String::new()))?;
+    let what = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    // SAFETY: both are valid for the call.
+    unsafe { SetKernelObjectSecurity(h, what, sd.0) }.map_err(|e| failed(setup::plain(e)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -407,16 +661,24 @@ fn show_event(name: &str) -> Option<Owned<HANDLE>> {
 /// event gives false: the elevated side cannot be steered into setting some other program's event,
 /// and a squatter cannot make a normal start exit as if a copy were running.
 pub(crate) fn signal(name: &str) -> bool {
+    // SAFETY: the handle is open.
+    our_event(name, EVENT_MODIFY_STATE).is_some_and(|h| unsafe { SetEvent(*h) }.is_ok())
+}
+
+/// A copy with this show event is running: asked as in `signal`, without showing its window.
+pub fn running(name: &str) -> bool {
+    our_event(name, SYNCHRONIZATION_ACCESS_RIGHTS(0)).is_some()
+}
+
+/// The event with this name, opened with `access`, if it is exactly ours.
+fn our_event(name: &str, access: SYNCHRONIZATION_ACCESS_RIGHTS) -> Option<Owned<HANDLE>> {
     let name = wide(name);
-    let access = EVENT_MODIFY_STATE | SYNCHRONIZATION_ACCESS_RIGHTS(READ_CONTROL.0);
-    unsafe {
-        let Ok(h) = OpenEventW(access, false, PCWSTR(name.as_ptr())) else {
-            return false;
-        };
-        let h = Owned::new(h);
-        describe_handle(*h, SE_KERNEL_OBJECT).is_some_and(|d| event_is_ours(&d))
-            && SetEvent(*h).is_ok()
-    }
+    let access = access | SYNCHRONIZATION_ACCESS_RIGHTS(READ_CONTROL.0);
+    // SAFETY: `name` ends in a NUL; the handle is closed once.
+    let h = unsafe { Owned::new(OpenEventW(access, false, PCWSTR(name.as_ptr())).ok()?) };
+    describe_handle(*h, SE_KERNEL_OBJECT)
+        .is_some_and(|d| event_is_ours(&d))
+        .then_some(h)
 }
 
 /// Asks Windows to start us elevated with the same arguments, and returns that process. `None`
@@ -509,10 +771,17 @@ pub(crate) fn can_elevate() -> bool {
 
 /// The SID of the user this process runs as, as text.
 pub(crate) fn user_sid() -> Result<String> {
+    // SAFETY: the pseudo handle of this process is always valid.
+    process_sid(unsafe { GetCurrentProcess() })
+}
+
+/// The same for another process, which needs `PROCESS_QUERY_LIMITED_INFORMATION`.
+pub(crate) fn process_sid(process: HANDLE) -> Result<String> {
     let mut text = PWSTR::null();
+    let token = token(process, TOKEN_QUERY)?;
     // SAFETY: `text` is freed once.
     unsafe {
-        with_user(|sid| ConvertSidToStringSidW(sid, &mut text))?;
+        with_user(&token, |sid| ConvertSidToStringSidW(sid, &mut text))?;
         let sid = String::from_utf16_lossy(text.as_wide());
         LocalFree(Some(HLOCAL(text.0 as _)));
         Ok(sid)
@@ -526,7 +795,7 @@ pub(crate) fn user_name() -> Result<(String, String)> {
     let (to_name, to_domain) = (PWSTR(name.as_mut_ptr()), PWSTR(domain.as_mut_ptr()));
     let mut kind = Default::default();
     // SAFETY: `n` and `d` are the sizes of the buffers.
-    with_user(|sid| unsafe {
+    with_user(&*own_token(TOKEN_QUERY)?, |sid| unsafe {
         LookupAccountSidW(
             None,
             sid,
@@ -541,8 +810,7 @@ pub(crate) fn user_name() -> Result<(String, String)> {
     Ok((text(&domain, d), text(&name, n)))
 }
 
-fn with_user(f: impl FnOnce(PSID) -> Result<()>) -> Result<()> {
-    let token = own_token(TOKEN_QUERY)?;
+fn with_user(token: &HANDLE, f: impl FnOnce(PSID) -> Result<()>) -> Result<()> {
     // Room for the structure and the SID it points to, which lies behind it: never moved.
     let mut buf = [0u64; 16];
     let (size, mut len) = (size_of_val(&buf) as u32, 0);
@@ -554,7 +822,7 @@ fn with_user(f: impl FnOnce(PSID) -> Result<()>) -> Result<()> {
     }
 }
 
-fn own_token(access: TOKEN_ACCESS_MASK) -> Result<Owned<HANDLE>> {
+pub(crate) fn own_token(access: TOKEN_ACCESS_MASK) -> Result<Owned<HANDLE>> {
     token(unsafe { GetCurrentProcess() }, access)
 }
 
@@ -567,7 +835,7 @@ fn token(process: HANDLE, access: TOKEN_ACCESS_MASK) -> Result<Owned<HANDLE>> {
 }
 
 /// `T` must be plain numbers, as large as what Windows returns for `class` or larger.
-fn token_value<T: Copy>(token: &HANDLE, class: TOKEN_INFORMATION_CLASS) -> Result<T> {
+pub(crate) fn token_value<T: Copy>(token: &HANDLE, class: TOKEN_INFORMATION_CLASS) -> Result<T> {
     let mut value = std::mem::MaybeUninit::<T>::zeroed();
     let mut len = 0;
     unsafe {
@@ -598,6 +866,11 @@ impl Sd {
             .ok()?;
         }
         Some(Sd(sd))
+    }
+
+    /// Valid only while `self` lives.
+    pub fn get(&self) -> PSECURITY_DESCRIPTOR {
+        self.0
     }
 
     /// Valid only while `self` lives.
@@ -709,14 +982,10 @@ pub(crate) mod tests {
     use std::sync::Mutex;
 
     use windows::Win32::Foundation::{E_ACCESSDENIED, WAIT_OBJECT_0, WAIT_TIMEOUT};
-    use windows::Win32::Security::{
-        CreateRestrictedToken, CreateWellKnownSid, GetSecurityDescriptorSacl, SetTokenInformation,
-        TokenIntegrityLevel, LUA_TOKEN, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT,
-        TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL,
-    };
+    use windows::Win32::Security::GetSecurityDescriptorSacl;
     use windows::Win32::System::Threading::{
-        CreateProcessAsUserW, GetExitCodeProcess, WaitForSingleObject, PROCESS_CREATION_FLAGS,
-        PROCESS_INFORMATION, STARTUPINFOW, SYNCHRONIZATION_SYNCHRONIZE,
+        GetExitCodeProcess, WaitForSingleObject, PROCESS_CREATION_FLAGS,
+        SYNCHRONIZATION_SYNCHRONIZE,
     };
     use windows::Win32::UI::Shell::CommandLineToArgvW;
 
@@ -733,6 +1002,12 @@ pub(crate) mod tests {
             std::env::temp_dir().join(format!("taskcontrol-single-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
         p
+    }
+
+    /// As `firm_path` gives it: the temp folder of a GitHub runner is given as a short name.
+    pub(crate) fn full(dir: &Path) -> PathBuf {
+        let full = fs::canonicalize(dir).unwrap();
+        full.to_str().unwrap().replace(r"\\?\", "").into()
     }
 
     fn event_name(name: &str) -> String {
@@ -829,7 +1104,7 @@ pub(crate) mod tests {
         ] {
             assert!(!local_path(Path::new(bad)), "{bad}");
             assert!(
-                matches!(claim(Path::new(bad)), Folder::Refused(Why::Path)),
+                matches!(claim(Path::new(bad), true), Folder::Refused(Why::Path)),
                 "{bad}"
             );
         }
@@ -877,11 +1152,66 @@ pub(crate) mod tests {
         let dir = temp("plain");
         fs::create_dir(&dir).unwrap();
         assert!(matches!(
-            claim(&dir),
+            claim(&dir, true),
             Folder::Refused(Why::Owner | Why::Rule | Why::Inherits)
         ));
         assert!(!dir.join("lock").exists());
         fs::remove_dir(&dir).unwrap();
+    }
+
+    fn junction(link: &Path, target: &Path) {
+        let mut c = std::process::Command::new("cmd");
+        let made = c.args(["/c", "mklink", "/J"]).args([link, target]).output();
+        assert!(made.unwrap().status.success());
+    }
+
+    /// The handle would hold the real folder and not the link, which can then lead elsewhere.
+    #[test]
+    fn a_link_above_the_folder_is_refused_and_named() {
+        let top = temp("above");
+        let (real, link) = (top.join("real"), top.join("link"));
+        fs::create_dir_all(real.join("data")).unwrap();
+        junction(&link, &real);
+        let dir = link.join("data");
+        assert_eq!(hold(&dir).err(), Some(Why::Link));
+        assert_eq!(link_in(&dir), Some(link.clone()));
+        assert!(matches!(claim(&dir, false), Folder::Refused(Why::Link)));
+        fs::remove_dir(&link).unwrap();
+        assert!(hold(&real.join("data")).is_ok() && link_in(&real).is_none());
+        fs::remove_dir_all(&top).unwrap();
+    }
+
+    /// Windows has more than one name for a folder that is no link.
+    #[test]
+    fn another_name_for_the_same_folder_is_fine() {
+        let top = temp("names");
+        let dir = top.join("Data");
+        fs::create_dir_all(&dir).unwrap();
+        let firm = |p: &Path| firm_path(*hold(p).unwrap()).unwrap();
+        let real = firm(&dir);
+        assert!(real.is_absolute() && real.ends_with("Data"));
+        assert_eq!(
+            firm(dir.to_string_lossy().to_uppercase()[..].as_ref()),
+            real
+        );
+
+        // A drive that is mounted in a folder: the same kind of link as a junction.
+        let id = final_path(*hold(&dir).unwrap(), VOLUME_NAME_GUID).unwrap();
+        let drive = PathBuf::from(OsString::from_wide(&id[..49]));
+        let mount = top.join("mount");
+        junction(&mount, &drive);
+        assert!(link_in(&mount).is_none());
+        let below: PathBuf = real.components().skip(2).collect();
+        assert_eq!(firm(&mount.join(below)), real);
+        assert_eq!(firm(&mount), real.ancestors().last().unwrap());
+        fs::remove_dir(&mount).unwrap();
+        fs::remove_dir_all(&top).unwrap();
+
+        // Short names are switched off on some drives.
+        let short = Path::new(r"C:\PROGRA~1\COMMON~1");
+        if short.exists() {
+            assert_eq!(firm(short), Path::new(r"C:\Program Files\Common Files"));
+        }
     }
 
     #[test]
@@ -894,28 +1224,167 @@ pub(crate) mod tests {
             .output()
             .unwrap();
         assert!(made.status.success(), "{made:?}");
-        assert!(matches!(claim(&link), Folder::Refused(Why::Link)));
+        assert!(matches!(claim(&link, true), Folder::Refused(Why::Link)));
         assert!(!target.join("lock").exists());
         fs::remove_dir(&link).unwrap();
         fs::remove_dir(&target).unwrap();
 
         fs::write(&file, b"").unwrap();
-        assert!(matches!(claim(&file), Folder::Refused(Why::NotFolder)));
+        assert!(matches!(
+            claim(&file, true),
+            Folder::Refused(Why::NotFolder)
+        ));
         fs::remove_file(&file).unwrap();
+    }
+
+    /// A folder with the rights `sddl`, or `None` when this process may not make it.
+    fn made(name: &str, sddl: &str) -> Option<PathBuf> {
+        let dir = temp(name);
+        open_folder(&dir, sddl).ok().map(|_| dir)
+    }
+
+    fn rights(path: &Path) -> Desc {
+        let file = open_alone(path).unwrap();
+        describe_handle(*file.0, SE_FILE_OBJECT).unwrap()
+    }
+
+    /// The steps, with this user in place of the administrators.
+    #[test]
+    fn repair_sets_the_rights_of_all_and_follows_no_link() {
+        let me = user_sid().unwrap();
+        let good = format!("O:{me}D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;FA;;;{me})");
+        // As Explorer leaves it: one rule more, which everything below has taken over.
+        let open = format!("{good}(A;OICI;FA;;;BU)");
+        let dir = made("repair", &open).unwrap();
+        fs::create_dir(dir.join("dumps")).unwrap();
+        let files = [dir.join("history.db"), dir.join(r"dumps\a.dmp")];
+        for file in &files {
+            fs::write(file, "x").unwrap();
+        }
+        let again = || repair_as(&dir, &good, |_| true, &|| Ok(()));
+        let is_open = |path: &Path| {
+            let rules = rights(path).rules.unwrap();
+            rules.iter().any(|r| r.2 == Who::Users)
+        };
+        assert!(is_open(&dir) && files.iter().all(|f| is_open(f)));
+
+        // Somebody can still write, a hard link, a junction: nothing is changed.
+        let held = fs::OpenOptions::new().write(true).open(&files[1]).unwrap();
+        assert!(again().unwrap_err().contains("Another program is using"));
+        drop(held);
+        let hard = temp("repair-hard");
+        fs::hard_link(&files[1], &hard).unwrap();
+        assert!(again().unwrap_err().contains("is a link"));
+        fs::remove_file(&hard).unwrap();
+        let (target, link) = (temp("repair-target"), dir.join(r"dumps\link"));
+        fs::create_dir(&target).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&link, &target])
+            .output();
+        assert!(made.unwrap().status.success());
+        assert!(again().unwrap_err().contains("is a link"));
+        assert!(is_open(&dir) && files.iter().all(|f| is_open(f)));
+        fs::remove_dir(&link).unwrap();
+        fs::remove_dir(&target).unwrap();
+        // Not ours.
+        assert!(repair_as(&dir, &good, |_| false, &|| Ok(())).is_err() && is_open(&dir));
+
+        assert_eq!(again(), Ok(()));
+        assert_eq!(rights(&dir), desc(&good));
+        assert_eq!(rights(&dir.join("dumps")), desc(&good));
+        let file = desc(&good.replace("OICI", ""));
+        assert!(files.iter().all(|f| rights(f) == file));
+        assert_eq!(fs::read(&files[0]).unwrap(), b"x");
+
+        // What has to be done before it is used fails: it stays one that `claim` refuses.
+        let failed = repair_as(&dir, &good, |_| true, &|| Err("No.".into()));
+        assert_eq!(failed, Err("No.".into()));
+        assert!(is_open(&dir) && !is_open(&files[0]));
+        assert_eq!(again(), Ok(()));
+
+        // A program that may still change the rights, although nothing else tells of it.
+        for path in [&dir.join("dumps"), &files[0]] {
+            let mut other = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "single::tests::keeps_the_right",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(CHILD_VAR, path)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let said = std::io::BufReader::new(other.stdout.take().unwrap());
+            let mut lines = std::io::BufRead::lines(said).map_while(|l| l.ok());
+            assert!(lines.any(|l| l.contains("holds it")));
+            let said = again().unwrap_err();
+            assert!(said.contains(&*path.to_string_lossy()), "{said}");
+            assert!(is_open(&dir), "it must not be used");
+            drop(other.stdin.take());
+            other.wait().unwrap();
+        }
+        assert_eq!(again(), Ok(()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "helper of the test above, in a process of its own"]
+    fn keeps_the_right() {
+        let Some(path) = std::env::var_os(CHILD_VAR) else {
+            return;
+        };
+        let (path, all) = (wide(path), FILE_SHARE_READ | FILE_SHARE_WRITE);
+        let flags = FILE_FLAG_BACKUP_SEMANTICS;
+        // SAFETY: `path` ends with NUL, and the handle is closed once.
+        let _held = unsafe {
+            let name = PCWSTR(path.as_ptr());
+            Owned::new(
+                CreateFileW(name, WRITE_DAC.0, all, None, OPEN_EXISTING, flags, None).unwrap(),
+            )
+        };
+        println!("holds it");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+
+    #[test]
+    #[ignore = "needs admin"]
+    fn admin_repair_makes_the_folder_ours_again() {
+        let dir = made("admin-repair", &format!("{FOLDER_SDDL}(A;OICI;FA;;;BU)")).unwrap();
+        fs::write(dir.join("history.db"), "kept").unwrap();
+        assert!(matches!(claim(&dir, false), Folder::Refused(Why::Rule)));
+        repair(&dir, &|| Ok(())).unwrap();
+        assert_eq!(rights(&dir), desc(FOLDER_SDDL));
+        let file = rights(&dir.join("history.db"));
+        assert_eq!(file, desc(&FOLDER_SDDL.replace("OICI", "")));
+        assert!(matches!(claim(&dir, false), Folder::Held(..)));
+        assert_eq!(fs::read(dir.join("history.db")).unwrap(), b"kept");
+        fs::remove_dir_all(&dir).unwrap();
+        // Another owner: not ours, whatever its rules are.
+        let me = user_sid().unwrap();
+        let other = made(
+            "admin-other",
+            &format!("O:{me}D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;{me})"),
+        );
+        let other = other.unwrap();
+        assert!(repair(&other, &|| Ok(())).is_err());
+        fs::remove_dir_all(&other).unwrap();
     }
 
     #[test]
     fn new_folder_needs_elevation() {
         let dir = temp("new");
-        match claim(&dir) {
+        match claim(&dir, true) {
             // Elevated (CI): created, restricted, and held.
-            Folder::Held(folder, _lock) => {
+            Folder::Held(_, folder, _lock) => {
                 assert!(is_elevated());
                 assert_eq!(
                     describe_handle(*folder, SE_FILE_OBJECT),
                     Some(desc(FOLDER_SDDL))
                 );
-                assert!(matches!(claim(&dir), Folder::Busy));
+                assert!(matches!(claim(&dir, true), Folder::Busy));
                 assert!(fs::rename(&dir, temp("moved")).is_err());
             }
             // Unelevated: we cannot make Administrators the owner, and nothing is left behind.
@@ -932,8 +1401,9 @@ pub(crate) mod tests {
         // Manual reset and signalled: waiting on it would spin forever.
         let theirs =
             unsafe { Owned::new(CreateEventW(None, true, true, PCWSTR(wname.as_ptr())).unwrap()) };
-        assert!(!signal(&name));
-        let Start::Run(guard) = start_in(&dir, &name) else {
+        assert!(!signal(&name) && !running(&name));
+        assert!(!running(&event_name("missing")));
+        let Start::Run(guard) = start_in(&dir, true, &name) else {
             panic!("expected Run");
         };
         assert_ne!(guard.show_event(), *theirs);
@@ -989,54 +1459,17 @@ pub(crate) mod tests {
         let exe = std::env::current_exe().unwrap().into_os_string();
         let rest = ["--exact", test, "--ignored", "--nocapture"].map(OsString::from);
         let mut line = join_args(std::iter::once(exe).chain(rest));
+        std::env::set_var(CHILD_VAR, job);
+        let made = crate::launch::start_restricted(
+            PCWSTR::null(),
+            &mut line,
+            PROCESS_CREATION_FLAGS(0),
+            PCWSTR::null(),
+            None,
+        );
+        std::env::remove_var(CHILD_VAR);
+        let made = made.unwrap();
         unsafe {
-            let token = own_token(
-                TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT,
-            )
-            .unwrap();
-            let mut low = HANDLE::default();
-            CreateRestrictedToken(*token, LUA_TOKEN, None, None, None, &mut low).unwrap();
-            let low = Owned::new(low);
-            let mut sid = [0u32; 17];
-            let mut sid_len = size_of_val(&sid) as u32;
-            let medium = PSID(sid.as_mut_ptr() as _);
-            CreateWellKnownSid(WinMediumLabelSid, None, Some(medium), &mut sid_len).unwrap();
-            let label = TOKEN_MANDATORY_LABEL {
-                Label: SID_AND_ATTRIBUTES {
-                    Sid: medium,
-                    Attributes: 0x20,
-                }, // SE_GROUP_INTEGRITY
-            };
-            let label_len = size_of::<TOKEN_MANDATORY_LABEL>() as u32 + sid_len;
-            SetTokenInformation(
-                *low,
-                TokenIntegrityLevel,
-                &label as *const _ as _,
-                label_len,
-            )
-            .unwrap();
-
-            let startup = STARTUPINFOW {
-                cb: size_of::<STARTUPINFOW>() as u32,
-                ..Default::default()
-            };
-            let mut made = PROCESS_INFORMATION::default();
-            std::env::set_var(CHILD_VAR, job);
-            let result = CreateProcessAsUserW(
-                Some(*low),
-                PCWSTR::null(),
-                Some(PWSTR(line.as_mut_ptr())),
-                None,
-                None,
-                false,
-                PROCESS_CREATION_FLAGS(0),
-                None,
-                PCWSTR::null(),
-                &startup,
-                &mut made,
-            );
-            std::env::remove_var(CHILD_VAR);
-            result.unwrap();
             let (process, _thread) = (Owned::new(made.hProcess), Owned::new(made.hThread));
             assert!(signalled(*process, 30_000), "child did not finish");
             let mut code = 1;
@@ -1056,7 +1489,8 @@ pub(crate) mod tests {
         match mode {
             "ping" => {}
             "signal" => assert!(signal(name)),
-            "foreign" => assert!(!signal(name)),
+            "running" => assert!(running(name)),
+            "foreign" => assert!(!signal(name) && !running(name)),
             "wait" => {
                 let wname = wide(name);
                 let opened = unsafe {
@@ -1072,18 +1506,20 @@ pub(crate) mod tests {
     #[ignore = "needs admin"]
     fn admin_run_then_signalled() {
         let (dir, name) = (temp("run"), event_name("run"));
-        let Start::Run(guard) = start_in(&dir, &name) else {
+        let Start::Run(guard) = start_in(&dir, true, &name) else {
             panic!("expected Run");
         };
-        assert_eq!(guard.data_dir(), Some(dir.as_path()));
+        assert_eq!(guard.data_dir(), Some(full(&dir).as_path()));
         assert!(dir.join("lock").exists());
         assert!(!signalled(guard.show_event(), 0));
-        // A start without admin rights signals us.
+        // Asking whether we run does not show the window; a start without admin rights does.
+        assert_eq!(run_unelevated("running", &name), 0);
+        assert!(!signalled(guard.show_event(), 0));
         assert_eq!(run_unelevated("signal", &name), 0);
         assert!(signalled(guard.show_event(), 1000));
         // Auto reset: the wait above cleared it. A second elevated start finds the lock held.
         assert!(!signalled(guard.show_event(), 0));
-        assert!(matches!(start_in(&dir, &name), Start::Signalled));
+        assert!(matches!(start_in(&dir, true, &name), Start::Signalled));
         assert!(signalled(guard.show_event(), 1000));
         drop(guard);
         fs::remove_dir_all(&dir).unwrap();
@@ -1102,7 +1538,7 @@ pub(crate) mod tests {
             .unwrap();
         assert!(made.status.success(), "{made:?}");
         for (dir, name) in [(&plain, "inherited"), (&link, "junction")] {
-            let Start::Run(guard) = start_in(dir, &event_name(name)) else {
+            let Start::Run(guard) = start_in(dir, true, &event_name(name)) else {
                 panic!("expected Run for {name}");
             };
             assert_eq!(guard.data_dir(), None, "{name}");
@@ -1118,12 +1554,12 @@ pub(crate) mod tests {
     fn admin_refused_folder_still_runs_one_copy() {
         let (dir, name) = (temp("refused"), event_name("refused"));
         fs::create_dir(&dir).unwrap();
-        let Start::Run(guard) = start_in(&dir, &name) else {
+        let Start::Run(guard) = start_in(&dir, true, &name) else {
             panic!("expected Run");
         };
         assert_eq!(guard.data_dir(), None);
         // No lock file: the event decides, and it is ours, so the second copy signals and leaves.
-        assert!(matches!(start_in(&dir, &name), Start::Signalled));
+        assert!(matches!(start_in(&dir, true, &name), Start::Signalled));
         assert!(signalled(guard.show_event(), 1000));
         drop(guard);
         fs::remove_dir(&dir).unwrap();
@@ -1133,7 +1569,7 @@ pub(crate) mod tests {
     #[ignore = "needs admin"]
     fn admin_child_cannot_wait_on_event() {
         let (dir, name) = (temp("wait"), event_name("wait"));
-        let Start::Run(guard) = start_in(&dir, &name) else {
+        let Start::Run(guard) = start_in(&dir, true, &name) else {
             panic!("expected Run");
         };
         assert_eq!(run_unelevated("wait", &name), 0);
@@ -1148,10 +1584,10 @@ pub(crate) mod tests {
         let (parent, moved, name) = (temp("parent"), temp("parent-moved"), event_name("parent"));
         let dir = parent.join("data");
         fs::create_dir(&parent).unwrap();
-        let Start::Run(guard) = start_in(&dir, &name) else {
+        let Start::Run(guard) = start_in(&dir, true, &name) else {
             panic!("expected Run");
         };
-        assert_eq!(guard.data_dir(), Some(dir.as_path()));
+        assert_eq!(guard.data_dir(), Some(full(&dir).as_path()));
         assert!(fs::rename(&parent, &moved).is_err(), "parent renamed");
         assert!(
             fs::rename(&dir, parent.join("data2")).is_err(),
@@ -1168,7 +1604,7 @@ pub(crate) mod tests {
     #[ignore = "needs admin"]
     fn admin_busy_lock_and_foreign_event() {
         let (dir, name) = (temp("busy"), event_name("busy"));
-        let Start::Run(guard) = start_in(&dir, &name) else {
+        let Start::Run(guard) = start_in(&dir, true, &name) else {
             panic!("expected Run");
         };
         // A squatter's event: a normal start must not take it for a running copy.
@@ -1179,7 +1615,7 @@ pub(crate) mod tests {
         assert_eq!(run_unelevated("foreign", &other), 0);
         // Lock held and no event of ours under that name: retried for about 2 s, then Signalled.
         let began = Instant::now();
-        assert!(matches!(start_in(&dir, &other), Start::Signalled));
+        assert!(matches!(start_in(&dir, true, &other), Start::Signalled));
         assert!(began.elapsed() >= Duration::from_millis(1900));
         assert!(!signalled(guard.show_event(), 0));
         drop(guard);

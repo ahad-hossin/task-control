@@ -9,7 +9,12 @@
 //! **Order.** Nothing moves while Ctrl is held. For `HOLD` after the pointer, the wheel or an
 //! arrow key was used in the list, values go on changing but every row keeps its place: rows
 //! neither come nor go. So a click hits what the user aimed at, and from then on the selection is
-//! the app, wherever its row goes.
+//! the app, wherever its row goes. The same holds while a menu or a dialog is open. When the
+//! pointer leaves the list, or the menu closes and the pointer is elsewhere, the rows are put in
+//! order at once; when the pointer only rests, with the next second.
+//!
+//! **Actions.** A row and its menu button have the ID of the app in their own, so what is clicked
+//! is the app that was drawn there. What happens then is up to `actions.rs`.
 //!
 //! **Thread.** The search for windows can take long, so it has a thread of its own. It gets no
 //! reference to the screen, nobody waits for it, and it ends with the window.
@@ -18,61 +23,117 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem::take;
 use std::ops::Range as Lines;
+use std::sync::atomic::Ordering::Acquire;
 use std::sync::mpsc::{sync_channel, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT, VK_PRIOR, VK_UP,
+    VIRTUAL_KEY, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT, VK_PRIOR,
+    VK_UP,
 };
 
-use crate::apps::{self, AppKind, Registry};
+use crate::apps::{self, AppKind, AppMeta, Registry};
+use crate::control::{self, Activity, Prio};
+use crate::dump;
+use crate::facts::Sign;
 use crate::model::*;
 use crate::pack;
-use crate::recorder::{lock, Query, Reply, Shared, Unknown};
+use crate::recorder::{lock, Query, Reply, Shared, Unknown, WriterMsg};
+use crate::ui::actions::{why_not, Verb};
+use crate::ui::dialog;
+use crate::ui::fmt;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::graph::{self, Pt, Scale};
-use crate::ui::kit::{self, edge, font, mix, rect, AppLine};
-use crate::ui::monitor::{Monitor, Part, View, LIST_IDS, LIST_ROWS};
+use crate::ui::kit::{self, edge, faded, font, mix, rect, Look};
+use crate::ui::monitor::{worth, Monitor, Part, View, DEVICE, LIST_IDS, LIST_PROCS, LIST_ROWS};
+use crate::ui::parts::{self, COUNT, HEADING, INDENT, NAME, SMALL, TEXT};
+use crate::ui::procs::{self, Procs, FEW, LINE_H};
+use crate::ui::screens::{Cmd, Panel};
 use crate::ui::scroll::Scroll;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{Color, Theme};
 use crate::ui::timebar::{app_text, app_value, from_ring, Range};
 use crate::ui::widgets::{
     high_contrast_theme, inside, Event, Menu, MenuItem, Role, TextBox, Ui, Widget, SEARCH_ID,
 };
 use crate::ui::WM_QUERY_DONE;
 
+pub mod own;
+pub mod table;
+
 /// Height of a row at every window size.
-pub const ROW_H: f32 = 40.0;
+pub const ROW_H: f32 = parts::ROW_H;
 
 const SORT: u32 = LIST_IDS.start;
 const CLEAR: u32 = SORT + 1;
 const PAUSED: u32 = SORT + 2;
 const NOTE: u32 = SORT + 3;
 const BAR: u32 = SORT + 4;
+/// Shows or hides the apps that use next to nothing.
+const QUIET: u32 = SORT + 5;
 /// Actions of the sort menu, in the order of `SORTS`.
 const SORT_BY: u32 = SORT + 8;
 /// Group headings, plus the `AppKind`.
 const HEAD: u32 = SORT + 16;
-const SORTS: [SortBy; 3] = [SortBy::Measure, SortBy::Publisher, SortBy::AppType];
+/// Buttons of the open row. `PRIORITY` is also the owner of its menu: see `actions.rs`.
+const END: u32 = SORT + 24;
+const SUSPEND: u32 = SORT + 25;
+pub const PRIORITY: u32 = SORT + 26;
+const DETAILS: u32 = SORT + 27;
+pub const ALL_PROCS: u32 = SORT + 28;
+/// The button in place of the rows when the search finds nothing.
+const RESET: u32 = SORT + 29;
+/// The memory dump of a process of the open row, and the button that stops it.
+const DUMP: u32 = SORT + 30;
+const DUMP_STOP: u32 = SORT + 31;
+/// The line above a list about one device, and its button.
+const HEADLINE: u32 = SORT + 32;
+const SHOW_ALL: u32 = SORT + 33;
+/// The check box that leaves out the programs of Windows, and the line that stands for them.
+const HIDE: u32 = SORT + 34;
+const WINDOWS: u32 = SORT + 35;
+const SORTS: [SortBy; 4] = [
+    SortBy::Measure,
+    SortBy::Publisher,
+    SortBy::AppType,
+    SortBy::Priority,
+];
 
 /// How long rows keep their place after the list was used.
-const HOLD: Duration = Duration::from_secs(3);
+///
+/// The next second puts them in order, so they are held for 2 seconds on average.
+const HOLD: Duration = Duration::from_millis(1500);
+/// A pointer that moves less than this is at rest: a mouse nobody touches can tremble.
+const TREMBLE: f32 = 3.0;
 /// Columns of a mini graph.
 const COLUMNS: i64 = 60;
 /// What the live ring has.
 const RING_SECS: i64 = 300;
 /// The database is asked again this long after it gave no answer.
 const RETRY: Duration = Duration::from_secs(10);
+/// How long the use of a microphone and the like is shown after it ended, in seconds.
+const RECENT: i64 = 3600;
+/// Setting for all lists: "0" once the programs of Windows are listed like all others.
+const HIDE_KEY: &str = "hide_windows";
+const HIDE_TEXT: &str = "Hide Windows programs";
+
 /// One list row.
 #[derive(Clone, PartialEq, Debug)]
 pub struct RowVm {
     pub app: u32,
     pub name: String,
+    /// `AppMeta::by`: who has signed it, or else "Unsigned" or the company it claims.
     pub publisher: String,
+    /// `publisher` is a warning.
+    pub unsigned: bool,
     pub path: String,
+    /// By `apps::kind`.
     pub kind: AppKind,
+    /// What is in force for it now, also in a list of the past.
+    pub state: control::State,
+    /// As in `Shared::activity`.
+    pub activity: [i64; 4],
     /// Value for the current tab: 0.01% of the PC, KiB, bytes per second or a count. `None` is
     /// unknown.
     pub value: Option<u64>,
@@ -87,24 +148,51 @@ pub enum SortBy {
     Measure,
     Publisher,
     AppType,
+    /// The CPU priority that was set, from high to low. Apps without one go last.
+    Priority,
 }
 
-/// One line of the list, `ROW_H` high.
+/// One line of the list.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Line {
     Head(AppKind),
     /// Index in `State::rows`.
     Row(usize),
+    /// The buttons of the open row, which is this index.
+    Actions(usize),
+    /// How far the memory dump of one of its processes is.
+    Dump,
+    /// A process of the open row: its place in `State::procs`, and how far it is indented.
+    Proc(usize, u8),
+    /// Shows all processes of the open row, of which there are this many, or few again.
+    MoreProcs(usize),
+    /// Stands for this many apps that use next to nothing.
+    Quiet(usize),
+    /// Stands for the programs of Windows. When they are shown, they follow it.
+    Windows,
+}
+
+impl Line {
+    fn height(self) -> f32 {
+        match self {
+            Line::Proc(..) => LINE_H,
+            _ => ROW_H,
+        }
+    }
 }
 
 /// What the list keeps between frames: `Monitor::list`.
 #[derive(Default)]
 pub struct State {
     snap: Snap,
+    /// The list is about one device.
+    own: Option<own::Own>,
     /// All apps of `snap`, in order.
     rows: Vec<RowVm>,
     /// What the search leaves of `rows`, with the headings.
     lines: Vec<Line>,
+    /// Where each of `lines` begins, and where the last one ends.
+    tops: Vec<f32>,
     by: SortBy,
     search: TextBox,
     minis: Minis,
@@ -127,6 +215,12 @@ pub struct State {
     paused: bool,
     /// When the pointer or a key was last used in the list.
     used: Option<Instant>,
+    /// Where the pointer was when it last moved over the list. `None`: it is elsewhere.
+    pointer: Option<(f32, f32)>,
+    /// A menu or a dialog is open.
+    asking: bool,
+    /// The rows were not put in order when they were last made.
+    held: bool,
 
     scroll: Scroll,
     /// The app whose row had the focus last, and its line.
@@ -139,15 +233,35 @@ pub struct State {
     /// Widget that gets the focus in the next frame.
     grab: Option<u32>,
     menu: bool,
+    /// The app whose row is open, and its processes.
+    open: Option<u32>,
+    procs: Procs,
+    all_procs: bool,
+    /// Where the button for the priority was last drawn.
+    anchor: Rect,
+    /// Apps that use next to nothing are listed too.
+    show_quiet: bool,
+    /// The setting `HIDE_KEY`, as the lines were made with it.
+    hide: bool,
+    /// The programs of Windows are shown all the same, until the setting changes.
+    show_windows: bool,
+    /// They use the most, so their line stands above all others.
+    windows_first: bool,
+    /// What the bars are a share of, in the unit of the values. `None`: not known, so no bars.
+    whole: Option<u64>,
+    /// An app with a value below this is quiet. 0: none is.
+    quiet_below: u64,
+    /// `Shared::rules_gen` when the rows were last marked.
+    rules_gen: u32,
     /// A frame was drawn since the last tick; none is while the window is minimized.
     drawn: bool,
 
-    /// Wakes the thread that looks for windows.
-    look: Option<SyncSender<()>>,
-    /// The apps it has found with a window, when that has changed.
-    found: Arc<Mutex<Option<HashSet<u32>>>>,
+    pub table: table::State,
+    looker: Looker,
     /// Apps with a window now, and all that had one since this window was opened.
     windowed: HashSet<u32>,
+    /// `windowed` is known.
+    looked: bool,
     had_window: HashSet<u32>,
 }
 
@@ -162,6 +276,7 @@ pub fn sort_rows(rows: &mut [RowVm], by: SortBy) {
                 r.publisher.to_lowercase(),
             ),
             SortBy::AppType => (None, r.kind as u8, String::new()),
+            SortBy::Priority => (r.state.prio.map(|p| p as u64), 0, String::new()),
         };
         (Reverse(value), group, text, r.name.to_lowercase())
     });
@@ -170,17 +285,21 @@ pub fn sort_rows(rows: &mut [RowVm], by: SortBy) {
 /// Rows whose name, publisher or path contains `query`, without case.
 pub fn filter<'a>(rows: &'a [RowVm], query: &str) -> Vec<&'a RowVm> {
     let query = query.to_lowercase();
-    let has = |s: &str| s.to_lowercase().contains(&query);
-    rows.iter()
-        .filter(|r| query.is_empty() || has(&r.name) || has(&r.publisher) || has(&r.path))
-        .collect()
+    rows.iter().filter(|r| matches(r, &query)).collect()
+}
+
+/// `query` is in small letters.
+fn matches(r: &RowVm, query: &str) -> bool {
+    let has = |s: &str| s.to_lowercase().contains(query);
+    query.is_empty() || has(&r.name) || has(&r.publisher) || has(&r.path)
 }
 
 /// The lines that are at least partly in view.
-fn visible_rows(scroll: f32, height: f32, count: usize) -> Lines<usize> {
-    let from = (scroll / ROW_H).floor().max(0.0) as usize;
-    let to = ((scroll + height) / ROW_H).ceil().max(0.0) as usize;
-    from.min(count)..to.min(count)
+fn visible_rows(scroll: f32, height: f32, tops: &[f32]) -> Lines<usize> {
+    let count = tops.len().saturating_sub(1);
+    let from = tops.partition_point(|top| *top <= scroll).max(1) - 1;
+    let to = tops.partition_point(|top| *top < scroll + height);
+    from.min(count)..to.clamp(from.min(count), count)
 }
 
 // --- Values ---
@@ -237,8 +356,20 @@ struct Second {
     apps: Vec<u8>,
 }
 
-impl From<&Row> for Second {
-    fn from(row: &Row) -> Second {
+impl Second {
+    /// With a chosen device the apps are those that used it, for the seconds that is known.
+    fn new(row: &Row, view: &View) -> Second {
+        if own::device(view).is_some() {
+            let (apps, n) = own::apps(&row.by_dev, view)
+                .map_or_else(Default::default, |(a, n)| (pack::encode(&a, true), n));
+            return Second {
+                t: row.t,
+                n,
+                gpu_known: true,
+                energy_known: true,
+                apps,
+            };
+        }
         Second {
             t: row.t,
             n: row.sys.n,
@@ -273,9 +404,10 @@ struct Sums {
 }
 
 impl Minis {
-    fn new(span: (i64, i64), step: i64) -> Minis {
+    /// `secs` of the range were recorded.
+    fn new(span: (i64, i64), secs: i64, step: i64) -> Minis {
         Minis {
-            width: ((span.1 - span.0 + COLUMNS - 1) / COLUMNS).max(step),
+            width: ((secs + COLUMNS - 1) / COLUMNS).max(step),
             span,
             ..Minis::default()
         }
@@ -424,6 +556,27 @@ fn is_off(measure: Measure, unknown: &Unknown) -> bool {
     }
 }
 
+/// The stretches of the range that have values, as far as the graph knows them, and their seconds.
+fn recorded(m: &Monitor) -> (Vec<(i64, i64)>, i64) {
+    let mut parts = vec![m.visible()];
+    if !m.timebar.waiting() {
+        let axis = m.axis();
+        let known = axis.parts().iter().filter(|p| !p.empty);
+        parts = known.map(|p| (p.from, p.to)).collect();
+    }
+    let secs = parts.iter().map(|p| p.1.saturating_sub(p.0));
+    let secs = secs.fold(0, i64::saturating_add);
+    (parts, secs)
+}
+
+/// The graph has got new points from the database. Only now it is known where nothing was
+/// recorded, on which the mini graphs shall not spend their columns.
+pub fn points_changed(m: &mut Monitor) {
+    if recorded(m).0 != [m.visible()] {
+        reload_minis(m);
+    }
+}
+
 /// Starts the mini graphs over, after the view has changed.
 fn reload_minis(m: &mut Monitor) {
     let (span, first) = (m.visible(), lock(&m.shared.live).ring.front().map(|r| r.t));
@@ -438,21 +591,57 @@ fn reload_minis(m: &mut Monitor) {
         if m.list.asked.is_some() {
             m.list.ask_again = true; // one at a time: a drag changes the range quickly
         } else {
-            ask_rows(m, level_for(span.1.saturating_sub(span.0)));
+            let level = level_for(recorded(m).1);
+            // The seconds may be gone already where the graph has minutes.
+            let least = m.timebar.level;
+            ask_rows(
+                m,
+                if least.secs() > level.secs() {
+                    least
+                } else {
+                    level
+                },
+            );
         }
     }
 }
 
 fn ask_rows(m: &mut Monitor, level: Level) {
-    let (from, to) = m.visible();
-    let query = Query::Rows {
-        level,
-        from,
-        to,
-        max_rows: 2 * COLUMNS as u32,
+    let (parts, secs) = recorded(m);
+    let max_rows = 2 * COLUMNS as u32;
+    let id = if let Some(device) = own::device(&m.view) {
+        // Times without a recording have no rows, so they need no question of their own.
+        let (from, to) = m.visible();
+        let query = Query::DevRows {
+            level,
+            from,
+            to,
+            device,
+            width: Minis::new((from, to), secs, level.secs()).width,
+        };
+        m.ask(Part::List, query)
+    } else if let [(from, to)] = parts[..] {
+        let query = Query::Rows {
+            level,
+            from,
+            to,
+            max_rows,
+        };
+        m.ask(Part::List, query)
+    } else {
+        let job = Box::new(move |db: &mut crate::db::Db| {
+            let mut out = Vec::new();
+            for (from, to) in parts {
+                let share = (to - from) as f64 / secs.max(1) as f64;
+                let rows = (share * f64::from(max_rows)).ceil() as u32;
+                out.extend(db.rows(level, from, to, rows.max(1))?);
+            }
+            Ok(Reply::Rows(out))
+        });
+        m.ask_db(Part::List, job)
     };
     m.list.ask_again = false;
-    m.list.asked = m.ask(Part::List, query).map(|id| (id, level));
+    m.list.asked = id.map(|id| (id, level));
     if m.list.asked.is_none() {
         fill_minis(m, &[], Level::S1);
     }
@@ -465,12 +654,12 @@ fn fill_minis(m: &mut Monitor, rows: &[Row], level: Level) {
     let (ring, seen, off) = {
         let live = lock(&m.shared.live);
         let ring = live.ring.iter().filter(|r| r.t < span.1);
-        let ring: Vec<Second> = ring.map(Second::from).collect();
+        let ring: Vec<Second> = ring.map(|r| Second::new(r, &m.view)).collect();
         let seen = live.ring.back().map(|r| r.t);
         (ring, seen, is_off(measure, &live.unknown))
     };
-    let mut minis = Minis::new(span, level.secs());
-    let rows: Vec<Second> = rows.iter().map(Second::from).collect();
+    let mut minis = Minis::new(span, recorded(m).1, level.secs());
+    let rows: Vec<Second> = rows.iter().map(|r| Second::new(r, &m.view)).collect();
     minis.feed(&rows, measure, level == Level::S1, i64::MIN, false);
     minis.feed(&ring, measure, true, after, off);
     minis.slide(span);
@@ -482,6 +671,11 @@ fn fill_minis(m: &mut Monitor, rows: &[Row], level: Level) {
 
 /// Brings the rows up to date. Called for each frame, but does something only after a change.
 fn update(m: &mut Monitor) {
+    m.list.take_hide(&m.shared);
+    if m.shared.rules_gen.load(Acquire) != m.list.rules_gen {
+        // At once, also while the list is paused: it is what the user has just asked for.
+        m.list.mark(&m.shared);
+    }
     // A change of the view shows also while the list is paused.
     if m.list.old && (!m.list.paused || m.list.resort) {
         if m.list.failed.is_some_and(|t| t.elapsed() > RETRY) {
@@ -494,8 +688,10 @@ fn update(m: &mut Monitor) {
         m.list.old = false;
         m.list.changed = true;
         take_second(m);
+        table::take_now(m);
     }
     if take(&mut m.list.changed) {
+        own::take_now(m);
         m.list.build(&m.shared, m.view.measure);
     }
 }
@@ -526,7 +722,7 @@ fn take_second(m: &mut Monitor) {
         off = is_off(measure, &live.unknown);
         if let Some(seen) = s.minis.seen {
             let newer = live.ring.iter().rev().take_while(|r| r.t != seen);
-            fresh.extend(newer.map(Second::from));
+            fresh.extend(newer.map(|r| Second::new(r, &m.view)));
             // The clock was set back, or the window was minimized for longer than the ring is.
             lost = fresh.len() == live.ring.len() && seen != i64::MIN
                 || fresh.windows(2).any(|w| w[0].t <= w[1].t)
@@ -549,7 +745,7 @@ fn take_second(m: &mut Monitor) {
 fn load_moment(m: &mut Monitor, t: i64) {
     if let Some((row, apps)) = from_ring(m, t, true) {
         m.list.moment = None;
-        m.list.set_moment(t, Some((&row, apps)));
+        m.list.set_moment(&m.view, t, Some((&row, apps)));
     } else {
         ask_moment(m, Level::S1, t);
     }
@@ -559,18 +755,25 @@ fn ask_moment(m: &mut Monitor, level: Level, t: i64) {
     let id = m.ask(Part::List, Query::Moment { level, t });
     m.list.moment = id.map(|id| (id, level));
     if id.is_none() {
-        m.list.set_moment(t, None);
+        m.list.set_moment(&m.view, t, None);
     }
+}
+
+fn unsigned(meta: &AppMeta) -> bool {
+    matches!(meta.sign, Sign::None | Sign::Bad)
 }
 
 fn new_row(app: u32, reg: &Registry) -> RowVm {
     let meta = reg.meta(app).cloned().unwrap_or_default();
     RowVm {
         app,
-        kind: apps::kind(&meta.path, false),
+        kind: apps::kind(&meta, false),
+        publisher: meta.by().into(),
+        unsigned: unsigned(&meta),
         name: meta.name,
-        publisher: meta.publisher,
         path: meta.path,
+        state: control::State::default(),
+        activity: [0; 4],
         value: None,
         procs: 0,
         running: false,
@@ -585,11 +788,20 @@ impl State {
     }
 
     /// `None` when nothing was recorded at that time.
-    fn set_moment(&mut self, t: i64, moment: Option<(&Row, Vec<Entry>)>) {
+    fn set_moment(&mut self, view: &View, t: i64, moment: Option<(&Row, Vec<Entry>)>) {
+        let own = own::device(view).map(|_| {
+            let (none, no_apps) = (Row::default(), Vec::new());
+            let (row, all) = moment.as_ref().map_or((&none, &no_apps), |m| (m.0, &m.1));
+            own::of_moment(view, row, all)
+        });
         let (sys, apps) = moment.map_or(Default::default(), |(r, apps)| (r.sys.clone(), apps));
         self.snap.at = Some(t);
         self.snap.apps = apps;
         self.snap.secs = sys.n;
+        self.own = own.map(|(apps, secs, own)| {
+            (self.snap.apps, self.snap.secs) = (apps, secs);
+            own
+        });
         self.snap.unknown = Unknown {
             gpu: sys.v[S_GPU].is_none(),
             energy: sys.v[S_E_CPU].is_none(),
@@ -602,13 +814,20 @@ impl State {
 
     fn build(&mut self, shared: &Shared, measure: Measure) {
         let resort = take(&mut self.resort);
-        let used = self.used.is_some_and(|t| t.elapsed() < HOLD);
+        let used = self.asking || self.used.is_some_and(|t| t.elapsed() < HOLD);
         let hold = used && !resort && !self.rows.is_empty();
+        self.held = hold;
         let snap = &self.snap;
+        let known = self.own.as_ref().is_none_or(|o| !o.no_now);
+        let all_run = snap.at.is_none() && self.own.is_none();
+        let table = Some(&self.table).filter(|t| t.on);
         let set = |row: &mut RowVm, e: &Entry| {
-            row.value = value_of(measure, e, snap);
+            row.value = match table {
+                Some(table) => table.row_value(e.id),
+                None => value_of(measure, e, snap).filter(|_| known),
+            };
             row.procs = e.v[A_PROCS].try_into().unwrap_or(u32::MAX);
-            row.running = snap.at.is_none() || snap.running.contains(&e.id);
+            row.running = all_run || snap.running.contains(&e.id);
         };
         if hold {
             let now: HashMap<u32, &Entry> = snap.apps.iter().map(|e| (e.id, e)).collect();
@@ -618,9 +837,16 @@ impl State {
                     None => (row.value, row.procs, row.running) = (Some(0), 0, false),
                 }
             }
+            self.mark(shared);
+            let saving = self.procs.dump.is_some();
+            self.weigh(shared, measure, true);
+            if let Some(app) = self.open.filter(|_| saving != self.procs.dump.is_some()) {
+                self.relist_around(app);
+            }
             return;
         }
-        let before = self.line_of(self.selected).filter(|_| self.follow);
+        let before = self.spot().filter(|_| self.follow);
+        let before = before.map(|at| self.top(at));
         let mut old: HashMap<u32, RowVm> = self.rows.drain(..).map(|r| (r.app, r)).collect();
         {
             let reg = lock(&shared.apps);
@@ -633,48 +859,258 @@ impl State {
                 // The name arrives some time after the app has started.
                 if let Some(meta) = reg.meta(e.id) {
                     for (to, from) in [
-                        (&mut row.name, &meta.name),
-                        (&mut row.publisher, &meta.publisher),
+                        (&mut row.name, meta.name.as_str()),
+                        (&mut row.publisher, meta.by()),
                     ] {
                         if to != from {
-                            to.clone_from(from);
+                            *to = from.into();
                         }
                     }
-                }
-                if row.kind != AppKind::Windows {
-                    let window = self.windowed.contains(&e.id)
-                        || !row.running && self.had_window.contains(&e.id);
-                    row.kind = if window {
-                        AppKind::App
-                    } else {
-                        AppKind::Background
-                    };
+                    row.unsigned = unsigned(meta);
+                    row.kind = self.kind_of(e.id, meta, row.running);
+                    if row.kind == AppKind::Background && self.table.has_window(e.id) {
+                        row.kind = AppKind::App;
+                    }
                 }
                 self.rows.push(row);
             }
         }
-        sort_rows(&mut self.rows, self.by);
+        self.mark(shared);
+        self.weigh(shared, measure, false);
+        match self.table.on {
+            true => self.table.sort_rows(&mut self.rows),
+            false => sort_rows(&mut self.rows, self.by),
+        }
         self.relist();
-        if let (Some(from), Some(to)) = (before, self.line_of(self.selected)) {
-            self.scroll.y += (to as f32 - from as f32) * ROW_H;
+        if let (Some(from), Some(to)) = (before, self.spot()) {
+            self.scroll.y += self.top(to) - from;
         }
     }
 
-    /// Makes the lines from the rows, after either the rows or the search have changed.
-    fn relist(&mut self) {
-        self.lines.clear();
-        let mut all = self.rows.iter().enumerate();
-        let mut head = None;
-        for hit in filter(&self.rows, self.search.text.trim()) {
-            if self.by == SortBy::AppType && head != Some(hit.kind) {
-                head = Some(hit.kind);
-                self.lines.push(Line::Head(hit.kind));
+    /// Takes what is in force for the apps, and what they use.
+    fn mark(&mut self, shared: &Shared) {
+        self.rules_gen = shared.rules_gen.load(Acquire);
+        let none = control::State::default();
+        {
+            let rules = lock(&shared.rules);
+            for row in &mut self.rows {
+                let new = rules.apps.get(&row.app).unwrap_or(&none);
+                if row.state != *new {
+                    row.state = new.clone();
+                }
             }
-            let at = all.find(|(_, r)| std::ptr::eq(*r, hit));
-            self.lines.extend(at.map(|(i, _)| Line::Row(i)));
         }
+        self.procs.mark(shared);
+        let activity = lock(&shared.activity);
+        for row in &mut self.rows {
+            row.activity = activity.get(&row.app).copied().unwrap_or_default();
+        }
+    }
+
+    /// What the bars are a share of, which apps are quiet, and the processes of the open row,
+    /// which stay in their place with `hold`.
+    fn weigh(&mut self, shared: &Shared, measure: Measure, hold: bool) {
+        let known = self.rows.iter().filter_map(|r| r.value);
+        let whole = match measure {
+            // On the Temp tab the values are those of the CPU: see `app_value`.
+            Measure::Cpu | Measure::Gpu | Measure::Temp => Some(10_000),
+            Measure::Mem => {
+                let live = lock(&shared.live);
+                live.ring.back().and_then(|r| r.sys.v[S_MEM_TOTAL])
+            }
+            Measure::Disk | Measure::Net | Measure::Procs | Measure::Power => {
+                let lost = self.own.as_ref().map_or(0, |o| o.lost);
+                Some(known.sum::<u64>() + lost)
+            }
+        };
+        self.whole = whole.filter(|w| *w > 0);
+        self.quiet_below = match measure {
+            Measure::Cpu | Measure::Gpu | Measure::Temp => 10,
+            Measure::Mem => self.whole.map_or(0, |w| w / 100),
+            Measure::Disk | Measure::Net | Measure::Power => 1,
+            Measure::Procs => 0,
+        };
+        if self.own.is_some() {
+            self.quiet_below = 0; // each of them has used it
+        }
+        if !hold {
+            let measure = match self.table.on {
+                true => self.table.lead_measure(),
+                false => Some(measure),
+            };
+            self.windows_first = measure.is_some_and(|m| self.windows_lead(m));
+        }
+        if let Some(app) = self.open {
+            table::fill(self, shared, app, hold);
+        }
+    }
+
+    /// What an app is here. One that has ended keeps the window it had.
+    fn kind_of(&self, app: u32, meta: &AppMeta, running: bool) -> AppKind {
+        let had = !running && self.had_window.contains(&app);
+        apps::kind(meta, had || self.windowed.contains(&app))
+    }
+
+    /// `kind_of` for an app of the time the list shows.
+    pub fn kind_now(&self, app: u32, meta: &AppMeta) -> AppKind {
+        let running = self.snap.at.is_none() || self.snap.running.contains(&app);
+        self.kind_of(app, meta, running)
+    }
+
+    /// Whether Windows itself uses more than any app, and so much that it matters.
+    fn windows_lead(&self, measure: Measure) -> bool {
+        let worth = match measure {
+            Measure::Procs => return false, // it always has the most
+            Measure::Mem => 0,
+            Measure::Power => 150,
+            _ if self.own.as_ref().is_some_and(|o| o.sums) => 0,
+            _ => worth(measure),
+        };
+        let (mut all, mut windows, mut most) = (0, 0, 0);
+        for row in &self.rows {
+            let v = row.value.unwrap_or(0);
+            all += v;
+            match row.kind {
+                // Packed memory is that of all apps.
+                AppKind::Windows if row.path != apps::COMPRESSED => windows += v,
+                AppKind::Windows => {}
+                _ => most = v.max(most),
+            }
+        }
+        all >= worth && windows > most
+    }
+
+    /// The row is one of those that the line `Line::Windows` stands for. The open row stays where
+    /// it was opened.
+    fn is_left_out(&self, row: &RowVm) -> bool {
+        self.hide
+            && row.kind == AppKind::Windows
+            && (self.show_windows || self.open != Some(row.app))
+    }
+
+    /// How many programs of Windows are left out, and what they use together. `None`: not known.
+    fn left_out(&self) -> (usize, Option<u64>) {
+        let rows = self.rows.iter().filter(|r| self.is_left_out(r));
+        let values = rows.clone().filter_map(|r| r.value);
+        (rows.count(), values.reduce(|a, b| a + b))
+    }
+
+    /// Takes the setting, which another list may have changed.
+    fn take_hide(&mut self, shared: &Shared) {
+        let hide = hides_windows(shared);
+        if hide != self.hide {
+            (self.hide, self.show_windows) = (hide, false);
+            match self.open {
+                Some(app) => self.relist_around(app),
+                None => self.relist(),
+            }
+        }
+    }
+
+    /// Makes the lines from the rows, after the rows, the search or what is open have changed.
+    /// Quiet apps are left out unless they are searched for, but never all apps. The programs of
+    /// Windows are one line at the end, or at the top while they lead. The table by name is in three
+    /// groups, and there they are the last one.
+    fn relist(&mut self) {
+        self.table.status_due = true;
+        let mut lines = take(&mut self.lines);
+        lines.clear();
+        let (below, open) = (self.quiet_below, self.open);
+        let quiet =
+            |r: &RowVm| below > 0 && Some(r.app) != open && r.value.is_none_or(|v| v < below);
+        let query = self.search.text.trim();
+        let fold = query.is_empty() && !self.rows.iter().all(quiet);
+        let mut folded = 0;
+        let mut head = None;
+        let mut windows = Vec::new();
+        let by_type = self.table.by_type();
+        let mut last = None; // where the group of Windows begins
+        let small = query.to_lowercase();
+        for (i, hit) in self.rows.iter().enumerate() {
+            if !matches(hit, &small) && !self.table.finds(hit.app, &small) {
+                continue;
+            }
+            if query.is_empty() && self.is_left_out(hit) {
+                windows.push(i);
+                continue;
+            }
+            if fold && quiet(hit) {
+                folded += 1;
+                if !self.show_quiet {
+                    continue;
+                }
+            }
+            let grouped = by_type || self.by == SortBy::AppType && !self.table.on;
+            if grouped && head != Some(hit.kind) {
+                head = Some(hit.kind);
+                if hit.kind == AppKind::Windows {
+                    last = Some(lines.len());
+                }
+                // An open one stands below the line for all of them, which is the heading then.
+                let one_line = by_type && hit.kind == AppKind::Windows && self.hide;
+                if !one_line || !query.is_empty() {
+                    lines.push(Line::Head(hit.kind));
+                }
+            }
+            self.push_row(i, &mut lines);
+        }
+        if folded > 0 {
+            lines.push(Line::Quiet(folded));
+        }
+        if !windows.is_empty() {
+            let mut part = vec![Line::Windows];
+            for i in windows.into_iter().filter(|_| self.show_windows) {
+                self.push_row(i, &mut part);
+            }
+            let at = match (by_type, self.windows_first) {
+                (true, _) => last.unwrap_or(lines.len()),
+                (_, true) => 0,
+                _ => lines.len(),
+            };
+            lines.splice(at..at, part);
+        }
+        self.tops.clear();
+        self.tops.push(0.0);
+        let mut end = 0.0;
+        self.tops.extend(lines.iter().map(|line| {
+            end += match line {
+                Line::Dump => ROW_H,
+                _ if self.table.on => table::ROW_H,
+                _ => line.height(),
+            };
+            end
+        }));
+        self.lines = lines;
         if let Some(at) = self.line_of(self.selected) {
             self.at = at;
+        }
+    }
+
+    /// Adds the line of a row, and those below it if it is open.
+    fn push_row(&self, i: usize, lines: &mut Vec<Line>) {
+        lines.push(Line::Row(i));
+        if Some(self.rows[i].app) != self.open {
+            return;
+        }
+        if !self.table.on {
+            lines.push(Line::Actions(i));
+        }
+        if self.procs.dump.is_some() {
+            lines.push(Line::Dump);
+        }
+        if self.table.on {
+            let all = self.procs.lines.iter().map(|p| p.depth).enumerate();
+            let some = self.procs.lines.len() > 1;
+            lines.extend(all.filter(|_| some).map(|(i, d)| Line::Proc(i, d)));
+            return;
+        }
+        let n = self.procs.shown(false).len();
+        let most = if self.all_procs { usize::MAX } else { FEW };
+        let shown = self.procs.shown(self.all_procs && n > FEW);
+        let shown = shown.into_iter().take(most);
+        lines.extend(shown.map(|(i, depth)| Line::Proc(i, depth)));
+        if n > FEW {
+            lines.push(Line::MoreProcs(n));
         }
     }
 
@@ -682,17 +1118,23 @@ impl State {
         self.stops().find(|s| Some(s.1) == app).map(|s| s.0)
     }
 
+    /// Where a line begins.
+    fn top(&self, line: usize) -> f32 {
+        self.tops.get(line).copied().unwrap_or_default()
+    }
+
     /// Line and app of each row.
     fn stops(&self) -> impl DoubleEndedIterator<Item = (usize, u32)> + '_ {
         let row = |(at, line): (usize, &Line)| match line {
             Line::Row(i) => Some((at, self.rows[*i].app)),
-            Line::Head(_) => None,
+            _ => None,
         };
         self.lines.iter().enumerate().filter_map(row)
     }
 
     fn select(&mut self, app: u32) {
         self.selected = Some(app);
+        self.table.picked = None;
         if let Some(at) = self.line_of(self.selected) {
             self.at = at;
         }
@@ -702,15 +1144,34 @@ impl State {
     /// Moves the selection by a key. False when it is none of those keys or there are no rows.
     fn step(&mut self, vk: VIRTUAL_KEY, list: Rect, entering: bool) -> bool {
         let stops: Vec<(usize, u32)> = self.stops().collect();
-        let Some(last) = stops.len().checked_sub(1) else {
+        let page = ((list.h / ROW_H) as usize).saturating_sub(1).max(1);
+        let here = stops.iter().position(|s| Some(s.1) == self.selected);
+        let lines: Vec<usize> = stops.iter().map(|s| s.0).collect();
+        let Some(to) = self.goal(vk, &lines, here, page, entering) else {
             return false;
         };
-        let page = ((list.h / ROW_H) as usize).saturating_sub(1).max(1);
-        let first_seen = (self.scroll.y / ROW_H).ceil() as usize;
-        let here = stops.iter().position(|s| Some(s.1) == self.selected);
+        self.select(stops[to].1);
+        self.grab = Some(LIST_ROWS.start + stops[to].1);
+        self.follow = true;
+        self.used = Some(Instant::now());
+        true
+    }
+
+    /// Which of the rows that begin at `lines` a key leads to from `here`. `None` when it is none
+    /// of those keys or there are no rows.
+    fn goal(
+        &self,
+        vk: VIRTUAL_KEY,
+        lines: &[usize],
+        here: Option<usize>,
+        page: usize,
+        entering: bool,
+    ) -> Option<usize> {
+        let last = lines.len().checked_sub(1)?;
+        let first_seen = self.tops.partition_point(|top| *top < self.scroll.y);
         // Without a selection a key goes to where the list is, or to where the app was.
-        let near = |line: usize| stops.iter().position(|s| s.0 >= line).unwrap_or(last);
-        let to = match (vk, here) {
+        let near = |line: usize| lines.iter().position(|l| *l >= line).unwrap_or(last);
+        Some(match (vk, here) {
             (VK_HOME, _) => 0,
             (VK_END, _) => last,
             (VK_DOWN | VK_NEXT, _) if entering => 0,
@@ -722,13 +1183,8 @@ impl State {
                 near(self.at)
             }
             (VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT, None) => near(first_seen),
-            _ => return false,
-        };
-        self.select(stops[to].1);
-        self.grab = Some(LIST_ROWS.start + stops[to].1);
-        self.follow = true;
-        self.used = Some(Instant::now());
-        true
+            _ => return None,
+        })
     }
 
     /// True when the search text has changed.
@@ -748,39 +1204,226 @@ impl State {
         self.searched(&before)
     }
 
+    /// The pointer is at a place of the list, `Some`, or elsewhere. True when the rows were held
+    /// for it and are let go now.
+    fn point(&mut self, at: Option<(f32, f32)>) -> bool {
+        let Some((x, y)) = at else {
+            return self.pointer.take().is_some() && self.let_go();
+        };
+        let far = |old: (f32, f32)| (x - old.0).abs().max((y - old.1).abs()) >= TREMBLE;
+        if self.pointer.is_none_or(far) {
+            (self.pointer, self.used) = (at, Some(Instant::now()));
+        }
+        false
+    }
+
+    /// Puts the rows in order with the next frame, if they were held. True when there is one.
+    fn let_go(&mut self) -> bool {
+        self.used = None;
+        // Ctrl goes on holding them.
+        let go = self.held && !self.asking && !self.paused;
+        self.changed |= go;
+        go
+    }
+
     /// Height of all lines.
     fn height(&self) -> f32 {
-        self.lines.len() as f32 * ROW_H
+        self.top(self.lines.len())
     }
 
     /// The mouse is dragging the scroll bar.
     pub fn dragged(&self) -> bool {
-        self.scroll.dragged()
+        self.scroll.dragged() || self.table.dragged()
     }
 }
 
 // --- Events ---
 
+/// The app of a row.
+fn app_of(id: u32) -> Option<u32> {
+    LIST_ROWS.contains(&id).then(|| id - LIST_ROWS.start)
+}
+
+/// The ID of the process of a line in the open row.
+fn pid_of(id: u32) -> Option<u32> {
+    LIST_PROCS.contains(&id).then(|| id - LIST_PROCS.start)
+}
+
+impl State {
+    /// The line of a process, and where it is in a list at `r`.
+    fn proc_line(&self, pid: u32, r: Rect) -> Option<(usize, Rect)> {
+        let here = |l: &Line| matches!(l, Line::Proc(i, _) if self.procs.lines.get(*i).is_some_and(|p| p.key.pid == pid));
+        let at = self.lines.iter().position(here)?;
+        let y = r.y + self.top(at) - self.scroll.y;
+        let w = r.w - INDENT - PAD;
+        Some((at, rect(r.x + INDENT, y, w, LINE_H)))
+    }
+
+    /// An arrow key on a process: to the next one, or out of the open row at its ends.
+    fn step_proc(&mut self, vk: VIRTUAL_KEY, at: usize, list: Rect) -> bool {
+        let to = if vk == VK_UP { at - 1 } else { at + 1 };
+        let Some(Line::Proc(i, _)) = self.lines.get(to).copied() else {
+            self.selected = self.open;
+            if vk == VK_DOWN {
+                return self.step(vk, list, false);
+            }
+            let Some(app) = self.open else {
+                return false;
+            };
+            self.select(app);
+            self.grab = Some(LIST_ROWS.start + app);
+            return true;
+        };
+        self.grab = self
+            .procs
+            .lines
+            .get(i)
+            .map(|p| LIST_PROCS.start + p.key.pid);
+        self.scroll.set(list, self.height());
+        self.scroll.reveal(self.top(to), self.top(to + 1));
+        self.used = Some(Instant::now());
+        true
+    }
+
+    /// Makes the lines again and keeps the row of `app` where it is on the screen.
+    fn relist_around(&mut self, app: u32) {
+        let from = self.line_of(Some(app)).map(|at| self.top(at));
+        self.relist();
+        if let (Some(from), Some(to)) = (from, self.line_of(Some(app))) {
+            self.scroll.y = (self.scroll.y + self.top(to) - from).max(0.0);
+        }
+        self.used = Some(Instant::now());
+    }
+}
+
 /// True when the screen must be redrawn. For a `Key`, also that nobody else shall use it.
 pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
+    if let Some(used) = table::on_event(m, ev) {
+        return used;
+    }
     let (list, focus) = (m.layout.list, m.focus);
     let s = &mut m.list;
     match *ev {
         Event::Tick => {
             s.old = true;
             if take(&mut s.drawn) {
-                s.look_for_windows(&m.shared);
+                s.looker.look(&m.shared);
             }
             false // the next frame does the work, and there is one if there is a new row
         }
-        Event::QueryDone => s.take_results(),
+        Event::QueryDone => {
+            let ruled = m.shared.rules_gen.load(Acquire) != s.rules_gen;
+            s.take_results(&m.shared) | ruled
+        }
+        Event::Action(SHOW_ALL) => {
+            s.grab = Some(DEVICE);
+            let device = None;
+            m.set_view(View { device, ..m.view })
+        }
         Event::Action(SORT) => {
             s.menu = true;
             true
         }
-        Event::Action(CLEAR) => {
+        Event::Action(CLEAR | RESET) => {
             s.grab = Some(SEARCH_ID);
             s.clear_search()
+        }
+        Event::Action(id) if LIST_ROWS.contains(&id) => {
+            // Opens the row in place, or closes it. One is open at a time.
+            let app = id - LIST_ROWS.start;
+            s.open = (s.open != Some(app)).then_some(app);
+            s.all_procs = false;
+            s.procs = Procs::default();
+            if let Some(app) = s.open {
+                s.procs.update(&m.shared, app, false);
+            }
+            s.selected = Some(app);
+            s.relist_around(app);
+            true
+        }
+        Event::Action(QUIET) => {
+            s.show_quiet = !s.show_quiet;
+            s.relist();
+            true
+        }
+        Event::Action(HIDE) => {
+            hide_windows(&m.shared, !hides_windows(&m.shared));
+            true // the next frame takes it, and every other list
+        }
+        Event::Action(WINDOWS) => {
+            s.show_windows = !s.show_windows;
+            s.relist();
+            if let Some(at) = s.lines.iter().position(|l| *l == Line::Windows) {
+                // At the lower end of the list one would not see that something has opened.
+                let end = (at + 4).min(s.lines.len());
+                s.scroll.set(list, s.height());
+                s.scroll.reveal(s.top(at), s.top(end));
+            }
+            true
+        }
+        // Something leads to this app: its row is opened, wherever it is and if it is left out.
+        Event::Filter(app) => {
+            s.search.clear();
+            s.open = Some(app);
+            s.all_procs = false;
+            s.procs = Procs::default();
+            s.procs.update(&m.shared, app, false);
+            s.relist();
+            s.select(app);
+            true
+        }
+        Event::Action(DUMP_STOP) => {
+            dump::cancel();
+            true
+        }
+        Event::Action(a @ (END | SUSPEND | PRIORITY | DETAILS | ALL_PROCS)) => {
+            let Some(app) = s.open else {
+                return false;
+            };
+            let paused = s.rows.iter().any(|r| r.app == app && r.state.paused);
+            m.commands.push(match a {
+                END => Cmd::Act(app, Verb::Kill),
+                SUSPEND if paused => Cmd::Act(app, Verb::Resume),
+                SUSPEND => Cmd::Act(app, Verb::Suspend),
+                PRIORITY => Cmd::AppMenu {
+                    app,
+                    owner: PRIORITY,
+                    anchor: s.anchor,
+                },
+                DETAILS => Cmd::Open(Panel::App(app)),
+                _ => {
+                    s.all_procs = !s.all_procs;
+                    s.relist_around(app);
+                    return true;
+                }
+            });
+            true
+        }
+        Event::Action(id) if LIST_PROCS.contains(&id) => {
+            let Some((_, line)) = pid_of(id).and_then(|pid| s.proc_line(pid, list)) else {
+                return false;
+            };
+            let found = pid_of(id).and_then(|pid| s.procs.find(pid));
+            let cmd = found.and_then(|p| p.open(id, procs::button(line)));
+            m.commands.extend(cmd);
+            true
+        }
+        Event::Context { id, x, y } if LIST_PROCS.contains(&id) => {
+            let found = pid_of(id).and_then(|pid| s.procs.find(pid));
+            let cmd = found.and_then(|p| p.open(id, rect(x, y, 0.0, 0.0)));
+            m.commands.extend(cmd);
+            true
+        }
+        Event::Context { id, x, y } => {
+            let Some(app) = app_of(id) else {
+                return false;
+            };
+            m.commands.push(Cmd::AppMenu {
+                app,
+                owner: LIST_ROWS.start + app,
+                anchor: rect(x, y, 0.0, 0.0),
+            });
+            true
         }
         Event::Action(a) => {
             let Some(by) = a.checked_sub(SORT_BY).and_then(|i| SORTS.get(i as usize)) else {
@@ -794,14 +1437,15 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             true
         }
         Event::Focus(id) => {
-            let row = id.filter(|id| LIST_ROWS.contains(id));
-            if let Some(id) = row {
-                s.select(id - LIST_ROWS.start);
-                s.follow = true;
+            let app = id.and_then(app_of);
+            if let Some(app) = app {
+                // Not when a menu that the mouse has opened gives the focus back.
+                s.follow |= s.selected != Some(app);
+                s.select(app);
             }
-            row.is_some()
+            app.is_some()
         }
-        Event::Key { vk, ctrl, .. } => {
+        Event::Key { vk, ctrl, shift } => {
             let vk = VIRTUAL_KEY(vk);
             if vk == VK_CONTROL {
                 return !std::mem::replace(&mut s.paused, true);
@@ -809,8 +1453,26 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             if !ctrl {
                 s.paused = false; // its release was not seen
             }
+            let process = focus.and_then(pid_of);
+            if let Some((at, _)) = process.and_then(|pid| s.proc_line(pid, list)) {
+                match vk {
+                    VK_UP | VK_DOWN => return s.step_proc(vk, at, list),
+                    VK_DELETE => {
+                        let found = process.and_then(|pid| s.procs.find(pid));
+                        m.commands.extend(found.and_then(|p| p.end(shift)));
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
             let in_search = focus == Some(SEARCH_ID);
-            let in_rows = focus.is_none_or(|id| LIST_ROWS.contains(&id));
+            // The arrow keys also go on from the buttons of the open row.
+            let in_rows = focus.is_none_or(|id| {
+                app_of(id).is_some()
+                    || [QUIET, WINDOWS].contains(&id)
+                    || (END..=ALL_PROCS).contains(&id)
+                    || id == DUMP_STOP
+            });
             if vk == VK_ESCAPE {
                 return s.clear_search();
             }
@@ -818,9 +1480,9 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             if in_rows || into {
                 return s.step(vk, list, into);
             }
-            in_search && s.typed(ev)
+            in_search && s.typed(&m.shared, ev)
         }
-        Event::Char(_) => focus == Some(SEARCH_ID) && s.typed(ev),
+        Event::Char(_) => focus == Some(SEARCH_ID) && s.typed(&m.shared, ev),
         Event::KeyUp { vk } => {
             let was = vk == VK_CONTROL.0 && take(&mut s.paused);
             s.old |= was;
@@ -839,20 +1501,19 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             // The row under the pointer has just got the focus. It must not move away from it.
             s.reveal = false;
             s.follow = false;
-            if inside(list, x, y) {
-                s.used = Some(Instant::now());
+            if inside(parts::row(list), x, y) {
+                (s.pointer, s.used) = (Some((x, y)), Some(Instant::now()));
             }
             s.scroll.on_event(ev)
         }
         Event::MouseMove { x, y } => {
-            if inside(list, x, y) {
-                s.used = Some(Instant::now());
-            }
             let dragged = s.scroll.on_event(ev);
             s.follow &= !dragged;
-            dragged
+            let over = dragged || inside(parts::row(list), x, y);
+            s.point(over.then_some((x, y))) | dragged
         }
-        Event::MouseUp { .. } | Event::MouseLeave => s.scroll.on_event(ev),
+        Event::MouseLeave => s.scroll.on_event(ev) | s.point(None),
+        Event::MouseUp { .. } => s.scroll.on_event(ev),
         _ => false,
     }
 }
@@ -865,14 +1526,16 @@ pub fn on_reply(m: &mut Monitor, id: u64, reply: Reply) -> bool {
             return false;
         };
         match (reply, next_level(level)) {
-            (Reply::Moment(Some((row, apps))), _) => m.list.set_moment(t, Some((&row, apps))),
+            (Reply::Moment(Some((row, apps))), _) => {
+                m.list.set_moment(&m.view, t, Some((&row, apps)))
+            }
             // Seconds are kept for a short time only, and a coarser row may cover the gap.
             (Reply::Moment(None), Some(next)) => {
                 ask_moment(m, next, t);
                 return m.list.changed;
             }
             (reply, _) => {
-                m.list.set_moment(t, None);
+                m.list.set_moment(&m.view, t, None);
                 m.list.note_failure(&reply);
             }
         }
@@ -889,7 +1552,12 @@ pub fn on_reply(m: &mut Monitor, id: u64, reply: Reply) -> bool {
                 ask_rows(m, next);
                 return false;
             }
-            (Reply::Rows(rows), _) => fill_minis(m, &rows, level),
+            (Reply::Rows(rows), _) => {
+                fill_minis(m, &rows, level);
+                // These rows are what a list about one device is made from.
+                m.list.changed |= m.list.own.is_some();
+                m.list.resort |= m.list.own.is_some();
+            }
             (reply, _) => {
                 fill_minis(m, &[], level);
                 m.list.note_failure(&reply);
@@ -897,22 +1565,30 @@ pub fn on_reply(m: &mut Monitor, id: u64, reply: Reply) -> bool {
         }
         return true;
     }
-    false
+    let new = m.list.table.take_facts();
+    m.list.table.status_due |= new;
+    // Rows can be ordered by it.
+    m.list.changed |= new && m.list.table.sorts_facts();
+    new
 }
 
 /// `m.view` has changed from `old`, whoever changed it.
 pub fn view_changed(m: &mut Monitor, old: &View) {
     let view = m.view;
-    if view.measure != old.measure {
+    let other = own::device(&view) != own::device(old);
+    if view.measure != old.measure || other {
         m.list.minis = Minis::default();
         m.list.changed = true;
         m.list.resort = true;
         m.list.follow = false;
     }
-    if (view.measure, view.range) != (old.measure, old.range) {
+    if other || table::is_on(&view) != table::is_on(old) {
+        (m.list.old, m.list.scroll.y) = (true, 0.0);
+    }
+    if other || (view.measure, view.range) != (old.measure, old.range) {
         reload_minis(m);
     }
-    if view.pinned != old.pinned {
+    if other || view.pinned != old.pinned {
         m.list.moment = None;
         m.list.resort = true;
         match view.pinned {
@@ -923,57 +1599,121 @@ pub fn view_changed(m: &mut Monitor, old: &View) {
 }
 
 impl State {
-    fn typed(&mut self, ev: &Event) -> bool {
+    fn typed(&mut self, shared: &Shared, ev: &Event) -> bool {
         let before = self.search.text.clone();
         let used = self.search.on_event(ev);
-        self.searched(&before) || used
+        let changed = self.searched(&before);
+        if changed {
+            self.table_find(shared);
+        }
+        changed || used
     }
 }
 
 // --- Looking for windows ---
 
-impl State {
-    /// Has the thread look which apps have a window. It ends when `look` is dropped.
-    fn look_for_windows(&mut self, shared: &Arc<Shared>) {
-        if self.look.is_none() {
+/// Has a thread look which apps have a window. It ends when this is dropped.
+#[derive(Default)]
+pub struct Looker(Option<SyncSender<()>>);
+
+impl Looker {
+    pub fn started(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// `WM_QUERY_DONE` is posted when `Shared::windowed` has changed.
+    pub fn look(&mut self, shared: &Arc<Shared>) {
+        if self.0.is_none() {
             let (tx, rx) = sync_channel(1);
-            let (found, shared) = (self.found.clone(), shared.clone());
+            let shared = shared.clone();
             let run = move || {
                 let mut last = None;
                 while rx.recv().is_ok() {
-                    let pids = apps::windows_pids();
+                    let windows = apps::windows_now();
                     let ids: HashSet<u32> = {
                         let live = lock(&shared.live);
-                        let with = live.procs.iter().filter(|p| pids.contains(&p.0.pid));
+                        let with = live.procs.iter();
+                        let with = with.filter(|p| windows.contains_key(&p.0.pid));
                         with.map(|p| *p.1).collect()
                     };
+                    // Titles are only in the table, which takes them with the next second.
+                    *lock(&shared.windows) = windows;
                     if last.as_ref() != Some(&ids) {
-                        *lock(&found) = Some(ids.clone());
+                        *lock(&shared.windowed) = Some(ids.clone());
                         last = Some(ids);
                         shared.post(WM_QUERY_DONE);
                     }
                 }
             };
             let thread = thread::Builder::new().name("app windows".into());
-            self.look = thread.spawn(run).ok().map(|_| tx);
+            self.0 = thread.spawn(run).ok().map(|_| tx);
         }
-        if let Some(look) = &self.look {
+        if let Some(look) = &self.0 {
             let _ = look.try_send(()); // full when it is still at it
         }
     }
+}
 
-    /// Takes what the thread has found. True when it is something new.
-    fn take_results(&mut self) -> bool {
-        let Some(ids) = lock(&self.found).take() else {
+impl State {
+    /// Takes what a thread has found. True when it is something new.
+    fn take_results(&mut self, shared: &Shared) -> bool {
+        let Some(ids) = lock(&shared.windowed).clone() else {
             return false;
         };
-        self.resort |= self.windowed.is_empty(); // the first answer
+        let first = !std::mem::replace(&mut self.looked, true);
+        if !first && ids == self.windowed {
+            return false;
+        }
+        self.resort |= first;
         self.had_window.extend(&ids);
         self.windowed = ids;
         self.changed = !self.paused;
         self.old |= self.paused;
         true
     }
+}
+
+// --- The programs of Windows ---
+
+/// Whether the lists leave out the programs of Windows. They do until the user wants something
+/// else: nobody ends one by mistake then.
+pub fn hides_windows(shared: &Shared) -> bool {
+    lock(&shared.settings)
+        .get(HIDE_KEY)
+        .is_none_or(|v| v != "0")
+}
+
+pub fn hide_windows(shared: &Shared, on: bool) {
+    store(shared, HIDE_KEY, if on { "1" } else { "0" });
+}
+
+pub(super) fn store(shared: &Shared, key: &str, value: &str) {
+    // It holds for this run also when it cannot be stored.
+    lock(&shared.settings).insert(key.into(), value.into());
+    if let Some(writer) = shared.writer.get() {
+        let _ = writer.send(WriterMsg::Setting(key.into(), value.into()));
+    }
+}
+
+/// The check box for it, 28 high, with its right end at `right`. Returns its left end.
+pub fn draw_hide(
+    g: &mut Gfx,
+    ui: &mut Ui,
+    id: u32,
+    (right, y): (f32, f32),
+    on: bool,
+    t: &Theme,
+) -> f32 {
+    let w = g.text_width(HIDE_TEXT, TEXT).ceil() + 29.0;
+    let at = rect(right - w, y, w, 28.0);
+    kit::check(g, ui, id, at, HIDE_TEXT, on, t);
+    at.x
+}
+
+/// What stands for `n` of them.
+pub fn windows_text(n: usize) -> String {
+    let many = if n == 1 { "" } else { "s" };
+    format!("Windows, {n} program{many}")
 }
 
 // --- Drawing ---
@@ -994,151 +1734,173 @@ fn sort_name(by: SortBy, measure: Measure) -> &'static str {
     match by {
         SortBy::Measure => measure_name(measure),
         SortBy::Publisher => "Publisher",
-        SortBy::AppType => "App Type",
+        SortBy::AppType => "App type",
+        SortBy::Priority => "CPU priority",
     }
 }
 
 fn group_name(kind: AppKind) -> &'static str {
     match kind {
         AppKind::App => "Apps",
-        AppKind::Background => "Background Processes",
+        AppKind::Background => "Background processes",
         AppKind::Windows => "Windows",
     }
 }
 
-const TEXT: Font = font(14, 400);
-const COUNT: Font = font(12, 500);
-/// Between the left edge of the list and the icons, and the right edge and the values.
+/// Between the right edge of the list and the values, where the search line has its own.
 const PAD: f32 = 8.0;
+/// Below this width the list saves room.
+const NARROW: f32 = 700.0;
 
 /// The rows, in `r`. The search and sort line above them is `Monitor::layout.search`.
 pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     m.list.drawn = true;
-    if m.list.look.is_none() {
+    if !m.list.looker.started() {
         // The first frame does not wait for a tick.
         m.list.old = true;
-        m.list.look_for_windows(&m.shared);
+        m.list.looker.look(&m.shared);
+    }
+    let asks = dialog::CHECK..dialog::BUTTON + 0x10;
+    let asking = ui.menu.is_some() || ui.focus.is_some_and(|id| asks.contains(&id));
+    if std::mem::replace(&mut m.list.asking, asking) && !asking {
+        // Over the list, the next click may follow at once.
+        match m.list.pointer {
+            Some(_) => m.list.used = Some(Instant::now()),
+            None => _ = m.list.let_go(),
+        }
     }
     update(m);
+    let r = table::arrange(m, g, r);
     let search = m.layout.search;
     let (view, waiting) = (m.view, m.list.moment.is_some());
+    own::draw_head(m, g, ui, r, t);
     let s = &mut m.list;
     if let Some(id) = s.grab.take() {
         ui.focus = Some(id);
         ui.keyboard |= id != SEARCH_ID;
     }
     s.draw_search(g, ui, search, view.measure, t);
-    if take(&mut s.reveal) {
-        if let Some(at) = s.line_of(s.selected) {
+    // A row that something has led to can still be on its way from the history.
+    if !waiting && take(&mut s.reveal) {
+        if let Some(at) = s.spot() {
             // With the heading, if it is the first row.
             let first = s.stops().next().is_some_and(|f| f.0 == at);
-            let top = if first { 0.0 } else { at as f32 * ROW_H };
+            let top = if first { 0.0 } else { s.top(at) };
             s.scroll.set(r, s.height());
-            s.scroll.reveal(top, (at + 1) as f32 * ROW_H);
+            // With its buttons and processes, if it is open.
+            let mut end = at + 1;
+            while !s.table.on
+                && (s.lines.get(end)).is_some_and(|l| {
+                    matches!(
+                        l,
+                        Line::Actions(_) | Line::Dump | Line::Proc(..) | Line::MoreProcs(_)
+                    )
+                })
+            {
+                end += 1;
+            }
+            s.scroll.reveal(top, s.top(end));
         }
     }
     s.scroll.set(r, s.height());
+    table::draw_head(m, g, ui, r, t);
+    let s = &mut m.list;
     if s.lines.is_empty() {
-        let text = if !s.rows.is_empty() {
-            format!("No app matches \u{201C}{}\u{201D}", s.search.text.trim())
-        } else if waiting {
-            "Reading history".into()
+        let query = s.search.text.trim();
+        let found_none = format!("No app matches \u{201C}{query}\u{201D}");
+        let (what, button) = if !s.rows.is_empty() {
+            ((found_none.as_str(), ""), Some((RESET, "Clear search")))
+        } else if waiting || s.own.is_some() && s.asked.is_some() {
+            (("Reading history", ""), None)
+        } else if let Some(own) = s
+            .own
+            .as_ref()
+            .filter(|_| view.pinned.is_none() || s.failed.is_none())
+        {
+            (own::nothing(own, &view), None)
         } else if view.pinned.is_some() && s.failed.is_some() {
-            "History cannot be read now".into()
+            let more = "Its file cannot be used now. This tries again by itself.";
+            (("The history cannot be read", more), None)
         } else if view.pinned.is_some() {
-            "No apps were recorded at this time".into()
+            let more = "The PC may have been off, or recording was paused.";
+            (("No apps were recorded at this time", more), None)
         } else {
-            "Waiting for values from Windows".into()
+            (("Waiting for values from Windows", ""), None)
         };
-        let h = ROW_H.min(r.h);
-        if h > 0.0 {
-            let at = rect(r.x + PAD, r.y, r.w - 2.0 * PAD, h);
-            g.text(&text, at, TEXT, t.text_secondary, Align::Left);
-            ui.add(Widget::new(NOTE, Role::Text, at, text));
-        }
+        parts::say(g, ui, NOTE, r, what, button, t);
         return;
     }
-    s.draw_rows(g, ui, r, view.measure, t);
+    let shared = m.shared.clone();
+    if m.list.table.on {
+        table::draw_rows(m, g, ui, r, t);
+        m.list.scroll.draw(g, ui, BAR, t);
+        return;
+    }
+    let s = &mut m.list;
+    s.draw_rows(g, ui, r, (view.measure, &shared), t);
     s.scroll.draw(g, ui, BAR, t);
 }
 
 /// Where the things at the right of a row go.
 struct Columns {
-    graph: Rect,
+    /// The bar with the share of the whole: its left end and its width.
+    bar: (f32, f32),
     /// Right end of the value.
     right: f32,
 }
 
+/// The columns of a list in `r`.
+fn columns(g: &mut Gfx, r: Rect, measure: Measure) -> Columns {
+    // The widest value that is common: the bars stay in one column when values change.
+    let room = match measure {
+        Measure::Cpu | Measure::Gpu | Measure::Temp => "88.8%",
+        Measure::Mem => "888 MB",
+        Measure::Disk | Measure::Net => "888 MB/s",
+        Measure::Procs => "888",
+        Measure::Power => "~88.8 W",
+    };
+    let w = if r.w < NARROW { 64.0 } else { 130.0 };
+    let right = r.x + r.w - PAD;
+    let room = g.text_width(room, font(13, 700)).ceil() + 1.0;
+    Columns {
+        bar: (right - room - 16.0 - w, w),
+        right,
+    }
+}
+
 impl State {
     fn draw_search(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, measure: Measure, t: &Theme) {
-        // Sort control, at the right.
-        let by = sort_name(self.by, measure);
-        let text = format!("Sort by: {by}");
-        let text_w = g.text_width(&text, TEXT).ceil() + 1.0;
-        let w = text_w + 34.0;
-        let sort = rect(r.x + r.w - w + 4.0, r.y, w, r.h);
-        let open = ui.menu.as_ref().is_some_and(|m| m.owner == SORT);
-        let hot = open || ui.hot == Some(SORT);
-        if hot {
-            g.rrect(sort, r.h / 2.0, Some(t.search), edge(t));
-        }
-        let ink = if hot { t.text } else { t.text_secondary };
-        let at = rect(sort.x + 10.0, r.y, text_w, r.h);
-        g.text(&text, at, TEXT, ink, Align::Left);
-        let arrow = rect(at.x + text_w + 5.0, r.y + r.h / 2.0 - 6.0, 12.0, 12.0);
-        g.icon("alt_arrow_down", arrow, ink);
-
-        let mut end = sort.x - 8.0;
+        let text = match self.table.on {
+            true => "Columns".into(),
+            false => format!("Sort by: {}", sort_name(self.by, measure)),
+        };
+        let w = kit::choice_width(g, &text);
+        let sort = rect(r.x + r.w - w, r.y + 2.0, w, 28.0);
+        let mut end = draw_hide(g, ui, HIDE, (sort.x - 12.0, sort.y), self.hide, t) - 12.0;
         let paused = self.paused.then(|| {
-            let w = g.text_width("Paused", COUNT).ceil() + 1.0;
-            let pill = rect(end - w - 34.0, r.y + 3.0, w + 34.0, r.h - 6.0);
-            g.rrect(pill, pill.h / 2.0, Some(t.accent), None);
-            let icon = rect(pill.x + 9.0, pill.y + pill.h / 2.0 - 6.0, 12.0, 12.0);
+            let w = g.text_width("Paused", COUNT).ceil() + 35.0;
+            let pill = rect(end - w, r.y + 4.0, w, 24.0);
+            g.rrect(pill, 12.0, Some(t.accent), None);
+            let icon = rect(pill.x + 9.0, pill.y + 6.0, 12.0, 12.0);
             g.icon("pause", icon, t.on_accent);
-            let at = rect(icon.x + 16.0, pill.y, w, pill.h);
+            let at = rect(icon.x + 16.0, pill.y, w - 25.0, pill.h);
             g.text("Paused", at, COUNT, t.on_accent, Align::Left);
-            end = pill.x - 8.0;
+            end = pill.x - parts::GAP;
             pill
         });
-
-        let mut field = rect(r.x, r.y, (end - r.x).clamp(0.0, 400.0), r.h);
-        let clear = (!self.search.text.is_empty()).then(|| {
-            field.w -= 28.0;
-            let at = rect(field.x + field.w + 5.0, r.y + 3.0, 22.0, 22.0);
-            if ui.hot == Some(CLEAR) {
-                g.rrect(at, 11.0, Some(t.nav_pill), edge(t));
-            }
-            let icon = rect(at.x + 4.0, at.y + 4.0, 14.0, 14.0);
-            g.icon("close", icon, t.text);
-            at
-        });
-        let focused = ui.focus == Some(SEARCH_ID);
-        if focused || ui.hot == Some(SEARCH_ID) {
-            g.rrect(field, r.h / 2.0, Some(t.search), edge(t));
-        }
-        let icon = rect(r.x + PAD, r.y + r.h / 2.0 - 8.0, 16.0, 16.0);
-        g.icon("magnifier", icon, t.text_secondary);
-        let line = rect(r.x + 32.0, r.y, (field.w - 40.0).max(0.0), r.h);
-        self.search.draw(g, line, "Search", focused, t);
-
-        ui.add(Widget {
-            value: self.search.text.clone(),
-            ..Widget::new(SEARCH_ID, Role::Edit, field, "Search apps")
-        });
-        if let Some(at) = clear {
-            ui.add(Widget {
-                action: CLEAR,
-                ..Widget::new(CLEAR, Role::Button, at, "Clear search")
-            });
-        }
+        let field = rect(r.x, r.y, (end - r.x).max(0.0), r.h);
+        let words = match self.table.on {
+            true => ("magnifier", "Search name, publisher or PID", "Search apps"),
+            false => ("magnifier", "Search", "Search apps"),
+        };
+        parts::field(g, ui, SEARCH_ID, field, &self.search, words, CLEAR, t);
         if let Some(at) = paused {
             ui.add(Widget::new(PAUSED, Role::Text, at, "The list is paused"));
         }
-        ui.add(Widget {
-            action: SORT,
-            expanded: Some(false),
-            ..Widget::new(SORT, Role::Button, sort, text)
-        });
+        if self.table.on {
+            return self.table.draw_choice(g, ui, sort, t);
+        }
+        kit::choice(g, ui, SORT, sort, &text, text.clone(), t);
         if take(&mut self.menu) {
             let item = |(i, by): (usize, &SortBy)| {
                 let action = SORT_BY + i as u32;
@@ -1155,69 +1917,195 @@ impl State {
         }
     }
 
+    /// The open row and what is below it belong together: one ground for all of it.
+    fn draw_open_ground(&self, g: &mut Gfx, r: Rect, t: &Theme) {
+        let Some(at) = self.open.and_then(|app| self.line_of(Some(app))) else {
+            return;
+        };
+        let end = (at + 1..self.lines.len()).find(|i| {
+            let line = self.lines[*i];
+            line.height() == ROW_H
+                && !matches!(line, Line::Actions(_) | Line::Dump | Line::MoreProcs(_))
+        });
+        let end = end.unwrap_or(self.lines.len());
+        let y = parts::snap(g, r.y + self.top(at) - self.scroll.y);
+        let ground = rect(
+            r.x - parts::BLEED,
+            y + 1.0,
+            r.w + parts::BLEED + 5.0,
+            self.top(end) - self.top(at) + 6.0,
+        );
+        g.rrect(ground, 8.0, Some(faded(t.text, 0.04)), edge(t));
+    }
+
     /// Draws the lines in view.
-    fn draw_rows(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, measure: Measure, t: &Theme) {
-        // The widest value that is common: the graphs stay in one column when values change.
-        let room = match measure {
-            Measure::Cpu | Measure::Gpu | Measure::Temp => "88.8%",
-            Measure::Mem => "888 MB",
-            Measure::Disk | Measure::Net => "888 MB/s",
-            Measure::Procs => "888",
-            Measure::Power => "88.8 W",
-        };
-        let (gap, w) = if r.w < 700.0 {
-            (12.0, 48.0)
-        } else {
-            (24.0, 64.0)
-        };
-        let right = r.x + r.w - PAD;
-        let room = (g.text_width(room, font(13, 700)).ceil() + 22.0).max(42.0);
-        let columns = Columns {
-            graph: rect(right - room - gap - w, 0.0, w, 23.0),
-            right,
-        };
-        // Pale, so that the names and values stand out.
-        let mut pale = t.clone();
-        if !high_contrast_theme(t) {
-            pale.accent = mix(t.bg_bottom, t.accent, 0.6);
-        }
-        g.push_clip(r);
-        for at in visible_rows(self.scroll.y, r.h, self.lines.len()) {
-            // On whole pixels, or icons and thin lines get soft.
-            let y = r.y + at as f32 * ROW_H - self.scroll.y;
-            let y = (y * g.scale()).round() / g.scale();
-            let all = rect(r.x, y, r.w, ROW_H);
+    fn draw_rows(
+        &mut self,
+        g: &mut Gfx,
+        ui: &mut Ui,
+        r: Rect,
+        (measure, shared): (Measure, &Shared),
+        t: &Theme,
+    ) {
+        let columns = columns(g, r, measure);
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let now = now.map_or(0, |d| d.as_secs() as i64);
+        // Below the name of the row.
+        let indent = r.x + INDENT;
+        g.push_clip(rect(r.x - parts::BLEED, r.y, r.w + 2.0 * parts::BLEED, r.h));
+        self.draw_open_ground(g, r, t);
+        for at in visible_rows(self.scroll.y, r.h, &self.tops) {
+            let line = self.lines[at];
+            let h = line.height();
+            let y = parts::snap(g, r.y + self.top(at) - self.scroll.y);
+            let all = rect(r.x, y, r.w, h);
             let top = y.max(r.y);
-            let seen = rect(r.x, top, r.w, (y + ROW_H).min(r.y + r.h) - top);
+            let seen = parts::row(rect(r.x, top, r.w, (y + h).min(r.y + r.h) - top));
             if seen.h <= 0.0 {
                 continue;
             }
-            match self.lines[at] {
+            // A button, where it is in view.
+            let cut = |a: Rect| {
+                let top = a.y.max(r.y);
+                rect(a.x, top, a.w, (a.y + a.h).min(r.y + r.h) - top)
+            };
+            match line {
                 Line::Head(kind) => {
                     let name = group_name(kind);
-                    let at = rect(r.x + PAD, y, r.w - 2.0 * PAD, ROW_H);
-                    g.text(name, at, font(14, 700), t.text, Align::Left);
+                    let at = rect(r.x, y, r.w, ROW_H);
+                    g.text(name, at, HEADING, t.text_secondary, Align::Left);
                     ui.add(Widget::new(HEAD + kind as u32, Role::Text, seen, name));
                 }
                 Line::Row(i) => {
                     let row = &self.rows[i];
                     let id = LIST_ROWS.start + row.app;
-                    if ui.focus == Some(id) {
-                        let fill = rect(all.x, y + 1.0, all.w, ROW_H - 2.0);
-                        g.rrect(fill, 8.0, Some(t.tab_idle), edge(t));
-                    }
-                    let blind = self.snap.unknown.gpu_apps.contains(&row.app);
-                    let points = if measure == Measure::Gpu && blind {
-                        Vec::new()
-                    } else {
-                        self.minis.points(row.app)
-                    };
-                    draw_row(g, ui, all, &columns, row, measure, (&points, &pale), t);
+                    let chosen = ui.focus == Some(id) && self.open != Some(row.app);
+                    parts::ground(g, ui, id, all, chosen, t);
+                    let uses = activity_icons(&row.activity, now);
+                    // Only where it is not said by the line above it.
+                    let marked = self.hide
+                        && row.kind == AppKind::Windows
+                        && (!self.show_windows || !self.search.text.trim().is_empty());
+                    let line = (row, &uses[..], marked);
+                    let sums = self.own.as_ref().is_some_and(|o| o.sums);
+                    let unit = (measure, sums);
+                    draw_row(g, ui, all, &columns, line, (unit, self.whole), t);
                     ui.add(Widget {
-                        value: spoken(row, measure),
+                        action: id,
+                        value: spoken(row, &uses, unit),
                         selected: self.selected == Some(row.app),
                         ..Widget::new(id, Role::ListItem, seen, row.name.clone())
                     });
+                    set_expanded(ui, self.open == Some(row.app));
+                }
+                Line::Actions(i) => {
+                    let row = &self.rows[i];
+                    let pause = if row.state.paused {
+                        ("Resume", Verb::Resume)
+                    } else {
+                        ("Suspend", Verb::Suspend)
+                    };
+                    let set = Verb::Priority(Some(Prio::Normal));
+                    // One that is set can be taken away.
+                    let fixed = |why: Option<String>| why.filter(|_| row.state.prio.is_none());
+                    let buttons = [
+                        (END, "End", why_not(shared, row.app, Verb::Kill)),
+                        (SUSPEND, pause.0, why_not(shared, row.app, pause.1)),
+                        (PRIORITY, "Priority", fixed(why_not(shared, row.app, set))),
+                        (DETAILS, "Details", None),
+                    ];
+                    let mut x = indent;
+                    let mut reason = None;
+                    for (id, text, why) in buttons {
+                        let w = kit::button_width(g, text);
+                        let at = rect(x, y + 4.0, w, 28.0);
+                        kit::button(g, ui, id, at, text, Look::Plain, why.is_none(), t);
+                        if let Some(widget) = ui.widgets.last_mut() {
+                            widget.name = format!("{text}: {}", row.name);
+                            widget.value = why.clone().unwrap_or_default();
+                            widget.rect = cut(at);
+                            if id == PRIORITY {
+                                widget.expanded = Some(false);
+                                self.anchor = at;
+                            }
+                        }
+                        reason = reason.or(why);
+                        x += w + 8.0;
+                    }
+                    // Why a button is gray, or else how the app did in the time shown.
+                    let room = rect(x + 8.0, y, (columns.right - x - 8.0).max(0.0), ROW_H);
+                    if let Some(why) = reason {
+                        g.text(&why, room, SMALL, t.text_secondary, Align::Left);
+                    } else if room.w >= columns.bar.1 {
+                        let blind = self.snap.unknown.gpu_apps.contains(&row.app);
+                        if measure != Measure::Gpu || !blind {
+                            let area = rect(columns.bar.0, y + 6.0, columns.bar.1, 23.0);
+                            draw_mini(g, area, &self.minis.points(row.app), measure, t);
+                        }
+                    }
+                }
+                Line::Dump => {
+                    if let Some(status) = &self.procs.dump {
+                        let at = rect(indent, y, (columns.right - indent).max(0.0), h);
+                        let from = ui.widgets.len();
+                        procs::draw_dump(g, ui, (DUMP, DUMP_STOP), at, status, t);
+                        for widget in &mut ui.widgets[from..] {
+                            widget.rect = cut(widget.rect);
+                        }
+                    }
+                }
+                Line::Proc(i, depth) => {
+                    let Some(p) = self.procs.lines.get(i) else {
+                        continue;
+                    };
+                    let id = LIST_PROCS.start + p.key.pid;
+                    let at = rect(indent, y, (columns.right - indent).max(0.0), h);
+                    procs::draw(g, ui, id, (at, cut(at)), (p, depth), (measure, false), t);
+                }
+                Line::MoreProcs(n) => {
+                    let text = if self.all_procs {
+                        "Show fewer".to_string()
+                    } else {
+                        format!("Show all {n} processes")
+                    };
+                    let w = parts::plain_width(g, &text);
+                    // Its text begins where those above it do.
+                    let at = rect(indent - 8.0, y + 2.0, w, 28.0);
+                    parts::plain(g, ui, ALL_PROCS, at, &text, None, text.clone(), t);
+                    if let Some(widget) = ui.widgets.last_mut() {
+                        widget.rect = cut(at);
+                    }
+                }
+                Line::Quiet(n) => {
+                    let many = if n == 1 { "app" } else { "apps" };
+                    let verb = if self.show_quiet { "Hide" } else { "Show" };
+                    let text = format!("{verb} {n} quiet {many}");
+                    let look = (TEXT, t.text_secondary);
+                    draw_fold(g, ui, (QUIET, self.show_quiet), all, &text, look, t);
+                    ui.add(Widget {
+                        action: QUIET,
+                        ..Widget::new(QUIET, Role::Button, seen, text)
+                    });
+                    set_expanded(ui, self.show_quiet);
+                }
+                Line::Windows => {
+                    let (n, sum) = self.left_out();
+                    let sums = self.own.as_ref().is_some_and(|o| o.sums);
+                    let unit = (measure, sums);
+                    let look = match self.windows_first {
+                        true => (NAME, t.text),
+                        false => (TEXT, t.text_secondary),
+                    };
+                    let text = windows_text(n);
+                    draw_fold(g, ui, (WINDOWS, self.show_windows), all, &text, look, t);
+                    draw_value(g, all, &columns, sum, (unit, self.whole), look.1, t);
+                    let value = sum.map_or("unknown".into(), |v| unit_text(unit, v));
+                    ui.add(Widget {
+                        action: WINDOWS,
+                        value: format!("{} {value}", measure_name(measure)),
+                        ..Widget::new(WINDOWS, Role::Button, seen, text)
+                    });
+                    set_expanded(ui, self.show_windows);
                 }
             }
         }
@@ -1225,12 +2113,197 @@ impl State {
     }
 }
 
+/// A line that stands for other rows: an arrow that says whether they are shown, and its text.
+fn draw_fold(
+    g: &mut Gfx,
+    ui: &Ui,
+    (id, open): (u32, bool),
+    r: Rect,
+    text: &str,
+    (font, ink): (Font, Color),
+    t: &Theme,
+) {
+    parts::ground(g, ui, id, r, ui.focus == Some(id), t);
+    let icon = if open {
+        "alt_arrow_down"
+    } else {
+        "alt_arrow_right"
+    };
+    g.icon(
+        icon,
+        rect(r.x + 3.0, r.y + r.h / 2.0 - 7.0, 14.0, 14.0),
+        ink,
+    );
+    let at = rect(r.x + INDENT, r.y, (r.w - INDENT).max(0.0), r.h);
+    g.text(text, at, font, ink, Align::Left);
+}
+
+/// Whether the last widget is open in place. `Ui::add` takes `expanded` for that of a menu.
+fn set_expanded(ui: &mut Ui, open: bool) {
+    if let Some(w) = ui.widgets.last_mut() {
+        w.expanded = Some(open);
+    }
+}
+
+/// What is in force for an app, in words for `draw_marks` and for a screen reader.
+pub fn state_marks(state: &control::State) -> Vec<&'static str> {
+    let prio = state.prio.map(|p| match p {
+        Prio::Low => "Low priority",
+        Prio::BelowNormal => "Below normal priority",
+        Prio::Normal => "Normal priority",
+        Prio::AboveNormal => "Above normal priority",
+        Prio::High => "High priority",
+    });
+    [
+        state.paused.then_some(match state.partly {
+            true => "Partly suspended",
+            false => "Suspended",
+        }),
+        // `Some(false)` is only wanted: another program took it out of Windows.
+        (state.disabled == Some(true)).then_some("Disabled"),
+        (state.blocked == Some(true)).then_some("No network"),
+        [state.disabled, state.blocked]
+            .contains(&Some(false))
+            .then_some("Rule removed"),
+        prio,
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// One thing an app uses or has used a short time ago.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Use {
+    pub icon: &'static str,
+    /// For a screen reader.
+    pub text: &'static str,
+    /// It is in use now.
+    pub now: bool,
+}
+
+/// What an app uses now or has used in the last hour, of the things that are worth a mark in
+/// every list: nearly every app uses the network, so that is only in the details and in the filter
+/// of the Apps page. `last` is its entry in `Shared::activity`, `now` in Unix seconds.
+pub fn activity_icons(last: &[i64; 4], now: i64) -> Vec<Use> {
+    let all = [
+        (
+            Activity::Mic,
+            "microphone",
+            ["uses the microphone", "used the microphone"],
+        ),
+        (
+            Activity::Camera,
+            "camera",
+            ["uses the camera", "used the camera"],
+        ),
+        (
+            Activity::Location,
+            "map_point",
+            ["uses your location", "used your location"],
+        ),
+    ];
+    let one = |(kind, icon, text): (Activity, &'static str, [&'static str; 2])| {
+        let last = last[kind as usize];
+        let current = last == i64::MAX;
+        (current || last > 0 && now.saturating_sub(last) <= RECENT).then_some(Use {
+            icon,
+            text: text[usize::from(!current)],
+            now: current,
+        })
+    };
+    all.into_iter().filter_map(one).collect()
+}
+
+/// Draws `words` one after the other from `x` on, with their middle at `mid`. Those that would
+/// go past `end` become a number. Returns where it ends, which is `x` when there are none.
+pub fn draw_marks(g: &mut Gfx, (x, mid): (f32, f32), end: f32, words: &[&str], t: &Theme) -> f32 {
+    let mut at = x;
+    for (i, word) in words.iter().enumerate() {
+        let left = words.len() - i;
+        let more = format!("+{left}");
+        // Room for the number, unless this is the last one.
+        let rest = if left > 1 { 34.0 } else { 0.0 };
+        let fits = at + parts::mark_width(g, word) + rest <= end;
+        let text = if fits { word } else { more.as_str() };
+        if fits || at + parts::mark_width(g, text) <= end {
+            at = parts::mark(g, (at, mid), text, t) + MARK_GAP;
+        }
+        if !fits {
+            break;
+        }
+    }
+    if at > x {
+        at - MARK_GAP
+    } else {
+        x
+    }
+}
+
+const MARK_GAP: f32 = 6.0;
+
+/// Width that `draw_activity` needs.
+pub fn activity_width(uses: &[Use]) -> f32 {
+    uses.len() as f32 * 28.0
+}
+
+/// Draws the icons with their right end at `right` and their middle at `mid`. What is in use now
+/// has the accent and a circle around it.
+pub fn draw_activity(g: &mut Gfx, (right, mid): (f32, f32), uses: &[Use], t: &Theme) {
+    let snap = |v: f32| (v * g.scale()).round() / g.scale();
+    let (mut x, y) = (snap(right - activity_width(uses)), snap(mid - 8.0));
+    for one in uses {
+        let ink = if one.now { t.accent } else { t.text_secondary };
+        if one.now {
+            let ring = rect(x + 1.0, y - 5.0, 26.0, 26.0);
+            g.rrect(ring, 13.0, Some(faded(t.accent, 0.14)), edge(t));
+        }
+        g.icon(one.icon, rect(x + 6.0, y, 16.0, 16.0), ink);
+        x += 28.0;
+    }
+}
+
+/// Width that `draw_marks` needs for all of `words`.
+pub fn marks_width(g: &mut Gfx, words: &[&str]) -> f32 {
+    let all: f32 = words
+        .iter()
+        .map(|w| parts::mark_width(g, w) + MARK_GAP)
+        .sum();
+    (all - MARK_GAP).max(0.0)
+}
+
+/// The marks and icons of a row for a screen reader, each after a comma.
+pub fn spoken_marks(state: &control::State, uses: &[Use]) -> String {
+    let mut out = String::new();
+    for mark in state_marks(state) {
+        out = format!("{out}, {}", mark.to_lowercase());
+    }
+    for one in uses {
+        let when = if one.now { "now" } else { "in the last hour" };
+        out = format!("{out}, {} {when}", one.text);
+    }
+    out
+}
+
+/// The value of a row. With `sums` it is not per second.
+fn unit_text((measure, sums): (Measure, bool), v: u64) -> String {
+    if sums {
+        fmt::bytes(v)
+    } else {
+        app_text(measure, v)
+    }
+}
+
 /// What a screen reader says after the name.
-fn spoken(row: &RowVm, measure: Measure) -> String {
-    let value = row.value.map_or("unknown".into(), |v| app_text(measure, v));
+fn spoken(row: &RowVm, uses: &[Use], unit: (Measure, bool)) -> String {
+    let measure = unit.0;
+    let value = row.value.map_or("unknown".into(), |v| unit_text(unit, v));
     let mut out = format!("{} {value}", measure_name(measure));
     if !row.publisher.is_empty() {
         out = format!("{out}, {}", row.publisher);
+    }
+    if row.kind == AppKind::Windows {
+        out += ", part of Windows";
     }
     if measure != Measure::Procs && row.procs > 0 {
         let many = if row.procs == 1 { "" } else { "es" };
@@ -1239,79 +2312,149 @@ fn spoken(row: &RowVm, measure: Measure) -> String {
     if !row.running {
         out += ", not running now";
     }
-    out
+    out + &spoken_marks(&row.state, uses)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The graph of an app in the time shown, small.
+fn draw_mini(g: &mut Gfx, area: Rect, points: &[Pt], measure: Measure, t: &Theme) {
+    if points.is_empty() {
+        return;
+    }
+    // Pale, so that the names and values stand out.
+    let mut pale = t.clone();
+    if !high_contrast_theme(t) {
+        pale.accent = mix(t.bg_bottom, t.accent, 0.6);
+    }
+    let high = points.iter().map(|p| p.avg).fold(0.0, f64::max);
+    // Small values stay small, and memory that does not change is no full block.
+    let top = match measure {
+        Measure::Cpu | Measure::Gpu | Measure::Temp => (high * 1.1).clamp(300.0, 10_000.0),
+        Measure::Disk | Measure::Net => (high * 1.1).max(65_536.0),
+        Measure::Mem | Measure::Procs => (high * 1.5).max(1.0),
+        Measure::Power => (high * 1.1).max(50.0),
+    };
+    // Memory is in KiB here: with its own measure the graph would take it for a percentage.
+    let kind = match measure {
+        Measure::Mem => Measure::Procs,
+        Measure::Temp => Measure::Cpu,
+        other => other,
+    };
+    graph::draw(
+        g,
+        area,
+        points,
+        &Scale {
+            kb: None,
+            top,
+            mid: None,
+        },
+        kind,
+        1,
+        &pale,
+    );
+}
+
+/// The value at the right end of a line, and its share of the whole as a bar.
+fn draw_value(
+    g: &mut Gfx,
+    r: Rect,
+    columns: &Columns,
+    value: Option<u64>,
+    (unit, whole): ((Measure, bool), Option<u64>),
+    ink: Color,
+    t: &Theme,
+) {
+    let level = value.map_or(0, |v| match unit {
+        (_, true) => 0,
+        (measure, _) => heat(measure, v),
+    });
+    let text = value.map_or("\u{2013}".into(), |v| unit_text(unit, v));
+    let value_font = font(13, [400, 500, 700][level]);
+    let (bar_x, bar_w) = columns.bar;
+    let at = rect(bar_x + bar_w, r.y, columns.right - bar_x - bar_w, r.h);
+    g.text(&text, at, value_font, ink, Align::Right);
+
+    // Share of the whole. Nothing where one of the two is not known.
+    if let (Some(v), Some(whole)) = (value, whole) {
+        let track = rect(bar_x, parts::snap(g, r.y + r.h / 2.0 - 2.0), bar_w, 4.0);
+        g.rrect(track, 2.0, Some(faded(t.text, 0.08)), edge(t));
+        let part = (v as f32 / whole as f32).clamp(0.0, 1.0) * bar_w;
+        if v > 0 {
+            // What is there is seen.
+            let fill = rect(bar_x, track.y, part.max(2.0), 4.0);
+            g.rrect(fill, 2.0, Some(t.accent), None);
+        }
+    }
+}
+
+/// Icon, name, what is out of the ordinary, the share of the whole as a bar, and the value. The
+/// rest is in the open row and in the details. `marked` says that it is a program of Windows.
+/// Returns whether there was room for the activity icons and for "Unsigned" or "Windows".
 fn draw_row(
     g: &mut Gfx,
     ui: &mut Ui,
     r: Rect,
     columns: &Columns,
-    row: &RowVm,
-    measure: Measure,
-    (points, pale): (&[Pt], &Theme),
+    (row, uses, marked): (&RowVm, &[Use], bool),
+    unit: ((Measure, bool), Option<u64>),
     t: &Theme,
-) {
+) -> (bool, bool) {
     let mid = r.y + r.h / 2.0;
+    draw_value(g, r, columns, row.value, unit, t.text, t);
 
-    // Value.
-    let level = row.value.map_or(0, |v| heat(measure, v));
-    let text = row
-        .value
-        .map_or("\u{2013}".into(), |v| app_text(measure, v));
-    let value_font = font(13, [400, 500, 700][level]);
-    let w = (g.text_width(&text, value_font).ceil() + 22.0).max(42.0);
-    let pill = rect(columns.right - w, mid - 14.0, w, 28.0);
-    let fill = mix(t.value_pill, t.text, [0.0, 0.06, 0.13][level]);
-    g.rrect(pill, 14.0, Some(fill), edge(t));
-    g.text(&text, pill, value_font, t.text, Align::Center);
-
-    // Mini graph.
-    let area = Rect {
-        y: r.y + 8.0,
-        ..columns.graph
-    };
-    if !points.is_empty() {
-        let high = points.iter().map(|p| p.avg).fold(0.0, f64::max);
-        // Small values stay small, and memory that does not change is no full block.
-        let top = match measure {
-            Measure::Cpu | Measure::Gpu | Measure::Temp => (high * 1.1).clamp(300.0, 10_000.0),
-            Measure::Disk | Measure::Net => (high * 1.1).max(65_536.0),
-            Measure::Mem | Measure::Procs => (high * 1.5).max(1.0),
-            Measure::Power => (high * 1.1).max(50.0),
-        };
-        // Memory is in KiB here: with its own measure the graph would take it for a percentage.
-        let kind = match measure {
-            Measure::Mem => Measure::Procs,
-            Measure::Temp => Measure::Cpu,
-            other => other,
-        };
-        graph::draw(g, area, points, &Scale { top, mid: None }, kind, 1, pale);
+    // From the left: the name, then what is in force and "Unsigned". The icons are at the right.
+    // In a narrow list they go first when there is no room, then "Unsigned".
+    let x = r.x + INDENT;
+    let mut end = columns.bar.0 - 16.0;
+    let icons = activity_width(uses);
+    let wide = r.w >= NARROW;
+    if wide && !uses.is_empty() {
+        draw_activity(g, (end, mid), uses, t);
+        end -= icons + 8.0;
     }
-
-    let x = r.x + PAD;
-    let app = AppLine {
-        app: row.app,
-        name: &row.name,
-        path: &row.path,
-        by: &row.publisher,
-        procs: row.procs,
-        running: row.running,
+    let words = state_marks(&row.state);
+    // With the gap before them.
+    let marks = match words.len() {
+        0 => 0.0,
+        _ => (marks_width(g, &words) + 10.0).min((end - x) * 0.5),
     };
-    kit::app_name(g, ui, rect(x, r.y, area.x - 16.0 - x, r.h), &app, t);
+    let word = match (row.unsigned, marked) {
+        (true, _) => Some("Unsigned"),
+        (_, true) => Some(group_name(AppKind::Windows)),
+        _ => None,
+    };
+    let tag = word.map_or(0.0, |word| parts::mark_width(g, word) + 10.0);
+    let room = (end - x - marks - tag).max(0.0);
+    let line = rect(r.x, r.y, INDENT + room, r.h);
+    let app = (row.app, row.path.as_str(), row.name.as_str());
+    let mut x = parts::app(g, ui, line, app, (NAME, t.text), t);
+    if !words.is_empty() {
+        x = draw_marks(g, (x + 10.0, mid), end, &words, t);
+    }
+    let word = word.filter(|_| x + tag <= end);
+    if let Some(word) = word {
+        x = parts::mark(g, (x + 10.0, mid), word, t);
+    }
+    let icons_shown = wide || x + 8.0 + icons <= end;
+    if !wide && icons_shown {
+        draw_activity(g, (end, mid), uses, t);
+    }
+    (icons_shown, word.is_some())
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::mpsc::{channel, Receiver};
 
     use windows::Win32::UI::Input::KeyboardAndMouse::VK_RIGHT;
 
     use super::*;
-    use crate::recorder::WriterMsg;
+    use crate::facts;
+    use crate::ui::actions::Flow;
+    use crate::ui::axis::Axis;
     use crate::ui::gfx::testutil::*;
-    use crate::ui::theme::{resolve, Accent, Color, Mode};
+
+    use crate::ui::theme::{resolve, Accent, Mode};
 
     const T0: i64 = 1_800_000_000; // a full minute
     const LIST: Rect = Rect {
@@ -1326,6 +2469,9 @@ mod tests {
             app: 0,
             name: name.into(),
             publisher: publisher.into(),
+            unsigned: false,
+            state: control::State::default(),
+            activity: [0; 4],
             path: format!(r"C:\Apps\{name}.exe"),
             kind,
             value,
@@ -1380,7 +2526,7 @@ mod tests {
     }
 
     /// The sampler's part of a tick.
-    fn second(shared: &Shared, t: i64, full: bool, apps: &[Entry]) {
+    pub(crate) fn second(shared: &Shared, t: i64, full: bool, apps: &[Entry]) {
         let mut live = lock(&shared.live);
         live.ring.push_back(row(t, 1, full, apps));
         if live.ring.len() > 330 {
@@ -1465,7 +2611,9 @@ mod tests {
     /// The next question of the list. The time bar asks the others.
     fn asked(rx: &Receiver<WriterMsg>) -> Option<(Query, u64)> {
         rx.try_iter().find_map(|msg| match msg {
-            WriterMsg::Query(Query::Bounds | Query::Graph { .. }, _) => None,
+            WriterMsg::Query(Query::Bounds | Query::BoundsOf { .. } | Query::Graph { .. }, _) => {
+                None
+            }
             WriterMsg::Query(q, id) => Some((q, id)),
             _ => None,
         })
@@ -1509,12 +2657,608 @@ mod tests {
     }
 
     #[test]
+    fn marks_and_icons_say_what_is_true_now() {
+        let mut state = control::State::default();
+        assert_eq!(state_marks(&state), [""; 0]);
+        // Wanted, but Windows does not have it.
+        (state.disabled, state.blocked) = (Some(false), Some(false));
+        assert_eq!(state_marks(&state), ["Rule removed"]);
+        (state.disabled, state.blocked) = (Some(true), Some(true));
+        (state.paused, state.prio) = (true, Some(Prio::High));
+        let all = ["Suspended", "Disabled", "No network", "High priority"];
+        assert_eq!(state_marks(&state), all);
+
+        assert_eq!(activity_icons(&[0; 4], T0), []);
+        // The network is not worth a mark. Microphone now, location an hour ago, camera before.
+        let last = [i64::MAX, i64::MAX, T0 - RECENT - 1, T0 - RECENT];
+        let uses: Vec<_> = activity_icons(&last, T0)
+            .iter()
+            .map(|u| (u.icon, u.now))
+            .collect();
+        assert_eq!(uses, [("microphone", true), ("map_point", false)]);
+
+        let mut row = vm("Notes", "Unsigned", AppKind::App, Some(0));
+        row.state = state;
+        let said = spoken(&row, &activity_icons(&last, T0), (Measure::Cpu, false));
+        assert!(
+            said.contains(", Unsigned, 1 process, suspended, disabled, no network, high priority")
+        );
+        let uses = "uses the microphone now, used your location in the last hour";
+        assert!(said.ends_with(uses), "{said}");
+    }
+
+    #[test]
+    fn rows_have_the_signer_and_what_is_in_force() {
+        let shared = shared(3);
+        second(&shared, T0, true, &cpu(&[30, 20, 10]));
+        for (id, sign) in [(1, Sign::Valid), (2, Sign::Bad)] {
+            let facts = facts::Facts {
+                name: "App".into(),
+                company: "Claimed".into(),
+                signer: "Signer".into(),
+                sign,
+                ..facts::Facts::default()
+            };
+            lock(&shared.apps).set_facts(id, &facts);
+        }
+        let mut m = screen(&shared);
+        let by = |m: &Monitor| -> Vec<_> {
+            let rows = m.list.rows.iter();
+            rows.map(|r| (r.publisher.clone(), r.unsigned)).collect()
+        };
+        let want = [
+            ("Signer", false),
+            ("Unsigned", true),
+            ("Some Company", false),
+        ];
+        assert_eq!(by(&m), want.map(|w| (w.0.to_string(), w.1)));
+
+        // A change shows with the answer, before the next second, and also while Ctrl is held or
+        // the rows keep their place.
+        let prio = |app, prio| {
+            let state = control::State {
+                prio,
+                ..control::State::default()
+            };
+            lock(&shared.rules).apps.insert(app, state);
+            shared.rules_gen.fetch_add(1, Acquire);
+        };
+        let shown = |m: &Monitor| -> Vec<_> { m.list.rows.iter().map(|r| r.state.prio).collect() };
+        key(&mut m, VK_CONTROL);
+        prio(3, Some(Prio::Low));
+        assert!(m.on_event(&Event::QueryDone));
+        update(&mut m);
+        assert_eq!(shown(&m), [None, None, Some(Prio::Low)]);
+        assert!(!m.on_event(&Event::QueryDone));
+        m.on_event(&Event::KeyUp { vk: VK_CONTROL.0 });
+
+        prio(2, Some(Prio::High));
+        m.on_event(&Event::Action(SORT_BY + 3));
+        update(&mut m);
+        assert_eq!(order(&m), [2, 3, 1]);
+        lock(&shared.rules).apps.clear();
+        shared.rules_gen.fetch_add(1, Acquire);
+        update(&mut m);
+        assert_eq!(shown(&m), [None; 3]);
+    }
+
+    /// Draws as the window does, without one.
+    fn drawn(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui) {
+        let t = resolve(Mode::Light, Accent::Teal);
+        g.begin(t.bg_bottom);
+        ui.begin();
+        m.draw(g, ui, rect(0.0, 44.0, 853.0, 843.0), &t);
+        assert!(!g.end());
+    }
+
+    #[test]
+    fn the_menu_is_for_the_app_that_was_drawn_there() {
+        let shared = shared(9);
+        let up = |n: u64| cpu(&(1..=9).map(|i| n + i * 10).collect::<Vec<_>>());
+        let down = |n: u64| cpu(&(1..=9).map(|i| n - i * 10).collect::<Vec<_>>());
+        second(&shared, T0, true, &up(100));
+        let mut m = Monitor::new(shared.clone());
+        let mut flow = Flow::new(&shared);
+        let mut g = Gfx::offscreen(853, 959, 96.0).unwrap();
+        let mut ui = Ui::default();
+        drawn(&mut m, &mut g, &mut ui);
+        for i in 0..2 {
+            settle(&mut m);
+            m.on_event(&Event::Tick);
+            drawn(&mut m, &mut g, &mut ui);
+            // What the user sees and points at.
+            let line = m.layout.list.y + 2.5 * ROW_H;
+            let id = ui.hit(300.0, line).unwrap();
+            let app = id - LIST_ROWS.start;
+            let before = order(&m);
+            assert_eq!(before[2], app);
+
+            // Then the order is turned around, before the click arrives.
+            let t = T0 + 1 + 2 * i as i64;
+            second(&shared, t, true, &down(900));
+            m.on_event(&Event::Tick);
+            settle(&mut m);
+            update(&mut m);
+            assert_ne!(order(&m)[2], app);
+            m.on_event(&Event::Context {
+                id,
+                x: 300.0,
+                y: line,
+            });
+            let cmds = take(&mut m.commands);
+            let [Cmd::AppMenu {
+                app: of,
+                owner,
+                anchor,
+            }] = cmds[..]
+            else {
+                panic!("{cmds:?}");
+            };
+            assert_eq!((of, owner), (app, LIST_ROWS.start + app));
+            let menu = flow.menu(of, owner, anchor).unwrap();
+            let name = format!("App {app:03}");
+            assert_eq!(menu.items[0], MenuItem::note(name));
+
+            // While it is open, the rows stay where they are.
+            drawn(&mut m, &mut g, &mut ui);
+            let now = order(&m);
+            ui.open_menu(menu);
+            settle(&mut m);
+            second(&shared, t + 1, true, &up(100));
+            m.on_event(&Event::Tick);
+            drawn(&mut m, &mut g, &mut ui);
+            assert_eq!(order(&m), now);
+            ui.close_menu();
+            // The same for a dialog, which always has the focus.
+            ui.focus = Some(dialog::BUTTON);
+            settle(&mut m);
+            m.on_event(&Event::Tick);
+            drawn(&mut m, &mut g, &mut ui);
+            assert_eq!(order(&m), now);
+            ui.focus = None;
+        }
+        // A click opens the row in place, and closes it again. It asks for nothing.
+        let app = order(&m)[0];
+        m.on_event(&Event::Action(LIST_ROWS.start + app));
+        assert!(m.commands.is_empty());
+        assert_eq!(m.list.open, Some(app));
+        m.on_event(&Event::Action(LIST_ROWS.start + app));
+        assert_eq!(m.list.open, None);
+    }
+
+    #[test]
+    fn the_open_row_has_its_buttons() {
+        let shared = shared(9);
+        second(
+            &shared,
+            T0,
+            true,
+            &cpu(&[90, 80, 70, 60, 50, 40, 30, 20, 10]),
+        );
+        let mut m = Monitor::new(shared);
+        let mut g = Gfx::offscreen(853, 959, 96.0).unwrap();
+        let mut ui = Ui::default();
+        m.on_event(&Event::Action(LIST_ROWS.start + 2));
+        drawn(&mut m, &mut g, &mut ui);
+        let row = ui.get(LIST_ROWS.start + 2).unwrap();
+        assert_eq!(row.expanded, Some(true));
+        for id in [END, SUSPEND, PRIORITY, DETAILS] {
+            assert!(ui.get(id).unwrap().name.ends_with("App 002"), "{id:x}");
+        }
+        // The arrow keys go on from the row of the button.
+        m.on_event(&Event::Focus(Some(END)));
+        assert!(key(&mut m, VK_DOWN));
+        assert_eq!(m.list.selected, Some(3));
+
+        m.on_event(&Event::Action(DETAILS));
+        assert_eq!(take(&mut m.commands), [Cmd::Open(Panel::App(2))]);
+        m.on_event(&Event::Action(SUSPEND));
+        assert_eq!(take(&mut m.commands), [Cmd::Act(2, Verb::Suspend)]);
+    }
+
+    #[test]
+    fn a_process_has_its_own_menu_and_keys() {
+        let shared = shared(3);
+        second(&shared, T0, true, &cpu(&[90, 80, 70]));
+        let pc = |pid: u32, parent, app, cpu| ProcNow {
+            key: ProcKey { pid, start: 1 },
+            parent,
+            app,
+            cpu,
+            mem_kb: 1,
+            more: None,
+        };
+        // App 2 was started by app 1 and has started 8 processes, one of them of app 3.
+        let mut now = vec![pc(10, 0, 1, 0), pc(20, 10, 2, 0), pc(39, 20, 3, 700)];
+        now.extend((21..28).map(|pid| pc(pid, 20, 2, 0)));
+        lock(&shared.live).proc_now = now;
+        let mut m = Monitor::new(shared);
+        let mut g = Gfx::offscreen(853, 959, 96.0).unwrap();
+        let mut ui = Ui::default();
+        m.on_event(&Event::Action(LIST_ROWS.start + 2));
+        drawn(&mut m, &mut g, &mut ui);
+        let lines = |ui: &Ui| -> Vec<u32> {
+            let ids = ui.widgets.iter().map(|w| w.id);
+            ids.filter(|id| LIST_PROCS.contains(id))
+                .map(|id| id - LIST_PROCS.start)
+                .collect()
+        };
+        // Not what has started it, and the busiest child first.
+        assert_eq!(lines(&ui), [20, 39, 21, 22, 23]);
+        m.on_event(&Event::Action(ALL_PROCS));
+        drawn(&mut m, &mut g, &mut ui);
+        assert_eq!(lines(&ui)[..3], [10, 20, 39]);
+        assert_eq!(lines(&ui).len(), 10);
+
+        let of = |pid| LIST_PROCS.start + pid;
+        let key_of = |pid| ProcKey { pid, start: 1 };
+        m.on_event(&Event::Action(of(21)));
+        let owner = of(21);
+        assert!(
+            matches!(m.commands[..], [Cmd::ProcMenu { app: 2, key, owner: o, .. }]
+            if key == key_of(21) && o == owner)
+        );
+        m.commands.clear();
+        // One of another app leads to that app, and cannot be ended from here.
+        m.on_event(&Event::Action(of(39)));
+        assert_eq!(take(&mut m.commands), [Cmd::Open(Panel::App(3))]);
+        m.on_event(&Event::Focus(Some(of(39))));
+        assert!(key(&mut m, VK_DELETE));
+        assert!(m.commands.is_empty());
+        m.on_event(&Event::Focus(Some(of(21))));
+        assert!(key(&mut m, VK_DELETE));
+        let verb = Verb::KillOne(key_of(21));
+        assert_eq!(take(&mut m.commands), [Cmd::Act(2, verb)]);
+
+        // While the memory of one is saved, that stands above them all, with its button.
+        m.list.procs.dump = Some(dump::Status {
+            pid: 21,
+            written: 1 << 30,
+            expected: 2 << 30,
+        });
+        m.list.relist();
+        drawn(&mut m, &mut g, &mut ui);
+        let (text, stop) = (ui.get(DUMP).unwrap(), ui.get(DUMP_STOP).unwrap());
+        assert_eq!(text.name, "Saving the memory of ID 21");
+        assert_eq!(text.value, "1.0 GB of about 2.0 GB");
+        assert!(stop.rect.h == 28.0 && stop.rect.y < ui.get(of(10)).unwrap().rect.y);
+
+        // The arrow keys go from line to line and out of the open row.
+        for (from, vk, to) in [
+            (21, VK_DOWN, of(22)),
+            (22, VK_UP, of(21)),
+            (10, VK_UP, LIST_ROWS.start + 2),
+            (27, VK_DOWN, LIST_ROWS.start + 3),
+        ] {
+            m.on_event(&Event::Focus(Some(of(from))));
+            assert!(key(&mut m, vk));
+            assert_eq!(m.focus, Some(to), "{from}");
+        }
+
+        // One ends while the pointer is in the list: the lines stay.
+        lock(&m.shared.live).proc_now.retain(|p| p.key.pid != 22);
+        m.on_event(&Event::Tick);
+        drawn(&mut m, &mut g, &mut ui);
+        let line = ui.get(of(22)).unwrap();
+        assert_eq!((line.value.as_str(), line.enabled), ("ended", false));
+        settle(&mut m);
+        m.on_event(&Event::Tick);
+        drawn(&mut m, &mut g, &mut ui);
+        assert!(ui.get(of(22)).is_none() && ui.get(of(23)).is_some());
+    }
+
+    #[test]
+    fn quiet_apps_are_folded_and_still_found() {
+        let shared = shared(4);
+        second(&shared, T0, true, &cpu(&[500, 5, 0, 200]));
+        let mut m = screen(&shared);
+        assert_eq!(order(&m), [1, 4]);
+        assert_eq!(m.list.lines.last(), Some(&Line::Quiet(2)));
+        m.on_event(&Event::Action(QUIET));
+        assert_eq!(order(&m), [1, 4, 2, 3]);
+        m.on_event(&Event::Action(QUIET));
+        typed(&mut m, "app 003");
+        assert_eq!(order(&m), [3]);
+    }
+
+    /// Makes these apps programs of Windows, by path and signature.
+    fn sign(shared: &Shared, ids: &[u32]) {
+        let mut reg = lock(&shared.apps);
+        for id in ids {
+            let facts = facts::Facts {
+                name: format!("Part {id:03}"),
+                sign: Sign::Valid,
+                signer: "Microsoft Windows".into(),
+                ..facts::Facts::default()
+            };
+            reg.set_facts(*id, &facts);
+        }
+    }
+
+    /// Apps 1 and 2 are the user's. 3 and 4 belong to Windows, 5 only stands in its folder and
+    /// 6 is the kernel.
+    fn with_windows() -> Arc<Shared> {
+        let shared = shared(2);
+        {
+            let mut reg = lock(&shared.apps);
+            for (id, file) in [(3, "svchost.exe"), (4, "notepad.exe"), (5, "svch0st.exe")] {
+                let path = format!(r"{}\System32\{file}", apps::windows_dir());
+                assert_eq!(reg.intern(&path), id);
+            }
+            reg.set_info(5, "Service Host", "Microsoft Windows");
+            assert_eq!(reg.intern("System"), 6);
+        }
+        sign(&shared, &[3, 4]);
+        shared
+    }
+
+    /// The window as the user sees it: the lines, a row as its app.
+    fn lines(m: &Monitor) -> Vec<String> {
+        let line = |l: &Line| match l {
+            Line::Row(i) => m.list.rows[*i].app.to_string(),
+            other => format!("{other:?}"),
+        };
+        m.list.lines.iter().map(line).collect()
+    }
+
+    fn act(m: &mut Monitor, action: u32) {
+        assert!(m.on_event(&Event::Action(action)));
+        update(m);
+    }
+
+    #[test]
+    fn programs_of_windows_are_one_line() {
+        let shared = with_windows();
+        second(&shared, T0, true, &cpu(&[500, 5, 300, 2, 100, 40]));
+        let mut m = screen(&shared);
+        assert_eq!(lines(&m), ["1", "5", "Quiet(1)", "Windows"]);
+        assert_eq!(m.list.left_out(), (3, Some(342)));
+        act(&mut m, WINDOWS);
+        let open = ["1", "5", "Quiet(1)", "Windows", "3", "6", "4"];
+        assert_eq!(lines(&m), open);
+        assert_eq!(m.list.left_out(), (3, Some(342)), "the line stays as it is");
+        act(&mut m, WINDOWS);
+
+        // The sum follows the values and the measure, also while the rows keep their place.
+        m.on_event(&Event::MouseMove { x: 100.0, y: 510.0 });
+        tick(&mut m, T0 + 1, &cpu(&[500, 5, 100, 2, 100, 50]));
+        assert_eq!(m.list.left_out().1, Some(152));
+        show(&mut m, |v| v.measure = Measure::Mem);
+        assert_eq!(m.list.left_out().1, Some(13_000));
+        lock(&shared.live).unknown.net = true;
+        m.list.old = true;
+        show(&mut m, |v| v.measure = Measure::Net);
+        assert_eq!(m.list.left_out(), (3, None), "unknown is not zero");
+        // At an earlier time.
+        show(&mut m, |v| (v.measure, v.pinned) = (Measure::Cpu, Some(T0)));
+        assert_eq!(lines(&m), ["1", "5", "Quiet(1)", "Windows"]);
+        assert_eq!(m.list.left_out(), (3, Some(342)));
+    }
+
+    #[test]
+    fn windows_goes_first_when_it_uses_the_most() {
+        let shared = with_windows();
+        second(&shared, T0, true, &cpu(&[900, 5, 500, 2, 100, 600]));
+        let mut m = screen(&shared);
+        assert_eq!(lines(&m), ["Windows", "1", "5", "Quiet(1)"]);
+        act(&mut m, WINDOWS);
+        assert_eq!(lines(&m)[..5], ["Windows", "6", "3", "4", "1"]);
+        act(&mut m, WINDOWS);
+        // Not while the pointer is at work, and not for what is not worth a word.
+        m.on_event(&Event::MouseMove { x: 100.0, y: 510.0 });
+        tick(&mut m, T0 + 1, &cpu(&[20, 5, 500, 2, 10, 600]));
+        assert_eq!(lines(&m)[0], "Windows");
+        settle(&mut m);
+        tick(&mut m, T0 + 2, &cpu(&[20, 5, 500, 2, 10, 600]));
+        assert_eq!(lines(&m).last().unwrap(), "Windows");
+        // Memory that is packed is not its own.
+        show(&mut m, |v| v.measure = Measure::Mem);
+        assert_eq!(lines(&m)[0], "Windows");
+        let packed = lock(&shared.apps).intern(apps::COMPRESSED);
+        assert_eq!(packed, 7);
+        let mb = |id, mb: u64| entry(id, &[(A_MEM, mb << 10), (A_PROCS, 1)]);
+        tick(&mut m, T0 + 3, &[mb(1, 900), mb(3, 500), mb(7, 4000)]);
+        assert_eq!(lines(&m), ["1", "Windows"]);
+        assert_eq!(m.list.left_out(), (2, Some(4500 << 10)));
+    }
+
+    #[test]
+    fn a_window_keeps_a_program_of_windows_in_sight() {
+        let shared = with_windows();
+        second(&shared, T0, true, &cpu(&[500, 20, 300, 20, 100, 40]));
+        let mut m = screen(&shared);
+        assert_eq!(order(&m), [1, 5, 2]);
+        *lock(&shared.windowed) = Some(HashSet::from([4]));
+        assert!(m.on_event(&Event::QueryDone));
+        update(&mut m);
+        assert_eq!(order(&m), [1, 5, 2, 4]);
+        // It has ended since: at a time when it ran it is still what the user had opened.
+        *lock(&shared.windowed) = Some(HashSet::new());
+        m.on_event(&Event::QueryDone);
+        lock(&shared.live).now = cpu(&[500]);
+        show(&mut m, |v| v.pinned = Some(T0));
+        m.on_event(&Event::Tick);
+        update(&mut m);
+        assert_eq!(order(&m), [1, 5, 2, 4]);
+        show(&mut m, |v| v.pinned = None);
+        assert_eq!(order(&m), [1]);
+    }
+
+    #[test]
+    fn the_switch_is_one_for_all_lists_and_is_stored() {
+        let shared = with_windows();
+        second(&shared, T0, true, &cpu(&[500, 20, 300, 20, 100, 40]));
+        let rx = with_writer(&shared);
+        let stored = || {
+            rx.try_iter().find_map(|msg| match msg {
+                WriterMsg::Setting(key, value) => Some((key, value)),
+                _ => None,
+            })
+        };
+        let (mut m, mut other) = (screen(&shared), screen(&shared));
+        // While the pointer is on the list and a row of Windows is open below the line.
+        m.on_event(&Event::MouseMove { x: 100.0, y: 510.0 });
+        act(&mut m, WINDOWS);
+        act(&mut m, LIST_ROWS.start + 3);
+        assert_eq!(lines(&m)[3..6], ["Windows", "3", "Actions(1)"]);
+        act(&mut m, HIDE);
+        assert_eq!(stored(), Some((HIDE_KEY.into(), "0".into())));
+        assert_eq!(lines(&m)[..3], ["1", "3", "Actions(1)"]);
+        assert_eq!(order(&m), [1, 3, 5, 6, 2, 4]);
+        update(&mut other);
+        assert_eq!(order(&other), [1, 3, 5, 6, 2, 4]);
+        assert_eq!(order(&screen(&shared)).len(), 6, "a new window has it too");
+        // The open row stays until it is closed.
+        act(&mut m, HIDE);
+        assert_eq!(stored(), Some((HIDE_KEY.into(), "1".into())));
+        assert_eq!(order(&m), [1, 3, 5, 2]);
+        assert_eq!(m.list.left_out().0, 2);
+        act(&mut m, LIST_ROWS.start + 3);
+        assert_eq!(lines(&m), ["1", "5", "2", "Windows"]);
+        // Also while Ctrl holds the list.
+        key(&mut m, VK_CONTROL);
+        act(&mut m, HIDE);
+        assert_eq!(order(&m).len(), 6);
+    }
+
+    #[test]
+    fn search_finds_what_is_left_out_and_says_whose_it_is() {
+        let shared = with_windows();
+        second(&shared, T0, true, &cpu(&[500, 20, 300, 20, 100, 40]));
+        let mut m = Monitor::new(shared.clone());
+        let mut g = Gfx::offscreen(853, 959, 96.0).unwrap();
+        let mut ui = Ui::default();
+        drawn(&mut m, &mut g, &mut ui);
+        let line = ui.get(WINDOWS).unwrap();
+        assert_eq!(line.name, "Windows, 3 programs");
+        assert_eq!(
+            (line.value.as_str(), line.expanded),
+            ("CPU 3.6%", Some(false))
+        );
+        let switch = ui.get(HIDE).unwrap();
+        assert_eq!((switch.role, switch.selected), (Role::Switch, true));
+        assert!(switch.focusable());
+
+        typed(&mut m, "svch");
+        drawn(&mut m, &mut g, &mut ui);
+        assert_eq!(lines(&m), ["3", "5"]);
+        assert!(ui.get(WINDOWS).is_none());
+        let said = |ui: &Ui, app| ui.get(LIST_ROWS.start + app).unwrap().value.clone();
+        assert!(said(&ui, 3).contains("part of Windows"));
+        assert!(
+            !said(&ui, 5).contains("part of Windows"),
+            "only looks like it"
+        );
+        m.on_event(&Event::Action(CLEAR));
+        assert_eq!(lines(&m).last().unwrap(), "Windows");
+    }
+
+    #[test]
+    fn what_leads_to_a_program_of_windows_shows_it() {
+        let shared = with_windows();
+        second(&shared, T0, true, &cpu(&[500, 20, 300, 20, 100, 40]));
+        let rx = with_writer(&shared);
+        let mut m = Monitor::new(shared.clone());
+        let mut g = Gfx::offscreen(853, 959, 96.0).unwrap();
+        let mut ui = Ui::default();
+        drawn(&mut m, &mut g, &mut ui);
+        typed(&mut m, "something else");
+        // As the window does for the link of an event.
+        let (t, measure) = (T0 - 9000, Measure::Cpu);
+        m.on_event(&Event::Moment { t, measure });
+        m.on_event(&Event::Filter(4));
+        drawn(&mut m, &mut g, &mut ui);
+        let ids = std::iter::from_fn(|| asked(&rx)).filter_map(|(q, id)| match q {
+            Query::Moment { .. } => Some(id),
+            _ => None,
+        });
+        // The history answers later. App 4 is so far down that it has to be scrolled to.
+        let mut all = cpu(&[500, 20, 300, 0, 100, 40]);
+        all.extend((10..60).map(|id| entry(id, &[(A_CPU, 60), (A_PROCS, 1)])));
+        let row = row(t, 1, true, &all);
+        let answers = ids.collect::<Vec<_>>();
+        assert!(answers.into_iter().any(|id| {
+            let reply = Reply::Moment(Some((row.clone(), all.clone())));
+            m.on_reply(id, reply)
+        }));
+        drawn(&mut m, &mut g, &mut ui);
+        assert!(order(&m).contains(&4) && !order(&m).contains(&3));
+        let row = ui.get(LIST_ROWS.start + 4).expect("it is in view");
+        assert_eq!(row.expanded, Some(true));
+        assert!(row.selected);
+    }
+
+    #[test]
+    fn columns_at_three_widths() {
+        let t = resolve(Mode::Light, Accent::Teal);
+        let mut g = Gfx::offscreen(1920, 100, 96.0).unwrap();
+        let mut ui = Ui::default();
+        let mut row = vm("Notes", "Some Company", AppKind::App, Some(120));
+        row.activity = [0, i64::MAX, i64::MAX, i64::MAX];
+        let uses = activity_icons(&row.activity, T0);
+        let mut shown = |row: &RowVm, w: f32| {
+            let r = rect(16.0, 0.0, w - 32.0, ROW_H);
+            let c = columns(&mut g, r, Measure::Net);
+            // Value, bar and what is left of them never meet, and stay inside.
+            assert!(c.right <= r.x + r.w && c.bar.0 + c.bar.1 < c.right - 42.0);
+            assert!(c.bar.0 > r.x + PAD + 150.0, "{w}");
+            g.begin(t.bg_bottom);
+            let line = (row, &uses[..], false);
+            let out = draw_row(
+                &mut g,
+                &mut ui,
+                r,
+                &c,
+                line,
+                ((Measure::Net, false), Some(1000)),
+                &t,
+            );
+            assert!(!g.end());
+            out
+        };
+        // (the activity icons, "Unsigned")
+        row.unsigned = true;
+        for w in [640.0, 853.0, 1920.0] {
+            assert_eq!(shown(&row, w), (true, true), "{w}");
+        }
+        // With little room the icons go first, then the tag, which is whole or not there. The
+        // name and what is in force stay.
+        row.state.paused = true;
+        row.state.blocked = Some(true);
+        row.name = "Notes for a Very Long Meeting of Everybody in the Whole Company".into();
+        assert_eq!(shown(&row, 640.0), (false, true));
+        assert_eq!(shown(&row, 1920.0), (true, true));
+    }
+
+    #[test]
+    fn the_list_is_one_stop_for_tab() {
+        let shared = shared(30);
+        second(&shared, T0, true, &cpu(&[50; 30]));
+        let mut m = Monitor::new(shared);
+        let mut g = Gfx::offscreen(853, 959, 96.0).unwrap();
+        let mut ui = Ui::default();
+        drawn(&mut m, &mut g, &mut ui);
+        let mut stops = Vec::new();
+        loop {
+            ui.focus_next();
+            let id = ui.focus.unwrap();
+            if stops.contains(&id) {
+                break;
+            }
+            stops.push(id);
+        }
+        let of_list = stops.iter().filter(|id| app_of(**id).is_some());
+        assert_eq!(of_list.count(), 1, "{stops:x?}");
+    }
+
+    #[test]
     fn lines_in_view() {
-        assert_eq!(visible_rows(0.0, 400.0, 100), 0..10);
-        assert_eq!(visible_rows(60.0, 400.0, 100), 1..12);
-        assert_eq!(visible_rows(0.0, 400.0, 3), 0..3);
-        assert_eq!(visible_rows(9999.0, 400.0, 3), 3..3);
-        assert_eq!(visible_rows(0.0, 0.0, 3), 0..0);
+        let tops = |n: usize| (0..=n).map(|i| i as f32 * ROW_H).collect::<Vec<_>>();
+        assert_eq!(visible_rows(0.0, 400.0, &tops(100)), 0..12);
+        assert_eq!(visible_rows(60.0, 400.0, &tops(100)), 1..13);
+        assert_eq!(visible_rows(0.0, 400.0, &tops(3)), 0..3);
+        assert_eq!(visible_rows(9999.0, 400.0, &tops(3)), 3..3);
+        assert_eq!(visible_rows(0.0, 0.0, &tops(3)), 0..0);
     }
 
     #[test]
@@ -1569,7 +3313,8 @@ mod tests {
         show(&mut m, |v| v.measure = Measure::Gpu);
         assert_eq!(values(&m), [Some(0), Some(0), None]);
         assert_eq!(order(&m), [2, 3, 1]);
-        assert!(spoken(&m.list.rows[2], Measure::Gpu).starts_with("GPU unknown, Some Company"));
+        assert!(spoken(&m.list.rows[2], &[], (Measure::Gpu, false))
+            .starts_with("GPU unknown, Some Company"));
         lock(&shared.live).unknown.net = true;
         tick(&mut m, T0 + 1, &cpu(&[10, 20, 30]));
         show(&mut m, |v| v.measure = Measure::Net);
@@ -1625,6 +3370,99 @@ mod tests {
     }
 
     #[test]
+    fn rows_are_let_go_at_once() {
+        let shared = shared(3);
+        second(&shared, T0, true, &cpu(&[10, 20, 30]));
+        let mut m = screen(&shared);
+        let over = Event::MouseMove { x: 100.0, y: 510.0 };
+        let beside = Event::MouseMove { x: 100.0, y: 100.0 };
+        // The pointer leaves for another place of the page, or the window.
+        for (i, leave) in [beside, Event::MouseLeave].into_iter().enumerate() {
+            let t = T0 + 10 * i as i64;
+            tick(&mut m, t + 1, &cpu(&[10, 20, 30]));
+            assert!(!m.on_event(&over));
+            tick(&mut m, t + 2, &cpu(&[99, 20, 30]));
+            assert_eq!(order(&m), [3, 2, 1]);
+            m.stale = false;
+            assert!(m.on_event(&leave));
+            assert!(
+                m.stale,
+                "all is drawn again, not only what follows the mouse"
+            );
+            update(&mut m);
+            assert_eq!(order(&m), [1, 3, 2], "without waiting for the next second");
+            assert!(!m.on_event(&leave), "only once");
+        }
+
+        // At rest, with the next second. A mouse that trembles is at rest.
+        m.on_event(&over);
+        settle(&mut m);
+        let near = Event::MouseMove { x: 101.0, y: 509.0 };
+        m.on_event(&near);
+        assert!(m.list.used.is_none());
+        tick(&mut m, T0 + 20, &cpu(&[10, 20, 30]));
+        assert_eq!(order(&m), [3, 2, 1]);
+        m.on_event(&Event::MouseMove { x: 104.0, y: 510.0 });
+        assert!(m.list.used.is_some());
+
+        // Ctrl goes on holding them.
+        tick(&mut m, T0 + 21, &cpu(&[99, 20, 30]));
+        key(&mut m, VK_CONTROL);
+        m.on_event(&beside);
+        update(&mut m);
+        assert_eq!(order(&m), [3, 2, 1]);
+        m.on_event(&Event::KeyUp { vk: VK_CONTROL.0 });
+        update(&mut m);
+        assert_eq!(order(&m), [1, 3, 2]);
+    }
+
+    #[test]
+    fn a_menu_holds_the_rows_until_it_closes() {
+        let shared = shared(3);
+        second(&shared, T0, true, &cpu(&[10, 20, 30]));
+        let mut m = screen(&shared);
+        let mut g = Gfx::offscreen(853, 959, 96.0).unwrap();
+        let mut ui = Ui::default();
+        ui.open_menu(Menu::default());
+        drawn(&mut m, &mut g, &mut ui);
+        second(&shared, T0 + 1, true, &cpu(&[99, 20, 30]));
+        m.on_event(&Event::Tick);
+        settle(&mut m); // as long as it is open
+        drawn(&mut m, &mut g, &mut ui);
+        assert_eq!(order(&m), [3, 2, 1]);
+        ui.close_menu();
+        drawn(&mut m, &mut g, &mut ui);
+        assert_eq!(order(&m), [1, 3, 2]);
+
+        // With the pointer over the list the next click may follow at once.
+        let over = Event::MouseMove { x: 100.0, y: 700.0 };
+        m.on_event(&over);
+        ui.open_menu(Menu::default());
+        drawn(&mut m, &mut g, &mut ui);
+        second(&shared, T0 + 2, true, &cpu(&[10, 20, 30]));
+        m.on_event(&Event::Tick);
+        ui.close_menu();
+        drawn(&mut m, &mut g, &mut ui);
+        assert_eq!(order(&m), [1, 3, 2]);
+        settle(&mut m);
+        m.on_event(&Event::Tick);
+        drawn(&mut m, &mut g, &mut ui);
+        assert_eq!(order(&m), [3, 2, 1]);
+    }
+
+    #[test]
+    fn the_temp_tab_has_the_list_of_the_cpu_tab() {
+        let shared = shared(3);
+        second(&shared, T0, true, &cpu(&[5, 2000, 30]));
+        let mut m = screen(&shared);
+        let list = |m: &Monitor| (order(m), values(m), m.list.whole, m.list.lines.len());
+        let of_cpu = list(&m);
+        assert_eq!(of_cpu.2, Some(10_000));
+        show(&mut m, |v| v.measure = Measure::Temp);
+        assert_eq!(list(&m), of_cpu);
+    }
+
+    #[test]
     fn a_move_over_the_graph_makes_no_rows() {
         let shared = shared(3);
         for i in 0..300 {
@@ -1650,7 +3488,7 @@ mod tests {
         assert!(key(&mut m, VK_DOWN));
         assert_eq!((m.list.selected, m.list.at), (Some(2), 1));
         assert_eq!(m.focus, Some(LIST_ROWS.start + 2));
-        values[1] = 1;
+        values[1] = 10;
         settle(&mut m);
         tick(&mut m, T0 + 1, &cpu(&values));
         assert_eq!((m.list.selected, m.list.at), (Some(2), 99));
@@ -1684,15 +3522,15 @@ mod tests {
         assert_eq!(at(&mut m, VK_UP), 99);
         assert_eq!(at(&mut m, VK_HOME), 1);
         assert_eq!(at(&mut m, VK_UP), 1);
-        assert_eq!(at(&mut m, VK_NEXT), 10);
+        assert_eq!(at(&mut m, VK_NEXT), 11);
         assert_eq!(at(&mut m, VK_END), 100);
-        assert_eq!(at(&mut m, VK_PRIOR), 91);
+        assert_eq!(at(&mut m, VK_PRIOR), 90);
         // The app ends: the next key goes on from its place.
         let mut apps = cpu(&values);
-        apps.remove(90);
+        apps.remove(89);
         settle(&mut m);
         tick(&mut m, T0 + 1, &apps);
-        assert_eq!(at(&mut m, VK_DOWN), 92);
+        assert_eq!(at(&mut m, VK_DOWN), 91);
         // Headings are passed over.
         m.on_event(&Event::Action(SORT_BY + 2));
         update(&mut m);
@@ -1827,6 +3665,42 @@ mod tests {
     }
 
     #[test]
+    fn mini_graphs_leave_out_breaks() {
+        let shared = shared(1);
+        second(&shared, T0, true, &cpu(&[1]));
+        let rx = with_writer(&shared);
+        let mut m = screen(&shared);
+        // A day with an hour at its start and one at its end.
+        let from = T0 - 86_400;
+        show(&mut m, |v| v.range = Range::Fixed(from, T0));
+        m.timebar = Default::default(); // its answer has come
+        let part = |t: i64| (0..60).map(move |i| t + 60 * i);
+        let times: Vec<i64> = part(from).chain(part(T0 - 3600)).collect();
+        let pt = |t: &i64| Pt {
+            t: *t,
+            avg: 1.0,
+            peak: 1.0,
+            n: 60,
+        };
+        m.set_points(times.iter().map(pt).collect(), 60);
+        let level = m.list.asked.unwrap();
+        while m.list.asked == Some(level) {
+            assert!(!on_reply(&mut m, level.0, Reply::Rows(Vec::new())));
+        }
+        let (id, _) = m.list.asked.unwrap();
+        let jobs = rx
+            .try_iter()
+            .filter(|q| matches!(q, WriterMsg::Db(_, i) if *i == id));
+        assert_eq!(jobs.count(), 1, "one question for both stretches");
+        let rows = times.iter().map(|t| row(*t, 60, true, &cpu(&[500])));
+        assert!(on_reply(&mut m, id, Reply::Rows(rows.collect())));
+        let pts = m.list.minis.points(1);
+        // All 60 columns are for the two hours: one for each 2 minutes.
+        assert_eq!(pts.iter().filter(|p| p.n > 0).count(), 60);
+        assert_eq!(Axis::of(&pts, 1, 130.0).unwrap().breaks().count(), 1);
+    }
+
+    #[test]
     fn a_moment_from_the_ring() {
         let shared = shared(3);
         for i in 0..100 {
@@ -1842,11 +3716,12 @@ mod tests {
         let mut m = screen(&shared);
         assert_eq!(order(&m), [2, 1]);
         show(&mut m, |v| v.pinned = Some(T0 + 70));
-        assert_eq!(order(&m), [3, 1, 2]);
+        assert_eq!(order(&m), [3]); // the two that did nothing are folded
         assert_eq!(values(&m), [Some(77), Some(0), Some(0)]);
         let running: Vec<bool> = m.list.rows.iter().map(|r| r.running).collect();
         assert_eq!(running, [false, true, true]);
-        assert!(spoken(&m.list.rows[0], Measure::Cpu).ends_with("1 process, not running now"));
+        assert!(spoken(&m.list.rows[0], &[], (Measure::Cpu, false))
+            .ends_with("1 process, not running now"));
         // It stays while time goes on, and the memory of unnamed apps is there.
         tick(&mut m, T0 + 100, &cpu(&[5, 6]));
         assert_eq!(values(&m), [Some(77), Some(0), Some(0)]);
@@ -2016,10 +3891,11 @@ mod tests {
         let shared = shared(3);
         lock(&shared.apps).intern("System");
         second(&shared, T0, true, &cpu(&[10, 20, 30, 40]));
+        hide_windows(&shared, false);
         let mut m = screen(&shared);
         m.on_event(&Event::Action(SORT_BY + 2));
         let see = |m: &mut Monitor, ids: &[u32]| {
-            *lock(&m.list.found) = Some(ids.iter().copied().collect());
+            *lock(&m.shared.windowed) = Some(ids.iter().copied().collect());
             assert!(m.on_event(&Event::QueryDone));
             assert!(!m.on_event(&Event::QueryDone));
             update(m);
@@ -2053,14 +3929,14 @@ mod tests {
         let mut m = screen(&shared);
         m.list.scroll.set(LIST, 100.0 * ROW_H);
         let (track, top, h) = m.list.scroll.bar().unwrap();
-        assert_eq!((top, h), (500.0, 40.0));
+        assert_eq!((top, h), (500.0, 400.0 * 400.0 / 3600.0));
         let x = track.x + 5.0;
         assert!(m.on_event(&Event::MouseDown { x, y: 510.0 }));
         assert_eq!(m.list.scroll.y, 0.0);
         assert!(m.on_event(&Event::MouseMove { x: 0.0, y: 690.0 }));
-        assert_eq!(m.list.scroll.y, 1800.0);
+        assert_eq!(m.list.scroll.y.round(), 1620.0);
         m.on_event(&Event::MouseMove { x, y: 9000.0 });
-        assert_eq!(m.list.scroll.y, 3600.0);
+        assert_eq!(m.list.scroll.y, 3200.0);
         m.on_event(&Event::MouseUp { x, y: 9000.0 });
         assert!(!m.on_event(&Event::MouseMove { x, y: 510.0 }));
         // The wheel stops at both ends.
@@ -2070,9 +3946,9 @@ mod tests {
             delta,
         };
         m.on_event(&wheel(-3.0));
-        assert_eq!(m.list.scroll.y, 3600.0);
+        assert_eq!(m.list.scroll.y, 3200.0);
         m.on_event(&wheel(1.0));
-        assert_eq!(m.list.scroll.y, 3500.0);
+        assert_eq!(m.list.scroll.y, 3100.0);
         assert!(!m.on_event(&Event::Wheel {
             x: 100.0,
             y: 100.0,
@@ -2108,7 +3984,7 @@ mod tests {
     ];
 
     /// A busy PC with `n` apps, 300 seconds of history and icons that are loaded already.
-    fn busy(n: u32) -> Monitor {
+    pub(crate) fn busy(n: u32) -> Monitor {
         let shared = Shared::new(None);
         let app = |id: u32| APPS[(id as usize - 1) % APPS.len()];
         {
@@ -2166,6 +4042,39 @@ mod tests {
                 .collect();
             second(&shared, T0 + i, true, &apps);
         }
+        {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            let past = now.as_secs() as i64 - 600;
+            let mut activity = lock(&shared.activity);
+            let mut rules = lock(&shared.rules);
+            for id in 1..=n {
+                let used = |at: u32| match (id + at) % 5 {
+                    0 => past,
+                    1 if at < 2 => i64::MAX,
+                    _ => 0,
+                };
+                activity.insert(id, [used(1), used(0), used(3), used(6)]);
+                let state = control::State {
+                    disabled: (id % 7 == 3).then_some(true),
+                    blocked: (id % 6 == 1).then_some(true),
+                    prio: (id % 5 == 2).then_some(Prio::BelowNormal),
+                    paused: id % 6 == 0,
+                    guard: None,
+                    ..control::State::default()
+                };
+                rules.apps.insert(id, state);
+            }
+            let mut reg = lock(&shared.apps);
+            for id in (1..=n).filter(|id| id % 4 == 0) {
+                let facts = facts::Facts {
+                    name: reg.meta(id).unwrap().name.clone(),
+                    sign: Sign::None,
+                    ..facts::Facts::default()
+                };
+                reg.set_facts(id, &facts);
+            }
+        }
+        shared.rules_gen.fetch_add(1, Acquire);
         let mut m = Monitor::new(shared);
         for scale in [100, 150] {
             for id in 1..=n {
@@ -2173,7 +4082,7 @@ mod tests {
                 if window {
                     m.list.windowed.insert(id);
                 }
-                let px = 16 * scale / 100;
+                let px = 20 * scale / 100;
                 let real = apps::icon_bgra(&format!(r"C:\Windows\{exe}"), px);
                 let color = [id * 90 % 199, id * 50 % 191, id * 140 % 211, 255].map(|c| c as u8);
                 let made = || color.repeat((px * px) as usize);
@@ -2229,14 +4138,14 @@ mod tests {
                 ui.icons.fill(k.0, i.0, i.1.clone());
             }
         });
-        let r = rect(0.0, 44.0, w, h - 116.0);
+        let r = rect(68.0, 44.0, w - 68.0, h - 44.0);
         for frame in 0..2 {
             ui.focus = if frame == 0 { m.focus } else { ui.focus };
             ui.keyboard = m.focus.is_some();
             g.begin(t.bg_bottom);
             let all = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
             g.gradient_fill(&all, t.bg_top, t.bg_bottom);
-            g.rrect(rect(0.0, h - 72.0, w, 72.0), 0.0, Some(t.nav), None);
+            g.rrect(rect(0.0, 44.0, 68.0, h - 44.0), 0.0, Some(t.nav), None);
             ui.begin();
             g.push_clip(r);
             m.draw(&mut g, &mut ui, r, t);
@@ -2289,6 +4198,33 @@ mod tests {
                 picture(&format!("{theme}-{name}-small"), &mut m, SMALLEST, 100, t);
                 picture(&format!("{theme}-{name}-max"), &mut m, LARGE, 100, t);
             }
+        }
+        for (theme, t) in [("light", &light), ("dark", &dark)] {
+            let mut m = busy(130);
+            m.on_event(&Event::Tick);
+            picture(&format!("{theme}-closed"), &mut m, DEFAULT, 100, t);
+            let app = order(&m)[1];
+            let procs = (1..=7).map(|i| {
+                (
+                    crate::model::ProcKey {
+                        pid: 4000 + i,
+                        start: 0,
+                    },
+                    app,
+                )
+            });
+            let now = procs.clone().map(|(key, app)| ProcNow {
+                key,
+                parent: 4001,
+                app,
+                cpu: 120,
+                mem_kb: 90 << 10,
+                more: None,
+            });
+            lock(&m.shared.live).proc_now.extend(now);
+            lock(&m.shared.live).procs.extend(procs);
+            m.on_event(&Event::Action(LIST_ROWS.start + app));
+            picture(&format!("{theme}-open"), &mut m, DEFAULT, 100, t);
         }
         let mut m = busy(130);
         m.on_event(&Event::Action(SORT));
@@ -2462,6 +4398,12 @@ mod tests {
         };
         let focus = || with_ui(hwnd, |ui| ui.focused().map(|w| (w.id, w.rect))).unwrap();
         pump();
+        // It opens on the table of processes, which has rows of its own.
+        send(
+            WM_WIDGET,
+            (crate::ui::monitor::TAB + Measure::Cpu as u32) as usize,
+            0,
+        );
         assert_eq!(rows()[..3], [1, 2, 3]);
         for i in 1..=60 {
             send(WM_KEYDOWN, VK_DOWN.0.into(), 0);
@@ -2517,7 +4459,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             (menu.len(), menu[0].1.as_str(), menu[0].2),
-            (4, "CPU", true)
+            (5, "CPU", true)
         );
         send(WM_WIDGET, menu[2].0 as usize, 0);
         assert_eq!(rows()[0], 1, "by type and name");

@@ -213,7 +213,7 @@ pub(super) fn sha256(b: &[u8]) -> Option<[u8; 32]> {
 }
 
 /// AMD Ryzen, Threadripper and EPYC.
-fn cpu_known() -> bool {
+pub(crate) fn cpu_known() -> bool {
     let id = __cpuid(0);
     let vendor = [id.ebx, id.edx, id.ecx].map(u32::to_le_bytes).concat();
     vendor == b"AuthenticAMD" && matches!(family(__cpuid(1).eax), 0x17 | 0x19 | 0x1a)

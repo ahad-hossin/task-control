@@ -5,16 +5,16 @@ use std::ffi::c_void;
 use windows::core::{Owned, Result, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA, ERROR_MORE_DATA,
-    ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, E_INVALIDARG, HANDLE, WIN32_ERROR,
+    ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, E_INVALIDARG, FILETIME, HANDLE, WIN32_ERROR,
 };
 use windows::Win32::Security::Authorization::SE_REGISTRY_KEY;
 use windows::Win32::System::Registry::{
-    RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegGetValueW,
-    RegOpenKeyExW, RegRenameKey, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
-    KEY_READ, KEY_WOW64_64KEY, KEY_WRITE, REG_BINARY, REG_CREATED_NEW_KEY, REG_DWORD,
-    REG_OPTION_NON_VOLATILE, REG_OPTION_VOLATILE, REG_ROUTINE_FLAGS, REG_SAM_FLAGS, REG_SZ,
-    REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
-    RRF_RT_REG_SZ,
+    RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegFlushKey,
+    RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegRenameKey, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_WOW64_64KEY, KEY_WRITE,
+    REG_BINARY, REG_CREATED_NEW_KEY, REG_DWORD, REG_MULTI_SZ, REG_OPTION_NON_VOLATILE,
+    REG_OPTION_VOLATILE, REG_ROUTINE_FLAGS, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND,
+    RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
 };
 
 use crate::single::{describe_handle, wide, Sd};
@@ -27,6 +27,8 @@ pub const KEY_SDDL: &str = "O:BAD:P(A;OICI;KA;;;BA)(A;OICI;KA;;;SY)(A;OICI;KR;;;
 pub enum Root {
     Machine,
     User,
+    /// The hives of all users who are signed in. Keys begin with the SID of one.
+    Users,
 }
 
 impl Root {
@@ -34,6 +36,7 @@ impl Root {
         match self {
             Root::Machine => HKEY_LOCAL_MACHINE,
             Root::User => HKEY_CURRENT_USER,
+            Root::Users => HKEY_USERS,
         }
     }
 }
@@ -72,6 +75,33 @@ pub fn text(r: Root, key: &str, name: &str) -> Result<Option<String>> {
         let units = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
         String::from_utf16_lossy(&units.take_while(|&u| u != 0).collect::<Vec<_>>())
     }))
+}
+
+/// The lines of a `REG_MULTI_SZ`, with the empty ones between them.
+pub fn texts(r: Root, key: &str, name: &str) -> Result<Vec<String>> {
+    let bytes = get(r, key, name, RRF_RT_REG_MULTI_SZ)?.unwrap_or_default();
+    let units = bytes.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b));
+    let units: Vec<_> = units.collect();
+    Ok(units
+        .split(|&u| u == 0)
+        .map(String::from_utf16_lossy)
+        .collect())
+}
+
+/// A `REG_MULTI_SZ` as it is, without the zeros at its end. Not there is the same as empty.
+pub fn list(r: Root, key: &str, name: &str) -> Result<Vec<u16>> {
+    let bytes = get(r, key, name, RRF_RT_REG_MULTI_SZ)?.unwrap_or_default();
+    let units = bytes.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b));
+    let mut units: Vec<u16> = units.collect();
+    units.truncate(units.iter().rposition(|&u| u != 0).map_or(0, |i| i + 1));
+    Ok(units)
+}
+
+/// Writes what `list` reads.
+pub fn set_list(r: Root, key: &str, name: &str, v: &[u16]) -> Result<()> {
+    let end: &[u16] = if v.is_empty() { &[0] } else { &[0, 0] };
+    let v: Vec<u8> = v.iter().chain(end).flat_map(|u| u.to_le_bytes()).collect();
+    set(r, key, name, REG_MULTI_SZ, &v)
 }
 
 pub fn number(r: Root, key: &str, name: &str) -> Result<Option<u32>> {
@@ -175,22 +205,58 @@ fn set(r: Root, key: &str, name: &str, kind: REG_VALUE_TYPE, v: &[u8]) -> Result
     unsafe { RegSetValueExW(*key, PCWSTR(name.as_ptr()), None, kind, Some(v)).ok() }
 }
 
+/// Returns when what was written to the key is on the disk and outlasts a power cut.
+pub fn flush(r: Root, key: &str) -> Result<()> {
+    let key = open(r, key, KEY_READ)?.ok_or(ERROR_FILE_NOT_FOUND)?;
+    // SAFETY: the key is open.
+    unsafe { RegFlushKey(*key) }.ok()
+}
+
 /// Names of the values.
 pub fn values(r: Root, key: &str) -> Result<Vec<String>> {
-    list(r, key, |key, i, name, len| {
+    names(r, key, |key, i, name, len| {
         // SAFETY: `len` is the size of the buffer behind `name`.
         unsafe { RegEnumValueW(key, i, Some(name), len, None, None, None, None) }
     })
 }
 
 pub fn subkeys(r: Root, key: &str) -> Result<Vec<String>> {
-    list(r, key, |key, i, name, len| {
+    names(r, key, |key, i, name, len| {
         // SAFETY: as in `values`.
         unsafe { RegEnumKeyExW(key, i, Some(name), len, None, None, None, None) }
     })
 }
 
-fn list(
+/// When a value or a key directly in it was last written, added or taken away. In 100 ns since 1601.
+pub fn written(r: Root, key: &str) -> Result<Option<u64>> {
+    let Some(key) = open(r, key, KEY_READ)? else {
+        return Ok(None);
+    };
+    let mut t = FILETIME::default();
+    // SAFETY: the key is open, and `t` outlives the call.
+    unsafe {
+        RegQueryInfoKeyW(
+            *key,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&mut t),
+        )
+    }
+    .ok()?;
+    Ok(Some(
+        u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime),
+    ))
+}
+
+fn names(
     r: Root,
     key: &str,
     next: impl Fn(HKEY, u32, PWSTR, &mut u32) -> WIN32_ERROR,
@@ -263,6 +329,7 @@ mod tests {
         let u = Root::User;
         assert_eq!(text(u, &key, "t").unwrap(), None);
         assert!(!exists(u, &key).unwrap());
+        assert_eq!(written(u, &key).unwrap(), None);
         assert!(values(u, &key).unwrap().is_empty());
         assert!(set_text(u, &key, "t", "x").is_err());
         assert!(create(u, &key, true).unwrap());
@@ -279,10 +346,21 @@ mod tests {
         assert!(text(u, &key, "n").is_err() && number(u, &key, "t").is_err());
         set_bytes(u, &key, "b", &[3, 0, 0]).unwrap();
         assert_eq!(bytes(u, &key, "b").unwrap(), Some(vec![3, 0, 0]));
+        for v in ["", "one", "one\0two", "one\0\0three"] {
+            let v: Vec<u16> = v.encode_utf16().collect();
+            set_list(u, &key, "l", &v).unwrap();
+            assert_eq!(list(u, &key, "l").unwrap(), v);
+        }
+        assert!(list(u, &key, "missing").unwrap().is_empty() && list(u, &key, "t").is_err());
+        delete_value(u, &key, "l").unwrap();
         let mut names = values(u, &key).unwrap();
         names.sort();
         assert_eq!(names, ["b", "n", "t"]);
         assert_eq!(subkeys(u, &top).unwrap(), ["a"]);
+        let before = written(u, &top).unwrap().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        create(u, &format!(r"{top}\new"), true).unwrap();
+        assert!(written(u, &top).unwrap().unwrap() > before);
 
         delete_value(u, &key, "n").unwrap();
         delete_value(u, &key, "n").unwrap();

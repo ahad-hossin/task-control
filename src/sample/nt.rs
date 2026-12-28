@@ -1,10 +1,12 @@
 //! Raw process snapshot. T4.
 
-use std::mem::size_of;
+use std::mem::{offset_of, size_of};
 
 use windows::core::{Error, Result};
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
-use windows::Win32::Foundation::{ERROR_INVALID_DATA, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING};
+use windows::Win32::Foundation::{
+    ERROR_INVALID_DATA, HANDLE, NTSTATUS, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING,
+};
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 
 use crate::model::ProcKey;
@@ -12,6 +14,8 @@ use crate::model::ProcKey;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ProcRaw {
     pub key: ProcKey,
+    /// ID the parent had when this process started; a newer process may hold it by now.
+    pub parent: u32,
     pub image: String,
     pub cpu_100ns: u64,
     pub mem_kb: u64,
@@ -63,8 +67,9 @@ pub struct Spi {
     pub other_bytes: i64,
 }
 
-/// `SYSTEM_THREAD_INFORMATION`: one per thread, after `Spi`. Only its size is used.
+/// `SYSTEM_THREAD_INFORMATION`: one per thread, after `Spi`.
 #[repr(C)]
+#[derive(Clone, Copy)]
 #[allow(dead_code)]
 struct Thread {
     kernel_time: i64,
@@ -72,6 +77,7 @@ struct Thread {
     create_time: i64,
     wait_time: u32,
     start_address: usize,
+    /// Process ID and thread ID.
     client_id: [usize; 2],
     priority: i32,
     base_priority: i32,
@@ -112,6 +118,26 @@ fn read_at<T: Copy>(bytes: &[u8], off: usize) -> Option<T> {
 /// Where the disk counters of the record at `off..end` are.
 fn ext_at(off: usize, threads: u32) -> usize {
     off + size_of::<Spi>() + threads as usize * size_of::<Thread>()
+}
+
+/// Threads that could run and wait for a processor. Those of low priority are left out: they are
+/// meant to wait.
+fn ready(bytes: &[u8]) -> u32 {
+    const READY: [u32; 2] = [1, 7]; // `KTHREAD_STATE`: ready, and about to be
+    let (mut off, mut n) = (0, 0);
+    while let Some(p) = read_at::<Spi>(bytes, off) {
+        let of = |i| read_at::<Thread>(bytes, ext_at(off, i));
+        // The idle process has one for each processor, which is ready whenever that works.
+        if p.pid != 0 {
+            let waits = |t: &Thread| READY.contains(&t.state) && t.base_priority >= 7;
+            n += (0..p.threads).map_while(of).filter(waits).count() as u32;
+        }
+        if p.next == 0 {
+            break;
+        }
+        off += p.next as usize;
+    }
+    n
 }
 
 /// Reads the process list in `bytes` into `out`, reusing its entries and their strings.
@@ -163,6 +189,7 @@ fn parse(bytes: &[u8], out: &mut Vec<ProcRaw>) -> Result<()> {
             if n == out.len() {
                 out.push(ProcRaw {
                     key: ProcKey { pid: 0, start: 0 },
+                    parent: 0,
                     image: String::new(),
                     cpu_100ns: 0,
                     mem_kb: 0,
@@ -183,6 +210,7 @@ fn parse(bytes: &[u8], out: &mut Vec<ProcRaw>) -> Result<()> {
                 );
                 slot.key = key;
             }
+            slot.parent = u32::try_from(p.parent).unwrap_or(0);
             slot.cpu_100ns = p.user_time.max(0) as u64 + p.kernel_time.max(0) as u64;
             slot.mem_kb = p.ws_private / 1024;
             slot.read = disk.map(|d| d.bytes_read);
@@ -204,11 +232,85 @@ fn parse(bytes: &[u8], out: &mut Vec<ProcRaw>) -> Result<()> {
     Err(bad("too many process records"))
 }
 
+windows::core::link!("ntdll.dll" "system" fn NtQueryInformationProcess(process: HANDLE,
+    class: u32, info: *mut core::ffi::c_void, len: u32, need: *mut u32) -> NTSTATUS);
+
+/// `ProcessCommandLineInformation`, since Windows 8.1.
+const COMMAND_LINE: u32 = 60;
+/// Longer command lines are cut: nobody reads more, and Windows allows 32,767.
+pub const COMMAND_LINE_MAX: usize = 8192;
+
+/// The command line of `process`, for which `PROCESS_QUERY_LIMITED_INFORMATION` is enough. The
+/// kernel copies it, so 32-bit programs work the same. Cut to `COMMAND_LINE_MAX` UTF-16 units,
+/// with "..." after the cut.
+pub fn command_line(process: HANDLE) -> Result<String> {
+    // Room for the header and the longest `UNICODE_STRING` there is; u64 for its alignment.
+    let mut buf = vec![0u64; (size_of::<UNICODE_STRING>() + usize::from(u16::MAX) + 1) / 8];
+    let cap = buf.len() * 8;
+    // SAFETY: the pointer and length describe `buf`.
+    unsafe {
+        NtQueryInformationProcess(
+            process,
+            COMMAND_LINE,
+            buf.as_mut_ptr().cast(),
+            cap as u32,
+            std::ptr::null_mut(),
+        )
+    }
+    .ok()?;
+    // SAFETY: `buf` is initialised, and u8 has no alignment.
+    let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), cap) };
+    let s: UNICODE_STRING = read_at(bytes, 0).ok_or_else(|| bad("no command line"))?;
+    let len = usize::from(s.Length) / 2;
+    if len == 0 {
+        return Ok(String::new());
+    }
+    // The text follows the header, in the same buffer.
+    let at = (s.Buffer.0 as usize).wrapping_sub(bytes.as_ptr() as usize);
+    let text = at
+        .checked_add(len * 2)
+        .and_then(|end| bytes.get(at..end))
+        .ok_or_else(|| bad("command line outside the buffer"))?;
+    let units = text
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]));
+    let mut out: String = char::decode_utf16(units.take(COMMAND_LINE_MAX))
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
+    if len > COMMAND_LINE_MAX {
+        out.push_str("...");
+    }
+    Ok(out)
+}
+
+/// `ProcessImageInformation`.
+const IMAGE: u32 = 37;
+
+/// Whether the program of `process` was made to show windows, and not for a console. The limited
+/// right is enough, and no file is read. False if Windows does not say.
+pub fn is_gui(process: HANDLE) -> bool {
+    // `SECTION_IMAGE_INFORMATION`: 64 bytes, with the subsystem at 32.
+    let mut info = [0u64; 8];
+    // SAFETY: the pointer and length describe `info`.
+    let done = unsafe {
+        NtQueryInformationProcess(
+            process,
+            IMAGE,
+            info.as_mut_ptr().cast(),
+            size_of_val(&info) as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    done.is_ok() && info[4] as u32 == 2 // IMAGE_SUBSYSTEM_WINDOWS_GUI
+}
+
 /// Reusable snapshot buffer.
 #[derive(Default)]
 pub struct Snapshot {
     /// u64 so that records are aligned.
     buf: Vec<u64>,
+    /// Bytes of `buf` that `procs` is from.
+    len: usize,
     procs: Vec<ProcRaw>,
     /// The snapshot before `procs`, kept for its allocations.
     spare: Vec<ProcRaw>,
@@ -225,6 +327,17 @@ impl Snapshot {
         let len = self.query()?;
         self.load(time, len)?;
         Ok(&self.procs)
+    }
+
+    /// What the last `take` that succeeded returned.
+    pub fn procs(&self) -> &[ProcRaw] {
+        &self.procs
+    }
+
+    /// How many threads waited for a processor when `take` last read.
+    pub fn ready(&self) -> u32 {
+        // SAFETY: `len` bytes of `buf` are initialised, and u8 has no alignment.
+        ready(unsafe { std::slice::from_raw_parts(self.buf.as_ptr().cast(), self.len) })
     }
 
     /// When the snapshot that `take` last returned was read: 100 ns units, UTC. It does not move
@@ -275,19 +388,93 @@ impl Snapshot {
         let bytes = unsafe { std::slice::from_raw_parts(self.buf.as_ptr().cast::<u8>(), len) };
         parse(bytes, &mut self.spare)?;
         std::mem::swap(&mut self.procs, &mut self.spare);
-        self.time = time;
+        (self.time, self.len) = (time, len);
         Ok(())
+    }
+
+    /// The ID of every thread, and the place of its process in what the last `take` returned. Only
+    /// after one that succeeded: the next one uses the same buffer.
+    pub fn threads(&self) -> impl Iterator<Item = (u32, usize)> + '_ {
+        // SAFETY: `load` has checked `len`, and u8 has no alignment.
+        let bytes = unsafe { std::slice::from_raw_parts(self.buf.as_ptr().cast::<u8>(), self.len) };
+        let mut next = Some(0);
+        // `parse` has been through these records, so each one begins after the one before.
+        let records = std::iter::from_fn(move || {
+            let off = next?;
+            let p: Spi = read_at(bytes, off)?;
+            next = (p.next != 0).then(|| off + p.next as usize);
+            Some((off, next.unwrap_or(bytes.len()), p))
+        });
+        let known = records.filter(|r| r.2.pid != 0).enumerate();
+        known.flat_map(move |(i, (off, end, p))| {
+            let first = off + size_of::<Spi>() + offset_of!(Thread, client_id) + size_of::<usize>();
+            let id =
+                move |k: usize| read_at::<usize>(&bytes[..end], first + k * size_of::<Thread>());
+            (0..p.threads as usize).map_while(move |k| Some((id(k)? as u32, i)))
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::mem::offset_of;
     use std::time::Instant;
     use windows::core::PWSTR;
     use windows::Win32::Foundation::FILETIME;
     use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+
+    /// Eight threads for one processor: seven of them wait at any time.
+    #[test]
+    fn threads_that_wait_for_a_processor_are_counted() {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadAffinityMask, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+        };
+        let until = Instant::now() + std::time::Duration::from_millis(400);
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(move || {
+                    // GitHub starts everything below normal, and such threads do not count.
+                    // SAFETY: plain calls on the current thread.
+                    unsafe {
+                        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST).unwrap();
+                        assert_ne!(SetThreadAffinityMask(GetCurrentThread(), 1), 0);
+                    }
+                    while Instant::now() < until {}
+                })
+            })
+            .collect();
+        let mut snap = Snapshot::default();
+        // Of our own threads that do not wait for something: base priority, priority and state.
+        let busy = |snap: &Snapshot| {
+            // SAFETY: as in `ready`.
+            let bytes = unsafe { std::slice::from_raw_parts(snap.buf.as_ptr().cast(), snap.len) };
+            let (mut off, mut out) = (0, Vec::new());
+            while let Some(p) = read_at::<Spi>(bytes, off) {
+                if p.pid == std::process::id() as usize {
+                    let all =
+                        (0..p.threads).map_while(|i| read_at::<Thread>(bytes, ext_at(off, i)));
+                    let all = all.filter(|t| t.state != 5);
+                    out.extend(all.map(|t| (t.base_priority, t.priority, t.state)));
+                }
+                if p.next == 0 {
+                    break;
+                }
+                off += p.next as usize;
+            }
+            out
+        };
+        let (mut seen, mut states) = (Vec::new(), Vec::new());
+        while Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            snap.take().unwrap();
+            seen.push(snap.ready());
+            states = busy(&snap);
+        }
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        println!("{seen:?}, last {states:?}");
+        seen.sort_unstable();
+        assert!(seen[seen.len() / 2] >= 6, "{seen:?}, last {states:?}");
+    }
 
     /// Size of the whole extension on Windows 11.
     const EXT: usize = 368;
@@ -336,6 +523,7 @@ mod tests {
                 p.image_name.Buffer = PWSTR(unsafe { base.add(name_at) }.cast());
             }
             p.pid = r.pid;
+            p.parent = r.pid / 2;
             p.handles = 7;
             p.base_priority = 8;
             p.read_bytes = 111;
@@ -424,6 +612,7 @@ mod tests {
         );
         assert_eq!((out[1].handles, out[1].base_priority), (7, 8));
         assert_eq!(out[1].image, "a.exe");
+        assert_eq!((out[1].parent, out[2].parent), (50, 100));
         assert_eq!(out[2].image, "b\u{e9}.exe");
         assert_eq!(out[1].cpu_100ns, 130);
         assert_eq!(out[1].mem_kb, 400);
@@ -654,6 +843,63 @@ mod tests {
         );
     }
 
+    /// A 64-bit and a 32-bit child, asked through handles with only the limited right.
+    #[test]
+    fn command_line_of_children_through_a_limited_handle() {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let windows = std::env::var("SystemRoot").unwrap();
+        let long = "x".repeat(COMMAND_LINE_MAX);
+        for (dir, last) in [
+            ("System32", "two words"),
+            ("SysWOW64", "two words"),
+            ("System32", long.as_str()),
+        ] {
+            // `/k` waits for more input, so the child lives until it is killed.
+            let mut child = Command::new(format!(r"{windows}\{dir}\cmd.exe"))
+                .args(["/d", "/k", "rem", last])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .unwrap();
+            // SAFETY: the handle only has the right to ask, and is closed by `Owned`.
+            let line = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, child.id()) }
+                .map(|h| unsafe { windows::core::Owned::new(h) })
+                .and_then(|h| {
+                    assert!(!is_gui(*h));
+                    command_line(*h)
+                });
+            let _ = child.kill();
+            let _ = child.wait();
+            let line = line.unwrap();
+            assert!(line.contains(dir), "{line}");
+            if last.len() < COMMAND_LINE_MAX {
+                assert!(line.ends_with(r#"/d /k rem "two words""#), "{line}");
+            } else {
+                assert!(line.ends_with("xxx..."), "cut");
+                assert_eq!(line.len(), COMMAND_LINE_MAX + 3);
+            }
+        }
+    }
+
+    #[test]
+    fn explorer_shows_windows() {
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        let mut s = Snapshot::default();
+        let all = s.take().unwrap();
+        // There is none where nobody is signed in.
+        for p in all.iter().filter(|p| p.image == "explorer.exe") {
+            // SAFETY: the handle only has the right to ask, and is closed by `Owned`.
+            let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p.key.pid) };
+            let gui = h.map(|h| is_gui(*unsafe { windows::core::Owned::new(h) }));
+            assert!(gui.unwrap_or(true));
+        }
+    }
+
     #[test]
     #[ignore = "speed"]
     fn speed_60_snapshots() {
@@ -746,5 +992,48 @@ mod tests {
             grew as f64 / MIB as f64
         );
         assert!((64 * MIB..=80 * MIB).contains(&grew), "{grew}");
+    }
+
+    #[test]
+    fn threads_have_their_process() {
+        let mut snap = Snapshot {
+            buf: vec![0; 1024],
+            ..Snapshot::default()
+        };
+        let mut recs = four();
+        recs[2].threads = 0;
+        recs[3].threads = 3;
+        let len = fill(&mut snap.buf, &recs, EXT);
+        let mut off = 0;
+        for (r, n) in recs.iter().zip([10, 20, 30, 40]) {
+            for k in 0..r.threads as usize {
+                let at = off + size_of::<Spi>() + k * size_of::<Thread>();
+                let id = at + offset_of!(Thread, client_id);
+                put(&mut snap.buf, id, [r.pid, n + k]);
+            }
+            let next: u32 = read_at(bytes(&snap.buf, len), off).unwrap();
+            off += next as usize;
+        }
+        snap.load(1, len).unwrap();
+        // The idle process has none that count, and the next one is the first of the list.
+        let got: Vec<_> = snap.threads().collect();
+        assert_eq!(got, [(20, 0), (21, 0), (40, 2), (41, 2), (42, 2)]);
+
+        // A count of threads that the record has no room for ends where the record does.
+        put(&mut snap.buf, 4, 1_000_000u32);
+        assert!(snap.threads().count() < 100);
+        assert_eq!(Snapshot::default().threads().count(), 0);
+    }
+
+    #[test]
+    fn the_threads_of_this_process_are_real() {
+        let mut snap = Snapshot::default();
+        snap.take().unwrap();
+        let me = std::process::id();
+        let thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+        let at = snap.procs().iter().position(|p| p.key.pid == me).unwrap();
+        assert!(snap.threads().any(|t| t == (thread, at)));
+        let all: u32 = snap.procs().iter().map(|p| p.threads).sum();
+        assert_eq!(snap.threads().count(), all as usize);
     }
 }

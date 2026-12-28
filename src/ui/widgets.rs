@@ -12,6 +12,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use crate::model::Measure;
 use crate::ui::appicons::AppIcons;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
+use crate::ui::kit::faded;
+use crate::ui::motion::{self, Animated};
 use crate::ui::theme::{Color, Theme};
 
 /// First ID and first action number of the window itself.
@@ -19,14 +21,18 @@ pub const WINDOW_IDS: u32 = 0xFFFF_0000;
 /// ID of a screen's search box: Ctrl+F moves the focus to it.
 pub const SEARCH_ID: u32 = 1;
 /// ID of the first row of the open menu; the others follow.
-const MENU_IDS: u32 = 0xFFFF_1000;
+pub(super) const MENU_IDS: u32 = 0xFFFF_1000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Role {
     Button,
     Tab,
+    /// One of several of which one is chosen. Next to each other they work as one, as tabs do.
+    Radio,
     ListItem,
     Edit,
+    /// `value` is where it stands. The screen moves it, by mouse and keys.
+    Slider,
     MenuItem,
     Text,
     /// A switch or a check box: `selected` is its state.
@@ -74,7 +80,8 @@ impl Widget {
 
     /// True for what the keyboard can reach: anything enabled that does something.
     pub fn focusable(&self) -> bool {
-        self.enabled && (self.action != 0 || matches!(self.role, Role::Edit | Role::ListItem))
+        self.enabled
+            && (self.action != 0 || matches!(self.role, Role::Edit | Role::ListItem | Role::Slider))
     }
 }
 
@@ -157,6 +164,13 @@ pub struct Ui {
     pub focus: Option<u32>,
     /// ID of the widget under the pointer, for hover colors.
     pub hot: Option<u32>,
+    /// ID of the widget the mouse button is down on.
+    pub down: Option<u32>,
+    /// Hover of the widget under the pointer now, and of the one it left last.
+    glow: (Option<u32>, Animated),
+    cool: (Option<u32>, Animated),
+    /// What `eased` was asked for, and whether that was in this frame.
+    pub(super) eased: Vec<(u32, Animated, bool)>,
     /// The keyboard was used last, so the focus mark is shown.
     pub keyboard: bool,
     /// The open menu. Set it with `open_menu`.
@@ -165,6 +179,10 @@ pub struct Ui {
     pub icons: AppIcons,
     /// Title and text of the dialog in front, for the screen reader; else empty.
     pub dialog: String,
+    /// What the strip over the page says, or what a page has to tell by itself, for the screen
+    /// reader; else empty. It is read once, when it changes. It stays while it is behind a menu or
+    /// dialog.
+    pub strip: String,
     /// Widgets before this one are behind a menu or card and take no input.
     modal: usize,
     /// Outline of that menu or card.
@@ -172,12 +190,74 @@ pub struct Ui {
 }
 
 impl Ui {
+    /// How far the look of `id` has gone: 0 at rest, 1 under the pointer, 2 pressed.
+    pub fn heat(&self, id: u32) -> f32 {
+        let part = |(at, a): (Option<u32>, Animated)| {
+            let mut a = a;
+            (at == Some(id)).then(|| a.value())
+        };
+        if !motion::on() {
+            let under = self.hot == Some(id);
+            return f32::from(u8::from(under) + u8::from(under && self.down == self.hot));
+        }
+        part(self.glow).or_else(|| part(self.cool)).unwrap_or(0.0)
+    }
+
+    /// `to`, or on the way there from what it was: for a switch, a mark, or a row that opens. `id`
+    /// says whose number it is, and is any that is used for one number only. The first time it is
+    /// there at once.
+    pub fn eased(&mut self, id: u32, to: f32) -> f32 {
+        let at = self.eased.iter().position(|e| e.0 == id);
+        let at = at.unwrap_or_else(|| {
+            self.eased.push((id, Animated::new(to), true));
+            self.eased.len() - 1
+        });
+        let (_, value, seen) = &mut self.eased[at];
+        *seen = true;
+        if value.target() != to {
+            value.go(to, motion::FOLLOW);
+        }
+        value.value()
+    }
+
+    /// Takes over what is under the pointer now, for `heat`.
+    fn warm(&mut self) {
+        if self.hot != self.glow.0 {
+            let new = match self.cool.0 == self.hot {
+                true => self.cool.1,
+                false => Animated::new(0.0),
+            };
+            let mut old = std::mem::replace(&mut self.glow, (self.hot, new));
+            old.1.go(0.0, motion::FEEDBACK);
+            self.cool = old;
+        }
+        if self.hot.is_some() {
+            let to = if self.down == self.hot { 2.0 } else { 1.0 };
+            if self.glow.1.target() != to {
+                self.glow.1.go(to, motion::FEEDBACK);
+            }
+        }
+    }
+
     /// Starts a new frame. Focus and the open menu stay.
     pub fn begin(&mut self) {
+        self.warm();
+        self.eased.retain_mut(|e| std::mem::take(&mut e.2));
         self.widgets.clear();
         self.icons.begin();
         self.dialog.clear();
+        self.strip.clear();
         self.modal = 0;
+    }
+
+    /// Runs `draw` for something that is only seen any more: its widgets are thrown away, and what
+    /// lies behind it can be used.
+    pub(super) fn only_drawn(&mut self, draw: impl FnOnce(&mut Ui)) {
+        let (len, modal, front) = (self.widgets.len(), self.modal, self.front);
+        draw(self);
+        self.widgets.truncate(len);
+        self.dialog.clear();
+        (self.modal, self.front) = (modal, front);
     }
 
     /// Everything added from here on is in front, inside `r`, and takes all input until the
@@ -252,9 +332,9 @@ impl Ui {
     fn stops(&self) -> Vec<u32> {
         let mut stops: Vec<&Widget> = Vec::new();
         for w in self.active().iter().filter(|w| w.focusable() && w.tab) {
-            let grouped = matches!(w.role, Role::Tab | Role::ListItem);
+            let grouped = matches!(w.role, Role::Tab | Role::Radio | Role::ListItem);
             match stops.last_mut() {
-                Some(last) if grouped && last.role == w.role => {
+                Some(last) if grouped && together(last, w) => {
                     let better = |w: &Widget| (self.focus == Some(w.id), w.selected);
                     if better(w) > better(last) {
                         *last = w;
@@ -294,7 +374,7 @@ impl Ui {
             return false;
         };
         let (back, forth) = match role {
-            Role::Tab => (VK_LEFT, VK_RIGHT),
+            Role::Tab | Role::Radio => (VK_LEFT, VK_RIGHT),
             Role::ListItem | Role::MenuItem => (VK_UP, VK_DOWN),
             _ => return false,
         };
@@ -302,7 +382,7 @@ impl Ui {
         let usable = self.active().iter();
         let usable: Vec<&Widget> = usable.filter(|w| w.focusable() && w.tab).collect();
         let ids: Vec<u32> = usable
-            .chunk_by(|a, b| a.role == b.role)
+            .chunk_by(|a, b| together(a, b))
             .find(|run| match self.focused() {
                 Some(f) => run.iter().any(|w| w.id == f.id),
                 None => run[0].role == role,
@@ -363,6 +443,8 @@ pub struct MenuItem {
     checked: bool,
     swatch: Option<Color>,
     icon: Option<&'static str>,
+    /// At the right end.
+    value: String,
     /// Why it cannot be chosen now.
     why: Option<String>,
 }
@@ -375,6 +457,7 @@ impl MenuItem {
             checked: false,
             swatch: None,
             icon: None,
+            value: String::new(),
             why: None,
         }
     }
@@ -391,6 +474,12 @@ impl MenuItem {
     /// Shows a check mark when `on`.
     pub fn checked(mut self, on: bool) -> MenuItem {
         self.checked = on;
+        self
+    }
+
+    /// Gray text at the right end, such as what a device does now.
+    pub fn value(mut self, value: impl Into<String>) -> MenuItem {
+        self.value = value.into();
         self
     }
 
@@ -433,6 +522,8 @@ pub struct Menu {
 
 const MENU_PAD: f32 = 6.0;
 const MENU_MARGIN: f32 = 8.0;
+/// Between a label and its value.
+const VALUE_GAP: f32 = 24.0;
 const MENU_FONT: Font = Font {
     size: 14,
     weight: 400,
@@ -483,11 +574,15 @@ impl Menu {
             } else {
                 MENU_FONT
             };
-            w = w.max(g.text_width(&item.label, font));
+            let value = match item.value.as_str() {
+                "" => 0.0,
+                value => g.text_width(value, MENU_FONT) + VALUE_GAP,
+            };
+            w = w.max(g.text_width(&item.label, font) + value);
         }
         let (r, squeeze) = self.place(w.ceil() + 88.0, win);
         ui.begin_modal(r);
-        popup(g, r, 6.0, t);
+        popup(g, r, 10.0, t);
         let mut y = r.y + MENU_PAD;
         for (i, item) in self.items.iter().enumerate() {
             let row = Rect {
@@ -511,11 +606,20 @@ impl Menu {
                 (false, _) => (16.0, NOTE_FONT, t.text_secondary),
             };
             let marked = usable && ui.focus == Some(id);
+            // The mark lies inside the round outline.
+            let mark = Rect {
+                x: row.x + 5.0,
+                y: row.y + 1.0,
+                w: row.w - 10.0,
+                h: (row.h - 2.0).max(1.0),
+            };
             if marked && high_contrast_theme(t) {
-                g.rrect(row, 0.0, Some(t.accent), None);
+                g.rrect(mark, 6.0, Some(t.accent), None);
                 color = t.on_accent;
             } else if marked {
-                g.rrect(row, 0.0, Some(t.nav_pill), None);
+                let pressed = ui.down == Some(id) && ui.hot == ui.down;
+                let part = if pressed { 0.16 } else { 0.1 };
+                g.rrect(mark, 6.0, Some(faded(t.text, part)), None);
             }
             if item.checked {
                 let cx = r.x + 24.0;
@@ -534,11 +638,25 @@ impl Menu {
                 };
                 g.icon(name, at, color);
             }
-            let label = Rect {
+            let mut label = Rect {
                 x: r.x + indent,
                 w: r.w - indent - 40.0,
                 ..row
             };
+            if !item.value.is_empty() {
+                // Nothing else is at the right end of such a line.
+                let at = Rect {
+                    w: r.w - indent - 20.0,
+                    ..label
+                };
+                let ink = if color == t.text {
+                    t.text_secondary
+                } else {
+                    color
+                };
+                g.text(&item.value, at, MENU_FONT, ink, Align::Right);
+                label.w = at.w - g.text_width(&item.value, MENU_FONT).ceil() - VALUE_GAP;
+            }
             g.text(&item.label, label, font, color, Align::Left);
             if let Some(c) = item.swatch {
                 let dot = Rect {
@@ -558,7 +676,7 @@ impl Menu {
                 action: item.action,
                 selected: item.checked,
                 enabled: item.why.is_none(),
-                value: item.why.clone().unwrap_or_default(),
+                value: item.why.clone().unwrap_or_else(|| item.value.clone()),
                 ..Widget::new(id, role, row, item.label.clone())
             });
         }
@@ -580,19 +698,22 @@ pub fn rule(t: &Theme) -> Color {
     }
 }
 
-/// Panel with a soft shadow, for menus and cards in front of the rest.
+/// The surface of something in front of the rest, with its shadow: glass where the page behind it
+/// is at hand, else solid. The shadow of a tooltip, `radius` 8, ends 10 beside, 7 above and 13
+/// below it.
 pub fn popup(g: &mut Gfx, r: Rect, radius: f32, t: &Theme) {
-    for i in (1..=6u8).rev() {
-        let d = f32::from(i) * 1.5;
-        let shade = Rect {
-            x: r.x - d,
-            y: r.y - d + 3.0,
-            w: r.w + 2.0 * d,
-            h: r.h + 2.0 * d,
-        };
-        g.rrect(shade, radius + d, Some(Color(0x0500_0000)), None);
+    if high_contrast_theme(t) {
+        g.rrect(r, radius, Some(t.panel), Some((t.text, 1.0)));
+        return;
     }
-    g.rrect(r, radius, Some(t.panel), Some((rule(t), 1.0)));
+    // A tooltip lies close to the page, the others far in front.
+    let reach = if radius <= 8.0 { 10.0 } else { 34.0 };
+    g.shadow(r, radius, reach, t.shadow());
+    if g.glass(r, radius) {
+        g.shaded(r, radius, t.front_tint(), t.rim());
+    } else {
+        g.shaded(r, radius, (t.panel, t.panel), (rule(t), rule(t)));
+    }
 }
 
 /// Most characters a `TextBox` holds.
@@ -775,6 +896,12 @@ fn clipboard_text() -> Option<String> {
     }
 }
 
+/// Of one group for the arrow keys. Two questions with radio buttons can follow each other: those of
+/// one question are within 16 IDs.
+fn together(a: &Widget, b: &Widget) -> bool {
+    a.role == b.role && (a.role != Role::Radio || a.id >> 4 == b.id >> 4)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -811,6 +938,21 @@ mod tests {
             ctrl: true,
             shift: false,
         }
+    }
+
+    #[test]
+    fn eased_numbers_start_in_place_and_are_forgotten() {
+        let mut ui = Ui::default();
+        motion::set_on(true);
+        assert_eq!(ui.eased(1, 5.0), 5.0);
+        let on_its_way = ui.eased(1, 9.0);
+        assert!((5.0..9.0).contains(&on_its_way));
+        ui.begin();
+        assert_eq!(ui.eased.len(), 1, "it was used in the last frame");
+        ui.begin();
+        assert!(ui.eased.is_empty());
+        motion::set_on(false);
+        assert_eq!((ui.eased(1, 5.0), ui.eased(1, 9.0)), (5.0, 9.0));
     }
 
     #[test]

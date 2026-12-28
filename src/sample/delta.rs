@@ -103,6 +103,7 @@ mod tests {
     fn raw(pid: u32, start: i64, cpu: u64, disk: Option<(u64, u64)>) -> ProcRaw {
         ProcRaw {
             key: ProcKey { pid, start },
+            parent: 0,
             image: String::new(),
             cpu_100ns: cpu,
             mem_kb: 64,

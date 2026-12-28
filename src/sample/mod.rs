@@ -4,6 +4,7 @@
 //! rule about time and identity is tested without a live system; `Sampler` does the reading; the
 //! probe thread reads disks and GPUs, the two sources that can hang on a driver.
 
+mod by_dev;
 pub mod delta;
 pub mod disk;
 pub mod gpu;
@@ -28,21 +29,26 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, THREAD_PRIORITY_HIGHEST,
 };
 
+use crate::alerts;
 use crate::control;
-use crate::etw::NetTrace;
+use crate::etw::{self, Source};
 use crate::events::slow::Slow;
+use crate::frames;
 use crate::model::{
-    Entry, ProcKey, Row, SysVals, A_CPU, A_DISK_R, A_DISK_W, A_GPU, A_MEM, A_NET_RX, A_NET_TX,
-    A_PROCS, A_VRAM, D_DISK_ACT, D_DISK_R, D_DISK_W, D_GPU, D_TEMP, D_VRAM, D_VRAM_TOTAL, NF,
-    S_COMMIT_KB, S_CPU, S_DISK_ACT, S_DISK_R, S_DISK_W, S_E_CPU, S_E_GPU, S_GPU, S_HANDLES, S_MEM,
-    S_MEM_TOTAL, S_NET_RX, S_NET_TX, S_PROCS, S_THREADS, S_VRAM, S_VRAM_TOTAL,
+    keep_gone, Entry, ProcKey, ProcMore, ProcNow, Row, SysVals, A_CPU, A_DISK_R, A_DISK_W,
+    A_FRAMES, A_FRAME_US, A_GPU, A_MEM, A_NET_RX, A_NET_TX, A_PROCS, A_SLOW_US, A_VRAM, D_DISK_ACT,
+    D_DISK_R, D_DISK_W, D_GPU, D_TEMP, D_VRAM, D_VRAM_TOTAL, NF, S_COMMIT_KB, S_CPU, S_DISK_ACT,
+    S_DISK_R, S_DISK_W, S_E_CPU, S_E_GPU, S_GPU, S_HANDLES, S_MEM, S_MEM_TOTAL, S_NET_RX, S_NET_TX,
+    S_PROCS, S_THREADS, S_VRAM, S_VRAM_TOTAL,
 };
 use crate::pack;
 use crate::recorder::{lock, Notice, Shared, WriterMsg, DEV_DISK, DEV_GPU};
 use crate::rollup::sparse;
 use crate::sensors::{self, split::Power, Sensors};
+use crate::system::pagefile;
 use crate::ui::WM_TICK;
 
+use by_dev::ByDev;
 use delta::{clamp_cpu, diff, ProcState};
 use disk::{DiskRaw, Disks};
 use gpu::{GpuRaw, Gpus, ProcGpu, ProcGpuUse};
@@ -161,12 +167,14 @@ fn filetime(t: FILETIME) -> i64 {
     ((t.dwHighDateTime as i64) << 32) | t.dwLowDateTime as i64
 }
 
-/// Path of a new process, and its handle if GPU use can be read through it.
+/// Path of a new process, its handle if GPU use can be read through it, and `nt::is_gui`.
 ///
 /// A process that cannot be opened, or whose ID belongs to another program by now, is named by
 /// its image name. A handle with only the limited right is not kept: the graphics kernel answers
-/// for it as for a process that never used the GPU, which would be recorded as zero use.
-fn open(p: &ProcRaw) -> (String, Option<Arc<ProcHandle>>) {
+/// for it as for a process that never used the GPU, which would be recorded as zero use. Nor is one
+/// of a process without threads: that is the copy of a program from which a memory dump is written.
+/// It never ends by itself, so with a handle to it, it would stay and block the program's file.
+fn open(p: &ProcRaw) -> (String, Option<Arc<ProcHandle>>, bool) {
     let bare = || {
         if p.image.is_empty() {
             "<unknown>".to_string()
@@ -180,7 +188,7 @@ fn open(p: &ProcRaw) -> (String, Option<Arc<ProcHandle>>) {
             Ok(h) => (h, true),
             Err(_) => match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p.key.pid) {
                 Ok(h) => (h, false),
-                Err(_) => return (bare(), None),
+                Err(_) => return (bare(), None, false),
             },
         };
         let h = ProcHandle(h);
@@ -189,7 +197,7 @@ fn open(p: &ProcRaw) -> (String, Option<Arc<ProcHandle>>) {
         if GetProcessTimes(h.0, created, exited, kernel, user).is_err()
             || filetime(t[0]) != p.key.start
         {
-            return (bare(), None);
+            return (bare(), None, false);
         }
         // The longest path there is: a program could hide in one that does not fit, because
         // without its path it would be taken for a part of Windows that has no file.
@@ -201,7 +209,8 @@ fn open(p: &ProcRaw) -> (String, Option<Arc<ProcHandle>>) {
             Ok(()) => String::from_utf16_lossy(&buf[..len as usize]),
             Err(_) => bare(),
         };
-        (path, full.then(|| Arc::new(h)))
+        let gui = nt::is_gui(h.0);
+        (path, (full && p.threads > 0).then(|| Arc::new(h)), gui)
     }
 }
 
@@ -236,6 +245,8 @@ pub(crate) struct ProbeOut {
     pub gpus: Vec<GpuRaw>,
     /// Processes with GPU use or dedicated memory. Every other asked process used none.
     pub procs: Vec<(ProcKey, ProcGpuUse)>,
+    /// With more than one adapter: process, place of the adapter in `gpus`, and use in 0.01%.
+    pub cards: Vec<(ProcKey, usize, u64)>,
     /// False when no adapter could be asked about processes.
     pub procs_known: bool,
 }
@@ -380,9 +391,12 @@ fn probe_thread(sh: &ProbeShared, _shared: &Shared, done: Sender<()>) {
         out.disks = disks.read();
         out.gpus = gpus.read_total();
         out.procs.clear();
+        out.cards.clear();
         out.procs_known = true;
         for (key, handle, state) in &mut procs {
-            match gpus.read_process(handle.0, state) {
+            let cards = &mut out.cards;
+            let each = |at, part| cards.push((*key, at, part));
+            match gpus.read_process_by(handle.0, state, each) {
                 Some(u) if u.gpu.unwrap_or(0) > 0 || u.vram > 0 => out.procs.push((*key, u)),
                 Some(_) => {}
                 None => {
@@ -404,20 +418,48 @@ fn probe_thread(sh: &ProbeShared, _shared: &Shared, done: Sender<()>) {
     let _ = done.send(());
 }
 
-/// The network trace and its restarts.
-struct Net {
-    trace: Option<NetTrace>,
+/// Why the sampler stands still. Sleep and pause end each on their own.
+#[derive(Default)]
+struct Stand {
+    asleep: bool,
+    /// `Some(watch)` while the user has paused.
+    paused: Option<bool>,
+}
+
+impl Stand {
+    fn take(&mut self, cmd: &SamplerCmd) {
+        match cmd {
+            SamplerCmd::Suspend => self.asleep = true,
+            SamplerCmd::Resume => self.asleep = false,
+            SamplerCmd::Pause { watch } => self.paused = Some(*watch),
+            SamplerCmd::Unpause => self.paused = None,
+            _ => {}
+        }
+    }
+
+    /// Nothing at all to do until the next command.
+    fn idle(&self) -> bool {
+        self.asleep || self.paused == Some(false)
+    }
+}
+
+/// A trace session and its restarts.
+struct Trace<S: Source> {
+    trace: Option<etw::Trace<S>>,
+    /// `Notice::SourceOff` to give when it does not work.
+    name: Option<&'static str>,
     retry_at: Instant,
     delay: Duration,
     up_since: Instant,
     told: bool,
 }
 
-impl Net {
-    fn new() -> Net {
+impl<S: Source> Trace<S> {
+    fn new(name: Option<&'static str>) -> Trace<S> {
         let now = Instant::now();
-        Net {
+        Trace {
             trace: None,
+            name,
             retry_at: now,
             delay: NET_RETRY,
             up_since: now,
@@ -425,9 +467,18 @@ impl Net {
         }
     }
 
-    /// Bytes per process ID since the last call. `None` when they are not known for this
+    fn running(&self) -> bool {
+        self.trace.is_some()
+    }
+
+    /// Events since the last call.
+    fn events(&self) -> u32 {
+        self.trace.as_ref().map_or(0, |t| t.events())
+    }
+
+    /// Bytes per key since the last call. `None` when they are not known for this
     /// interval: no trace, a trace that started or ended inside it, or events that Windows dropped.
-    fn drain(&mut self, shared: &Shared) -> Option<Vec<(u32, u64, u64)>> {
+    fn drain(&mut self, shared: &Shared) -> Option<Vec<(S::Key, u64, u64)>> {
         let now = Instant::now();
         if let Some(t) = &self.trace {
             let bytes = t.drain();
@@ -444,7 +495,7 @@ impl Net {
             }
             self.wait(now);
         } else if now >= self.retry_at {
-            match NetTrace::start() {
+            match etw::Trace::start() {
                 Ok(t) => {
                     self.trace = Some(t);
                     self.up_since = now;
@@ -466,7 +517,9 @@ impl Net {
 
     fn tell(&mut self, shared: &Shared) {
         if !std::mem::replace(&mut self.told, true) {
-            shared.notify(Notice::SourceOff("net"));
+            if let Some(name) = self.name {
+                shared.notify(Notice::SourceOff(name));
+            }
         }
     }
 }
@@ -486,6 +539,8 @@ pub(crate) struct Input<'a> {
     /// (process ID, received, sent).
     pub net: Option<&'a [(u32, u64, u64)]>,
     pub sensors: Option<&'a sensors::Out>,
+    /// The frames of a game in this second.
+    pub frames: Option<frames::Sec>,
 }
 
 /// Turns the readings of each tick into a row. Holds every counter of the previous tick and makes
@@ -504,6 +559,10 @@ pub(crate) struct Engine {
     last: HashMap<u32, Entry>,
     /// Every running app with its values of this tick. Valid when `listed` is set.
     pub cur: Vec<Entry>,
+    /// Every running process with an app, of this tick. Valid when `listed` is set.
+    pub proc_now: Vec<ProcNow>,
+    /// `ProcNow::more` is wanted.
+    pub more: bool,
     slot: HashMap<u32, usize>,
     dev: Vec<Entry>,
     power: Power,
@@ -599,6 +658,7 @@ impl Engine {
                 sys: self.sys.clone(),
                 dev,
                 apps: Vec::new(),
+                by_dev: Vec::new(),
             });
         };
 
@@ -613,16 +673,37 @@ impl Engine {
         self.sys.v[S_HANDLES] = Some(handles);
 
         self.cur.clear();
+        self.proc_now.clear();
         self.slot.clear();
         std::mem::swap(&mut self.pids, &mut self.old_pids);
         self.pids.clear();
-        for d in deltas.iter().filter(|d| !d.exited) {
+        let whole = (u128::from(elapsed) * u128::from(self.cores)).max(1);
+        let share = |cpu: u64| ((u128::from(cpu) * 10_000 / whole) as u64).min(10_000);
+        // The deltas of the running processes come first, in the order of `procs`.
+        for (d, p) in deltas.iter().zip(procs) {
             let Some(&app) = self.procs.get(&d.key) else {
                 continue;
             };
             self.pids.insert(d.key.pid, app);
             let e = slot(&mut self.cur, &mut self.slot, app);
-            e.v[A_CPU] += clamp_cpu(d.cpu_100ns, elapsed, self.cores);
+            let cpu = clamp_cpu(d.cpu_100ns, elapsed, self.cores);
+            self.proc_now.push(ProcNow {
+                key: d.key,
+                parent: p.parent,
+                app,
+                cpu: share(cpu) as u16,
+                mem_kb: d.mem_kb,
+                more: self.more.then(|| ProcMore {
+                    cpu: (u128::from(cpu) * 10_000_000 / whole) as u64,
+                    read: d.read.unwrap_or(0),
+                    write: d.write.unwrap_or(0),
+                    threads: p.threads,
+                    handles: p.handles,
+                    prio: p.base_priority,
+                    ..ProcMore::default()
+                }),
+            });
+            e.v[A_CPU] += cpu;
             e.v[A_MEM] += d.mem_kb;
             e.v[A_PROCS] += 1;
             e.v[A_DISK_R] += d.read.unwrap_or(0);
@@ -634,6 +715,12 @@ impl Engine {
                     let e = slot(&mut self.cur, &mut self.slot, app);
                     e.v[A_GPU] = (e.v[A_GPU] + u.gpu.unwrap_or(0)).min(10_000);
                     e.v[A_VRAM] += u.vram / 1024;
+                    let own = self.proc_now.iter_mut().filter(|_| self.more);
+                    let own = own.filter(|p| p.key == *key).find_map(|p| p.more.as_mut());
+                    if let Some(own) = own {
+                        own.gpu = u.gpu.unwrap_or(0);
+                        own.vram_kb = u.vram / 1024;
+                    }
                 }
             }
         }
@@ -645,13 +732,25 @@ impl Engine {
                 self.cur[at].v[A_NET_RX] += rx;
                 self.cur[at].v[A_NET_TX] += tx;
             }
+            let own = self.proc_now.iter_mut().filter(|_| self.more);
+            let own = own.filter(|p| p.key.pid == pid);
+            if let Some(own) = own.filter_map(|p| p.more.as_mut()).next() {
+                own.rx += rx;
+                own.tx += tx;
+            }
         }
-        let whole = (u128::from(elapsed) * u128::from(self.cores)).max(1);
         for e in &mut self.cur {
-            e.v[A_CPU] = ((u128::from(e.v[A_CPU]) * 10_000 / whole) as u64).min(10_000);
+            e.v[A_CPU] = share(e.v[A_CPU]);
         }
         self.power
             .apply(i.sensors, &mut self.sys, &self.dev, &mut self.cur);
+        // An app without a process is not listed, and its frames are dropped.
+        if let Some((s, &at)) = i.frames.and_then(|s| Some((s, self.slot.get(&s.app)?))) {
+            let v = &mut self.cur[at].v;
+            v[A_FRAMES] = u64::from(s.frames);
+            v[A_FRAME_US] = u64::from(s.us);
+            v[A_SLOW_US] = (u64::from(s.slow_us) * u64::from(s.us) + 500_000) / 1_000_000;
+        }
         self.cur.iter_mut().for_each(mask);
         self.listed = true;
 
@@ -662,6 +761,7 @@ impl Engine {
             sys: self.sys.clone(),
             dev,
             apps: pack::encode(&out, full),
+            by_dev: Vec::new(),
         })
     }
 
@@ -757,17 +857,26 @@ struct Sampler {
     probe: Probe,
     out: ProbeOut,
     sensors: Sensors,
-    net: Net,
+    net: Trace<etw::Net>,
+    frames: frames::Watch,
+    by_dev: ByDev,
     watch: control::Watch,
+    /// The app of each process while paused; the engine's own list stands still then.
+    idle: HashMap<ProcKey, u32>,
     slow: Slow,
+    alerts: alerts::Watch,
     /// Processes first seen in this tick, with their paths, and then with their apps.
-    fresh: Vec<(ProcKey, String)>,
+    fresh: Vec<(ProcKey, String, bool)>,
     started: Vec<(ProcKey, u32)>,
     /// Apps that had a process at the last change, and scratch space for the next such set.
     running: HashSet<u32>,
     seen: HashSet<u32>,
     /// Apps with a process whose GPU use cannot be read.
     blind: HashSet<u32>,
+    /// A process has ended since `Live::proc_now` was last listed.
+    exits: bool,
+    /// As in `Live`.
+    gone: Vec<ProcNow>,
     /// Devices whose ID the writer has been asked for.
     asked: Vec<(u8, String)>,
     dev_seen: u32,
@@ -791,14 +900,20 @@ impl Sampler {
             probe: Probe::start(shared.clone()),
             out: ProbeOut::default(),
             sensors: sensors::start(&shared),
-            net: Net::new(),
+            net: Trace::new(Some("net")),
+            frames: frames::Watch::default(),
+            by_dev: ByDev::new(),
             watch: control::Watch::default(),
+            idle: HashMap::new(),
             slow: Slow::default(),
+            alerts: alerts::Watch::default(),
             fresh: Vec::new(),
             started: Vec::new(),
             running: HashSet::new(),
             seen: HashSet::new(),
             blind: HashSet::new(),
+            exits: false,
+            gone: Vec::new(),
             asked: Vec::new(),
             // Differs from the first value, so the first tick reads the device IDs.
             dev_seen: u32::MAX,
@@ -810,10 +925,10 @@ impl Sampler {
 
     fn run(mut self, cmds: Receiver<SamplerCmd>) {
         go_first();
-        let (mut next, mut reset, mut suspended) = (Instant::now(), true, false);
+        let (mut next, mut reset, mut stand) = (Instant::now(), true, Stand::default());
         let mut _ticks = 0u64;
         loop {
-            let cmd = if suspended {
+            let cmd = if stand.idle() {
                 Some(cmds.recv().unwrap_or(SamplerCmd::Stop))
             } else {
                 match cmds.recv_timeout(next.saturating_duration_since(Instant::now())) {
@@ -822,16 +937,31 @@ impl Sampler {
                     Err(RecvTimeoutError::Disconnected) => Some(SamplerCmd::Stop),
                 }
             };
+            if let Some(cmd) = &cmd {
+                stand.take(cmd);
+            }
             match cmd {
                 Some(SamplerCmd::Stop) => break,
-                Some(SamplerCmd::Suspend) => suspended = true,
-                Some(SamplerCmd::Resume) => {
-                    (suspended, reset, next) = (false, true, Instant::now());
+                Some(SamplerCmd::Suspend) => {
+                    self.frames.stop(&self.shared, true);
+                    self.alerts.rest(&self.shared);
+                }
+                Some(SamplerCmd::Resume | SamplerCmd::Unpause) => {
+                    (reset, next) = (true, Instant::now());
                 }
                 Some(SamplerCmd::ClockChanged) => reset = true,
-                Some(SamplerCmd::Pause { .. } | SamplerCmd::Unpause) => {} // S10
+                Some(SamplerCmd::Pause { .. }) => {
+                    self.net = Trace::new(Some("net")); // ends the trace session
+                    self.by_dev.stop();
+                    self.frames.stop(&self.shared, false);
+                    self.idle = self.engine.procs.clone();
+                    self.alerts.rest(&self.shared);
+                }
                 None => {
-                    self.tick(std::mem::take(&mut reset));
+                    match stand.paused {
+                        Some(_) => self.watch_only(),
+                        None => self.tick(std::mem::take(&mut reset)),
+                    }
                     _ticks += 1;
                     next = next_tick(next, Instant::now(), wall_now());
                 }
@@ -839,6 +969,8 @@ impl Sampler {
         }
         // Stop order: the trace session ends here, before the writer is told to stop.
         drop(self.net.trace.take());
+        self.by_dev.stop();
+        self.frames.stop(&self.shared, true);
         self.probe.stop();
         self.sensors.stop();
         // What runs now was seen until now.
@@ -855,29 +987,51 @@ impl Sampler {
         }
     }
 
+    /// A paused second with `pause_rules` on: the process list and the app rules, nothing else.
+    fn watch_only(&mut self) {
+        let Ok(procs) = self.snap.take() else {
+            return;
+        };
+        self.started.clear();
+        for p in procs {
+            self.idle.entry(p.key).or_insert_with(|| {
+                let path = open(p).0; // before the lock: the window may want it
+                let app = lock(&self.shared.apps).intern(&path);
+                self.started.push((p.key, app));
+                app
+            });
+        }
+        let live: HashSet<ProcKey> = procs.iter().map(|p| p.key).collect();
+        self.idle.retain(|k, _| live.contains(k));
+        self.watch
+            .tick(&self.shared, procs, &self.idle, &[], &self.started);
+    }
+
     fn tick(&mut self, reset: bool) {
         let mono = self.start.elapsed().as_secs_f64();
         let wall = wall_now();
         let prev_time = self.snap.time();
-        let procs = self.snap.take().ok();
+        let taken = self.snap.take().is_ok();
+        let procs = taken.then(|| self.snap.procs());
 
         let mut changed = false;
         self.started.clear();
         if let Some(procs) = procs {
             for p in procs {
                 if !self.engine.procs.contains_key(&p.key) {
-                    let (path, handle) = open(p);
+                    let (path, handle, gui) = open(p);
                     if let Some(h) = handle {
                         self.handles.insert(p.key, h);
                     }
-                    self.fresh.push((p.key, path));
+                    self.fresh.push((p.key, path, gui));
                 }
             }
             if !self.fresh.is_empty() {
                 changed = true;
                 let mut apps = lock(&self.shared.apps);
-                for (key, path) in self.fresh.drain(..) {
+                for (key, path, gui) in self.fresh.drain(..) {
                     let app = apps.intern(&path);
+                    apps.set_gui(app, gui);
                     self.engine.procs.insert(key, app);
                     self.started.push((key, app));
                 }
@@ -904,7 +1058,14 @@ impl Sampler {
             let devs = live.details.devices.iter();
             self.engine.devs = devs.map(|d| (d.kind, d.key.clone(), d.id)).collect();
         }
-        let row = self.engine.tick(&Input {
+        // Before `Engine::tick`, which forgets the processes that have ended.
+        let probed = probe_ok.then_some(&self.out);
+        let (apps, devs) = (&self.engine.procs, &self.engine.devs);
+        let threads = (&self.snap, procs);
+        let uses = (self.by_dev).tick(&self.shared, threads, apps, probed, devs);
+        self.engine.more = self.shared.want_procs.load(Relaxed);
+        let frames = self.frames.tick(&self.shared, &self.engine.procs);
+        let mut row = self.engine.tick(&Input {
             mono,
             wall,
             reset,
@@ -913,7 +1074,11 @@ impl Sampler {
             probe: probe_ok.then_some(&self.out),
             net: net.as_deref(),
             sensors: sensed.as_ref(),
+            frames,
         });
+        if let Some(row) = &mut row {
+            row.by_dev = pack::encode_use(&uses);
+        }
         // Without it these are the values of another second.
         let cur = if self.engine.listed {
             &self.engine.cur[..]
@@ -927,6 +1092,19 @@ impl Sampler {
         }
         if let Some(row) = &row {
             self.slow.tick(&self.shared, row.t, &row.sys, &row.dev, cur);
+            let now = alerts::Now {
+                t: row.t,
+                cores: self.engine.cores,
+                sys: &row.sys,
+                dev: &row.dev,
+                cur,
+                apps: &self.engine.procs,
+                procs: &self.engine.proc_now,
+                net: net.is_some(),
+            };
+            let gpu = probe_ok && self.out.procs_known;
+            self.frames.second(&self.shared, &now, gpu);
+            self.alerts.tick(&self.shared, &now);
         }
 
         if self.engine.exited {
@@ -949,6 +1127,24 @@ impl Sampler {
             self.mhz = cpu_mhz();
         }
 
+        let page_files = pagefile::in_use();
+
+        let steady = &self.shared.steady;
+        let ready = match steady.want_ready.load(Relaxed) {
+            true => self.snap.ready(),
+            false => 0,
+        };
+        let full = self.out.disks.iter().filter(|d| d.active >= Some(9500));
+        let slow = full.filter_map(|d| d.response_us).max();
+        steady.sampled(ready, slow.filter(|_| probe_ok));
+
+        self.exits |= self.engine.exited;
+        let ended = self.engine.listed && std::mem::take(&mut self.exits);
+        if ended {
+            let before = lock(&self.shared.live).proc_now.clone();
+            keep_gone(&mut self.gone, &before, &self.engine.proc_now);
+        }
+
         // Everything that allocates or calls the system is done; the lock covers moves only.
         let for_ring = row.clone();
         let dropped;
@@ -961,6 +1157,10 @@ impl Sampler {
             dropped = (live.ring.len() > RING).then(|| live.ring.pop_front());
             if self.engine.listed {
                 std::mem::swap(&mut live.now, &mut self.engine.cur);
+                std::mem::swap(&mut live.proc_now, &mut self.engine.proc_now);
+                if ended {
+                    live.gone.clone_from(&self.gone);
+                }
             }
             if row.is_some() {
                 live.sys_now.clone_from(&self.engine.sys);
@@ -971,12 +1171,14 @@ impl Sampler {
             }
             live.unknown.net = net.is_none();
             live.unknown.gpu = !(probe_ok && self.out.procs_known);
+            live.unknown.disks_busy = self.by_dev.busy;
             live.unknown.energy = self.engine.sys.v[S_E_CPU].is_none();
             let d = &mut live.details;
             d.uptime_s = sys.uptime_s;
             d.cpu_mhz = self.mhz;
             d.mem_reserved_kb = sys.mem_reserved_kb;
             d.mem_cached_kb = sys.mem_cached_kb;
+            d.page_files = page_files;
             let watts = self.engine.sys.v[S_E_GPU].is_some();
             let share = sensed.as_ref().and_then(|s| s.gpu_pct);
             d.gpu_power_pct = share.filter(|_| !watts);
@@ -1062,6 +1264,7 @@ mod tests {
     fn proc(pid: u32, start: i64, cpu_ms: u64) -> ProcRaw {
         ProcRaw {
             key: ProcKey { pid, start },
+            parent: 0,
             image: format!("p{pid}"),
             cpu_100ns: cpu_ms * 10_000,
             mem_kb: 1000,
@@ -1079,6 +1282,7 @@ mod tests {
         mono: f64,
         wall: f64,
         snap_time: i64,
+        frames: Option<frames::Sec>,
     }
 
     impl Rig {
@@ -1091,6 +1295,7 @@ mod tests {
                 mono: 50.0,
                 wall: 1_000_000.0,
                 snap_time: 0,
+                frames: None,
             }
         }
 
@@ -1134,8 +1339,31 @@ mod tests {
                 probe: None,
                 net,
                 sensors: None,
+                frames: self.frames,
             })
         }
+    }
+
+    #[test]
+    fn the_frames_of_a_game_are_written_to_its_app() {
+        let mut rig = Rig::new();
+        let procs = [(proc(100, 1, 10), 7)];
+        rig.tick(Some(&procs), None);
+        let sec = |app| frames::Sec {
+            app,
+            frames: 60,
+            us: 500_000,
+            slow_us: 30_000,
+        };
+        rig.frames = Some(sec(7));
+        let row = rig.tick(Some(&procs), None).unwrap();
+        assert_eq!(field(&row, 7, A_FRAMES), Some(60));
+        assert_eq!(field(&row, 7, A_FRAME_US), Some(500_000));
+        assert_eq!(field(&row, 7, A_SLOW_US), Some(15_000));
+        // Of an app without a process: dropped. Not measured is left out, not 0.
+        rig.frames = Some(sec(8));
+        let row = rig.tick(Some(&procs), None).unwrap();
+        assert_eq!(field(&row, 7, A_FRAMES), None);
     }
 
     fn apps(row: &Row) -> (bool, Vec<Entry>) {
@@ -1147,12 +1375,109 @@ mod tests {
         (e.mask >> f & 1 == 1).then_some(e.v[f])
     }
 
+    /// Such a copy stayed in the process list, and its file locked, until this program ended.
+    #[test]
+    fn the_copy_of_a_program_is_not_held() {
+        let mut snap = Snapshot::default();
+        let procs = snap.take().unwrap();
+        let me = procs.iter().find(|p| p.key.pid == std::process::id());
+        let mut me = me.unwrap().clone();
+        let (path, handle, _) = open(&me);
+        assert!(handle.is_some());
+        me.threads = 0;
+        let copy = open(&me);
+        assert!(copy.0 == path && copy.1.is_none());
+    }
+
+    #[test]
+    fn every_process_is_listed_with_its_app_and_the_list_is_reused() {
+        let mut r = Rig::new();
+        let mut a = proc(10, 1, 0);
+        a.parent = 4;
+        let procs = |cpu| {
+            let mut a = a.clone();
+            a.cpu_100ns = cpu;
+            [(a, 7), (proc(20, 1, 0), 7)]
+        };
+        r.tick(Some(&procs(0)), None);
+        // One of 4 processors for the whole second.
+        r.tick(Some(&procs(SEC as u64)), None);
+        let now = |pid, parent, cpu| ProcNow {
+            key: ProcKey { pid, start: 1 },
+            parent,
+            app: 7,
+            cpu,
+            mem_kb: 1000,
+            more: None,
+        };
+        assert_eq!(r.e.proc_now, [now(10, 4, 2500), now(20, 0, 0)]);
+        let at = r.e.proc_now.as_ptr();
+        r.tick(Some(&procs(SEC as u64)), None);
+        assert_eq!(r.e.proc_now.len(), 2);
+        assert_eq!(r.e.proc_now.as_ptr(), at);
+    }
+
     #[test]
     fn tick_time_cases() {
         assert_eq!(tick_time(100.4, 99), TickTime::Normal(100));
         assert_eq!(tick_time(100.4, 100), TickTime::Normal(101));
         assert_eq!(tick_time(99.2, 100), TickTime::Normal(101));
         assert_eq!(tick_time(98.0, 100), TickTime::Back(98));
+    }
+
+    #[test]
+    fn sleep_and_pause_end_on_their_own() {
+        use SamplerCmd::*;
+        let after = |cmds: &[SamplerCmd]| {
+            let mut s = Stand::default();
+            cmds.iter().for_each(|c| s.take(c));
+            (s.asleep, s.paused)
+        };
+        let pause = || Pause { watch: true };
+        assert_eq!(after(&[pause(), Suspend, Resume]), (false, Some(true)));
+        assert_eq!(after(&[Suspend, Unpause, Resume]), (false, None));
+        assert_eq!(after(&[pause(), Suspend, Unpause]), (true, None));
+    }
+
+    /// Needs the trace session, so administrator rights.
+    #[test]
+    #[ignore = "needs admin"]
+    fn admin_pause_stops_trace() {
+        let listed = || {
+            std::process::Command::new("logman")
+                .args(["query", "TaskControl-Test-Kernel", "-ets"])
+                .output()
+                .expect("logman runs")
+                .status
+                .success()
+        };
+        let shared = Shared::new(None);
+        let (tx, rows) = channel();
+        let _ = shared.writer.set(tx);
+        let (cmd, cmds) = channel();
+        let thread = spawn(Ctx { shared, cmds });
+        let row_within = |time: Duration| {
+            let until = Instant::now() + time;
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                match rows.recv_timeout(left) {
+                    Ok(WriterMsg::Row(r)) => return Some(r.t),
+                    Ok(_) => {}
+                    Err(_) => return None,
+                }
+            }
+        };
+        let before = row_within(Duration::from_secs(5)).expect("a row");
+        assert!(listed());
+        cmd.send(SamplerCmd::Pause { watch: true }).unwrap();
+        while row_within(Duration::from_millis(100)).is_some() {}
+        assert_eq!(row_within(Duration::from_secs(3)), None);
+        assert!(!listed());
+        cmd.send(SamplerCmd::Unpause).unwrap();
+        let after = row_within(Duration::from_secs(5)).expect("rows go on");
+        assert!(after - before >= 3, "a gap");
+        cmd.send(SamplerCmd::Stop).unwrap();
+        thread.join().unwrap();
     }
 
     #[test]
@@ -1247,6 +1572,30 @@ mod tests {
         assert_eq!(r.e.procs.len(), 1);
         let row = r.tick(Some(std::slice::from_ref(&stay)), None).unwrap();
         assert!(apps(&row).1.iter().all(|e| e.id != 8));
+    }
+
+    #[test]
+    fn the_values_of_each_process_are_there_only_when_wanted() {
+        let mut r = Rig::new();
+        let procs = |cpu, read| {
+            let mut a = proc(10, 1, cpu);
+            a.read = Some(read);
+            [(a, 7), (proc(20, 1, 0), 7)]
+        };
+        r.tick(Some(&procs(0, 0)), None);
+        r.tick(Some(&procs(400, 500)), None);
+        assert!(r.e.proc_now.iter().all(|p| p.more.is_none()));
+        r.e.more = true;
+        let net = [(10, 300, 20), (20, 1, 2)];
+        let row = r.tick(Some(&procs(800, 4500)), Some(&net)).unwrap();
+        let more: Vec<ProcMore> = r.e.proc_now.iter().map(|p| p.more.unwrap()).collect();
+        assert_eq!((more[0].rx, more[0].tx, more[0].read), (300, 20, 4000));
+        assert_eq!((more[0].threads, more[0].handles), (2, 5));
+        // The app is the sum of them.
+        let sum = |f: fn(&ProcMore) -> u64| more.iter().map(f).sum::<u64>();
+        assert_eq!(field(&row, 7, A_NET_RX), Some(sum(|m| m.rx)));
+        assert_eq!(field(&row, 7, A_DISK_R), Some(sum(|m| m.read)));
+        assert_eq!(field(&row, 7, A_CPU), Some(sum(|m| m.cpu) / 1000));
     }
 
     #[test]
@@ -1367,6 +1716,11 @@ mod tests {
         let first = next_row();
         assert!(first.sys.v[S_PROCS].unwrap() > 3);
         assert!(lock(&shared.live).now.len() > 1);
+        let me = std::process::id();
+        assert!(lock(&shared.live)
+            .proc_now
+            .iter()
+            .any(|p| p.key.pid == me && p.parent != 0 && p.mem_kb > 0));
 
         shared.hooks.probe_hang.store(true, Relaxed);
         // Results read before the hang may still be used for up to two rows.

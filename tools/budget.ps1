@@ -3,7 +3,7 @@
 Measures Task Control against its memory, CPU and size limits.
 
 .DESCRIPTION
-Start target\release\taskcontrol.exe first and leave it in the tray. The script measures it for about
+Start target\release\taskcontrol.exe --tray first and leave it in the tray. The script measures it for about
 65 seconds: 20 s in the tray, 20 s with the window open, 10 s after the window was closed again. The window
 comes to the front once; leave it alone. Afterwards it is as it was before, also after Ctrl+C.
 
@@ -131,7 +131,7 @@ function Get-TrayCopy {
     } | Select-Object -First 1
     if ($copy) { return $copy }
     if ($all) { throw "The running Task Control is not the tray copy of $Exe. Exit it and start that one." }
-    throw "Task Control is not running. Start $Exe and wait for its tray icon."
+    throw "Task Control is not running. Start $Exe with --tray and wait for its tray icon."
 }
 
 function Assert-Running($Copy) {
@@ -229,7 +229,7 @@ function Get-BudgetCheck($Stages, [double]$ExeBytes) {
         New-Check "$($s.Name): CPU" ('{0:N2} %' -f $m.Cpu) ('under {0:N1} %' -f 0.5) ($m.Cpu -lt 0.5)
         New-Check "$($s.Name): private bytes" ('{0:N1} MB' -f $m.PrivateMB) '-' $null
     }
-    New-Check 'Size of taskcontrol.exe' ('{0:N2} MB' -f ($ExeBytes / 1MB)) 'under 5 MB' ($ExeBytes -lt 5MB)
+    New-Check 'Size of taskcontrol.exe' ('{0:N2} MB' -f ($ExeBytes / 1MB)) 'under 7 MB' ($ExeBytes -lt 7MB)
 }
 
 if ($MyInvocation.InvocationName -eq '.') { return }

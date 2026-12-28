@@ -1,6 +1,6 @@
 //! Packed list byte format (plan section 2). T1.
 
-use crate::model::{Entry, NF};
+use crate::model::{DevUse, Entry, NF};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PackError {
@@ -67,6 +67,56 @@ pub fn decode(bytes: &[u8]) -> Result<(bool, Vec<Entry>), PackError> {
         entries.push(e);
     }
     Ok((full, entries))
+}
+
+/// Apps with nothing are left out. Without any device the result is empty, which is "unknown".
+pub fn encode_use(all: &[DevUse]) -> Vec<u8> {
+    if all.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![VERSION];
+    put_varint(&mut out, all.len() as u64);
+    for d in all {
+        let used = || d.apps.iter().filter(|a| a.1 | a.2 != 0);
+        for v in [d.dev, d.secs, used().count() as u32] {
+            put_varint(&mut out, v.into());
+        }
+        for &(app, a, b) in used() {
+            for v in [app.into(), a, b] {
+                put_varint(&mut out, v);
+            }
+        }
+    }
+    out
+}
+
+/// What `encode_use` was given. Damaged bytes are an error, as for `decode`.
+pub fn decode_use(bytes: &[u8]) -> Result<Vec<DevUse>, PackError> {
+    match bytes.first() {
+        None => return Ok(Vec::new()),
+        Some(&VERSION) => {}
+        Some(&v) => return Err(PackError::Version(v)),
+    }
+    let mut pos = 1;
+    let mut next = || get_varint(bytes, &mut pos);
+    let id = |v: u64| u32::try_from(v).map_err(|_| PackError::Truncated);
+    let mut out = Vec::new();
+    // Nothing is allocated ahead, so a count that is damage ends where the bytes do.
+    for _ in 0..next()? {
+        let (dev, secs) = (id(next()?)?, id(next()?)?);
+        let mut apps = Vec::new();
+        for _ in 0..next()? {
+            apps.push((id(next()?)?, next()?, next()?));
+        }
+        out.push(DevUse { dev, secs, apps });
+    }
+    Ok(out)
+}
+
+/// The part of `dev`. `None` when it is not known.
+pub fn use_of(bytes: &[u8], dev: u32) -> Option<DevUse> {
+    let all = decode_use(bytes).ok()?;
+    all.into_iter().find(|d| d.dev == dev && d.secs > 0)
 }
 
 /// Appends `v` as unsigned LEB128.
@@ -180,6 +230,23 @@ mod tests {
         }
         let mut pos = usize::MAX;
         assert_eq!(get_varint(&[0], &mut pos), Err(PackError::Truncated));
+    }
+
+    /// A row from before the frame fields reads as before, without them. A build from before them
+    /// leaves their bits out the same way.
+    #[test]
+    fn a_row_without_frames_reads_as_before() {
+        use crate::model::A_FRAMES;
+        let old = sample();
+        let bytes = encode(&[old], true);
+        let (_, read) = decode(&bytes).unwrap();
+        assert_eq!(read, [old]);
+        assert_eq!(read[0].mask >> A_FRAMES, 0);
+
+        let mut new = old;
+        new.v[A_FRAMES] = 90;
+        new.mask |= 1 << A_FRAMES;
+        assert_eq!(decode(&encode(&[new], true)).unwrap().1, [new]);
     }
 
     #[test]
@@ -305,5 +372,42 @@ mod tests {
         for (i, kind) in SYS_KIND.iter().enumerate() {
             assert_eq!(*kind == Kind::Peak, used[i], "{}", SYS_COLS[i]);
         }
+    }
+
+    #[test]
+    fn use_of_devices() {
+        let of = |dev, secs, apps: &[(u32, u64, u64)]| DevUse {
+            dev,
+            secs,
+            apps: apps.to_vec(),
+        };
+        let all = [
+            of(3, 60, &[(0, 5, 0), (7, 0, u64::MAX), (300, 4096, 512)]),
+            of(4, 1, &[]),
+        ];
+        let bytes = encode_use(&all);
+        assert_eq!(decode_use(&bytes), Ok(all.to_vec()));
+        assert_eq!(use_of(&bytes, 3), Some(all[0].clone()));
+        // Known, and nothing used it; that is not the same as not known.
+        assert_eq!(use_of(&bytes, 4), Some(all[1].clone()));
+        assert_eq!(use_of(&bytes, 5), None);
+        assert!(encode_use(&[]).is_empty());
+        assert_eq!(use_of(&[], 3), None);
+        assert_eq!(
+            encode_use(&[of(3, 1, &[(9, 0, 0)])]),
+            encode_use(&[of(3, 1, &[])])
+        );
+
+        for len in 1..bytes.len() {
+            assert_eq!(
+                decode_use(&bytes[..len]),
+                Err(PackError::Truncated),
+                "{len}"
+            );
+        }
+        assert_eq!(decode_use(&[9, 1]), Err(PackError::Version(9)));
+        // A count far above what there is.
+        let huge = [&[VERSION][..], &[0xFF; 9], &[1]].concat();
+        assert!(decode_use(&huge).is_err());
     }
 }

@@ -3,7 +3,7 @@
 Watches Task Control for an hour for leaks and lost seconds of history.
 
 .DESCRIPTION
-Start target\release\taskcontrol.exe first, without --data, and leave it in the tray. Keep the PC awake: seconds
+Start target\release\taskcontrol.exe --tray first, without --data, and leave it in the tray. Keep the PC awake: seconds
 asleep count as lost.
 
 Every 30 seconds one line goes to target\soak-<time>.csv: window state, memory, handles, threads, GDI and USER

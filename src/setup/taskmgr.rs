@@ -217,6 +217,12 @@ pub fn set(on_now: bool) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// For a copy that is about to install itself: the installed one then switches this on as it starts,
+/// and says so if it cannot. False takes it back.
+pub fn after_install(on: bool) -> std::result::Result<(), String> {
+    store(if on { ON } else { OFF }).map_err(plain)
+}
+
 /// The running copy is ready.
 pub fn started(shared: &Arc<Shared>) {
     if !installed() || !single::is_elevated() || safe_mode() {
@@ -601,6 +607,8 @@ mod tests {
         // Taken away by someone while the copy runs: off, and not put back.
         again();
         until("it is redirected again", || look() == Ok(Key::Ours));
+        // The copy looks at the key once more after making it, and has to see it there.
+        std::thread::sleep(Duration::from_secs(1));
         reg::delete_key(Machine, &key).unwrap();
         close(copies()).unwrap();
         assert_eq!(
@@ -624,8 +632,9 @@ mod tests {
         // Switched on by a copy after the uninstallation had switched it off.
         reg::delete_key(Machine, &key).unwrap();
         on().unwrap();
-        take_out().map(drop).unwrap();
-        assert_eq!((look().unwrap(), stored().unwrap()), (Key::None, Some(OFF)));
+        let out = take_out(false, &|_| Ok(())).unwrap().1;
+        assert!(out.removed && out.failed.is_empty(), "{out:?}");
+        assert_eq!((look().unwrap(), stored().unwrap()), (Key::None, None));
     }
 
     /// Not a test of its own: what the test above runs as a normal program.

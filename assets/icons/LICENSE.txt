@@ -13,5 +13,6 @@ Changes to the original artwork:
 - icons-d2 ships a modified version of Solar: the line icons are scaled to 92.5% around the
   centre of the 24 x 24 canvas, corners are drawn with round joins, and shapes are rewritten
   as plain paths for the Android format. Its LICENSE-ICONS.md at the commit above has the details.
-- Task Control copies those files unchanged. It ignores the colors in them and recolors
+- Task Control copies those files unchanged, except alt_arrow_left.xml, which is
+  alt_arrow_right.xml mirrored. It ignores the colors in them and recolors
   every icon when it is drawn, using the color of the current theme.
