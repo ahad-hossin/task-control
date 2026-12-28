@@ -168,6 +168,10 @@ fn known(shared: &Shared, costs: &Costs, from: i64, now: i64) -> Known {
         let of = costs.days.iter().find(|d| d.0 == day);
         (day, of.map(|d| d.1))
     });
+    // Days before the first record take no room, but a few bars do not fill it either.
+    let mut days: Vec<_> = days.collect();
+    let before = days.iter().take_while(|d| d.1.is_none()).count();
+    days.drain(..before.min(DAYS - 7));
     let names = lock(&shared.apps);
     let apps = costs.apps.iter().take(TOP).map(|&(id, dj)| {
         let (name, path) = names.meta(id).map_or_else(
@@ -181,7 +185,7 @@ fn known(shared: &Shared, costs: &Costs, from: i64, now: i64) -> Known {
     let hours = (i64::from(costs.secs) / 3600, (now - from) / 3600);
     Known {
         sums: sums(&costs.days, today, days_before(today, 1), month),
-        days: days.collect(),
+        days,
         apps: apps.collect(),
         others: (more.len(), sum(more)),
         rest: costs.total.saturating_sub(sum(&costs.apps)),
@@ -646,6 +650,28 @@ mod tests {
             ..c
         };
         assert_eq!(known(&with_apps(), &all, from, now).hours, None);
+        // The days before the first record are left out, but for a week.
+        let of = |n: usize| {
+            let days = all.days[all.days.len() - n..].to_vec();
+            let k = known(
+                &with_apps(),
+                &Costs {
+                    days,
+                    ..Costs::default()
+                },
+                from,
+                now,
+            );
+            (
+                k.days.len(),
+                k.days.iter().filter(|d| d.1.is_some()).count(),
+            )
+        };
+        assert_eq!(
+            (of(2), of(15)),
+            ((7, 2), (16, 15)),
+            "and one unknown between"
+        );
     }
 
     #[test]

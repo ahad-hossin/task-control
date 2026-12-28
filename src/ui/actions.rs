@@ -188,15 +188,21 @@ struct Subject {
     meta: AppMeta,
     state: State,
     procs: Vec<ProcKey>,
+    /// It is Windows' own, by the rule of the lists.
+    part: bool,
 }
 
 impl Subject {
     fn of(shared: &Shared, app: u32) -> Option<Subject> {
         let meta = lock(&shared.apps).meta(app).cloned()?;
         let state = lock(&shared.rules).apps.get(&app).cloned();
+        let window = lock(&shared.windowed)
+            .as_ref()
+            .is_some_and(|w| w.contains(&app));
         let live = lock(&shared.live);
         let mine = live.procs.iter().filter(|p| *p.1 == app);
         Some(Subject {
+            part: apps::kind(&meta, window) == AppKind::Windows,
             meta,
             state: state.unwrap_or_default(),
             procs: mine.map(|p| *p.0).collect(),
@@ -248,7 +254,8 @@ impl Subject {
 
     /// True for what may belong to Windows: that is always asked about.
     fn windows(&self) -> bool {
-        apps::kind(&self.meta.path, false) == AppKind::Windows
+        let path = &self.meta.path;
+        self.part || !apps::is_file_path(path) || apps::under(path, apps::windows_dir())
     }
 
     /// The question before `verb` and the setting that turns it off, if it can be turned off.
@@ -307,7 +314,7 @@ impl Subject {
         let path = &self.meta.path;
         let about = match self.meta.sign {
             _ if !path.contains('\\') => Some("Its file is not known. Its name is"),
-            _ if windows => {
+            _ if self.part => {
                 Some("This is part of Windows. Without it, Windows may not work as it should.")
             }
             Sign::Valid => None,
@@ -1155,7 +1162,10 @@ mod tests {
             let facts = Facts {
                 name: name.into(),
                 sign,
-                signer: "Somebody".into(),
+                signer: match id {
+                    CALC | CORE => "Microsoft Windows".into(),
+                    _ => "Somebody".into(),
+                },
                 ..Facts::default()
             };
             reg.set_facts(id, &facts);
@@ -1610,6 +1620,7 @@ mod tests {
     #[test]
     fn questions_say_what_is_lost() {
         let (mut f, _rx) = flow();
+        let shared = f.shared.clone();
         let mut ask = |app, verb| {
             f.act(app, verb);
             dialog(&mut f)
@@ -1628,6 +1639,25 @@ mod tests {
         for verb in [Verb::Kill, Verb::Disable, Verb::Block] {
             let d = ask(CALC, verb);
             assert!(d.text.contains("This is part of Windows"), "{}", d.text);
+            assert_eq!(d.check, None);
+        }
+        let facts = |sign| Facts {
+            name: "Calc".into(),
+            company: "Microsoft Corporation".into(),
+            sign,
+            signer: "Somebody".into(),
+            ..Facts::default()
+        };
+        // In the folder of Windows but not of Windows: asked each time too, and not called so.
+        for (sign, says) in [
+            (Sign::None, "no valid signature"),
+            (Sign::Unknown, "not been checked"),
+            (Sign::Valid, "not saved is lost"),
+        ] {
+            lock(&shared.apps).set_facts(CALC, &facts(sign));
+            let d = ask(CALC, Verb::Kill);
+            assert!(!d.text.contains("part of Windows"), "{}", d.text);
+            assert!(d.text.contains(says), "{}", d.text);
             assert_eq!(d.check, None);
         }
         let d = ask(BARE, Verb::Kill);

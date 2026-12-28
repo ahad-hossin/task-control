@@ -669,7 +669,7 @@ fn identify_at(program: &Process, path: &str) -> Option<Caller> {
     // What was opened must lie at the path itself and not behind a link on the way, and the program
     // must still be there now that nothing can move.
     let real = single::real_path(HANDLE(file.as_raw_handle()))?;
-    let real = real.to_str()?.strip_prefix(r"\\?\")?;
+    let real = real.to_str()?;
     if !long_path(path)?.eq_ignore_ascii_case(real) || program.path()? != path {
         return None;
     }

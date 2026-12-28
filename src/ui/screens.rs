@@ -190,7 +190,7 @@ pub fn owner(id: u32) -> Option<u8> {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Cmd {
     Go(Page),
-    /// Goes to a page, which gets `Event::Filter` with the app.
+    /// Goes to a page, which gets `Event::Filter` with the app. Monitor opens its row.
     Filter(Page, u32),
     /// Opens a panel, in place of the one that is open.
     Open(Panel),

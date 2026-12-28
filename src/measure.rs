@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
@@ -14,6 +15,8 @@ use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThreadId, GetThreadDescription, GetThreadId,
 };
 use windows::Win32::System::WindowsProgramming::QueryThreadCycleTime;
+
+use crate::recorder::Shared;
 
 /// Frames the window has drawn.
 pub(crate) static FRAMES: AtomicU32 = AtomicU32::new(0);
@@ -145,21 +148,26 @@ impl Meter {
     }
 }
 
+const PERIOD: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+
 /// Appends a line to `path` every 10 s for 5 minutes, from a thread of its own. Call it from the
 /// thread that will run the window.
-pub(crate) fn log(path: std::path::PathBuf) {
+pub(crate) fn log(shared: Arc<Shared>, path: std::path::PathBuf) {
     // SAFETY: plain call.
     let main = unsafe { GetCurrentThreadId() };
     let run = move || {
         let mut meter = Meter::new(main);
         for n in 1..=30 {
-            std::thread::sleep(Duration::from_secs(10));
+            // The folder is ours only until then.
+            if shared.wait_stop(PERIOD) {
+                return;
+            }
             let line = meter.line();
             let file = std::fs::File::options()
                 .create(true)
                 .append(true)
                 .open(&path);
-            let _ = file.and_then(|mut f| writeln!(f, "{:>3} s: {line}", n * 10));
+            let _ = file.and_then(|mut f| writeln!(f, "{:>3} s: {line}", n * PERIOD.as_secs()));
         }
     };
     let _ = std::thread::Builder::new()
@@ -170,6 +178,26 @@ pub(crate) fn log(path: std::path::PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The next copy in this process has a thread of its own, and perhaps another folder.
+    #[test]
+    fn the_log_ends_with_the_recorder() {
+        let dir = crate::recorder::test_dir("measure");
+        let shared = Shared::new(Some(dir.clone()));
+        let path = dir.join("measure.log");
+        log(shared.clone(), path.clone());
+        let begun = Instant::now();
+        while !path.exists() {
+            assert!(begun.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        shared.end();
+        std::thread::sleep(PERIOD / 4); // a line that was just being written
+        std::fs::remove_file(&path).unwrap();
+        std::thread::sleep(PERIOD * 2);
+        assert!(!path.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn names_the_busy_thread() {

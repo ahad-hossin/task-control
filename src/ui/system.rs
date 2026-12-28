@@ -29,6 +29,7 @@ use crate::system::services::{self, Care, Run, Service};
 use crate::system::startup::{self, Item, Source};
 use crate::system::Answer;
 use crate::ui::actions::Verb;
+use crate::ui::axis::Axis;
 use crate::ui::dialog::{Dialog, Look};
 use crate::ui::fmt;
 use crate::ui::gfx::{Align, Gfx, Rect};
@@ -343,7 +344,9 @@ fn used_points(rows: &[(i64, u64, u64)], span: Option<i64>, now: i64) -> Vec<Pt>
             continue;
         }
         let used = total.saturating_sub(*free) as f64 / *total as f64 * 10_000.0;
-        let until = seen.get(i + 1).map_or(t + 3600, |next| next.0);
+        // A look comes every hour. Where one is missing nothing is known, and nothing is drawn.
+        let next = seen.get(i + 1).filter(|next| next.0 - t <= 2 * 3600);
+        let until = next.map_or(t + 3600, |next| next.0);
         out.push(Pt {
             t: *t,
             avg: used,
@@ -1799,16 +1802,31 @@ fn draw_volume(
     let below = rect(plot.x, area.y + area.h, plot.w, 18.0);
     let small = font(12, 400);
     let label = |t| fmt::axis_time(t, (to - from).max(2 * DAY));
-    g.text(&label(from), below, small, t.text_secondary, Align::Left);
+    let axis = Axis::of(points, 3600, plot.w).unwrap_or(Axis::plain((from, to), plot.w));
+    let last = g.text_width(&label(to), small).ceil();
     g.text(&label(to), below, small, t.text_secondary, Align::Right);
+    // When each stretch began: a break has no pointer text here.
+    let mut end = 0.0;
+    for part in axis.parts().iter().filter(|p| !p.empty) {
+        let (x, text) = (part.left as f32, label(part.from));
+        let w = g.text_width(&text, small).ceil();
+        if x >= end && x + w + 12.0 <= below.w - last {
+            let at = rect(below.x + x, below.y, w + 1.0, below.h);
+            g.text(&text, at, small, t.text_secondary, Align::Left);
+            end = x + w + 12.0;
+        }
+    }
     let first = points.iter().find(|p| p.n > 0).map_or(0.0, |p| p.avg);
     let now = points.last().map_or(0.0, |p| p.avg);
-    let name = format!(
+    let mut name = format!(
         "Used space of {}, {period}: from {:.0}% to {:.0}%",
         s.name,
         first / 100.0,
         now / 100.0
     );
+    for (from, to) in axis.breaks() {
+        name = format!("{name}. Nothing recorded, {} to {}", label(from), label(to));
+    }
     ui.add(Widget::new(id + 2, Role::Image, area, name));
 }
 
@@ -1954,11 +1972,11 @@ mod tests {
         ]
     }
 
-    /// One look every hour for 20 days, getting fuller.
+    /// One look every hour for 20 days, getting fuller, but for 8 days away.
     fn space() -> Vec<(i64, u64, u64)> {
         let now = unix_now();
         let total = 500u64 << 30;
-        let rows = (0..480).map(|i| {
+        let rows = (0..480).filter(|i| !(100..292).contains(i)).map(|i| {
             (
                 now - (480 - i) * 3600,
                 total - ((200 + i as u64 / 4) << 30),
@@ -2289,6 +2307,15 @@ mod tests {
         assert_eq!((points[0].t, points[0].n), (now - DAY, 0));
         assert_eq!((points[1].avg, points[2].avg), (5000.0, 7500.0));
         assert!(used_points(&rows, Some(60), now).is_empty());
+        // Four days without a look are a break, and not as full as before.
+        let looks = |days: i64| (0..24).map(move |h| (now - days * DAY + h * 3600, 25, 100));
+        let rows: Vec<_> = looks(5).chain(looks(1)).collect();
+        let points = used_points(&rows, None, now);
+        let axis = Axis::of(&points, 3600, 400.0).unwrap();
+        assert_eq!(
+            axis.breaks().collect::<Vec<_>>(),
+            [(now - 4 * DAY, now - DAY)]
+        );
     }
 
     const SIZE: (f32, f32) = (853.0, 959.0);

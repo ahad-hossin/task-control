@@ -16,7 +16,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use crate::ai::{flags, About, Client, ClientState, Flag, FlagState, Level, Suggest};
-use crate::apps::{self, clean, fold, AppKind, AppMeta};
+use crate::apps::{self, clean, fold, AppMeta};
 use crate::control::{guard_of, Guard};
 use crate::events::{Group, Kind};
 use crate::facts::{self, Sign};
@@ -181,22 +181,6 @@ fn look(flag: &Flag) -> Seen {
     seen
 }
 
-/// Files of Windows that run what others give them. Their signature says nothing about that.
-const HOSTS: [&str; 12] = [
-    "svchost.exe",
-    "rundll32.exe",
-    "regsvr32.exe",
-    "cmd.exe",
-    "powershell.exe",
-    "wscript.exe",
-    "cscript.exe",
-    "mshta.exe",
-    "msiexec.exe",
-    "dllhost.exe",
-    "taskhostw.exe",
-    "wmiprvse.exe",
-];
-
 /// What Task Control itself says about a file, in a sentence, and whether that is a warning.
 /// `app`: it is about the program itself, and not about something that is started through it.
 fn verdict(meta: &AppMeta, guard: Option<Guard>, app: bool) -> (String, bool) {
@@ -210,9 +194,10 @@ fn verdict(meta: &AppMeta, guard: Option<Guard>, app: bool) -> (String, bool) {
     let microsoft = valid && microsoft.contains(&meta.signer.as_str());
     let defender = microsoft && meta.path.contains(r"\Windows Defender");
     // The folder alone is no proof of who made a file.
-    let windows = apps::kind(&meta.path, false) == AppKind::Windows;
+    let windows =
+        !apps::is_file_path(&meta.path) || apps::under(&meta.path, apps::windows_dir());
     let file = meta.path.rsplit('\\').next().unwrap_or_default();
-    let host = windows && HOSTS.iter().any(|h| file.eq_ignore_ascii_case(h));
+    let host = windows && apps::runs_others(&meta.path);
     let fine = |s: &str| (s.to_string(), false);
     match (guard, meta.sign) {
         _ if host && !app => (

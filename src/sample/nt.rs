@@ -69,6 +69,7 @@ pub struct Spi {
 
 /// `SYSTEM_THREAD_INFORMATION`: one per thread, after `Spi`.
 #[repr(C)]
+#[derive(Clone, Copy)]
 #[allow(dead_code)]
 struct Thread {
     kernel_time: i64,
@@ -117,6 +118,26 @@ fn read_at<T: Copy>(bytes: &[u8], off: usize) -> Option<T> {
 /// Where the disk counters of the record at `off..end` are.
 fn ext_at(off: usize, threads: u32) -> usize {
     off + size_of::<Spi>() + threads as usize * size_of::<Thread>()
+}
+
+/// Threads that could run and wait for a processor. Those of low priority are left out: they are
+/// meant to wait.
+fn ready(bytes: &[u8]) -> u32 {
+    const READY: [u32; 2] = [1, 7]; // `KTHREAD_STATE`: ready, and about to be
+    let (mut off, mut n) = (0, 0);
+    while let Some(p) = read_at::<Spi>(bytes, off) {
+        let of = |i| read_at::<Thread>(bytes, ext_at(off, i));
+        // The idle process has one for each processor, which is ready whenever that works.
+        if p.pid != 0 {
+            let waits = |t: &Thread| READY.contains(&t.state) && t.base_priority >= 7;
+            n += (0..p.threads).map_while(of).filter(waits).count() as u32;
+        }
+        if p.next == 0 {
+            break;
+        }
+        off += p.next as usize;
+    }
+    n
 }
 
 /// Reads the process list in `bytes` into `out`, reusing its entries and their strings.
@@ -290,6 +311,12 @@ impl Snapshot {
     /// What the last `take` that succeeded returned.
     pub fn procs(&self) -> &[ProcRaw] {
         &self.procs
+    }
+
+    /// How many threads waited for a processor when `take` last read.
+    pub fn ready(&self) -> u32 {
+        // SAFETY: `len` bytes of `buf` are initialised, and u8 has no alignment.
+        ready(unsafe { std::slice::from_raw_parts(self.buf.as_ptr().cast(), self.len) })
     }
 
     /// When the snapshot that `take` last returned was read: 100 ns units, UTC. It does not move

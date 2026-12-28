@@ -9,6 +9,7 @@ use std::mem::{replace, take, ManuallyDrop};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::events;
 use crate::place;
 use crate::recorder::{lock, Notice, Query, Reply, Shared, WriterMsg};
+use crate::steady;
 use crate::ui::actions::Flow;
 use crate::ui::dialog::{self, Dialog};
 use crate::ui::gfx::{Align, Gfx, Rect};
@@ -138,6 +140,8 @@ const FRAME_TIMER: usize = 2;
 const FRAME: Duration = Duration::from_micros(8_333);
 /// A saved position that arrives later than this after opening is kept for the next time.
 const LATE: Duration = Duration::from_millis(500);
+/// How long the taskbar has to say whether it hides itself.
+const BARS_WAIT: Duration = Duration::from_millis(100);
 
 /// Setting, name for the user, mode.
 pub const MODES: [(&str, &str, Mode); 3] = [
@@ -474,8 +478,9 @@ impl Window {
     /// Asks the database for `keys`. The answers come with `WM_QUERY_DONE`.
     fn ask(&mut self, keys: Vec<&'static str>) {
         for key in keys {
-            if let Some(id) = self.shared.ask(OWN, Query::Setting(key.into())) {
-                self.asked.push((id, key));
+            match self.shared.ask(OWN, Query::Setting(key.into())) {
+                Some(id) => self.asked.push((id, key)),
+                None => self.failed.push(key), // until `WM_SETTINGS`
             }
         }
     }
@@ -592,7 +597,8 @@ impl Window {
         self.looked = Some(Instant::now());
         // SAFETY: plain call.
         let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
-        self.set_glass(!remote && !high_contrast() && theme::may_frost());
+        let calm = !self.shared.steady.overloaded();
+        self.set_glass(calm && !remote && !high_contrast() && theme::may_frost());
     }
 
     fn set_glass(&mut self, glass: bool) {
@@ -1332,6 +1338,8 @@ impl Window {
             } {
                 Ok(g) => g,
                 Err(_) => {
+                    // The next try gets the reserve.
+                    steady::memory::free_reserve();
                     // The theme's color stays. After three tries it waits for new input, as below.
                     self.lost += 1;
                     (self.dirty, self.moved) = (self.lost < 3, false);
@@ -1341,7 +1349,7 @@ impl Window {
         };
         let size = (client.right as f32 / scale, client.bottom as f32 / scale);
         let zoomed = self.zoomed();
-        motion::set_on(animations_allowed());
+        motion::set_on(!self.shared.steady.overloaded() && animations_allowed());
         let start = Instant::now();
         self.draw(&mut gfx, size, zoomed);
         if gfx.end() {
@@ -1362,7 +1370,7 @@ impl Window {
             self.ui.icons.load(&self.shared);
             // The next frame of a movement; none, and no timer, when all is at rest.
             if motion::moving() {
-                in_step(start.elapsed());
+                super::pace::in_step(start.elapsed(), in_step);
                 self.dirty = true;
             }
         }
@@ -1982,6 +1990,15 @@ impl Window {
                 self.dirty = true;
                 None
             }
+            // The compositor has started again, after a crash or a reset of the graphics driver.
+            // What it had of ours is gone.
+            WM_DWMCOMPOSITIONCHANGED => {
+                (self.gfx, self.ground) = (None, None);
+                (self.clear, self.ground_failed) = (false, false);
+                self.looked = None;
+                self.dirty = true;
+                None
+            }
             WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
                 self.retheme();
                 self.looked = None;
@@ -2008,6 +2025,10 @@ impl Window {
                 DONE
             }
             WM_SETTINGS => {
+                // The history file is open, or the PC is overloaded or no longer.
+                let keys = take(&mut self.failed);
+                self.ask(keys);
+                self.looked = None;
                 self.dirty = true;
                 DONE
             }
@@ -2681,21 +2702,54 @@ unsafe fn calc_size(hwnd: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
     r.top += frame_px(GetDpiForWindow(hwnd));
     // Over a taskbar that hides itself the window must leave a line free, or it never shows up.
     let monitor = monitor_info(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)).rcMonitor;
-    for (edge, side) in [&mut r.left, &mut r.top, &mut r.right, &mut r.bottom]
+    let sides = [&mut r.left, &mut r.top, &mut r.right, &mut r.bottom];
+    for ((side, hides), by) in sides
         .into_iter()
-        .enumerate()
+        .zip(hidden_bars(monitor))
+        .zip([2, 2, -2, -2])
     {
-        let mut bar = APPBARDATA {
-            cbSize: size_of::<APPBARDATA>() as u32,
-            uEdge: edge as u32, // ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM
-            rc: monitor,
-            ..Default::default()
-        };
-        if SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut bar) != 0 {
-            *side += if edge < 2 { 2 } else { -2 };
+        if hides {
+            *side += by;
         }
     }
     result
+}
+
+/// Left, top, right, bottom: whether a taskbar hides itself at that edge of `monitor`.
+///
+/// Explorer is asked on a thread of its own and has a moment to answer. If it hangs, what it said
+/// last counts, and it is not asked again before it has answered.
+fn hidden_bars(monitor: RECT) -> [bool; 4] {
+    type Bars = [bool; 4];
+    thread_local! {
+        static LAST: RefCell<(Bars, Option<Receiver<Bars>>)> = RefCell::default();
+    }
+    LAST.with_borrow_mut(|(last, asked)| {
+        if asked.is_none() {
+            let (tx, rx) = channel();
+            let ask = move || {
+                let _ = tx.send([0, 1, 2, 3].map(|edge| {
+                    let mut bar = APPBARDATA {
+                        cbSize: size_of::<APPBARDATA>() as u32,
+                        uEdge: edge, // ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM
+                        rc: monitor,
+                        ..Default::default()
+                    };
+                    // SAFETY: the struct knows its size.
+                    unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut bar) != 0 }
+                }));
+            };
+            let thread = std::thread::Builder::new().name("taskbar".into());
+            *asked = thread.spawn(ask).ok().map(|_| rx);
+        }
+        let answer = asked.as_ref().map(|rx| rx.recv_timeout(BARS_WAIT));
+        match answer {
+            Some(Err(RecvTimeoutError::Timeout)) => {}
+            Some(Ok(bars)) => (*last, *asked) = (bars, None),
+            _ => *asked = None,
+        }
+        *last
+    })
 }
 
 /// Colors what a growing window uncovers, until the next frame is drawn over it.
@@ -2897,6 +2951,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 #[cfg(test)]
 pub(super) mod layers;
+#[cfg(test)]
+mod pressure;
 
 #[cfg(test)]
 mod tests {
@@ -3588,7 +3644,9 @@ mod tests {
                 };
                 any = true;
                 let reply = match query {
-                    Query::Bounds => Reply::Bounds([Some((self.t - 86_400 * 400, self.t - 1)); 3]),
+                    Query::Bounds | Query::BoundsOf { .. } => {
+                        Reply::Bounds([Some((self.t - 86_400 * 400, self.t - 1)); 3])
+                    }
                     Query::Graph { from, to, .. } => {
                         let step = (to - from) / 200;
                         let pt = |i: i64| {

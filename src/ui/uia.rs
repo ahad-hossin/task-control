@@ -17,6 +17,7 @@
 use std::cell::Cell;
 use std::mem::ManuallyDrop;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use windows::core::{implement, s, w, Error, IUnknown, Result, BOOL, BSTR, HRESULT};
 use windows::core::{ComObject, IUnknownImpl, InterfaceRef, PCSTR, PCWSTR};
@@ -185,7 +186,23 @@ pub fn disconnect(hwnd: HWND) {
 ///
 /// Called after each paint: the focus and the list only change together with one. Changed values
 /// are not reported, as they come every second; they are read when the focus gets there.
+///
+/// Windows waits for the client while it is told, so one that hangs is left alone for a while.
 pub fn frame_drawn(hwnd: HWND) {
+    const SLOW: Duration = Duration::from_millis(250);
+    const REST: Duration = Duration::from_secs(10);
+    thread_local! {
+        static LEFT: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+    if LEFT.get().is_some_and(|at| at.elapsed() < REST) {
+        return;
+    }
+    let begun = Instant::now();
+    tell(hwnd);
+    LEFT.set((begun.elapsed() > SLOW).then(Instant::now));
+}
+
+fn tell(hwnd: HWND) {
     let Some(api) = loaded() else { return };
     // SAFETY: plain call.
     if !unsafe { (api.listening)() }.as_bool() {

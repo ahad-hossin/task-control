@@ -22,6 +22,7 @@ pub mod sample;
 pub mod sensors;
 pub mod setup;
 pub mod single;
+pub mod steady;
 pub mod system;
 pub mod ui;
 
