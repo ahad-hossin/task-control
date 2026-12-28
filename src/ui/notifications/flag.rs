@@ -8,9 +8,11 @@ use crate::apps::{self, clean, fold, AppMeta};
 use crate::control::{guard_of, Guard};
 use crate::events::{Group, Kind};
 use crate::facts::{self, Sign};
+use crate::lang;
 use crate::recorder::lock;
 use crate::system::startup;
 use crate::ui::actions::{self, Verb};
+use crate::ui::ai_panel::client_name;
 use crate::ui::apps::{used, Used, ACTIVITIES};
 use crate::ui::events::unix_now;
 
@@ -83,9 +85,9 @@ pub(super) fn verdict(meta: &AppMeta, guard: Option<Guard>, app: bool) -> (Strin
     let signer = clean(&meta.signer, 100);
     let valid = meta.sign == Sign::Valid;
     let microsoft = [
-        "Microsoft Windows",
-        "Microsoft Windows Publisher",
-        "Microsoft Corporation",
+        "Microsoft Windows",           // lang: no
+        "Microsoft Windows Publisher", // lang: no
+        "Microsoft Corporation",       // lang: no
     ];
     let microsoft = valid && microsoft.contains(&meta.signer.as_str());
     let defender = microsoft && meta.path.contains(r"\Windows Defender");
@@ -94,79 +96,81 @@ pub(super) fn verdict(meta: &AppMeta, guard: Option<Guard>, app: bool) -> (Strin
     let file = meta.path.rsplit('\\').next().unwrap_or_default();
     let host = windows && apps::runs_others(&meta.path);
     let fine = |s: &str| (s.to_string(), false);
+    let warns = |s: String| (s, true);
+    let hardware = "Hardware Compatibility"; // lang: no
     match (guard, meta.sign) {
-        _ if host && !app => (
-            format!(
-                "It is started through {file}, a part of Windows that runs what others give it. \
-                 So the signature of that file says nothing about this."
-            ),
-            true,
-        ),
-        (Some(Guard::Own), _) => fine("This is Task Control itself."),
-        (Some(Guard::Security), _) => fine("This is security software. It protects your PC."),
-        (Some(_), _) if defender => fine("This is part of Windows and protects your PC."),
-        (Some(Guard::Core | Guard::Critical | Guard::NoPath), _) if !host => {
-            fine("This is part of Windows, and Windows does not work without it.")
-        }
+        _ if host && !app => warns(tf!(
+            "It is started through {file}, a part of Windows that runs what others give it. \
+             So the signature of that file says nothing about this.",
+            file = file
+        )),
+        (Some(Guard::Own), _) => fine(t!("This is Task Control itself.")),
+        (Some(Guard::Security), _) => fine(t!("This is security software. It protects your PC.")),
+        (Some(_), _) if defender => fine(t!("This is part of Windows and protects your PC.")),
+        (Some(Guard::Core | Guard::Critical | Guard::NoPath), _) if !host => fine(t!(
+            "This is part of Windows, and Windows does not work without it."
+        )),
         _ if windows && microsoft => {
-            let more = match host {
-                true => " But it runs what other programs give it, so see what has started it.",
-                false => "",
-            };
-            (
-                format!("This is part of Windows, signed by {signer}.{more}"),
-                false,
-            )
+            let part = tf!(
+                "This is part of Windows, signed by {signer}.",
+                signer = signer
+            );
+            let but = t!("But it runs what other programs give it, so see what has started it.");
+            match host {
+                true => (format!("{part} {but}"), false),
+                false => (part, false),
+            }
         }
-        _ if valid && meta.signer.contains("Hardware Compatibility") => {
-            fine("Microsoft has signed it for the company that made it. It is not part of Windows.")
-        }
-        _ if valid && signer.is_empty() => fine("Its app package has a valid signature."),
+        _ if valid && meta.signer.contains(hardware) => fine(t!(
+            "Microsoft has signed it for the company that made it. It is not part of Windows."
+        )),
+        _ if valid && signer.is_empty() => fine(t!("Its app package has a valid signature.")),
         _ if valid => (
-            format!("Signed by {signer}. That says who made it, not what it does."),
+            tf!(
+                "Signed by {signer}. That says who made it, not what it does.",
+                signer = signer
+            ),
             false,
         ),
-        (_, Sign::None) if windows => (
-            "It lies in the folder of Windows, but nobody has signed it.".into(),
-            true,
-        ),
-        (_, Sign::None) => {
-            fine("Nobody has signed it, so its maker is not known. That is common for small tools.")
+        (_, Sign::None) if windows => {
+            warns(t!("It lies in the folder of Windows, but nobody has signed it.").into())
         }
-        (_, Sign::Bad) => (
-            "Its signature is not valid. The file may have been changed after it was signed."
+        (_, Sign::None) => fine(t!(
+            "Nobody has signed it, so its maker is not known. That is common for small tools."
+        )),
+        (_, Sign::Bad) => warns(
+            t!("Its signature is not valid. The file may have been changed after it was signed.")
                 .into(),
-            true,
         ),
-        _ => fine("Its signature could not be checked."),
+        _ => fine(t!("Its signature could not be checked.")),
     }
 }
 
 pub(super) fn level_name(level: Level) -> &'static str {
     match level {
-        Level::Look => "Worth a look",
-        Level::Suspicious => "Suspicious",
-        Level::Dangerous => "Dangerous",
+        Level::Look => t!("Worth a look"),
+        Level::Suspicious => t!("Suspicious"),
+        Level::Dangerous => t!("Dangerous"),
     }
 }
 
 fn suggestion(s: Suggest) -> &'static str {
     match s {
         Suggest::Nothing => "",
-        Suggest::End => "It suggests: End.",
-        Suggest::Disable => "It suggests: Disable.",
-        Suggest::Block => "It suggests: Block network.",
+        Suggest::End => t!("It suggests: End."),
+        Suggest::Disable => t!("It suggests: Disable."),
+        Suggest::Block => t!("It suggests: Block network."),
     }
 }
 
 /// What became of an entry, for its row.
 pub(super) fn outcome(f: &Flag) -> &'static str {
     match (f.state, f.verb) {
-        (FlagState::Acted, Some(Suggest::End)) => "Ended",
-        (FlagState::Acted, Some(Suggest::Disable)) => "Disabled",
-        (FlagState::Acted, Some(Suggest::Block)) => "Network blocked",
-        (FlagState::Acted, _) => "Dealt with",
-        (FlagState::Kept, _) => "Kept",
+        (FlagState::Acted, Some(Suggest::End)) => t!("Ended"),
+        (FlagState::Acted, Some(Suggest::Disable)) => t!("Disabled"),
+        (FlagState::Acted, Some(Suggest::Block)) => t!("Network blocked"),
+        (FlagState::Acted, _) => t!("Dealt with"),
+        (FlagState::Kept, _) => t!("Kept"),
         (FlagState::Waiting | FlagState::Later, _) => "",
     }
 }
@@ -181,10 +185,12 @@ pub(super) fn event_kind(f: &Flag) -> Option<Kind> {
 pub(super) fn sort_of(f: &Flag) -> (&'static str, &'static str) {
     match f.about {
         About::App(_) => ("widget", ""),
-        About::Startup(_) => ("power", "Starts with Windows"),
-        About::Service(_) => ("server_square", "Service"),
-        About::Driver(_) => ("cpu", "Driver"),
-        About::Event(_) => event_kind(f).map_or(("history", "Event"), |k| (k.icon(), k.title())),
+        About::Startup(_) => ("power", t!("Starts with Windows")),
+        About::Service(_) => ("server_square", t!("Service")),
+        About::Driver(_) => ("cpu", t!("Driver")),
+        About::Event(_) => {
+            event_kind(f).map_or(("history", t!("Event")), |k| (k.icon(), k.title()))
+        }
     }
 }
 pub(super) fn hex(bytes: &[u8]) -> String {
@@ -233,20 +239,20 @@ pub(super) const DOS: [Do; 15] = [
 impl Do {
     fn label(self) -> &'static str {
         match self {
-            Do::End => "End",
-            Do::Disable => "Disable",
-            Do::Block => "Block network",
-            Do::Enable => "Enable",
-            Do::Unblock => "Allow network",
-            Do::Keep => "Keep",
-            Do::Later => "Later",
-            Do::Again => "Decide again",
-            Do::Done => "I have dealt with it",
-            Do::Show => "Show in System",
-            Do::Event => "Open event",
-            Do::Details => "App details",
-            Do::Events => "Its events",
-            Do::CopyPath | Do::CopyHash => "Copy",
+            Do::End => t!("End", "verb"),
+            Do::Disable => t!("Disable"),
+            Do::Block => t!("Block network"),
+            Do::Enable => t!("Enable"),
+            Do::Unblock => t!("Allow network"),
+            Do::Keep => t!("Keep", "verb"),
+            Do::Later => t!("Later"),
+            Do::Again => t!("Decide again"),
+            Do::Done => t!("I have dealt with it"),
+            Do::Show => t!("Show in System"),
+            Do::Event => t!("Open event"),
+            Do::Details => t!("App details"),
+            Do::Events => t!("Its events"),
+            Do::CopyPath | Do::CopyHash => t!("Copy"),
         }
     }
 
@@ -314,9 +320,9 @@ impl Notifications {
                 if actions::copy(&text.unwrap_or_default()) {
                     self.copied = Some((id, 3));
                 } else {
-                    self.message = "It was not copied: another program is using the clipboard. \
-                                    Try again."
-                        .into();
+                    self.message =
+                        t!("It was not copied: another program is using the clipboard. Try again.")
+                            .into();
                 }
             }
         }
@@ -345,9 +351,9 @@ impl Notifications {
         let copied = self.copied.is_some_and(|c| c.0 == id);
         Button {
             id,
-            label: if copied { "Copied" } else { what.label() }.into(),
+            label: if copied { t!("Copied") } else { what.label() }.into(),
             name: match copied {
-                true => "Copied".into(),
+                true => t!("Copied").into(),
                 false => name.into(),
             },
             enabled,
@@ -364,8 +370,8 @@ impl Notifications {
         let name = &f.subject.name;
         let client = self.ais.iter().find(|c| c.id == f.client);
         let who = match client {
-            Some(c) => format!("From your AI, {}", clean(&c.name, 60)),
-            None => "From your AI".into(),
+            Some(c) => tf!("From your AI, {name}", name = client_name(&c.name)),
+            None => t!("From your AI").into(),
         };
         let mut out = vec![
             Part::Ai {
@@ -375,16 +381,16 @@ impl Notifications {
                 evidence: f.evidence.clone(),
                 suggests: suggestion(f.suggest),
             },
-            Part::Head("What Task Control knows"),
+            Part::Head(t!("What Task Control knows")),
         ];
         self.own_facts(f, &mut out);
         let mut quiet = Vec::new();
         if matches!(f.about, About::Event(_)) {
-            quiet.push(self.button(f, Do::Event, "Open event", true));
+            quiet.push(self.button(f, Do::Event, t!("Open event"), true));
         }
         if f.subject.app.is_some() {
-            quiet.push(self.button(f, Do::Details, format!("Details of {name}"), true));
-            quiet.push(self.button(f, Do::Events, format!("Events of {name}"), true));
+            quiet.push(self.button(f, Do::Details, tf!("Details of {name}", name = name), true));
+            quiet.push(self.button(f, Do::Events, tf!("Events of {name}", name = name), true));
         }
         if !quiet.is_empty() {
             out.push(Part::Buttons(vec![quiet], Line::Quiet));
@@ -423,22 +429,24 @@ impl Notifications {
                     true => meta.name.clone(),
                     false => format!("{}, {by}", meta.name),
                 };
-                out.push(fact("App", clean(&text, NAME_MAX), None));
+                out.push(fact(t!("App"), clean(&text, NAME_MAX), None));
             }
         } else if !blank {
             let state = app.and_then(|app| lock(&self.shared.rules).apps.get(&app)?.guard);
             let guard = guard_of(&meta, true).or(state).filter(|_| app.is_some());
             let (words, warns) = match seen {
                 None if meta.sign == Sign::Unknown && guard.is_none() && self.looking() => {
-                    ("Reading its file\u{2026}".into(), false)
+                    (t!("Reading its file\u{2026}").into(), false)
                 }
                 _ => verdict(&meta, guard, app.is_some()),
             };
             out.push(Part::Verdict(words, warns));
         }
         match file {
-            Some(File::Changed) => out.push(Part::Verdict(actions::CHANGED.into(), true)),
-            Some(File::Gone) => out.push(Part::Verdict("The file is gone.".into(), true)),
+            Some(File::Changed) => {
+                out.push(Part::Verdict(lang::get(actions::CHANGED).into(), true))
+            }
+            Some(File::Gone) => out.push(Part::Verdict(t!("The file is gone.").into(), true)),
             _ => {}
         }
         if let Some(app) = app {
@@ -448,55 +456,54 @@ impl Notifications {
                 .filter(|a| **a == app)
                 .count();
             let text = match running {
-                0 => "Not now".into(),
-                1 => "Yes, 1 process".into(),
-                n => format!("Yes, {n} processes"),
+                0 => t!("Not now").into(),
+                n => tn!(n, "Yes, 1 process", "Yes, {n} processes"),
             };
-            out.push(fact("Running", text, None));
+            out.push(fact(t!("Running"), text, None));
             let rules = lock(&self.shared.rules)
                 .apps
                 .get(&app)
                 .cloned()
                 .unwrap_or_default();
             let force: Vec<&str> = [
-                (rules.disabled == Some(true), "Disabled"),
-                (rules.blocked == Some(true), "Network blocked"),
+                (rules.disabled == Some(true), t!("Disabled")),
+                (rules.blocked == Some(true), t!("Network blocked")),
             ]
             .into_iter()
             .filter(|r| r.0)
             .map(|r| r.1)
             .collect();
             if !force.is_empty() {
-                out.push(fact("Your rules", force.join(", "), None));
+                out.push(fact(t!("Your rules"), force.join(", "), None));
             }
             if meta.first_seen > 0 {
                 let day = self.clock.day_of(meta.first_seen);
-                out.push(fact("First seen", day, None));
+                out.push(fact(t!("First seen"), day, None));
             }
             let starts = match seen.map(|s| s.starts) {
-                None if self.looking() => "Reading\u{2026}",
-                Some(Some(true)) => "Yes",
-                Some(Some(false)) => "No",
-                _ => "Not known",
+                None if self.looking() => t!("Reading\u{2026}"),
+                Some(Some(true)) => t!("Yes"),
+                Some(Some(false)) => t!("No"),
+                _ => t!("Not known"),
             };
-            out.push(fact("Starts with Windows", starts, None));
+            out.push(fact(t!("Starts with Windows"), starts, None));
             let last = lock(&self.shared.activity).get(&app).copied();
             let last = self.has_used(last.unwrap_or_default());
-            out.push(fact("Has used", last, None));
+            out.push(fact(t!("Has used"), last, None));
         }
         if !path.is_empty() {
-            let copy = self.button(f, Do::CopyPath, "Copy path", true);
-            out.push(fact("File", clean(&path, PATH_MAX), Some(copy)));
+            let copy = self.button(f, Do::CopyPath, t!("Copy path"), true);
+            out.push(fact(t!("File"), clean(&path, PATH_MAX), Some(copy)));
         } else if app.is_some() {
-            out.push(fact("File", "Not known", None));
+            out.push(fact(t!("File"), t!("Not known"), None));
         }
         if let Some(hash) = self.hash(f) {
-            let copy = self.button(f, Do::CopyHash, "Copy SHA-256 hash", true);
+            let copy = self.button(f, Do::CopyHash, t!("Copy SHA-256 hash"), true);
             let short = format!("{}\u{2026}", hex(&hash[..12]));
             out.push(fact("SHA-256", short, Some(copy)));
         }
         if file == Some(File::Unknown) {
-            out.push(fact("Changed since", "Not known", None));
+            out.push(fact(t!("Changed since"), t!("Not known"), None));
         }
     }
 
@@ -506,15 +513,16 @@ impl Notifications {
         let all = last.into_iter().zip(ACTIVITIES);
         let all = all.filter_map(|(last, (_, name))| match used(last, now) {
             Used::Never => None,
-            Used::Now => Some(format!("{name}: now")),
+            Used::Now => Some(format!("{}: {}", lang::get(name), t!("now"))),
             _ => Some(format!(
-                "{name}: {}",
+                "{}: {}",
+                lang::get(name),
                 self.clock.day_of(last).to_lowercase()
             )),
         });
         let all: Vec<String> = all.collect();
         match all.is_empty() {
-            true => "No network, microphone, camera or location so far".into(),
+            true => t!("No network, microphone, camera or location so far").into(),
             false => all.join(", "),
         }
     }
@@ -536,17 +544,17 @@ impl Notifications {
             all.push(of(Do::Again));
             out.push(Part::Buttons(vec![all], Line::Full));
             out.push(Part::Hint(match (f.state, f.verb) {
-                (FlagState::Kept, _) => {
-                    "You kept this. Your AI can flag it again only when something about it has changed \
-                     or cannot be checked."
-                        .into()
-                }
+                (FlagState::Kept, _) => t!(
+                    "You kept this. Your AI can flag it again only when something about it has \
+                         changed or cannot be checked."
+                )
+                .into(),
                 (_, Some(Suggest::End)) => {
-                    "You ended this. That cannot be taken back; start it again if you need it."
+                    t!("You ended this. That cannot be taken back; start it again if you need it.")
                         .into()
                 }
-                _ if back => "After you take it back, this waits again.".into(),
-                _ => "Decide again puts it back to what waits.".into(),
+                _ if back => t!("After you take it back, this waits again.").into(),
+                _ => t!("Decide again puts it back to what waits.").into(),
             }));
             return;
         }
@@ -558,30 +566,36 @@ impl Notifications {
             }
             all
         };
-        let this = match f.about {
-            About::App(_) => " for this file",
-            _ => "",
+        let keep = match f.about {
+            About::App(_) => t!("Keep leaves it alone and remembers that for this file."),
+            _ => t!("Keep leaves it alone and remembers that."),
         };
-        let keep = format!("Keep leaves it alone and remembers that{this}.");
         let hint = match f.state {
-            _ if gone => "Keep leaves it as it is and moves this to Decided.".into(),
-            FlagState::Later => keep,
-            _ => format!("{keep} Later puts it aside, without another reminder."),
+            _ if gone => t!("Keep leaves it as it is and moves this to Decided.").into(),
+            FlagState::Later => keep.into(),
+            _ => format!(
+                "{keep} {}",
+                t!("Later puts it aside, without another reminder.")
+            ),
         };
         let Some(app) = app else {
             let (show, words) = match f.about {
-                About::Startup(_) => (true, "You can switch it off in System."),
-                About::Service(_) => (true, "In System you see what it does, and can stop it."),
+                About::Startup(_) => (true, t!("You can switch it off in System.")),
+                About::Service(_) => (true, t!("In System you see what it does, and can stop it.")),
                 About::Driver(_) => (
                     true,
-                    "Task Control removes no drivers, as that can keep Windows from starting. If \
-                     you do not want it, uninstall the program it came with.",
+                    t!(
+                        "Task Control removes no drivers, as that can keep Windows from starting. \
+                         If you do not want it, uninstall the program it came with."
+                    ),
                 ),
                 _ => match event_kind(f) {
                     Some(k) if k.group() == Group::Browser => {
-                        (false, "An extension is removed in the browser itself.")
+                        (false, t!("An extension is removed in the browser itself."))
                     }
-                    Some(Kind::Hosts) => (false, "Task Control does not change the hosts file."),
+                    Some(Kind::Hosts) => {
+                        (false, t!("Task Control does not change the hosts file."))
+                    }
                     _ => (false, ""),
                 },
             };
@@ -608,14 +622,14 @@ impl Notifications {
                 continue;
             }
             let why = why.or_else(|| match what {
-                Do::Disable if rules.disabled == Some(true) => Some("It is disabled".into()),
-                Do::Block if rules.blocked == Some(true) => Some("It is blocked".into()),
+                Do::Disable if rules.disabled == Some(true) => Some(t!("It is disabled").into()),
+                Do::Block if rules.blocked == Some(true) => Some(t!("It is blocked").into()),
                 _ => None,
             });
             let mut b = of(what);
             b.enabled = why.is_none() && self.acting.is_none();
             if let Some(why) = why {
-                b.name = format!("{}, not possible: {why}", b.name);
+                b.name = tf!("{button}, not possible: {why}", button = b.name, why = why);
                 whys.push((what.label(), why));
             }
             act.push(b);
@@ -625,12 +639,13 @@ impl Notifications {
         out.push(Part::Buttons(groups, Line::Full));
         let mut words = Vec::new();
         if self.acting.is_some() {
-            words.push("Reading the file once more\u{2026}".to_string());
+            words.push(t!("Reading the file once more\u{2026}").to_string());
         }
         // Protected in every way is said once.
         if whys.len() == 3 && whys.iter().all(|w| w.1 == whys[0].1) {
             let why = &whys[0].1;
-            words.push(format!("Cannot be ended, disabled or blocked. {why}."));
+            let never = t!("Cannot be ended, disabled or blocked.");
+            words.push(format!("{never} {why}."));
         } else {
             words.extend(whys.iter().map(|(what, why)| format!("{what}: {why}.")));
         }
@@ -644,7 +659,7 @@ impl Notifications {
         let button = |part, label: &'static str| Button {
             id: id(part),
             label: label.into(),
-            name: format!("{label}: {}", clean(&c.name, 60)),
+            name: format!("{label}: {}", client_name(&c.name)),
             enabled: self.allowing.is_none(),
             main: false,
         };
@@ -654,38 +669,41 @@ impl Notifications {
                 // PowerShell, Python and the like: whoever wrote the script has no signature.
                 match c.path.as_deref().is_some_and(apps::runs_others) {
                     true => (
-                        format!(
-                            "The program is signed by {by}. But it runs what others give it, so \
-                             that does not say who asks."
+                        tf!(
+                            "The program is signed by {name}. But it runs what others give it, so \
+                             that does not say who asks.",
+                            name = by
                         ),
                         true,
                     ),
-                    false => (format!("The program is signed by {by}."), false),
+                    false => (tf!("The program is signed by {name}.", name = by), false),
                 }
             }
-            (None, Some(_)) => ("The program has no valid signature.".into(), true),
-            (None, None) => ("The program could not be checked.".into(), true),
+            (None, Some(_)) => (t!("The program has no valid signature.").into(), true),
+            (None, None) => (t!("The program could not be checked.").into(), true),
         };
         let path = match &c.path {
             Some(path) => clean(path, PATH_MAX),
-            None => "Not known".into(),
+            None => t!("Not known").into(),
         };
         vec![
             Part::Verdict(signed.0, signed.1),
-            fact("Program", path, None),
+            fact(t!("Program"), path, None),
             Part::Buttons(
                 vec![vec![
-                    button(ALLOW, "Allow"),
-                    button(REFUSE, "Don't allow"),
+                    button(ALLOW, t!("Allow")),
+                    button(REFUSE, t!("Don't allow")),
                 ]],
                 Line::Full,
             ),
             Part::Hint(
-                "It could then read what runs here and flag things for you. It can change nothing. \
-                 Allow it only if this is the AI you have set up."
-                    .into(),
+                t!(
+                    "It could then read what runs here and flag things for you. It can change \
+                     nothing. Allow it only if this is the AI you have set up."
+                )
+                .into(),
             ),
-            Part::Buttons(vec![vec![button(SEES, "What it can see")]], Line::Quiet),
+            Part::Buttons(vec![vec![button(SEES, t!("What it can see"))]], Line::Quiet),
         ]
     }
 }

@@ -13,6 +13,7 @@ use crate::apps::AppMeta;
 use crate::events::{on_db, record, store as diary, test_writer, Event, Kind, Who};
 use crate::facts::Sign;
 use crate::hitch::{Blame, Summary, What, Worst};
+use crate::lang::{self, Lang};
 use crate::model::{Entry, ProcKey, ProcNow, Row, SysVals, A_CPU, A_DISK_W, A_MEM, A_NET_TX};
 use crate::model::{S_CPU_TEMP, S_MEM, S_MEM_TOTAL};
 use crate::recorder::{lock, WriterMsg};
@@ -1381,6 +1382,120 @@ fn the_details_say_what_was_found() {
     ] {
         assert_eq!(say(blame, lasting).as_deref(), want);
     }
+}
+
+/// Facts are compared, and are what the history keeps: no language may change a byte of them.
+#[test]
+fn facts_are_stored_in_english_whatever_the_user_speaks() {
+    let whats = [
+        What::Cpu(2),
+        What::Disk(2),
+        What::Gpu(2),
+        What::GameDisk,
+        What::Vram,
+        What::Memory,
+        What::HotCpu,
+        What::HotGpu,
+    ];
+    let facts = || {
+        let mut f = Found::new(Cause::Unsafe, "a", "a", NOW);
+        for sign in [Sign::None, Sign::Bad, Sign::Valid, Sign::Unknown] {
+            let meta = AppMeta {
+                path: r"C:\Temp\a.exe".into(),
+                publisher: "Contoso".into(),
+                sign,
+                ..AppMeta::default()
+            };
+            rules::file_facts(&mut f, &meta);
+            f.fact("Place", rules::place_name(&meta.path));
+        }
+        for secs in [1, 40, 125, 7200, 3 * DAY] {
+            f.fact("For", text::span(secs));
+        }
+        for what in whats {
+            f.facts.extend(stuttered(Some(what), NOW).facts);
+            f.fact(text::LASTING, text::busy(what, ""));
+        }
+        f.facts
+    };
+    let english = facts();
+    assert!(english.contains(&("Made by".into(), "Not known: it has no signature".into())));
+    assert!(english.contains(&(
+        "At the same time".into(),
+        "Tool, small and good used the disk, 9 of 14".into()
+    )));
+    for lang in [Lang::German, Lang::Spanish, Lang::Long] {
+        assert_eq!(lang::within(lang, facts), english, "{lang:?}");
+    }
+}
+
+/// Every title and reason is made of marked texts, and what the facts say is found in any language.
+#[test]
+fn sentences_are_made_in_the_language_of_the_user() {
+    let base = Alert {
+        id: 1,
+        cause: Cause::Crash,
+        level: Level::Look,
+        app: Some(1),
+        event: None,
+        name: "Chatter".into(),
+        path: None,
+        first: NOW,
+        last: NOW,
+        count: 1,
+        live: false,
+        value: Some(14),
+        usual: None,
+        facts: Vec::new(),
+        state: FlagState::Waiting,
+        decided: None,
+        done: None,
+    };
+    let long = |a: &Alert| lang::within(Lang::Long, || (a.title(), a.why()));
+    for cause in Cause::ALL {
+        for (live, count, usual) in [(true, 1, Some(5)), (false, 1, None), (false, 9, Some(5))] {
+            let facts = vec![
+                ("For".into(), "14 minutes".into()),
+                ("Full in".into(), "3 days".into()),
+            ];
+            let a = Alert {
+                cause,
+                live,
+                count,
+                usual,
+                facts,
+                ..base.clone()
+            };
+            let (title, why) = long(&a);
+            assert!(title.len() > a.title().len(), "{title}");
+            assert!(why.len() * 10 > a.why().len() * 12, "{why}");
+        }
+    }
+    for what in [What::Cpu(2), What::Disk(2), What::Gpu(2), What::Vram] {
+        let f = stuttered(Some(what), NOW);
+        let a = Alert {
+            cause: f.cause,
+            usual: f.usual,
+            facts: f.facts,
+            ..base.clone()
+        };
+        let (_, why) = long(&a);
+        let name = what.app().map_or("", |_| "Tool, small and good");
+        assert!(why.contains("9 of these") && why.contains(name), "{why}");
+    }
+    let hot = Alert {
+        cause: Cause::Hot,
+        name: text::PROCESSOR.into(),
+        ..base.clone()
+    };
+    assert_eq!(hot.who(), "The processor");
+    assert!(lang::within(Lang::Long, || hot.who() != "The processor"));
+    // An app of that name is one.
+    let app = Alert {
+        cause: Cause::Cpu,
+        ..hot
+    };
+    assert!(lang::within(Lang::Long, || app.who() == "The processor"));
 }
 
 #[test]

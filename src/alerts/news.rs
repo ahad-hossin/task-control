@@ -18,6 +18,7 @@ use crate::db::Db;
 use crate::events::{Event, Kind};
 use crate::facts::{self, Facts};
 use crate::hitch::Summary;
+use crate::lang;
 use crate::recorder::{lock, Reply, Shared};
 use crate::system::{disks, startup};
 use crate::ui::fmt;
@@ -84,7 +85,7 @@ fn stored(db: &Connection, ev: &Event) -> Option<(i64, Option<u32>, u32)> {
 
 fn crash(shared: &Shared, db: &Connection, ev: &Event) -> Result<Option<Found>> {
     let (id, app, n) = stored(db, ev).unwrap_or((0, None, ev.n));
-    let path = detail(ev, "File").unwrap_or(&ev.subject);
+    let path = detail(ev, "File").unwrap_or(&ev.subject); // lang: no
     let known = app.and_then(|app| lock(&shared.apps).meta(app).cloned());
     let meta = known.unwrap_or_else(|| AppMeta {
         path: path.into(),
@@ -109,9 +110,10 @@ fn crash(shared: &Shared, db: &Connection, ev: &Event) -> Result<Option<Found>> 
         f.level = Level::Suspicious;
     }
     if !seen {
-        f.fact("Runs", text::HIDDEN);
+        f.fact("Runs", text::HIDDEN); // lang: no
     }
-    for label in ["Failed in", "Error code"] {
+    let labels = ["Failed in", "Error code"]; // lang: no
+    for label in labels {
         if let Some(v) = detail(ev, label) {
             f.fact(label, v);
         }
@@ -137,6 +139,7 @@ fn hang(db: &Connection, ev: &Event) -> Result<()> {
     Ok(())
 }
 
+// lang: no
 fn restart(db: &Connection, ev: &Event) -> Option<Found> {
     // Whoever held the button down knows.
     if detail(ev, "Power button").is_some() {
@@ -155,7 +158,7 @@ fn restart(db: &Connection, ev: &Event) -> Option<Found> {
 fn health(db: &Connection, ev: &Event) -> Option<Found> {
     let mut f = Found::new(Cause::DiskHealth, &ev.key, &ev.subject, ev.t);
     (f.level, f.event) = (Level::Dangerous, stored(db, ev).map(|s| s.0));
-    f.fact("The disk says", detail(ev, "The drive reports")?);
+    f.fact("The disk says", detail(ev, "The drive reports")?); // lang: no
     Some(f)
 }
 
@@ -203,7 +206,7 @@ const PROTECT: [&str; 14] = [
 /// Ad blockers, Docker and developers change this file all the time: they lead names to this PC or
 /// to the own network. Told is only a name that leads to somebody else, and one of a protection.
 fn hosts(db: &Connection, ev: &Event) -> Option<Found> {
-    let added = ev.detail.lines().filter_map(|l| l.strip_prefix("Added: "));
+    let added = ev.detail.lines().filter_map(|l| l.strip_prefix("Added: ")); // lang: no
     let (name, ip) = added
         .filter_map(|line| {
             let mut words = line.split('#').next()?.split_whitespace();
@@ -219,23 +222,23 @@ fn hosts(db: &Connection, ev: &Event) -> Option<Found> {
     let mut f = Found::new(Cause::Unsafe, &format!("hosts|{name}|{ip}"), name, ev.t);
     (f.level, f.event) = (Level::Dangerous, stored(db, ev).map(|s| s.0));
     f.fact(
-        "Leads to",
+        "Leads to", // lang: no
         if elsewhere(&ip) {
             ip.to_string()
         } else {
-            "Nowhere".into()
+            "Nowhere".into() // lang: no
         },
     );
-    f.fact("Changed in", "The hosts file of Windows");
+    f.fact("Changed in", "The hosts file of Windows"); // lang: no
     Some(f)
 }
 
 /// Something new starts with Windows. Blocks while its file is read.
 fn added(shared: &Arc<Shared>, ev: &Event, event: Option<i64>) {
     let found = match ev.kind {
-        Kind::ServiceAdded | Kind::DriverAdded => detail(ev, "File").map(str::to_owned),
+        Kind::ServiceAdded | Kind::DriverAdded => detail(ev, "File").map(str::to_owned), // lang: no
         // The command was cut where it is very long; then there is no such file.
-        _ => detail(ev, "Command")
+        _ => detail(ev, "Command") // lang: no
             .and_then(startup::file_of)
             .and_then(|p| p.into_os_string().into_string().ok()),
     };
@@ -304,6 +307,7 @@ fn unsafe_item(
         true => Level::Dangerous,
         false => Level::Suspicious,
     };
+    // lang: no
     f.fact(
         "Starts",
         match ev.kind {
@@ -312,8 +316,9 @@ fn unsafe_item(
             _ => "When you sign in",
         },
     );
+
     if odd_place(path) {
-        f.fact("Place", place_name(path));
+        f.fact("Place", place_name(path)); // lang: no
     }
     file_facts(&mut f, &meta);
     Some(f)
@@ -338,6 +343,8 @@ pub(crate) fn stutter(shared: &Arc<Shared>, game: u32, play: &Summary) {
     }));
 }
 
+// Stored in English, like all facts.
+// lang: no
 pub(super) fn stuttered(
     game: u32,
     play: &Summary,
@@ -350,7 +357,7 @@ pub(super) fn stuttered(
     // "That time on the graph" shows the worst of it.
     (f.app, f.path, f.last) = (Some(game), Some(path), worst.to);
     f.value = Some(play.count.into());
-    let time = |t| fmt::axis_time(t, DAY);
+    let time = |t| lang::english(|| fmt::axis_time(t, DAY));
     let (n, secs) = (play.count, i64::from(play.secs));
     f.fact("Stutters", format!("{n} in {}", text::span(secs)));
     f.fact("Longest", format!("{} ms", play.longest_ms));
@@ -460,7 +467,7 @@ fn full(rows: &[(i64, u64, u64)], name: &str, now: i64, f: &mut Found) -> bool {
     }
     match days_left(rows, now).filter(|_| free < total / 4) {
         Some(days @ ..=7) => {
-            f.fact("Full in", text::span(days.max(1) * DAY));
+            f.fact("Full in", text::span(days.max(1) * DAY)); // lang: no
             true
         }
         _ => false,
@@ -545,6 +552,34 @@ mod tests {
         assert_eq!(told(normal, Sign::None, 0, Some(day(3)), first), None);
         assert_eq!(told(normal, Sign::None, 0, None, first), None);
         assert!(told(normal, Sign::None, 0, Some(first - 60), first).is_some());
+    }
+
+    #[test]
+    fn facts_stay_english() {
+        let file = Facts {
+            sign: Sign::None,
+            ..Facts::default()
+        };
+        let db = Connection::open_in_memory().unwrap();
+        let facts = || {
+            let kinds = [Kind::StartupAdded, Kind::ServiceAdded, Kind::DriverAdded];
+            let found = kinds.map(|kind| {
+                let when = (0, Some(1000), None);
+                unsafe_item(&ev(kind, ""), r"C:\Temp\x.exe", &file, when, 1000)
+            });
+            let lines = "Added: 0.0.0.0 update.microsoft.com";
+            let slept = "Meanwhile: the PC was falling asleep or waking up";
+            let more = [
+                hosts(&db, &ev(Kind::Hosts, lines)),
+                restart(&db, &ev(Kind::Unexpected, slept)),
+                health(&db, &ev(Kind::DiskHealth, "The drive reports: errors")),
+            ];
+            let all = found.into_iter().chain(more);
+            all.flat_map(|f| f.unwrap().facts).collect::<Vec<_>>()
+        };
+        let english = facts();
+        assert!(english.contains(&("Leads to".into(), "Nowhere".into())));
+        assert_eq!(lang::within(lang::Lang::Long, facts), english);
     }
 
     #[test]

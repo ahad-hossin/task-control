@@ -344,7 +344,7 @@ impl Watch {
         if let Some(value) = self.cpu_temp.0.checked_div(self.cpu_temp.1) {
             out.push(Temp {
                 key: "cpu".into(),
-                name: "The processor".into(),
+                name: text::PROCESSOR.into(),
                 value,
                 limit: limits[0],
                 of: Some(|u| u.cpu),
@@ -501,9 +501,9 @@ fn over(live: &Live, app: u32, h: &Hang, runs: Option<bool>) -> Option<Found> {
     let meta = live.meta(app)?;
     let mut f = Found::new(Cause::NotResponding, &meta.path, "", h.since);
     (f.n, f.last) = (0, h.seen);
-    f.fact("For", text::span(h.seen - h.since));
+    f.fact("For", text::span(h.seen - h.since)); // lang: no
     if let Some(runs) = runs {
-        f.fact("Now", if runs { text::ANSWERS } else { text::ENDED });
+        f.fact("Now", if runs { text::ANSWERS } else { text::ENDED }); // lang: no
     }
     rules::file_facts(&mut f, &meta);
     Some(f)

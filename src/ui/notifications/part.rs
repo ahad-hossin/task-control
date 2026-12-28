@@ -131,7 +131,7 @@ impl Part {
                 y += g.paragraph(reason, (inner.x, y), inner.w, REASON, text);
                 if !evidence.is_empty() {
                     y += 6.0;
-                    all += " It saw: ";
+                    all = format!("{all} {} ", t!("It saw:"));
                 }
                 for s in evidence {
                     let dot = rect(inner.x + 4.0, y + 7.0, 4.0, 4.0);
