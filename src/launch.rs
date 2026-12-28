@@ -12,12 +12,12 @@ use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT,
 };
 use windows::Win32::Security::{
-    CreateRestrictedToken, CreateWellKnownSid, GetAce, GetSidSubAuthority, GetSidSubAuthorityCount,
-    GetTokenInformation, SetTokenInformation, TokenElevation, TokenIntegrityLevel,
-    WinMediumLabelSid, ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE,
-    LUA_TOKEN, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SID_AND_ATTRIBUTES,
-    TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION,
-    TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    CreateRestrictedToken, CreateWellKnownSid, GetAce, GetSecurityDescriptorDacl,
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, SetTokenInformation,
+    TokenDefaultDacl, TokenElevation, TokenIntegrityLevel, WinMediumLabelSid, ACCESS_ALLOWED_ACE,
+    ACL, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, LUA_TOKEN, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
+    TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, GetDriveTypeW, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_DELETE_CHILD,
@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadPro
 
 use crate::lang;
 use crate::reg::{self, Root};
-use crate::single::{own_token, process_sid, token_value, user_name, wide};
+use crate::single::{own_token, process_sid, token_value, user_name, user_sid, wide, Sd};
 
 const NOT_A_PROGRAM: &str = n!("Type the name or path of a program");
 const HIGH_INTEGRITY: u32 = 0x3000;
@@ -600,6 +600,8 @@ pub(crate) fn start_restricted(
 ) -> windows::core::Result<PROCESS_INFORMATION> {
     let access = TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT;
     let token = own_token(access)?;
+    let rules = format!("D:(A;;GA;;;SY)(A;;GA;;;{})", user_sid()?);
+    let rules = Sd::parse(&rules).ok_or_else(windows::core::Error::from_thread)?;
     let mut low = HANDLE::default();
     let mut sid = [0u32; 17];
     let mut sid_len = size_of_val(&sid) as u32;
@@ -633,6 +635,17 @@ pub(crate) fn start_restricted(
             TokenIntegrityLevel,
             &label as *const _ as _,
             label_len,
+        )?;
+        // Ours lets only administrators use what the program makes. Without this it could not use its
+        // own console, and Windows would end it with 0xC0000142.
+        let (mut has, mut dacl, mut by_default) = (BOOL::default(), null_mut(), BOOL::default());
+        GetSecurityDescriptorDacl(rules.get(), &mut has, &mut dacl, &mut by_default)?;
+        let rules = TOKEN_DEFAULT_DACL { DefaultDacl: dacl };
+        SetTokenInformation(
+            *low,
+            TokenDefaultDacl,
+            &rules as *const _ as _,
+            size_of_val(&rules) as u32,
         )?;
         create_with(
             Some(*low),
@@ -700,7 +713,12 @@ mod tests {
     }
 
     /// Waits for the report of a `child`: whether it is limited, elevated, and its profile.
-    fn report(file: &Path) -> (bool, bool, String) {
+    fn report(file: &Path, pid: u32) -> (bool, bool, String) {
+        use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess};
+        // SAFETY: plain calls; the handle, which keeps the exit code, is closed by `Owned`.
+        let process = unsafe {
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map(|p| Owned::new(p))
+        };
         let begun = Instant::now();
         loop {
             if let Ok(text) = std::fs::read_to_string(file) {
@@ -708,7 +726,18 @@ mod tests {
                 let mut next = || parts.next().unwrap().to_string();
                 return (next() == "true", next() == "true", next());
             }
-            assert!(begun.elapsed() < Duration::from_secs(30), "no report");
+            if begun.elapsed() > Duration::from_secs(30) {
+                let mut code = 0;
+                let ended = process
+                    .as_ref()
+                    .map(|p| unsafe { GetExitCodeProcess(**p, &mut code) });
+                let there: Vec<_> = std::fs::read_dir(file.parent().unwrap())
+                    .unwrap()
+                    .map(|f| f.unwrap().file_name())
+                    .collect();
+                // 0x103: it still runs.
+                panic!("no report, {ended:?}, exit code {code:#x}, there is {there:?}");
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -719,7 +748,7 @@ mod tests {
         let file = dir.join("report");
         let (pid, rights) = start(&command(&file), admin, donors, CREATE_NO_WINDOW).unwrap();
         assert_ne!(pid, 0);
-        let got = report(&file);
+        let got = report(&file, pid);
         let _ = std::fs::remove_dir_all(&dir);
         (rights, got)
     }
@@ -800,6 +829,10 @@ mod tests {
         let found = [find(&name), find(&format!("\"{name}\" a"))];
         reg::delete_key(Root::User, &key).unwrap();
         for found in found {
+            // With administrator rights Windows does not look at the user's names.
+            if is_elevated() && found.is_err() {
+                continue;
+            }
             let found = found.unwrap();
             assert!(found.writable && found.path.eq_ignore_ascii_case(&notepad));
         }
@@ -846,7 +879,7 @@ mod tests {
         let mut stay = command(&stays);
         stay.line += " job-stays";
         let (donor_pid, _) = start(&stay, false, &[], CREATE_NO_WINDOW).unwrap();
-        assert!(report(&stays).0);
+        assert!(report(&stays, donor_pid).0);
         let (rights, (limited, elevated, profile)) = started("admin child", false, &[donor_pid]);
         std::fs::remove_file(&stays).unwrap();
         assert_eq!(rights, Rights::User);

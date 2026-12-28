@@ -715,6 +715,32 @@ fn nothing() -> Seen {
 }
 
 /// The driver is not touched: without our mark it is not ours, and its row fails by plan.
+/// Windows would refuse to install until a restart, also for the tests that come after.
+fn nothing_waits() {
+    let (key, name) = (
+        r"SYSTEM\CurrentControlSet\Control\Session Manager",
+        "PendingFileRenameOperations",
+    );
+    let list = reg::list(Root::Machine, key, name).unwrap();
+    let mut keep: Vec<u16> = Vec::new();
+    // Pairs: a file, and its new name or nothing.
+    let parts: Vec<&[u16]> = list.split(|&u| u == 0).collect();
+    for pair in parts.chunks(2) {
+        let file = String::from_utf16_lossy(pair[0]).to_lowercase();
+        if !file.is_empty() && !file.contains(&DATA_DIR.to_lowercase()) {
+            keep.extend(pair[0]);
+            keep.push(0);
+            keep.extend(pair.get(1).copied().unwrap_or_default());
+            keep.push(0);
+        }
+    }
+    match keep.pop() {
+        None => reg::delete_value(Root::Machine, key, name).unwrap(),
+        Some(_) => reg::set_list(Root::Machine, key, name, &keep).unwrap(),
+    }
+    assert_eq!(leftovers::data_waits(), Ok(false));
+}
+
 #[test]
 #[ignore = "needs admin"]
 fn admin_uninstall_all() {
@@ -818,6 +844,7 @@ fn admin_uninstall_all() {
                 .output()
                 .unwrap();
             assert!(String::from_utf8_lossy(&out.stdout).contains(DATA_DIR));
+            nothing_waits();
         }
         drop(held);
     }

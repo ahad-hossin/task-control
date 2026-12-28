@@ -2,9 +2,10 @@
 
 A light Windows 11 task manager with permanent history, written in Rust.
 
-**Status:** in build. Phase 1 is on `main`; phases 2 to 5 are being built. There is no release yet.
+**Status:** 0.1.0 is the first version that can be installed and used every day. It is in English.
+Spanish, German and updates from within the program come next.
 
-## What it will do
+## What it does
 
 - Show CPU, memory, disk, GPU, network, temperature and power use, live and at any past moment
 - Name the apps behind a slowdown, and record events such as crashes and new startup items
@@ -14,7 +15,7 @@ A light Windows 11 task manager with permanent history, written in Rust.
 
 It makes no network requests unless you turn on updates. History stays on your PC.
 
-Updates are not available until the first release.
+Updates are not available yet.
 
 ## Targets
 
@@ -23,6 +24,7 @@ Updates are not available until the first release.
 | Memory in the tray | under 15 MB |
 | Memory with the window open | under 40 MB |
 | CPU | under 0.5% |
+| Program file | under 7 MB |
 
 ## Documents
 

@@ -615,6 +615,8 @@ mod tests {
         // Taken away by someone while the copy runs: off, and not put back.
         again();
         until("it is redirected again", || look() == Ok(Key::Ours));
+        // The copy looks at the key once more after making it, and has to see it there.
+        std::thread::sleep(Duration::from_secs(1));
         reg::delete_key(Machine, &key).unwrap();
         close(copies()).unwrap();
         assert_eq!(

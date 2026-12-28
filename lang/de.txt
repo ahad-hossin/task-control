@@ -6626,11 +6626,17 @@ de: Von {start} bis {end}
 
 [src/ui/overload.rs]
 
-en: Your PC is overloaded. Details are paused.
-de: Ihr PC ist überlastet. Details sind angehalten.
+en: PC overloaded. Recording goes on, new icons wait.
+de:
+
+en: PC overloaded. Everything is recorded in full.
+de:
 
 en: End: {name}
 de: Beenden: {name}
+
+en: Keep full details
+de:
 
 en: The cause is not known yet
 de: Die Ursache ist noch nicht bekannt
@@ -6963,6 +6969,12 @@ de: Sichtbar, sobald das Kontrastdesign von Windows ausgeschaltet ist.
 en: Accent color
 de: Akzentfarbe
 
+en: Language
+de:
+
+en: Changes at once. Windows' own error messages stay in the language of Windows, and some details in the history stay in English.
+de:
+
 en: Tabs on Monitor
 de: Registerkarten in "Monitor"
 
@@ -7028,6 +7040,12 @@ de: App-Regeln in der Pause beibehalten
 
 en: Priorities and disabled apps stay in force while recording is paused.
 de: Prioritäten und deaktivierte Apps gelten weiter, während die Aufzeichnung angehalten ist.
+
+en: Full details while the PC is overloaded
+de:
+
+en: Measurements always go on. With this, names, icons and signatures of new apps do not wait either. That is a little more work for the PC.
+de:
 
 en: Closes the window. Opening it again ends the pause.
 de: Schließt das Fenster. Erneutes Öffnen beendet die Pause.
@@ -7161,6 +7179,18 @@ de: Wird repariert…
 en: Working…
 de: In Arbeit…
 
+en: An app is being uninstalled. Finish that first, then try again.
+de: Eine App wird gerade deinstalliert. Schließen Sie das zuerst ab und versuchen Sie es dann erneut.
+
+en: The driver is being set up. Try again when that is done.
+de:
+
+en: History is being deleted. Try again when that is done.
+de:
+
+en: First apply how long history is kept, or put the old number back.
+de:
+
 en: Delete what is older than {long}?
 de: Alles löschen, was älter als {long} ist?
 
@@ -7283,6 +7313,9 @@ de: Der Verlauf ist geleert.
 en: For a better estimate
 de: Für eine bessere Schätzung
 
+en: Language: {name}
+de:
+
 en: Hidden
 de: Ausgeblendet
 
@@ -7359,6 +7392,87 @@ de: Start und Tastenkombinationen
 
 en: Safety
 de: Sicherheit
+
+en: install setup start startup autostart boot login sign in automatic
+de:
+
+en: update updates upgrade version new newer newest latest release check download automatic automatically online offline internet network github
+de:
+
+en: replace default ctrl shift esc taskmgr instead
+de:
+
+en: theme dark light night day mode black white bright appearance design
+de:
+
+en: accent colour teal purple blue green orange pink design
+de:
+
+en: visible hide show hidden columns cpu memory ram disk gpu graphics net network internet processes temp power
+de:
+
+en: hotkey hotkeys key keys combination open show pause ctrl win
+de:
+
+en: confirm question kill close end stop terminate warning mistake
+de:
+
+en: confirm question block forbid warning mistake
+de:
+
+en: processor hot cold heat warm cool cooling fan sensor driver pawnio degrees read
+de:
+
+en: celsius fahrenheit degrees hot cold c f
+de:
+
+en: critical limit alert alerts warning alarm too hot cold heat overheat cooling cpu processor gpu graphics card disk ssd degrees
+de:
+
+en: cost costs money euro euros dollar dollars pound currency kwh kilowatt energy bill expensive cheap
+de:
+
+en: psu 80 plus watt watts loss electricity
+de:
+
+en: power plug socket outlet watt watts measure calibrate electricity
+de:
+
+en: priority priorities disabled stop
+de:
+
+en: overload busy slow hang load all everything record capture
+de:
+
+en: stop off recording private
+de:
+
+en: place folder drive move location data save saved storage size space database repair another
+de:
+
+en: old normal microsoft original
+de:
+
+en: version license licence help info information update setup set up first start again
+de:
+
+en: quit close stop end leave off
+de:
+
+en: artificial intelligence claude chatgpt gpt assistant mcp connect
+de:
+
+en: delete remove crash files space
+de:
+
+en: automatic automatically auto clear remove erase limit days months old age keep retention size privacy
+de:
+
+en: language german deutsch spanish español espanol english locale translation
+de:
+
+en: delete erase remove reset empty wipe forget privacy
+de:
 
 en: Windows' contrast colors
 de: Kontrastfarben von Windows
@@ -8639,9 +8753,6 @@ de: Task Control ist schon mit Updates beschäftigt.
 en: Task Control is being updated and closes for that. Try again afterwards.
 de: Task Control wird aktualisiert und schließt sich dafür. Versuchen Sie es danach erneut.
 
-en: An app is being uninstalled. Finish that first, then try again.
-de: Eine App wird gerade deinstalliert. Schließen Sie das zuerst ab und versuchen Sie es dann erneut.
-
 en: Nothing was changed.
 de: Nichts wurde geändert.
 
@@ -8658,3 +8769,8 @@ de: Sie muss von Hand installiert werden. In den Einstellungen steht, wo Sie sie
 
 en: Task Control {version} is available
 de: Task Control {version} ist verfügbar
+
+[no longer in the program]
+
+en: Your PC is overloaded. Details are paused.
+de: Ihr PC ist überlastet. Details sind angehalten.

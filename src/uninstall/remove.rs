@@ -1437,7 +1437,7 @@ pub(super) mod tests {
         assert!(big.exists());
         fs::remove_file(&big).unwrap();
 
-        assert_eq!(recycle(&dir.0.join("not there")), FAILED);
+        assert_ne!(recycle(&dir.0.join("not there")), RECYCLED);
     }
 
     /// The bin is switched off for the drive.

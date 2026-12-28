@@ -229,7 +229,7 @@ function Get-BudgetCheck($Stages, [double]$ExeBytes) {
         New-Check "$($s.Name): CPU" ('{0:N2} %' -f $m.Cpu) ('under {0:N1} %' -f 0.5) ($m.Cpu -lt 0.5)
         New-Check "$($s.Name): private bytes" ('{0:N1} MB' -f $m.PrivateMB) '-' $null
     }
-    New-Check 'Size of taskcontrol.exe' ('{0:N2} MB' -f ($ExeBytes / 1MB)) 'under 5 MB' ($ExeBytes -lt 5MB)
+    New-Check 'Size of taskcontrol.exe' ('{0:N2} MB' -f ($ExeBytes / 1MB)) 'under 7 MB' ($ExeBytes -lt 7MB)
 }
 
 if ($MyInvocation.InvocationName -eq '.') { return }

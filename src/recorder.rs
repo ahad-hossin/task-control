@@ -378,6 +378,7 @@ impl Shared {
     fn settings_changed(&self) {
         let of = |key| lock(&self.settings).get(key).cloned().unwrap_or_default();
         fmt::set_fahrenheit(of("temp_unit") == "f");
+        self.steady.full.store(of(steady::FULL) == "1", Relaxed);
         lang::choose(&of(lang::SETTING));
         self.post(WM_SETTINGS);
     }
@@ -780,7 +781,7 @@ impl Writer {
                 } else if !std::mem::replace(&mut self.dropping, true) {
                     self.shared.notify(Notice::RowsDropped);
                 }
-                let every = match self.shared.steady.overloaded() {
+                let every = match self.shared.steady.waits() {
                     true => COMMIT_LATE,
                     false => COMMIT,
                 };
@@ -1043,7 +1044,7 @@ impl Writer {
             let _low = Background::begin();
             for (id, path, known) in jobs {
                 // Names and signatures can wait until the PC has time for them.
-                while shared.steady.overloaded() && !shared.wait_stop(Duration::from_secs(1)) {}
+                while shared.steady.waits() && !shared.wait_stop(Duration::from_secs(1)) {}
                 // An unchanged file keeps its facts.
                 let same = known == Some(apps::file_stamp(&path).unwrap_or((0, 0)));
                 let facts = (!same).then(|| Box::new(cleaned(facts::read(&path))));
@@ -1381,6 +1382,20 @@ mod tests {
 
     fn notices(shared: &Shared, n: &Notice) -> usize {
         lock(&shared.notices).iter().filter(|x| *x == n).count()
+    }
+
+    #[test]
+    fn full_details_while_overloaded_are_a_setting() {
+        let shared = Shared::new(None);
+        shared.steady.set(Some(steady::Cause::Cpu));
+        for (value, waits) in [("", true), ("1", false), ("0", true)] {
+            lock(&shared.settings).insert(steady::FULL.into(), value.into());
+            shared.settings_changed();
+            assert_eq!(shared.steady.waits(), waits, "{value}");
+        }
+        lock(&shared.settings).insert(steady::FULL.into(), "0".into());
+        shared.steady.set(None);
+        assert!(!shared.steady.waits());
     }
 
     #[test]

@@ -61,7 +61,14 @@ impl Topic {
             Topic::Look => &[Row::Theme, Row::Accent, Row::Language, Row::Tabs],
             Topic::Heat => &[Row::CpuTemp, Row::Limits, Row::TempUnit],
             Topic::Power => &[Row::Price, Row::Supply, Row::Wall],
-            Topic::History => &[Row::History, Row::Pause, Row::Keep, Row::Dumps, Row::Clear],
+            Topic::History => &[
+                Row::History,
+                Row::Full,
+                Row::Pause,
+                Row::Keep,
+                Row::Dumps,
+                Row::Clear,
+            ],
             Topic::Start => &[
                 Row::Start,
                 Row::Updates,
@@ -110,6 +117,7 @@ impl Row {
             Row::Supply => n!("psu 80 plus watt watts loss electricity"),
             Row::Wall => n!("power plug socket outlet watt watts measure calibrate electricity"),
             Row::PauseRules => n!("priority priorities disabled stop"),
+            Row::Full => n!("overload busy slow hang load all everything record capture"),
             Row::Pause => n!("stop off recording private"),
             Row::History => n!("place folder drive move location data save saved storage size space database \
                  repair another"),
@@ -331,6 +339,6 @@ pub(super) fn keys_of(row: Row) -> Vec<&'static str> {
         Row::Language => &[lang::SETTING],
         _ => &[],
     };
-    let switch = row.switch_key().into_iter();
+    let switch = row.switch_key().map(|s| s.0);
     boxes.chain(more.iter().copied()).chain(switch).collect()
 }

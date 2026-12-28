@@ -833,6 +833,7 @@ impl Monitor {
             DETAILS => self.facts_menu = true,
             PAGE_FILE => self.commands.push(Cmd::Open(Panel::PageFile)),
             overload::END => self.commands.extend(self.overload.end()),
+            overload::FULL => overload::keep_full(&self.shared),
             game::OPEN => self.commands.extend(game::open(self)),
             DEVICE_ALL..CORE => {
                 let id = action - DEVICE_ALL;

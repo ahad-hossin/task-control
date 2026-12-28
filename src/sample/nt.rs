@@ -424,6 +424,59 @@ mod tests {
     use windows::Win32::Foundation::FILETIME;
     use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
+    /// Eight threads for one processor: seven of them wait at any time.
+    #[test]
+    fn threads_that_wait_for_a_processor_are_counted() {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadAffinityMask, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+        };
+        let until = Instant::now() + std::time::Duration::from_millis(400);
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(move || {
+                    // GitHub starts everything below normal, and such threads do not count.
+                    // SAFETY: plain calls on the current thread.
+                    unsafe {
+                        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST).unwrap();
+                        assert_ne!(SetThreadAffinityMask(GetCurrentThread(), 1), 0);
+                    }
+                    while Instant::now() < until {}
+                })
+            })
+            .collect();
+        let mut snap = Snapshot::default();
+        // Of our own threads that do not wait for something: base priority, priority and state.
+        let busy = |snap: &Snapshot| {
+            // SAFETY: as in `ready`.
+            let bytes = unsafe { std::slice::from_raw_parts(snap.buf.as_ptr().cast(), snap.len) };
+            let (mut off, mut out) = (0, Vec::new());
+            while let Some(p) = read_at::<Spi>(bytes, off) {
+                if p.pid == std::process::id() as usize {
+                    let all =
+                        (0..p.threads).map_while(|i| read_at::<Thread>(bytes, ext_at(off, i)));
+                    let all = all.filter(|t| t.state != 5);
+                    out.extend(all.map(|t| (t.base_priority, t.priority, t.state)));
+                }
+                if p.next == 0 {
+                    break;
+                }
+                off += p.next as usize;
+            }
+            out
+        };
+        let (mut seen, mut states) = (Vec::new(), Vec::new());
+        while Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            snap.take().unwrap();
+            seen.push(snap.ready());
+            states = busy(&snap);
+        }
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        println!("{seen:?}, last {states:?}");
+        seen.sort_unstable();
+        assert!(seen[seen.len() / 2] >= 6, "{seen:?}, last {states:?}");
+    }
+
     /// Size of the whole extension on Windows 11.
     const EXT: usize = 368;
 

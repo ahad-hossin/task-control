@@ -40,6 +40,7 @@ use crate::sensors::{self, pawnio};
 use crate::setup::taskmgr::{self, Redirect};
 use crate::setup::{self, task};
 use crate::single;
+use crate::steady;
 use crate::ui::choices::{self, check, Takes};
 use crate::ui::dialog::{Dialog, Look};
 use crate::ui::gfx::{Gfx, Rect};
@@ -86,6 +87,7 @@ pub enum Row {
     Keep,
     Clear,
     Language,
+    Full,
 }
 
 /// "0" once the card with the first steps was put away.
@@ -143,12 +145,13 @@ impl Row {
         IDS + self as u32 * 0x10 + part
     }
 
-    /// The setting behind a switch that is on unless it was switched off.
-    fn switch_key(self) -> Option<&'static str> {
+    /// The setting behind a switch, and whether it is on as long as nobody has switched it.
+    fn switch_key(self) -> Option<(&'static str, bool)> {
         match self {
-            Row::AskKill => Some("confirm_kill"),
-            Row::AskDisable => Some("confirm_disable"),
-            Row::PauseRules => Some("pause_rules"),
+            Row::AskKill => Some(("confirm_kill", true)),
+            Row::AskDisable => Some(("confirm_disable", true)),
+            Row::PauseRules => Some(("pause_rules", true)),
+            Row::Full => Some((steady::FULL, false)),
             _ => None,
         }
     }
@@ -466,6 +469,14 @@ impl Settings {
         all.get(key).cloned().unwrap_or_default()
     }
 
+    fn is_on(&self, key: &str, by_default: bool) -> bool {
+        match &*self.setting(key) {
+            "0" => false,
+            "1" => true,
+            _ => by_default,
+        }
+    }
+
     fn store(&self, key: &str, value: String) {
         let Some(writer) = self.shared.writer.get() else {
             return;
@@ -583,6 +594,11 @@ impl Settings {
                 t!("Keep app rules while paused"),
                 t!("Priorities and disabled apps stay in force while recording is paused."),
             ),
+            Row::Full => (
+                "cpu",
+                t!("Full details while the PC is overloaded"),
+                t!("Measurements always go on. With this, names, icons and signatures of new apps do not wait either. That is a little more work for the PC."),
+            ),
             Row::Pause => (
                 "pause",
                 t!("Pause recording"),
@@ -639,8 +655,8 @@ impl Settings {
             name,
             look: Look::Plain,
         };
-        if let Some(key) = row.switch_key() {
-            let on = self.setting(key) != "0";
+        if let Some((key, on)) = row.switch_key() {
+            let on = self.is_on(key, on);
             return Control::Switch { on, enabled };
         }
         match row {
@@ -740,8 +756,8 @@ impl Settings {
         };
         self.notes.retain(|n| n.0 != row);
         let part = id - row.id(0);
-        if let Some(key) = row.switch_key() {
-            let on = self.setting(key) != "0";
+        if let Some((key, on)) = row.switch_key() {
+            let on = self.is_on(key, on);
             self.store(key, if on { "0" } else { "1" }.into());
             return;
         }

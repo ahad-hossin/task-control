@@ -1,3 +1,5 @@
+use windows::Win32::System::Threading::NORMAL_PRIORITY_CLASS;
+
 use super::*;
 
 fn calm() -> Seen {
@@ -93,11 +95,15 @@ pub struct Load(std::process::Child);
 impl Load {
     pub fn start(high: bool) -> Load {
         use std::os::windows::process::CommandExt;
-        let class = if high { HIGH_PRIORITY_CLASS.0 } else { 0 };
+        // Not ours: GitHub starts everything below normal, and such programs do not count.
+        let class = match high {
+            true => HIGH_PRIORITY_CLASS,
+            false => NORMAL_PRIORITY_CLASS,
+        };
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "steady::tests::burn", "--ignored"])
             .env("TC_BURN", "8")
-            .creation_flags(class)
+            .creation_flags(class.0)
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
@@ -173,9 +179,17 @@ fn admin_pressure_mode_comes_and_goes() {
     let watch = watch(&shared).unwrap();
     let begun = std::time::Instant::now();
     let load: Vec<_> = (0..4).map(|_| Load::start(false)).collect();
-    let wait = |on: bool, most: u64| {
+    let mut own = round();
+    let mut wait = |on: bool, most: u64| {
         let begun = std::time::Instant::now();
         while shared.steady.overloaded() != on {
+            if own.times.is_none() || begun.elapsed().as_secs() > u64::from(own.spare) {
+                own.spare = begun.elapsed().as_secs() as u32;
+                let s = &shared.steady;
+                let (ready, ticks) = (s.ready.load(Relaxed), s.ticks.load(Relaxed));
+                let (at, cpu) = (own.spare, own.cpu());
+                println!("{at} s: cpu {cpu:.2}, ready {ready}, ticks {ticks}");
+            }
             assert!(
                 begun.elapsed().as_secs() < most,
                 "{on}: {:?}",

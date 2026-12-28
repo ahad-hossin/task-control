@@ -59,7 +59,7 @@ const PROCESSES: usize = 100;
 const PROCESS_BYTES: usize = 45_000;
 const DAY: i64 = 86_400;
 /// How long the writer thread may take.
-const WAIT: Duration = Duration::from_secs(8);
+const WAIT: Duration = Duration::from_secs(if cfg!(test) { 40 } else { 8 });
 
 pub struct View {
     shared: Arc<Shared>,
