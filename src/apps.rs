@@ -68,6 +68,8 @@ pub struct AppMeta {
     pub signer: String,
     /// Store package family name, or empty.
     pub package: String,
+    /// Made to show windows, as the last process of it said, and not for a console. Not stored.
+    pub gui: bool,
     /// Unix seconds; 0 while the history file is not open. `last_seen` is when the first process
     /// started or the last one ended.
     pub first_seen: i64,
@@ -162,6 +164,14 @@ impl Registry {
 
     pub fn meta(&self, id: u32) -> Option<&AppMeta> {
         self.metas.get(&id)
+    }
+
+    /// A process of it has started.
+    pub fn set_gui(&mut self, id: u32, gui: bool) {
+        if let Some(m) = self.metas.get_mut(&id).filter(|m| m.gui != gui) {
+            m.gui = gui;
+            self.changes += 1;
+        }
     }
 
     /// Stores the name and publisher the writer thread resolved.

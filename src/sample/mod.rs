@@ -167,14 +167,14 @@ fn filetime(t: FILETIME) -> i64 {
     ((t.dwHighDateTime as i64) << 32) | t.dwLowDateTime as i64
 }
 
-/// Path of a new process, and its handle if GPU use can be read through it.
+/// Path of a new process, its handle if GPU use can be read through it, and `nt::is_gui`.
 ///
 /// A process that cannot be opened, or whose ID belongs to another program by now, is named by
 /// its image name. A handle with only the limited right is not kept: the graphics kernel answers
 /// for it as for a process that never used the GPU, which would be recorded as zero use. Nor is one
 /// of a process without threads: that is the copy of a program from which a memory dump is written.
 /// It never ends by itself, so with a handle to it, it would stay and block the program's file.
-fn open(p: &ProcRaw) -> (String, Option<Arc<ProcHandle>>) {
+fn open(p: &ProcRaw) -> (String, Option<Arc<ProcHandle>>, bool) {
     let bare = || {
         if p.image.is_empty() {
             "<unknown>".to_string()
@@ -188,7 +188,7 @@ fn open(p: &ProcRaw) -> (String, Option<Arc<ProcHandle>>) {
             Ok(h) => (h, true),
             Err(_) => match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p.key.pid) {
                 Ok(h) => (h, false),
-                Err(_) => return (bare(), None),
+                Err(_) => return (bare(), None, false),
             },
         };
         let h = ProcHandle(h);
@@ -197,7 +197,7 @@ fn open(p: &ProcRaw) -> (String, Option<Arc<ProcHandle>>) {
         if GetProcessTimes(h.0, created, exited, kernel, user).is_err()
             || filetime(t[0]) != p.key.start
         {
-            return (bare(), None);
+            return (bare(), None, false);
         }
         // The longest path there is: a program could hide in one that does not fit, because
         // without its path it would be taken for a part of Windows that has no file.
@@ -209,7 +209,8 @@ fn open(p: &ProcRaw) -> (String, Option<Arc<ProcHandle>>) {
             Ok(()) => String::from_utf16_lossy(&buf[..len as usize]),
             Err(_) => bare(),
         };
-        (path, (full && p.threads > 0).then(|| Arc::new(h)))
+        let gui = nt::is_gui(h.0);
+        (path, (full && p.threads > 0).then(|| Arc::new(h)), gui)
     }
 }
 
@@ -865,7 +866,7 @@ struct Sampler {
     slow: Slow,
     alerts: alerts::Watch,
     /// Processes first seen in this tick, with their paths, and then with their apps.
-    fresh: Vec<(ProcKey, String)>,
+    fresh: Vec<(ProcKey, String, bool)>,
     started: Vec<(ProcKey, u32)>,
     /// Apps that had a process at the last change, and scratch space for the next such set.
     running: HashSet<u32>,
@@ -1018,18 +1019,19 @@ impl Sampler {
         if let Some(procs) = procs {
             for p in procs {
                 if !self.engine.procs.contains_key(&p.key) {
-                    let (path, handle) = open(p);
+                    let (path, handle, gui) = open(p);
                     if let Some(h) = handle {
                         self.handles.insert(p.key, h);
                     }
-                    self.fresh.push((p.key, path));
+                    self.fresh.push((p.key, path, gui));
                 }
             }
             if !self.fresh.is_empty() {
                 changed = true;
                 let mut apps = lock(&self.shared.apps);
-                for (key, path) in self.fresh.drain(..) {
+                for (key, path, gui) in self.fresh.drain(..) {
                     let app = apps.intern(&path);
+                    apps.set_gui(app, gui);
                     self.engine.procs.insert(key, app);
                     self.started.push((key, app));
                 }
@@ -1380,7 +1382,7 @@ mod tests {
         let procs = snap.take().unwrap();
         let me = procs.iter().find(|p| p.key.pid == std::process::id());
         let mut me = me.unwrap().clone();
-        let (path, handle) = open(&me);
+        let (path, handle, _) = open(&me);
         assert!(handle.is_some());
         me.threads = 0;
         let copy = open(&me);

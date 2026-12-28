@@ -330,10 +330,120 @@ impl Desk {
 
 /// Which row each process is in, for processes without anything else.
 fn tops(procs: &[ProcNow], gone: &[ProcNow], windows: &[u32]) -> Vec<u32> {
-    let windows = windows.iter().copied().collect();
-    let starters = HashSet::from([3]);
-    let all = group::places(procs, gone, group::rule(true, &starters, &windows));
-    all.iter().map(|p| p.top).collect()
+    places(procs, gone, windows, &[])
+        .iter()
+        .map(|p| p.top)
+        .collect()
+}
+
+/// App 3 starts everything. `known`: number, path, maker, and whether it shows windows.
+fn places(
+    procs: &[ProcNow],
+    gone: &[ProcNow],
+    windows: &[u32],
+    known: &[(u32, &str, &str, bool)],
+) -> Vec<group::Place> {
+    let explorer = format!(r"{}\explorer.exe", crate::apps::windows_dir());
+    let explorer = (3, explorer.as_str(), "Microsoft Corporation", true);
+    let known = known
+        .iter()
+        .chain([&explorer])
+        .map(|&(app, path, maker, gui)| {
+            let meta = crate::apps::AppMeta {
+                path: path.into(),
+                publisher: maker.into(),
+                gui,
+                ..Default::default()
+            };
+            (app, group::Kin::of(&meta))
+        });
+    let kin: HashMap<u32, group::Kin> = known.collect();
+    let rule = group::Rule {
+        grouped: true,
+        windows: &windows.iter().copied().collect(),
+        kin: &|app| kin.get(&app),
+    };
+    group::places(procs, gone, &rule)
+}
+
+/// A launcher that starts a shop in the tray and a game, as on the PC of the user.
+#[test]
+fn an_app_in_the_tray_is_not_what_has_started_it() {
+    const LAUNCHER: u32 = 50;
+    let known = [
+        (
+            LAUNCHER,
+            r"Z:\smooth\smooth.exe",
+            "Smooth contributors",
+            true,
+        ),
+        (51, r"C:\Steam\steam.exe", "Valve Corporation", true),
+        (
+            52,
+            r"C:\Steam\bin\steamwebhelper.exe",
+            "Valve Corporation",
+            true,
+        ),
+        (53, r"D:\Library\PUBG\ExecPubg.exe", "KRAFTON, Inc.", true),
+        (54, r"D:\Library\PUBG\Win64\TslGame.exe", "", true),
+        (55, r"C:\nodejs\node.exe", "Node.js", false),
+        (
+            56,
+            r"C:\WebView\msedgewebview2.exe",
+            "Microsoft Corporation",
+            true,
+        ),
+        (57, r"D:\Smooth tools\bar.exe", "smooth Contributors", true),
+        (58, r"C:\Java\javaw.exe", "Oracle", true),
+        (59, r"C:\Office\excel.exe", "Microsoft Corporation", true),
+        (
+            60,
+            &format!(r"{}\System32\cmd.exe", crate::apps::windows_dir()),
+            "Microsoft Corporation",
+            false,
+        ),
+        (61, "Bare.exe", "", true),
+        (
+            62,
+            r"C:\Steam\steamapps\common\dota\dota2.exe",
+            "Valve Corporation",
+            true,
+        ),
+    ];
+    let all = [
+        at(1, 1, 0, 3),
+        at(2, 2, 1, LAUNCHER),
+        at(3, 3, 2, 51),
+        at(4, 4, 3, 52),
+        at(5, 5, 3, 53),
+        // The game starts itself once more, and only that one has the window.
+        at(6, 6, 5, 54),
+        at(7, 7, 6, 54),
+        // These stay: for a console, a part of the window, the same maker, a runtime.
+        at(8, 8, 2, 55),
+        at(9, 9, 2, 56),
+        at(10, 10, 8, 57),
+        at(11, 11, 2, 58),
+        // Through a tool of Windows, from the same maker as that.
+        at(12, 12, 2, 60),
+        at(13, 13, 12, 59),
+        at(14, 14, 2, 61),
+        at(15, 15, 3, 62),
+    ];
+    let tops = |windows: &[u32]| -> Vec<u32> {
+        let places = places(&all, &[], windows, &known);
+        places.iter().map(|p| p.top).collect()
+    };
+    let l = LAUNCHER;
+    assert_eq!(
+        tops(&[]),
+        [3, l, 51, 51, 53, 53, 53, l, l, l, l, l, 59, l, 51]
+    );
+    // With their windows: that of Steam is Steam, its games are not.
+    assert_eq!(
+        tops(&[2, 4, 7, 15]),
+        [3, l, 51, 51, 53, 54, 54, l, l, l, l, l, 59, l, 62]
+    );
 }
 
 fn at(pid: u32, start: i64, parent: u32, app: u32) -> ProcNow {
@@ -365,7 +475,7 @@ fn what_an_app_started_is_in_its_row() {
     let gone = [tree[2], tree[3]];
     assert_eq!(tops(&left, &gone, &[]), [3, CLAUDE, CLAUDE, CLAUDE]);
     assert_eq!(tops(&left, &[], &[]), [3, CLAUDE, CMD, CMD]);
-    let places = group::places(&left, &gone, |a, b| b.app == 3 && a.app != 3);
+    let places = places(&left, &gone, &[], &[]);
     assert_eq!(places[2].above, Some(1), "the next one that runs");
     // The top itself has ended: its row goes on.
     assert_eq!(tops(&tree[2..4], &tree[1..2], &[]), [CLAUDE, CLAUDE]);
@@ -387,7 +497,7 @@ fn a_program_with_a_window_has_its_own_row() {
     assert_eq!(tops(&all, &[], &[1, 2]), [SHOP; 4]);
     // Two with the same start that name each other: no endless way.
     let ring = [at(1, 5, 2, SHOP), at(2, 5, 1, GAME)];
-    let places = group::places(&ring, &[], |_, _| false);
+    let places = places(&ring, &[], &[], &[]);
     assert_eq!(group::tree(&[0, 1], &places).len(), 2);
     // What we have started is not a part of us.
     let own = at(std::process::id(), 1, 0, NODE);

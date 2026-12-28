@@ -283,6 +283,27 @@ pub fn command_line(process: HANDLE) -> Result<String> {
     Ok(out)
 }
 
+/// `ProcessImageInformation`.
+const IMAGE: u32 = 37;
+
+/// Whether the program of `process` was made to show windows, and not for a console. The limited
+/// right is enough, and no file is read. False if Windows does not say.
+pub fn is_gui(process: HANDLE) -> bool {
+    // `SECTION_IMAGE_INFORMATION`: 64 bytes, with the subsystem at 32.
+    let mut info = [0u64; 8];
+    // SAFETY: the pointer and length describe `info`.
+    let done = unsafe {
+        NtQueryInformationProcess(
+            process,
+            IMAGE,
+            info.as_mut_ptr().cast(),
+            size_of_val(&info) as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    done.is_ok() && info[4] as u32 == 2 // IMAGE_SUBSYSTEM_WINDOWS_GUI
+}
+
 /// Reusable snapshot buffer.
 #[derive(Default)]
 pub struct Snapshot {
@@ -795,7 +816,10 @@ mod tests {
             // SAFETY: the handle only has the right to ask, and is closed by `Owned`.
             let line = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, child.id()) }
                 .map(|h| unsafe { windows::core::Owned::new(h) })
-                .and_then(|h| command_line(*h));
+                .and_then(|h| {
+                    assert!(!is_gui(*h));
+                    command_line(*h)
+                });
             let _ = child.kill();
             let _ = child.wait();
             let line = line.unwrap();
@@ -806,6 +830,20 @@ mod tests {
                 assert!(line.ends_with("xxx..."), "cut");
                 assert_eq!(line.len(), COMMAND_LINE_MAX + 3);
             }
+        }
+    }
+
+    #[test]
+    fn explorer_shows_windows() {
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        let mut s = Snapshot::default();
+        let all = s.take().unwrap();
+        // There is none where nobody is signed in.
+        for p in all.iter().filter(|p| p.image == "explorer.exe") {
+            // SAFETY: the handle only has the right to ask, and is closed by `Owned`.
+            let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p.key.pid) };
+            let gui = h.map(|h| is_gui(*unsafe { windows::core::Owned::new(h) }));
+            assert!(gui.unwrap_or(true));
         }
     }
 

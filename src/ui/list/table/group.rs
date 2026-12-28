@@ -1,9 +1,10 @@
 //! Which row of the table a process is in: that of the app it came from.
 //!
 //! A process is in the row of its parent, and so on upwards. A row of its own begins below what
-//! starts everything, such as Explorer and the services, and at a program with a window that is
-//! another app than its parent: a game is not the shop that has started it. A parent that has
-//! ended is still in `Live::gone`, so that nothing moves when it ends.
+//! starts everything, such as Explorer and the services, and at another app than its parent that
+//! has a window, or is an app of its own by `Rule::is_own`: a game is not the shop that has started
+//! it, and the shop is not the launcher. A parent that has ended is still in `Live::gone`, so that
+//! nothing moves when it ends.
 //!
 //! Only the table groups. `members` gives `actions.rs` the same answer, from what runs then.
 
@@ -42,6 +43,58 @@ const STARTERS: [&str; 22] = [
     "wudfhost",
 ];
 
+/// What the rows need to know of an app.
+#[derive(Clone, Default, Debug)]
+pub struct Kin {
+    /// What it starts is not a part of it.
+    pub starts_all: bool,
+    /// It can be an app of its own: made to show windows, and not only to run or show what others
+    /// give it.
+    own: bool,
+    /// Windows brings it along, so it says nothing about who belongs together.
+    windows: bool,
+    path: String,
+    maker: String,
+}
+
+impl Kin {
+    pub fn of(meta: &AppMeta) -> Kin {
+        let windows = apps::under(&meta.path, apps::windows_dir());
+        let file = meta.path.rsplit_once('\\').map(|f| f.1);
+        // The browser inside other apps.
+        let shows = |f: &str| f.eq_ignore_ascii_case("msedgewebview2.exe");
+        let own = file.is_some_and(|f| !shows(f)) && !apps::runs_others(&meta.path);
+        Kin {
+            starts_all: starts_all(meta),
+            own: meta.gui && own && !windows,
+            windows,
+            path: meta.path.clone(),
+            maker: meta.publisher.to_lowercase(),
+        }
+    }
+
+    /// In the folder of the other.
+    fn below(&self, other: &Kin) -> bool {
+        let dir = other.path.rsplit_once('\\').map_or("", |f| f.0);
+        apps::under(&self.path, dir)
+    }
+
+    fn same_maker(&self, other: &Kin) -> bool {
+        !self.maker.is_empty() && self.maker == other.maker
+    }
+
+    fn belongs(&self, to: &Kin) -> bool {
+        self.same_maker(to) || self.below(to) || to.below(self)
+    }
+
+    /// Some apps show their window by another program of theirs, as Steam does. The folder of Steam
+    /// has its games too, some of them from the same maker.
+    fn is_window_of(&self, parent: &Kin) -> bool {
+        let game = self.path.to_lowercase().contains(r"\steamapps\common\");
+        self.same_maker(parent) && self.below(parent) && !game
+    }
+}
+
 /// Whether what this app starts is not a part of it.
 pub fn starts_all(meta: &AppMeta) -> bool {
     // The kernel has no file.
@@ -66,17 +119,74 @@ pub struct Place {
     pub above: Option<usize>,
 }
 
-/// Where each of `procs` is. `apart` says of a process and its parent whether a row begins there.
-pub fn places(
-    procs: &[ProcNow],
-    gone: &[ProcNow],
-    apart: impl Fn(&ProcNow, &ProcNow) -> bool,
-) -> Vec<Place> {
+/// Where a row begins.
+pub struct Rule<'a> {
+    pub grouped: bool,
+    /// Processes with a window.
+    pub windows: &'a HashSet<u32>,
+    pub kin: &'a dyn Fn(u32) -> Option<&'a Kin>,
+}
+
+impl Rule<'_> {
+    /// The parent of each if both are in one row.
+    fn up(&self, all: &[ProcNow], running: usize) -> Vec<Option<usize>> {
+        let parents = links(all).0;
+        let mut shown: Vec<bool> = (all.iter().enumerate())
+            .map(|(i, p)| i < running && self.windows.contains(&p.key.pid))
+            .collect();
+        // Many programs start themselves once more, and only that copy has the window.
+        for i in 0..running {
+            let mut at = i;
+            while let (true, Some(j)) = (shown[at], parents[at]) {
+                if all[j].app != all[i].app || shown[j] {
+                    break;
+                }
+                shown[j] = true;
+                at = j;
+            }
+        }
+        let us = std::process::id();
+        let apart = |i: usize, j: usize| {
+            let (p, parent) = (&all[i], &all[j]);
+            let above = (self.kin)(parent.app);
+            let starts = || above.is_some_and(|k| k.starts_all);
+            let part = || {
+                let me = (self.kin)(p.app).zip(above);
+                me.is_some_and(|(me, above)| me.is_window_of(above))
+            };
+            let begins = || {
+                !self.grouped
+                    || shown[i] && !part()
+                    || parent.key.pid == us
+                    || starts()
+                    || self.is_own(all, &parents, i)
+            };
+            p.app != parent.app && begins()
+        };
+        (parents.iter().enumerate())
+            .map(|(i, up)| up.filter(|&j| !apart(i, j)))
+            .collect()
+    }
+
+    /// Whether this is a program of its own that belongs to nothing above it. One in the tray has
+    /// no window, and is no less an app than one that has.
+    fn is_own(&self, all: &[ProcNow], parents: &[Option<usize>], i: usize) -> bool {
+        let Some(me) = (self.kin)(all[i].app).filter(|k| k.own) else {
+            return false;
+        };
+        std::iter::successors(parents[i], |&j| parents[j])
+            .take(all.len()) // two could be the parent of each other
+            .filter_map(|j| (self.kin)(all[j].app))
+            .take_while(|k| !k.starts_all)
+            .all(|k| k.windows || !me.belongs(k))
+    }
+}
+
+/// Where each of `procs` is. `gone` are parents that have ended.
+pub fn places(procs: &[ProcNow], gone: &[ProcNow], rule: &Rule) -> Vec<Place> {
     let mut all = procs.to_vec();
     all.extend_from_slice(gone);
-    let up: Vec<Option<usize>> = (links(&all).0.iter().enumerate())
-        .map(|(i, up)| up.filter(|&j| !apart(&all[i], &all[j])))
-        .collect();
+    let up = rule.up(&all, procs.len());
     let mut tops: Vec<Option<u32>> = vec![None; all.len()];
     let mut on_way = vec![false; all.len()];
     let mut way = Vec::new();
@@ -114,22 +224,6 @@ pub fn places(
         .collect()
 }
 
-/// `apart` for what runs now. `starters` are the apps that start everything, and `windows` the
-/// processes with a window.
-pub fn rule<'a>(
-    grouped: bool,
-    starters: &'a HashSet<u32>,
-    windows: &'a HashSet<u32>,
-) -> impl Fn(&ProcNow, &ProcNow) -> bool + 'a {
-    let own = std::process::id();
-    move |p, parent| {
-        let other = p.app != parent.app;
-        let begins =
-            parent.key.pid == own || starters.contains(&parent.app) || windows.contains(&p.key.pid);
-        other && (begins || !grouped)
-    }
-}
-
 /// The processes in the row of `app` now, each with its own app, parents first.
 pub fn members(shared: &Shared, app: u32) -> Vec<(ProcKey, u32)> {
     let (procs, gone) = {
@@ -137,13 +231,18 @@ pub fn members(shared: &Shared, app: u32) -> Vec<(ProcKey, u32)> {
         (live.proc_now.clone(), live.gone.clone())
     };
     let windows: HashSet<u32> = lock(&shared.windows).keys().copied().collect();
-    let starters: HashSet<u32> = {
+    let kin: HashMap<u32, Kin> = {
         let reg = lock(&shared.apps);
         let apps: HashSet<u32> = procs.iter().chain(&gone).map(|p| p.app).collect();
-        let starts = |a: &u32| reg.meta(*a).is_some_and(starts_all);
-        apps.into_iter().filter(starts).collect()
+        let of = |a: u32| Some((a, Kin::of(reg.meta(a)?)));
+        apps.into_iter().filter_map(of).collect()
     };
-    let places = places(&procs, &gone, rule(grouped(shared), &starters, &windows));
+    let rule = Rule {
+        grouped: grouped(shared),
+        windows: &windows,
+        kin: &|app| kin.get(&app),
+    };
+    let places = places(&procs, &gone, &rule);
     let mine: Vec<usize> = (0..procs.len()).filter(|&i| places[i].top == app).collect();
     let tree = tree(&mine, &places);
     tree.iter()

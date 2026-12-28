@@ -447,8 +447,8 @@ pub struct State {
     /// Apps whose GPU use cannot be read.
     blind_apps: HashSet<u32>,
     windows: HashMap<u32, crate::apps::Shown>,
-    /// Of every app with a process: its name, whether it is unsigned, and `group::starts_all`.
-    apps: HashMap<u32, (String, bool, bool)>,
+    /// Of every app with a process: its name, whether it is unsigned, and what the rows need.
+    apps: HashMap<u32, (String, bool, group::Kin)>,
     apps_gen: Option<u32>,
     grouped: bool,
     /// The first process of each unsigned app in the open row. Once is enough: such an app can
@@ -655,10 +655,13 @@ pub(super) fn take_now(m: &mut Monitor) {
     }
 
     t.grouped = group::grouped(&shared);
-    let starters = t.apps.iter().filter(|a| a.1 .2).map(|a| *a.0).collect();
     let windows = t.windows.keys().copied().collect();
-    let apart = group::rule(t.grouped, &starters, &windows);
-    t.places = group::places(&t.procs, &gone, apart);
+    let rule = group::Rule {
+        grouped: t.grouped,
+        windows: &windows,
+        kin: &|app| t.apps.get(&app).map(|a| &a.2),
+    };
+    t.places = group::places(&t.procs, &gone, &rule);
     for (i, p) in t.procs.iter().enumerate() {
         let row = t.rows.entry(t.places[i].top).or_insert_with(|| Group {
             since: i64::MAX,
@@ -709,7 +712,7 @@ impl State {
             self.apps.entry(p.app).or_insert_with(|| {
                 let meta = reg.meta(p.app);
                 meta.map_or_else(Default::default, |m| {
-                    (m.name.clone(), super::unsigned(m), group::starts_all(m))
+                    (m.name.clone(), super::unsigned(m), group::Kin::of(m))
                 })
             });
         }
