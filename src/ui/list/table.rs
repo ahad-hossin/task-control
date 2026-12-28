@@ -451,6 +451,12 @@ pub struct State {
     apps: HashMap<u32, (String, bool, bool)>,
     apps_gen: Option<u32>,
     grouped: bool,
+    /// The first process of each unsigned app in the open row. Once is enough: such an app can
+    /// have started many.
+    unsigned: HashSet<ProcKey>,
+    /// Width for the longest status, and that it has to be found again.
+    status_w: f32,
+    pub(super) status_due: bool,
 
     cols: Cols,
     /// The setting they were read from.
@@ -908,7 +914,12 @@ pub(super) fn fill(s: &mut List, shared: &Shared, app: u32, hold: bool) {
     } else if hold && !s.procs.lines.is_empty() {
         s.procs.keep_places(shared, &s.table.procs);
     } else {
-        s.procs.show(shared, &s.table.children(app));
+        let all = s.table.children(app);
+        let mut seen = HashSet::from([app]);
+        let first = all.iter().map(|c| c.0).filter(|p| seen.insert(p.app));
+        let is = |p: &ProcNow| s.table.apps.get(&p.app).is_some_and(|a| a.1);
+        s.table.unsigned = first.filter(is).map(|p| p.key).collect();
+        s.procs.show(shared, &all);
     }
 }
 

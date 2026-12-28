@@ -500,6 +500,32 @@ mod tests {
         assert!(!has(&a, A_DISK_W) && !has(&a, A_NET_PK));
     }
 
+    /// Frames are sums: half a minute of play in a minute keeps its FPS, and seconds without frames
+    /// do not count as 0.
+    #[test]
+    fn half_a_minute_of_play_keeps_its_fps() {
+        use crate::model::{A_FRAMES, A_FRAME_US, A_SLOW_US};
+        let play = entry(
+            7,
+            &[
+                (A_PROCS, 1),
+                (A_FRAMES, 60),
+                (A_FRAME_US, 1_000_000),
+                (A_SLOW_US, 25_000),
+            ],
+        );
+        let idle = entry(7, &[(A_PROCS, 1)]);
+        let rows: Vec<Row> = (0..60)
+            .map(|i| row(600 + i, 1, true, &[if i < 30 { play } else { idle }]))
+            .collect();
+        let a = app(&rollup(&rows, 600, true), 7);
+        assert_eq!(a.v[A_FRAMES] * 1_000_000 / a.v[A_FRAME_US], 60);
+        assert_eq!(a.v[A_SLOW_US] * 1_000_000 / a.v[A_FRAME_US], 25_000);
+        // Frames alone keep an app in a list.
+        let mut last = HashMap::new();
+        assert_eq!(sparse(&mut last, &[play], false)[0].v[A_FRAMES], 60);
+    }
+
     #[test]
     fn rollup_stops_carrying_at_the_exit_marker() {
         let r = rollup(&three(&[entry(7, &[(A_PROCS, 0)])]), 600, true);
