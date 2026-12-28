@@ -1297,6 +1297,12 @@ mod tests {
             t.finds(&note_with(&outside, &pc), &pc),
             want(&[(r"elsewhere\Stuffbox", false), (r"roaming\Stuffbox", false)])
         );
+        // Directly in the profile, where people keep their own: also with its program in it.
+        let own = proven(app("Projects", "", Some(t.dir("Projects"))));
+        t.file(r"Projects\foobar.exe");
+        let traces = note_with(&own, &pc);
+        assert!(traces.proven);
+        assert_eq!(t.finds(&traces, &pc), want(&[("Projects", false)]));
         // A portable app inside Documents: proven, and still not sure. The guard refuses it.
         let folder = t.dir(r"Documents\Foobar");
         let inside = proven(app("Foobar", "", Some(folder.clone())));
