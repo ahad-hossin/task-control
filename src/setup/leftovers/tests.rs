@@ -93,6 +93,7 @@ fn every_place_that_is_written_is_in_the_table() {
         ("uninstall/keys.rs", 2),
         ("uninstall/remove.rs", 2),
         ("uninstall/run.rs", 1),
+        ("update.rs", 2),
     ];
     // These leave nothing of ours.
     const NOT_OURS: &[&str] = &[

@@ -12,6 +12,10 @@ use windows::Win32::Security::Cryptography::{
     BCRYPT_FLAGS, BCRYPT_KEY_HANDLE, BCRYPT_SHA256_ALG_HANDLE,
 };
 
+use crate::db;
+use crate::reg::{self, Root};
+use crate::setup::{self, STATE_KEY};
+
 pub mod fetch;
 #[cfg(test)]
 mod tests;
@@ -36,6 +40,14 @@ const TITLE: &str = "Task Control update 1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version([u32; 3]);
+
+impl Version {
+    /// Of this program.
+    pub fn ours() -> Version {
+        let ours = env!("CARGO_PKG_VERSION").parse();
+        ours.expect("a version of three numbers")
+    }
+}
 
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -219,7 +231,8 @@ fn bytes<const N: usize>(hex: &[u8]) -> Option<[u8; N]> {
 
 impl News {
     /// Whether to offer it to a program of version `ours` whose history has `schema`. `seen` is the
-    /// highest version that was ever offered: an old `update.txt` must not hide a newer one.
+    /// highest version that was ever signed by us and seen here, also if it was not offered: an
+    /// old `update.txt` must not hide a newer one.
     pub fn offer(&self, ours: Version, seen: Option<Version>, schema: i64) -> Result<(), Refused> {
         if self.version <= ours || seen.is_some_and(|seen| self.version < seen) {
             return Err(Refused::Old);
@@ -228,5 +241,49 @@ impl News {
             return Err(Refused::ByHand);
         }
         Ok(())
+    }
+}
+
+/// The highest version that was seen, a text in `STATE_KEY`.
+const SEEN: &str = "UpdateSeen";
+
+/// Whom we believe, and where it is noted what was seen. Tests have keys of their own.
+#[derive(Clone, Copy)]
+pub struct Trust<'a> {
+    pub keys: &'a [Key],
+    pub root: Root,
+    /// Only administrators may change it.
+    pub book: &'a str,
+}
+
+impl Trust<'_> {
+    pub fn real() -> Trust<'static> {
+        Trust {
+            keys: KEYS,
+            root: Root::Machine,
+            book: STATE_KEY,
+        }
+    }
+
+    /// What `update.txt` says, and whether to offer it to this program. A version counts as seen
+    /// as soon as its signature holds, whatever comes of it: otherwise an older one could be
+    /// played back later. So it is an error if that cannot be noted.
+    pub fn judge(&self, text: &[u8]) -> Result<(News, Result<(), Refused>), String> {
+        let news =
+            verify(text, self.keys).ok_or("It is not signed by the maker of Task Control.")?;
+        let noted = reg::text(self.root, self.book, SEEN).map_err(setup::plain)?;
+        let noted: Option<Version> = noted.and_then(|v| v.parse().ok());
+        if noted.is_none_or(|noted| noted < news.version) {
+            reg::create(self.root, self.book, false)
+                .and_then(|_| {
+                    let version = news.version.to_string();
+                    reg::set_text(self.root, self.book, SEEN, &version)
+                })
+                .and_then(|()| reg::flush(self.root, self.book))
+                .map_err(setup::plain)?;
+        }
+        let seen = noted.max(Some(news.version));
+        let offer = news.offer(Version::ours(), seen, db::VERSION);
+        Ok((news, offer))
     }
 }

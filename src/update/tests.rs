@@ -205,6 +205,68 @@ fn only_a_newer_version_is_offered() {
     assert!(version(env!("CARGO_PKG_VERSION")) < version("1000.0.0"));
 }
 
+/// A place for `UpdateSeen` that belongs to one test.
+struct Book(String);
+
+impl Book {
+    fn new(test: &str) -> Book {
+        let id = std::process::id();
+        let key = format!(r"Software\Task Control Test update {test} {id}");
+        reg::create(Root::User, &key, true).unwrap();
+        Book(key)
+    }
+
+    fn trust<'a>(&'a self, keys: &'a [Key]) -> Trust<'a> {
+        Trust {
+            keys,
+            root: Root::User,
+            book: &self.0,
+        }
+    }
+
+    fn seen(&self) -> Option<String> {
+        reg::text(Root::User, &self.0, SEEN).unwrap()
+    }
+}
+
+impl Drop for Book {
+    fn drop(&mut self) {
+        let _ = reg::delete_key(Root::User, &self.0);
+    }
+}
+
+#[test]
+fn a_signed_version_counts_as_seen_whatever_comes_of_it() {
+    let (signer, other, book) = (Signer::new(), Signer::new(), Book::new("seen"));
+    let keys = [signer.public()];
+    let trust = book.trust(&keys);
+    let of = |version: &str, schema: &str| {
+        let text = text().replace("0.2.0", version);
+        text.replace("min_schema 5", &format!("min_schema {schema}"))
+    };
+    let judge = |version, schema| trust.judge(&signer.sign(&of(version, schema))).unwrap().1;
+    // Not signed by us: nothing is noted.
+    assert!(trust.judge(&other.sign(&of("900.0.0", "5"))).is_err());
+    assert_eq!(book.seen(), None);
+    // What we are is seen too.
+    assert_eq!(judge("0.0.1", "5"), Err(Refused::Old));
+    assert_eq!(book.seen().as_deref(), Some("0.0.1"));
+    assert_eq!(judge("900.0.0", "5"), Ok(()));
+    // By hand, and still nothing older is offered after it.
+    assert_eq!(judge("900.10.0", "1000"), Err(Refused::ByHand));
+    assert_eq!(book.seen().as_deref(), Some("900.10.0"));
+    assert_eq!(judge("900.9.0", "5"), Err(Refused::Old));
+    assert_eq!(judge("900.0.0", "5"), Err(Refused::Old));
+    assert_eq!(book.seen().as_deref(), Some("900.10.0"));
+    assert_eq!(judge("900.10.0", "5"), Ok(()));
+    // Nowhere to note it.
+    let nowhere = Trust {
+        book: r"\",
+        ..trust
+    };
+    assert!(nowhere.judge(&signer.sign(&of("901.0.0", "5"))).is_err());
+}
+
 #[test]
 fn only_github_is_asked() {
     let good = |host: &str, path: &str| {
@@ -473,6 +535,29 @@ fn a_silent_server_is_given_up() {
     );
 }
 
+/// A server without a certificate: the first byte it gets says whether we want one.
+#[test]
+fn https_is_really_used() {
+    let rule: Rule = |url| {
+        let address = split(url.strip_prefix("https://")?, true)?;
+        (address.host == "127.0.0.1").then_some(address)
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("https://{}/a", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut first = [0];
+        stream.read_exact(&mut first).unwrap();
+        // For who asks without it, this would be the file.
+        let _ = stream.write_all(file("hello").as_bytes());
+        first[0]
+    });
+    let mut out = Vec::new();
+    let result = get(&url, rule, 100, &mut out);
+    assert_eq!((result, out.len()), (Err(Failure::NoConnection), 0));
+    assert_eq!(server.join().unwrap(), 22, "no TLS handshake");
+}
+
 // ---- the child
 
 /// Not a test of its own: the process that asks, for the tests below. It does what `job:` says and
@@ -602,6 +687,30 @@ fn a_bad_child_is_ended() {
     // Nowhere to put it.
     let result = run("drip|").receive(100, Duration::from_secs(30), &mut &mut [0u8; 0][..]);
     assert_eq!(result, Err(Failure::NotWritten));
+}
+
+/// Not only when something comes: a silent child is ended too.
+#[test]
+fn who_gets_the_file_can_end_it() {
+    struct Until(Instant);
+    impl Write for Until {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            unreachable!()
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            match self.0 > Instant::now() {
+                true => Ok(()),
+                false => Err(ErrorKind::Interrupted.into()),
+            }
+        }
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let child = run(&format!("hold|{}", listener.local_addr().unwrap()));
+    let begun = Instant::now();
+    let mut out = Until(begun + Duration::from_millis(500));
+    let result = child.receive(100, Duration::from_secs(60), &mut out);
+    assert_eq!(result, Err(Failure::NotWritten));
+    assert!(begun.elapsed() < Duration::from_secs(20));
 }
 
 /// Waits for a child that connects and then only waits, and lets `end` do its work: the connection

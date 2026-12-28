@@ -273,7 +273,12 @@ impl Wanted {
 }
 
 /// Writes what is wanted to `out`, at most `max` bytes. Blocks until it is there, for minutes if the
-/// network is slow. After a failure, part of it may have been written.
+/// network is slow. After a failure, part of it may have been written. An error of `out` ends it,
+/// also one from `flush`, which is called many times a second while nothing comes.
+///
+/// `Ok` only says that the child has ended well. Any program of the user can be in its place, and
+/// what came may be short or wrong: the caller checks the size and the hash, or the signature. The
+/// caller also sees to it that this is the installed copy and that updates are switched on.
 pub fn fetch(wanted: Wanted, max: u64, out: &mut dyn Write) -> Result<(), Failure> {
     if KEYS.is_empty() {
         return Err(Failure::Off);
@@ -370,7 +375,7 @@ impl Child {
     }
 
     /// Writes what the child sends to `out`, at most `max` bytes, until the child ends. It is ended
-    /// after `time`, whatever it does.
+    /// after `time`, whatever it does. `out` can end it at any time: see `fetch`.
     pub(super) fn receive(
         mut self,
         max: u64,
@@ -401,6 +406,7 @@ impl Child {
                 let asked = unsafe { GetExitCodeProcess(*self.process, &mut code) };
                 return asked.map_err(|_| Failure::Broken).and(told(code));
             } else {
+                out.flush().map_err(|_| Failure::NotWritten)?;
                 wait = LOOK;
             }
         }

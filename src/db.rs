@@ -33,7 +33,7 @@ use crate::ui::graph::Pt;
 
 const FILE: &str = "history.db";
 const APP_ID: i64 = 0x5443_4C31;
-const VERSION: i64 = 6;
+pub(crate) const VERSION: i64 = 6;
 /// Tables and indexes that version 1 made and each later one added. A file of ours must have those of its version.
 const OBJECTS: [&[&str]; VERSION as usize] = [
     &[

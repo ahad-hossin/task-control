@@ -154,6 +154,7 @@ pub(super) const TRACES: &[Trace] = &[
             "setup/taskmgr.rs",
             "sensors/driver.rs",
             "place.rs",
+            "update.rs",
         ],
         // It stays for a driver that waits for a restart, and to know where the data is that was
         // kept: see `remove_program`.
