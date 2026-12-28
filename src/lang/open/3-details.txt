@@ -1,4 +1,3 @@
-src/ui/actions.rs
 src/ui/details.rs
 src/ui/details/auto.rs
 src/ui/details/frames.rs
