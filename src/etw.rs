@@ -937,19 +937,26 @@ mod tests {
         start.elapsed()
     }
 
-    /// (bytes received, bytes sent) for this process after the last buffers arrived: first what
-    /// `drain` reports, then what was left out as traffic inside the PC.
-    fn counted(trace: &NetTrace) -> [(u64, u64); 2] {
-        std::thread::sleep(Duration::from_secs(2)); // the flush timer is 1 s
-        let rows = trace.drain();
+    /// (bytes received, bytes sent) for this process once all of `total` arrived, or after 10 s:
+    /// first what `drain` reports, then what was left out as traffic inside the PC.
+    fn counted(trace: &NetTrace, total: u64) -> [(u64, u64); 2] {
         let me = std::process::id();
+        let skipped = || {
+            let skipped = trace.shared.skipped.lock().unwrap();
+            skipped.get(&me).copied().unwrap_or_default()
+        };
+        // The flush timer is 1 s, but on the GitHub runner the last events took up to 2.3 s.
+        wait_until(Duration::from_secs(10), || {
+            let (rx, tx) = skipped();
+            rx >= total && tx >= total
+        });
+        let rows = trace.drain();
         println!("{} process IDs reported, this one is {me}", rows.len());
         let reported = rows
             .iter()
             .find(|r| r.0 == me)
             .map_or((0, 0), |r| (r.1, r.2));
-        let skipped = trace.shared.skipped.lock().unwrap();
-        [reported, skipped.get(&me).copied().unwrap_or_default()]
+        [reported, skipped()]
     }
 
     /// Kernel plus user time of the consumer thread so far.
@@ -991,17 +998,13 @@ mod tests {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let trace = NetTrace::start().expect("start");
         loopback(MIB);
-        let [reported, (rx, tx)] = counted(&trace);
+        let [reported, (rx, tx)] = counted(&trace, MIB);
         assert!(trace.is_running());
         println!("1 MiB sent over loopback: seen received {rx}, sent {tx}; reported {reported:?}");
         trace.stop();
         // This process talks to nobody else, so its reported figure must stay empty.
         assert_eq!(reported, (0, 0), "loopback bytes were reported");
-        if rx == 0 && tx == 0 {
-            println!("LOOPBACK NOT TRACED");
-        } else {
-            assert!(rx >= MIB && tx >= MIB, "received {rx}, sent {tx}");
-        }
+        assert!(rx >= MIB && tx >= MIB, "received {rx}, sent {tx}");
     }
 
     #[test]
@@ -1013,7 +1016,7 @@ mod tests {
         assert_eq!(trace.lost(), Some(0));
 
         let took = loopback(TOTAL);
-        let [reported, (rx, tx)] = counted(&trace);
+        let [reported, (rx, tx)] = counted(&trace, TOTAL);
         let cpu = consumer_cpu(&trace);
         let lost = trace.lost();
         let buffers = query::<Net>(trace.session, PCWSTR::null()).map(|p| p.NumberOfBuffers);
@@ -1042,10 +1045,6 @@ mod tests {
         println!("events lost: {lost:?}; session buffers allocated: {buffers:?} of 64 KB");
         println!("consumer thread CPU time: {cpu:?}; one lost() call: {per_call:?}");
 
-        if rx == 0 && tx == 0 {
-            println!("LOOPBACK NOT TRACED: nothing above says anything about lost events");
-            return;
-        }
         assert_eq!(reported, (0, 0), "loopback bytes were reported");
         assert_eq!(lost, Some(0), "Windows dropped events");
         assert!(rx >= TOTAL / 100 * 99, "received {rx} of {TOTAL}");
