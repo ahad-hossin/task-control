@@ -14,7 +14,7 @@ use crate::recorder::lock;
 use crate::ui::fmt;
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::kit::rect;
-use crate::ui::monitor::{Monitor, View};
+use crate::ui::monitor::{without_middle, Monitor, View};
 use crate::ui::parts::{self, LABEL, SMALL};
 use crate::ui::theme::Theme;
 use crate::ui::timebar::{app_value, Range};
@@ -182,10 +182,11 @@ pub(super) fn draw_head(m: &Monitor, g: &mut Gfx, ui: &mut Ui, list: Rect, t: &T
     let line = rect(list.x, list.y - ROOM, list.w, 28.0);
     let past = view.pinned.is_some() || matches!(view.range, Range::Fixed(..));
     let name = m.device_name().unwrap_or(t!("this device"));
-    let what = match past {
+    let about = |name: &str| match past {
         true => tf!("Apps that used {name}", name = name),
         false => tf!("Apps that use {name}", name = name),
     };
+    let what = about(name);
     let mut more = match (view.pinned, view.range) {
         (Some(t), _) => tf!("at {time}", time = fmt::axis_time(t, 600)),
         (None, Range::Live(secs)) if secs <= RING_SECS => t!("now or in the last 5 minutes").into(),
@@ -210,15 +211,28 @@ pub(super) fn draw_head(m: &Monitor, g: &mut Gfx, ui: &mut Ui, list: Rect, t: &T
     let button = rect(line.x + line.w - w, line.y, w, line.h);
     parts::plain(g, ui, SHOW_ALL, button, text, None, text, t);
     let end = button.x - 8.0;
-    let more_w = g.text_width(&more, SMALL).ceil() + 1.0;
+    let mut more_w = g.text_width(&more, SMALL).ceil() + 1.0;
+    let whole_w = g.text_width(&what, LABEL).ceil() + 1.0;
+    // Too little would be left of the name.
+    let alone = end - line.x - more_w - 8.0 < whole_w.min(200.0);
+    if alone {
+        more_w = 0.0;
+    }
     // The name gives way: it is also in the line above.
     let room = (end - line.x - more_w - 8.0).max(120.0);
-    let what_w = (g.text_width(&what, LABEL).ceil() + 1.0).min(room);
+    let mut short = what.clone();
+    if g.text_width(&what, LABEL).ceil() + 1.0 > room {
+        let rest = g.text_width(&what, LABEL) - g.text_width(name, LABEL) + 2.0;
+        short = about(&without_middle(g, name, LABEL, (room - rest).max(0.0)));
+    }
+    let what_w = (g.text_width(&short, LABEL).ceil() + 1.0).min(room);
     let at = rect(line.x, line.y, what_w, line.h);
-    g.text(&what, at, LABEL, t.text, Align::Left);
+    g.text(&short, at, LABEL, t.text, Align::Left);
     let x = at.x + what_w + 8.0;
-    let at = rect(x, line.y, (end - x).max(0.0), line.h);
-    g.text(&more, at, SMALL, t.text_secondary, Align::Left);
+    if !alone {
+        let at = rect(x, line.y, (end - x).max(0.0), line.h);
+        g.text(&more, at, SMALL, t.text_secondary, Align::Left);
+    }
     let all = rect(line.x, line.y, end - line.x, line.h);
     let said = format!("{what} {more}");
     ui.add(Widget::new(HEADLINE, Role::Text, all, said));

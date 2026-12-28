@@ -1696,17 +1696,21 @@ fn store(shared: &Shared, key: &str, value: &str) {
     }
 }
 
-/// The check box for it, 28 high, with its right end at `right`. Returns its left end.
+/// The check box for it, 28 high, with its right end at `right`. Its text takes two lines where `room`
+/// is too small. Returns its left end.
 pub fn draw_hide(
     g: &mut Gfx,
     ui: &mut Ui,
     id: u32,
-    (right, y): (f32, f32),
+    (right, y, room): (f32, f32, f32),
     on: bool,
     t: &Theme,
 ) -> f32 {
     let text = lang::get(HIDE_TEXT);
-    let w = g.text_width(text, TEXT).ceil() + 29.0;
+    let mut w = g.text_width(text, TEXT).ceil() + 29.0;
+    if w > room {
+        w = parts::half_width(g, text, font(12, 400)) + 29.0;
+    }
     let at = rect(right - w, y, w, 28.0);
     kit::check(g, ui, id, at, text, on, t);
     at.x
@@ -1871,15 +1875,31 @@ fn columns(g: &mut Gfx, r: Rect, measure: Measure) -> Columns {
 
 impl State {
     fn draw_search(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, measure: Measure, t: &Theme) {
-        let text = match self.table.on {
+        let name = match self.table.on {
             true => t!("Columns").into(),
             false => tf!("Sort by: {name}", name = sort_name(self.by, measure)),
         };
-        let w = kit::choice_width(g, &text);
+        let paused_w = g.text_width(t!("Paused"), COUNT).ceil() + 35.0;
+        // What the field needs at least, and the pill beside it.
+        let search = g.text_width(t!("Search"), parts::TEXT).ceil() + 49.0;
+        let least = search
+            + if self.paused {
+                paused_w + parts::GAP
+            } else {
+                0.0
+            };
+        let hide_w = parts::half_width(g, lang::get(HIDE_TEXT), font(12, 400)) + 29.0;
+        // The words before the order go when there is no room, and the check box takes two lines.
+        let mut text = name.as_str();
+        if !self.table.on && r.w - kit::choice_width(g, text) - 24.0 - hide_w < least {
+            text = sort_name(self.by, measure);
+        }
+        let w = kit::choice_width(g, text);
         let sort = rect(r.x + r.w - w, r.y + 2.0, w, 28.0);
-        let mut end = draw_hide(g, ui, HIDE, (sort.x - 12.0, sort.y), self.hide, t) - 12.0;
+        let place = (sort.x - 12.0, sort.y, sort.x - 24.0 - r.x - least);
+        let mut end = draw_hide(g, ui, HIDE, place, self.hide, t) - 12.0;
         let paused = self.paused.then(|| {
-            let w = g.text_width(t!("Paused"), COUNT).ceil() + 35.0;
+            let w = paused_w;
             let pill = rect(end - w, r.y + 4.0, w, 24.0);
             g.rrect(pill, 12.0, Some(t.accent), None);
             let icon = rect(pill.x + 9.0, pill.y + 6.0, 12.0, 12.0);
@@ -1890,14 +1910,12 @@ impl State {
             pill
         });
         let field = rect(r.x, r.y, (end - r.x).max(0.0), r.h);
-        let words = match self.table.on {
-            true => (
-                "magnifier",
-                t!("Search name, publisher or PID"),
-                t!("Search apps"),
-            ),
-            false => ("magnifier", t!("Search"), t!("Search apps")),
-        };
+        let mut hint = t!("Search");
+        let long = t!("Search name, publisher or PID");
+        if self.table.on && g.text_width(long, parts::TEXT) <= field.w - 48.0 {
+            hint = long;
+        }
+        let words = ("magnifier", hint, t!("Search apps"));
         parts::field(g, ui, SEARCH_ID, field, &self.search, words, CLEAR, t);
         if let Some(at) = paused {
             ui.add(Widget::new(
@@ -1910,7 +1928,7 @@ impl State {
         if self.table.on {
             return self.table.draw_choice(g, ui, sort, t);
         }
-        kit::choice(g, ui, SORT, sort, &text, text.clone(), t);
+        kit::choice(g, ui, SORT, sort, text, name.as_str(), t);
         if take(&mut self.menu) {
             let item = |(i, by): (usize, &SortBy)| {
                 let action = SORT_BY + i as u32;
@@ -2049,8 +2067,8 @@ impl State {
                     // Why a button is gray, or else how the app did in the time shown.
                     let room = rect(x + 8.0, y, (columns.right - x - 8.0).max(0.0), ROW_H);
                     if let Some(why) = reason {
-                        g.text(&why, room, SMALL, t.text_secondary, Align::Left);
-                    } else if room.w >= columns.bar.1 {
+                        parts::lines(g, &why, room, SMALL, t.text_secondary);
+                    } else if x <= columns.bar.0 {
                         let blind = self.snap.unknown.gpu_apps.contains(&row.app);
                         if measure != Measure::Gpu || !blind {
                             let area = rect(columns.bar.0, y + 6.0, columns.bar.1, 23.0);
@@ -2096,7 +2114,8 @@ impl State {
                         false => tn!(n, "Show {n} quiet app", "Show {n} quiet apps"),
                     };
                     let look = (TEXT, t.text_secondary);
-                    draw_fold(g, ui, (QUIET, self.show_quiet), all, &text, look, t);
+                    let end = r.x + r.w;
+                    draw_fold(g, ui, (QUIET, self.show_quiet), all, (&text, end), look, t);
                     ui.add(Widget {
                         action: QUIET,
                         ..Widget::new(QUIET, Role::Button, seen, text)
@@ -2112,7 +2131,8 @@ impl State {
                         false => (TEXT, t.text_secondary),
                     };
                     let text = windows_text(n);
-                    draw_fold(g, ui, (WINDOWS, self.show_windows), all, &text, look, t);
+                    let words = (text.as_str(), columns.bar.0 - 8.0);
+                    draw_fold(g, ui, (WINDOWS, self.show_windows), all, words, look, t);
                     draw_value(g, all, &columns, sum, (unit, self.whole), look.1, t);
                     let value = sum.map_or(t!("unknown").into(), |v| unit_text(unit, v));
                     ui.add(Widget {
@@ -2128,13 +2148,14 @@ impl State {
     }
 }
 
-/// A line that stands for other rows: an arrow that says whether they are shown, and its text.
+/// A line that stands for other rows: an arrow that says whether they are shown, and its text, which
+/// has room up to `end`.
 fn draw_fold(
     g: &mut Gfx,
     ui: &Ui,
     (id, open): (u32, bool),
     r: Rect,
-    text: &str,
+    (text, end): (&str, f32),
     (font, ink): (Font, Color),
     t: &Theme,
 ) {
@@ -2149,8 +2170,9 @@ fn draw_fold(
         rect(r.x + 3.0, r.y + r.h / 2.0 - 7.0, 14.0, 14.0),
         ink,
     );
-    let at = rect(r.x + INDENT, r.y, (r.w - INDENT).max(0.0), r.h);
-    g.text(text, at, font, ink, Align::Left);
+    let x = r.x + INDENT;
+    let at = rect(x, r.y, (end - x).max(0.0), r.h);
+    parts::lines(g, text, at, font, ink);
 }
 
 /// Whether the last widget is open in place. `Ui::add` takes `expanded` for that of a menu.

@@ -1545,6 +1545,9 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f3
     left
 }
 
+/// Which of `SHORT` move into the menu first when the line is too narrow.
+const GOES: [Period; 4] = [Period::Days30, Period::Hour1, Period::Day1, Period::AllTime];
+
 /// Plain text buttons, from the right: "More", the short ranges and, after a zoom, "Zoom Out".
 fn draw_ranges(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, zoomed: bool, t: &Theme) -> f32 {
     let period = m.timebar.period;
@@ -1565,6 +1568,26 @@ fn draw_ranges(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, zoomed: bool,
     }
     if zoomed {
         buttons.push((ZOOM_OUT, t!("Zoom out"), false));
+    }
+    // The facts beside them keep at least their button.
+    const FACTS: f32 = 32.0;
+    let pick = |p: Period| {
+        PERIODS
+            .iter()
+            .position(|x| x.0 == p)
+            .map(|i| PICK + i as u32)
+    };
+    let mut goes = GOES.into_iter().filter(|p| *p != period);
+    let mut gone = Vec::new();
+    while buttons
+        .iter()
+        .map(|b| parts::plain_width(g, b.1))
+        .sum::<f32>()
+        > r.w + 8.0 - FACTS
+    {
+        let Some(p) = goes.next() else { break };
+        buttons.retain(|b| Some(b.0) != pick(p));
+        gone.push(p);
     }
     // The text of the last one ends where everything else does.
     let mut x = r.x + r.w + 8.0;
@@ -1595,7 +1618,7 @@ fn draw_ranges(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, zoomed: bool,
                 owner: PERIOD,
                 anchor: at,
                 items: all
-                    .filter(|p| !short(p.1 .0))
+                    .filter(|p| !short(p.1 .0) || gone.contains(&p.1 .0))
                     .map(item)
                     .chain(compare::menu_item(m))
                     .collect(),
