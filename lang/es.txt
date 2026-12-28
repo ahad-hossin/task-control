@@ -11,646 +11,646 @@
 [src/alerts/text.rs]
 
 en: The processor
-es:
+es: El procesador
 
 en: The game read a lot from the disk nearly the whole time.
-es:
+es: El juego leyó mucho del disco casi todo el tiempo.
 
 en: The graphics memory was full nearly the whole time.
-es:
+es: La memoria de gráficos estuvo llena casi todo el tiempo.
 
 en: This PC was almost out of memory nearly the whole time.
-es:
+es: Este PC estuvo casi sin memoria casi todo el tiempo.
 
 en: The processor was close to its heat limit nearly the whole time.
-es:
+es: El procesador estuvo cerca de su límite de temperatura casi todo el tiempo.
 
 en: The graphics card was close to its heat limit nearly the whole time.
-es:
+es: La tarjeta gráfica estuvo cerca de su límite de temperatura casi todo el tiempo.
 
 en: It was probably loading.
-es:
+es: Probablemente estaba cargando.
 
 en: Lower texture quality in the game often helps.
-es:
+es: Bajar la calidad de las texturas del juego suele ayudar.
 
 en: Close other programs before you play.
-es:
+es: Cierra otros programas antes de jugar.
 
 en: Check that air can get in and out.
-es:
+es: Comprueba que el aire pueda entrar y salir.
 
 en: That is no proof, but it is worth playing once without it.
-es:
+es: Eso no es una prueba, pero merece la pena jugar una vez sin él.
 
 en: {hits} of these came while {app} used the processor.
-es:
+es: {hits} de estos ocurrieron mientras {app} usaba el procesador.
 
 en: {hits} of these came while {app} used the disk.
-es:
+es: {hits} de estos ocurrieron mientras {app} usaba el disco.
 
 en: {hits} of these came while {app} used the graphics card.
-es:
+es: {hits} de estos ocurrieron mientras {app} usaba la tarjeta gráfica.
 
 en: {hits} of these came while the game read a lot from the disk.
-es:
+es: {hits} de estos ocurrieron mientras el juego leía mucho del disco.
 
 en: {hits} of these came while the graphics memory was full.
-es:
+es: {hits} de estos ocurrieron mientras la memoria de gráficos estaba llena.
 
 en: {hits} of these came while this PC was almost out of memory.
-es:
+es: {hits} de estos ocurrieron mientras este PC estaba casi sin memoria.
 
 en: {hits} of these came while the processor was close to its heat limit.
-es:
+es: {hits} de estos ocurrieron mientras el procesador estaba cerca de su límite de temperatura.
 
 en: {hits} of these came while the graphics card was close to its heat limit.
-es:
+es: {hits} de estos ocurrieron mientras la tarjeta gráfica estaba cerca de su límite de temperatura.
 
 en: {hits} of them came while {app} used the processor.
-es:
+es: {hits} de ellos ocurrieron mientras {app} usaba el procesador.
 
 en: {hits} of them came while {app} used the disk.
-es:
+es: {hits} de ellos ocurrieron mientras {app} usaba el disco.
 
 en: {hits} of them came while {app} used the graphics card.
-es:
+es: {hits} de ellos ocurrieron mientras {app} usaba la tarjeta gráfica.
 
 en: {hits} of them came while the game read a lot from the disk.
-es:
+es: {hits} de ellos ocurrieron mientras el juego leía mucho del disco.
 
 en: {hits} of them came while the graphics memory was full.
-es:
+es: {hits} de ellos ocurrieron mientras la memoria de gráficos estaba llena.
 
 en: {hits} of them came while this PC was almost out of memory.
-es:
+es: {hits} de ellos ocurrieron mientras este PC estaba casi sin memoria.
 
 en: {hits} of them came while the processor was close to its heat limit.
-es:
+es: {hits} de ellos ocurrieron mientras el procesador estaba cerca de su límite de temperatura.
 
 en: {hits} of them came while the graphics card was close to its heat limit.
-es:
+es: {hits} de ellos ocurrieron mientras la tarjeta gráfica estaba cerca de su límite de temperatura.
 
 en: {n} second
-es:
+es: {n} segundo
 
 en: {n} seconds
-es:
+es: {n} segundos
 
 en: {n} minute
-es:
+es: {n} minuto
 
 en: {n} minutes
-es:
+es: {n} minutos
 
 en: {n} hour
-es:
+es: {n} hora
 
 en: {n} hours
-es:
+es: {n} horas
 
 en: {n} day
-es:
+es: {n} día
 
 en: {n} days
-es:
+es: {n} días
 
 en: {name} stopped answering {n} times today
-es:
+es: {name} dejó de responder {n} veces hoy
 
 en: {name} stopped answering {n} times in a day
-es:
+es: {name} dejó de responder {n} veces en un día
 
 en: {name} stopped answering {n} times in {days} days
-es:
+es: {name} dejó de responder {n} veces en {days} días
 
 en: Windows stopped by itself {n} times today
-es:
+es: Windows se detuvo solo {n} veces hoy
 
 en: Windows stopped by itself {n} times in a day
-es:
+es: Windows se detuvo solo {n} veces en un día
 
 en: Windows stopped by itself {n} times in {days} days
-es:
+es: Windows se detuvo solo {n} veces en {days} días
 
 en: {name} crashed {n} times today
-es:
+es: {name} se bloqueó {n} veces hoy
 
 en: {name} crashed {n} times in a day
-es:
+es: {name} se bloqueó {n} veces en un día
 
 en: {name} crashed {n} times in {days} days
-es:
+es: {name} se bloqueó {n} veces en {days} días
 
 en: {name} crashed
-es:
+es: {name} se bloqueó
 
 en: {name} is not answering
-es:
+es: {name} no responde
 
 en: {name} did not answer for a while
-es:
+es: {name} no respondió durante un rato
 
 en: {name} keeps the processor busy
-es:
+es: {name} mantiene ocupado el procesador
 
 en: {name} kept the processor busy
-es:
+es: {name} mantuvo ocupado el procesador
 
 en: {name} takes more and more memory
-es:
+es: {name} usa cada vez más memoria
 
 en: {name} took more and more memory
-es:
+es: {name} usó cada vez más memoria
 
 en: This PC is almost out of memory
-es:
+es: Este PC está casi sin memoria
 
 en: This PC was almost out of memory
-es:
+es: Este PC estuvo casi sin memoria
 
 en: {name} writes a lot to the disk
-es:
+es: {name} escribe mucho en el disco
 
 en: {name} wrote a lot to the disk
-es:
+es: {name} escribió mucho en el disco
 
 en: {name} sends a lot to the internet
-es:
+es: {name} envía mucho a internet
 
 en: {name} sent a lot to the internet
-es:
+es: {name} envió mucho a internet
 
 en: {name} is very hot
-es:
+es: La temperatura de {name} es muy alta
 
 en: {name} was very hot
-es:
+es: La temperatura de {name} fue muy alta
 
 en: {name} will be full in {n} hours
-es:
+es: {name} se llenará en {n} horas
 
 en: {name} will be full in {n} days
-es:
+es: {name} se llenará en {n} días
 
 en: {name} is almost full
-es:
+es: Queda muy poco espacio en {name}
 
 en: {name} reports a problem
-es:
+es: {name} informa de un problema
 
 en: Windows stopped without shutting down
-es:
+es: Windows se detuvo sin apagarse
 
 en: The way to a web address was changed
-es:
+es: Se cambió el camino a una dirección web
 
 en: {name} is new, and nobody has signed it
-es:
+es: {name} es nuevo y nadie lo ha firmado
 
 en: {name} stuttered again
-es:
+es: {name} volvió a dar tirones
 
 en: {name} stuttered
-es:
+es: {name} dio tirones
 
 en: some time
-es:
+es: un tiempo
 
 en: It closed because of an error, again and again. An update, or installing it again, often helps.
-es:
+es: Se cerró por un error una y otra vez. Una actualización o instalarlo de nuevo suele ayudar.
 
 en: It closed because of an error. Once in a while this is nothing to worry about.
-es:
+es: Se cerró por un error. Si pasa de vez en cuando, no hay de qué preocuparse.
 
 en: Often it only needs more time. If you end it, what you have not saved in it is lost.
-es:
+es: A menudo solo necesita más tiempo. Si lo finalizas, se pierde lo que no hayas guardado en él.
 
 en: It has ended since.
-es:
+es: Ya ha terminado desde entonces.
 
 en: It answers again, so there is nothing to do.
-es:
+es: Vuelve a responder, así que no hay que hacer nada.
 
 en: It did not react for {time}.
-es:
+es: No reaccionó durante {time}.
 
 en: You were not working in it, so it may be stuck.
-es:
+es: No estabas trabajando en él, así que puede que se haya atascado.
 
 en: It grew from {before} to {now} in {time} and gave nothing back. Opening it again frees that memory.
-es:
+es: Creció de {before} a {now} en {time} y no liberó nada. Al abrirlo de nuevo se libera esa memoria.
 
 en: {free} is free, so everything can become slow.
-es:
+es: Quedan libres {free}, así que todo puede volverse lento.
 
 en: Very little is free, so everything can become slow.
-es:
+es: Queda muy poco libre, así que todo puede volverse lento.
 
 en: {name} uses the most: {size}.
-es:
+es: {name} es el que más usa: {size}.
 
 en: You were not working in it.
-es:
+es: No estabas trabajando en él.
 
 en: If you did not ask it to send or save something online, block its network.
-es:
+es: Si no le pediste enviar o guardar nada en internet, bloquea su red.
 
 en: {temperature} for {time}; it should stay under {limit}.
-es:
+es: {temperature} durante {time}; debería mantenerse por debajo de {limit}.
 
 en: {app} uses it the most.
-es:
+es: {app} es quien más lo usa.
 
 en: Often dust or something in front of the air holes is the reason.
-es:
+es: A menudo la causa es el polvo o algo delante de las rejillas de ventilación.
 
 en: {free} of {total} are free. Windows needs some room for its updates and for itself.
-es:
+es: Quedan libres {free} de {total}. Windows necesita algo de espacio para sus actualizaciones y para sí mismo.
 
 en: It may stop working one day. Copy your important files to another disk now; after that there is time for everything else.
-es:
+es: Puede que deje de funcionar algún día. Copia ahora tus archivos importantes a otro disco; después hay tiempo para todo lo demás.
 
 en: This happens too often to be chance. The cable, the power supply, heat or a driver can be the reason.
-es:
+es: Ocurre con demasiada frecuencia para ser casualidad. La causa puede ser el cable, la fuente de alimentación, el calor o un controlador.
 
 en: This happens after a power cut, or when Windows itself has an error. Once in a while it is nothing to worry about.
-es:
+es: Ocurre tras un corte de luz o cuando el propio Windows tiene un error. Si pasa de vez en cuando, no hay de qué preocuparse.
 
 en: {address} now leads to a place that was set on this PC. If you or your company did not do that, it can show you a false page.
-es:
+es: {address} ahora lleva a un lugar que se configuró en este PC. Si no lo hiciste tú ni tu empresa, puede mostrarte una página falsa.
 
 en: It starts together with Windows, and it does not say who made it.
-es:
+es: Se inicia junto con Windows y no dice quién lo hizo.
 
 en: It runs from a folder where programs do not belong, and it does not say who made it.
-es:
+es: Se ejecuta desde una carpeta en la que no debería haber programas y no dice quién lo hizo.
 
 en: If you have just installed it, keep it. If you do not know it, stop it.
-es:
+es: Si lo acabas de instalar, consérvalo. Si no lo conoces, detenlo.
 
 en: The picture stood still for a moment {n} times.
-es:
+es: La imagen se quedó quieta un momento {n} veces.
 
 en: It uses {share} of the processor for {time}; usually under {most}.
-es:
+es: Usa el {share} del procesador durante {time}; lo habitual es menos de {most}.
 
 en: It uses {share} of the processor for {time}; it is new on this PC.
-es:
+es: Usa el {share} del procesador durante {time}; es nuevo en este PC.
 
 en: It used {share} of the processor for {time}; usually under {most}.
-es:
+es: Usó el {share} del procesador durante {time}; lo habitual es menos de {most}.
 
 en: It used {share} of the processor for {time}; it is new on this PC.
-es:
+es: Usó el {share} del procesador durante {time}; es nuevo en este PC.
 
 en: It writes {size} every second for {time}; usually under {most}.
-es:
+es: Escribe {size} cada segundo durante {time}; lo habitual es menos de {most}.
 
 en: It writes {size} every second for {time}; it is new on this PC.
-es:
+es: Escribe {size} cada segundo durante {time}; es nuevo en este PC.
 
 en: It wrote {size} every second for {time}; usually under {most}.
-es:
+es: Escribió {size} cada segundo durante {time}; lo habitual es menos de {most}.
 
 en: It wrote {size} every second for {time}; it is new on this PC.
-es:
+es: Escribió {size} cada segundo durante {time}; es nuevo en este PC.
 
 en: It sends {size} every second for {time}; usually under {most}.
-es:
+es: Envía {size} cada segundo durante {time}; lo habitual es menos de {most}.
 
 en: It sends {size} every second for {time}; it is new on this PC.
-es:
+es: Envía {size} cada segundo durante {time}; es nuevo en este PC.
 
 en: It sent {size} every second for {time}; usually under {most}.
-es:
+es: Envió {size} cada segundo durante {time}; lo habitual es menos de {most}.
 
 en: It sent {size} every second for {time}; it is new on this PC.
-es:
+es: Envió {size} cada segundo durante {time}; es nuevo en este PC.
 
 en: Nothing measured here fits. It can be the game itself or a driver. The driver check can tell more while you play.
-es:
+es: Nada de lo medido aquí encaja. Puede ser el propio juego o un controlador. La comprobación de controladores puede decir más mientras juegas.
 
 [src/apps.rs]
 
 en: Unsigned
-es:
+es: Sin firma
 
 [src/block.rs]
 
 en: Disabled apps
-es:
+es: Aplicaciones deshabilitadas
 
 en: Blocked networks
-es:
+es: Redes bloqueadas
 
 en: The service "Windows Defender Firewall" is not running, so its rules cannot be removed. Start the service and run this again.
-es:
+es: El servicio "Firewall de Windows Defender" no se está ejecutando, así que no se pueden quitar sus reglas. Inicia el servicio y vuelve a ejecutar esto.
 
 en: Programs in the Windows folder cannot be disabled
-es:
+es: Los programas de la carpeta de Windows no se pueden deshabilitar
 
 en: Windows needs programs of this name to open Task Manager
-es:
+es: Windows necesita programas con este nombre para abrir el Administrador de tareas
 
 en: A newer version of Task Control made a rule for this file name
-es:
+es: Una versión más reciente de Task Control creó una regla para este nombre de archivo
 
 en: Only a program with a full path can be disabled
-es:
+es: Solo se puede deshabilitar un programa con una ruta completa
 
 en: Windows did not keep the rule
-es:
+es: Windows no conservó la regla
 
 en: Another program has a setting for this file name that is not known
-es:
+es: Otro programa tiene para este nombre de archivo un ajuste que no se conoce
 
 en: Another program has already changed how Windows starts this app
-es:
+es: Otro programa ya ha cambiado cómo Windows inicia esta aplicación
 
 en: Windows is still busy with this file name. Try again
-es:
+es: Windows sigue ocupado con este nombre de archivo. Inténtalo de nuevo
 
 en: Another program is changing how Windows starts this app. Try again
-es:
+es: Otro programa está cambiando cómo Windows inicia esta aplicación. Inténtalo de nuevo
 
 en: To remove this rule, allow the network in Task Control.
-es:
+es: Para quitar esta regla, permite la red en Task Control.
 
 en: Windows Firewall did not keep the rule
-es:
+es: El Firewall de Windows no conservó la regla
 
 [src/control.rs]
 
 en: It was started by a program that is left alone
-es:
+es: Lo inició un programa que no se toca
 
 en: Explorer did not start. Open Run and type explorer
-es:
+es: El Explorador no se inició. Abre Ejecutar y escribe explorer
 
 en: This is Task Control itself
-es:
+es: Esto es el propio Task Control
 
 en: This is a core part of Windows
-es:
+es: Es una parte esencial de Windows
 
 en: Windows stops working without this
-es:
+es: Windows deja de funcionar sin esto
 
 en: This protects your PC
-es:
+es: Esto protege tu PC
 
 en: This is part of Windows and has no file
-es:
+es: Es parte de Windows y no tiene archivo
 
 en: Windows does not allow this
-es:
+es: Windows no lo permite
 
 en: It started again
-es:
+es: Se inició de nuevo
 
 en: It has not ended yet
-es:
+es: Todavía no ha terminado
 
 en: Not available on PCs with more than 64 logical processors
-es:
+es: No disponible en PC con más de 64 procesadores lógicos
 
 en: Choose at least one core
-es:
+es: Elige al menos un núcleo
 
 en: There is no safe folder to save it in
-es:
+es: No hay ninguna carpeta segura donde guardarlo
 
 en: Windows does not say how much space is free
-es:
+es: Windows no dice cuánto espacio libre hay
 
 en: It has no details about its .NET code.
-es:
+es: No tiene detalles sobre su código .NET.
 
 en: This has no file
-es:
+es: Esto no tiene archivo
 
 en: It is in the folder of Task Control's data, which only administrators may open
-es:
+es: Está en la carpeta de datos de Task Control, que solo los administradores pueden abrir
 
 en: The file is not there any more
-es:
+es: El archivo ya no está
 
 en: Started with reduced rights of {account}
-es:
+es: Se inició con derechos reducidos de {account}
 
 en: Open this app from the Start menu
-es:
+es: Abre esta aplicación desde el menú Inicio
 
 en: Its file cannot be read. It may be gone or on another PC
-es:
+es: No se puede leer su archivo. Puede que ya no esté o que esté en otro PC
 
 en: Its file has not been checked yet
-es:
+es: Su archivo todavía no se ha comprobado
 
 en: Its file has changed since it ran. Open it yourself if you trust it
-es:
+es: Su archivo ha cambiado desde que se ejecutó. Ábrelo tú si confías en él
 
 en: It could not be started: {why}
-es:
+es: No se pudo iniciar: {why}
 
 en: It is suspended already
-es:
+es: Ya está suspendido
 
 en: It was not suspended
-es:
+es: No estaba suspendido
 
 en: It was not running any more
-es:
+es: Ya no se estaba ejecutando
 
 en: It is not running
-es:
+es: No se está ejecutando
 
 en: Windows Firewall is off. The network is blocked once you turn it on.
-es:
+es: El Firewall de Windows está desactivado. La red quedará bloqueada cuando lo actives.
 
 en: Windows Firewall is managed by your organization, so this may have no effect.
-es:
+es: Tu organización administra el Firewall de Windows, así que puede que esto no tenga efecto.
 
 en: There was nothing to turn off
-es:
+es: No había nada que desactivar
 
 en: This waits for as long as efficiency mode is on.
-es:
+es: Esto espera mientras el modo de eficiencia esté activado.
 
 en: This waits for as long as its automatic rule is acting.
-es:
+es: Esto espera mientras su regla automática esté actuando.
 
 en: {app} was updated and runs again: {why}
-es:
+es: {app} se actualizó y vuelve a ejecutarse: {why}
 
 en: {app} was updated. It stays disabled.
-es:
+es: {app} se actualizó. Sigue deshabilitado.
 
 en: {app} was updated. Its network stays blocked.
-es:
+es: {app} se actualizó. Su red sigue bloqueada.
 
 en: App moved
-es:
+es: La aplicación se movió
 
 en: Explorer is being restarted already
-es:
+es: El Explorador ya se está reiniciando
 
 en: This could not be saved, so it may be different after a restart.
-es:
+es: No se pudo guardar, así que puede ser distinto tras reiniciar.
 
 en: Dumps of Windows' own processes are not saved
-es:
+es: No se guardan volcados de los procesos propios de Windows
 
 en: It is not running any more
-es:
+es: Ya no se está ejecutando
 
 en: This belongs to another app
-es:
+es: Esto pertenece a otra aplicación
 
 en: The taskbar is not Windows' Explorer
-es:
+es: La barra de tareas no es la del Explorador de Windows
 
 en: Windows did not take the new priority
-es:
+es: Windows no aceptó la nueva prioridad
 
 en: Windows does not say whether it saves power
-es:
+es: Windows no dice si ahorra energía
 
 en: Windows did not take efficiency mode
-es:
+es: Windows no aceptó el modo de eficiencia
 
 en: Windows did not take the new cores
-es:
+es: Windows no aceptó los nuevos núcleos
 
 [src/control/auto.rs]
 
 en: over {limit}
-es:
+es: más de {limit}
 
 en: for {n} hour
-es:
+es: durante {n} hora
 
 en: for {n} hours
-es:
+es: durante {n} horas
 
 en: for {n} minute
-es:
+es: durante {n} minuto
 
 en: for {n} minutes
-es:
+es: durante {n} minutos
 
 en: When {of} is over {limit} for {time}, tell me
-es:
+es: Cuando el valor de {of} supere {limit} durante {time}, avísame
 
 en: When {of} is over {limit} for {time}, lower its priority
-es:
+es: Cuando el valor de {of} supere {limit} durante {time}, baja su prioridad
 
 en: When {of} is over {limit} for {time}, use efficiency mode
-es:
+es: Cuando el valor de {of} supere {limit} durante {time}, usa el modo de eficiencia
 
 en: tell me
-es:
+es: avísame
 
 en: lower its priority
-es:
+es: baja su prioridad
 
 en: use efficiency mode
-es:
+es: usa el modo de eficiencia
 
 en: memory
-es:
+es: memoria
 
 en: disk use
-es:
+es: uso de disco
 
 en: network use
-es:
+es: uso de red
 
 en: It has the priority Realtime and is left alone
-es:
+es: Tiene la prioridad Tiempo real y no se toca
 
 en: Its {of} is over {limit} for {time}. It is {now} now.
-es:
+es: Su valor de {of} está por encima de {limit} durante {time}. Ahora es de {now}.
 
 en: {app} is over your limit
-es:
+es: {app} supera tu límite
 
 en: Task Control cannot write to its history now. Without that it could not undo the change later, so nothing was changed.
-es:
+es: Task Control no puede escribir ahora en su historial. Sin él no podría deshacer el cambio más tarde, así que no se cambió nada.
 
 en: The rule for {app} did not act
-es:
+es: La regla de {app} no actuó
 
 [src/db.rs]
 
 en: the new history file is not usable
-es:
+es: el nuevo archivo de historial no se puede usar
 
 en: not enough disk space to copy the history before changing it
-es:
+es: no hay espacio en disco suficiente para copiar el historial antes de cambiarlo
 
 en: unusable folder name
-es:
+es: nombre de carpeta no válido
 
 en: no free name for the old history file
-es:
+es: no hay un nombre libre para el archivo de historial antiguo
 
 en: another program is using the history
-es:
+es: otro programa está usando el historial
 
 [src/dump.rs]
 
 en: The data is being moved to another folder. Try again when that is done.
-es:
+es: Los datos se están moviendo a otra carpeta. Inténtalo de nuevo cuando termine.
 
 en: A memory dump is already being saved
-es:
+es: Ya se está guardando un volcado de memoria
 
 en: Not enough free space: about {needed} GB and 1 GB to spare are needed, {free} GB are free
-es:
+es: No hay suficiente espacio libre: se necesitan unos {needed} GB y 1 GB de margen; quedan libres {free} GB
 
 en: Another program is using it, so it was not deleted. Close that program and try again.
-es:
+es: Otro programa lo está usando, así que no se eliminó. Cierra ese programa e inténtalo de nuevo.
 
 en: It is not there any more
-es:
+es: Ya no está
 
 en: This is not a memory dump of Task Control
-es:
+es: Esto no es un volcado de memoria de Task Control
 
 en: It could not be deleted: {why}
-es:
+es: No se pudo eliminar: {why}
 
 en: Task Control has not saved this file since it started
-es:
+es: Task Control no ha guardado este archivo desde que se inició
 
 en: Deleted {n} file.
-es:
+es: Se eliminó {n} archivo.
 
 en: Deleted {n} files.
-es:
+es: Se eliminaron {n} archivos.
 
 en: {n} file left.
-es:
+es: Queda {n} archivo.
 
 en: {n} files left.
-es:
+es: Quedan {n} archivos.
 
 en: Could not make the dumps folder: {why}
-es:
+es: No se pudo crear la carpeta de volcados: {why}
 
 en: Could not make the file: {why}
-es:
+es: No se pudo crear el archivo: {why}
 
 en: Could not save it: {why}
-es:
+es: No se pudo guardar: {why}
 
 en: Not enough free space
-es:
+es: No hay suficiente espacio libre
 
 en: The program ended while it was being saved
-es:
+es: El programa terminó mientras se guardaba
 
 [src/events/mod.rs]
 
@@ -739,188 +739,188 @@ en: Stutter check
 es: Comprobación de tirones
 
 en: This app ran for the first time since Task Control is on this PC. If you do not know it, look at who made it and where its file is.
-es:
+es: Esta aplicación se ejecutó por primera vez desde que Task Control está en este PC. Si no la conoces, mira quién la hizo y dónde está su archivo.
 
 en: The file of this app is not the same as before. This is normal after an update.
-es:
+es: El archivo de esta aplicación no es el mismo que antes. Es normal tras una actualización.
 
 en: Windows noted that this app used the camera. You can choose which apps may do that in Windows Settings, under Privacy & security.
-es:
+es: Windows anotó que esta aplicación usó la cámara. Puedes elegir qué aplicaciones pueden hacerlo en la Configuración de Windows, en Privacidad y seguridad.
 
 en: Windows noted that this app used the microphone. You can choose which apps may do that in Windows Settings, under Privacy & security.
-es:
+es: Windows anotó que esta aplicación usó el micrófono. Puedes elegir qué aplicaciones pueden hacerlo en la Configuración de Windows, en Privacidad y seguridad.
 
 en: Windows noted that this app asked where the PC is. You can choose which apps may do that in Windows Settings, under Privacy & security.
-es:
+es: Windows anotó que esta aplicación preguntó dónde está el PC. Puedes elegir qué aplicaciones pueden hacerlo en la Configuración de Windows, en Privacidad y seguridad.
 
 en: This now starts by itself when you sign in. You can switch it off on the System page.
-es:
+es: Ahora se inicia solo cuando inicias sesión. Puedes desactivarlo en la página Sistema.
 
 en: What starts here when you sign in is not the same as before, or it was switched on again.
-es:
+es: Lo que se inicia aquí cuando inicias sesión no es lo mismo que antes, o se volvió a activar.
 
 en: A service runs in the background, also when nobody is signed in. Programs add them when they are installed.
-es:
+es: Un servicio se ejecuta en segundo plano, incluso cuando nadie ha iniciado sesión. Los programas los añaden al instalarse.
 
 en: This service is gone. That is normal after a program was removed or updated.
-es:
+es: Este servicio ya no está. Es normal después de quitar o actualizar un programa.
 
 en: A driver lets Windows use a device and runs deep inside Windows. Drivers come with Windows updates, new devices and some programs.
-es:
+es: Un controlador permite a Windows usar un dispositivo y se ejecuta en lo más profundo de Windows. Los controladores llegan con las actualizaciones de Windows, con dispositivos nuevos y con algunos programas.
 
 en: This driver is gone. That is normal after a program or a device was removed.
-es:
+es: Este controlador ya no está. Es normal después de quitar un programa o un dispositivo.
 
 en: This file decides where some web addresses lead. Ad blockers and some programs change it, and so can harmful ones.
-es:
+es: Este archivo decide adónde llevan algunas direcciones web. Los bloqueadores de anuncios y algunos programas lo cambian, y también pueden hacerlo los dañinos.
 
 en: An extension can read and change the pages you visit, as far as its permissions go. Extensions a developer loads from a folder, and switching one on or off, are not seen here.
-es:
+es: Una extensión puede leer y cambiar las páginas que visitas, hasta donde lleguen sus permisos. Aquí no se ven las extensiones que un desarrollador carga desde una carpeta ni cuándo se activa o desactiva una.
 
 en: A new version of this extension may do more than the one before. Remove it in the browser if you do not want that.
-es:
+es: La nueva versión de esta extensión puede hacer más que la anterior. Quítala en el navegador si no lo quieres.
 
 en: This part was close to the highest temperature it should have for a minute. Check the fans, and whether dust blocks the air.
-es:
+es: Esta pieza estuvo durante un minuto cerca de la temperatura más alta que debería tener. Revisa los ventiladores y si el polvo tapa la entrada de aire.
 
 en: This part has cooled down again.
-es:
+es: Esta pieza se ha vuelto a enfriar.
 
 en: The PC was almost fully busy, so everything may have felt slow. The app named here used the most.
-es:
+es: El PC estuvo casi totalmente ocupado, así que todo puede haber parecido lento. La aplicación indicada aquí fue la que más usó.
 
 en: This app ended because of an error. If it happens often, update the app or install it again.
-es:
+es: Esta aplicación se cerró por un error. Si ocurre a menudo, actualízala o instálala de nuevo.
 
 en: This app did not react for a while and was closed. If it happens often, update the app or install it again.
-es:
+es: Esta aplicación no reaccionó durante un rato y se cerró. Si ocurre a menudo, actualízala o instálala de nuevo.
 
 en: Windows was started.
-es:
+es: Windows se inició.
 
 en: Windows was shut down or restarted.
-es:
+es: Windows se apagó o se reinició.
 
 en: Nothing is recorded while the PC sleeps.
-es:
+es: No se registra nada mientras el PC está en suspensión.
 
 en: The PC runs again after it was asleep.
-es:
+es: El PC vuelve a funcionar después de estar en suspensión.
 
 en: Windows ended without shutting down first. The reason can be a power cut, a crash of Windows, or the power button.
-es:
+es: Windows terminó sin apagarse antes. La causa puede ser un corte de luz, un fallo de Windows o el botón de encendido.
 
 en: This drive reports a problem, or its errors have gone up. Make a copy of your important files now.
-es:
+es: Esta unidad informa de un problema, o sus errores han aumentado. Haz ahora una copia de tus archivos importantes.
 
 en: You uninstalled this app with Task Control. What was moved to the Recycle Bin can be restored there.
-es:
+es: Desinstalaste esta aplicación con Task Control. Lo que se movió a la Papelera de reciclaje se puede restaurar allí.
 
 en: An app used more than your automatic rule allows, or is back under its limit.
-es:
+es: Una aplicación usó más de lo que permite tu regla automática, o ha vuelto a estar por debajo de su límite.
 
 en: You had Task Control look for a driver that makes the PC stutter. This is what it found.
-es:
+es: Pediste a Task Control que buscara un controlador que provoca tirones en el PC. Esto es lo que encontró.
 
 en: Processor
-es:
+es: Procesador
 
 en: Memory
-es:
+es: Memoria
 
 en: Disk
-es:
+es: Disco
 
 en: Files of Windows
-es:
+es: Archivos de Windows
 
 en: {n} extensions
-es:
+es: {n} extensiones
 
 en: {n} startup items
-es:
+es: {n} elementos de inicio
 
 en: {n} services
-es:
+es: {n} servicios
 
 en: {n} drivers
-es:
+es: {n} controladores
 
 en: Many apps
-es:
+es: Muchas aplicaciones
 
 en: And {n} more
-es:
+es: Y {n} más
 
 [src/events/slow.rs]
 
 en: {part} is at {temp}.
-es:
+es: {part} está a {temp}.
 
 [src/frames.rs]
 
 en: Another program keeps ending the measurement.
-es:
+es: Otro programa no deja de finalizar la medición.
 
 en: Task Control has to run as administrator for this.
-es:
+es: Task Control tiene que ejecutarse como administrador para esto.
 
 [src/frames/known.rs]
 
 en: Windows knows this as a game.
-es:
+es: Windows lo reconoce como un juego.
 
 en: Installed by Epic Games.
-es:
+es: Instalado por Epic Games.
 
 en: Installed by GOG.
-es:
+es: Instalado por GOG.
 
 en: Installed by Riot Games.
-es:
+es: Instalado por Riot Games.
 
 en: Its files say that it is a game.
-es:
+es: Sus archivos dicen que es un juego.
 
 en: Installed by Steam.
-es:
+es: Instalado por Steam.
 
 en: Made with a game engine.
-es:
+es: Hecho con un motor de juegos.
 
 [src/frames/probe.rs]
 
 en: Nothing was counted: Windows needs your Yes for this.
-es:
+es: No se contó nada: Windows necesita tu Sí para esto.
 
 en: Click OK, go back to your game within 15 seconds and play.\n\nA sound says that the count begins. After 20 seconds another sound says that it is over. Then come back here for the result.
-es:
+es: Haz clic en Aceptar, vuelve a tu juego en menos de 15 segundos y juega.\n\nUn sonido indica que empieza el recuento. Pasados 20 segundos, otro sonido indica que ha terminado. Vuelve después aquí para ver el resultado.
 
 en: Nothing was counted. {why}
-es:
+es: No se contó nada. {why}
 
 en: Also saved as {file} in the data folder.
-es:
+es: También se guardó como {file} en la carpeta de datos.
 
 en: It could not be saved in the data folder: {why}
-es:
+es: No se pudo guardar en la carpeta de datos: {why}
 
 en: Press Ctrl+C to copy this.
-es:
+es: Pulsa Ctrl+C para copiar esto.
 
 en: it is not there or not ours
-es:
+es: no está o no es nuestro
 
 en: it cannot be named
-es:
+es: no se le puede poner nombre
 
 [src/freeze.rs]
 
 en: another program
-es:
+es: otro programa
 
 en: Windows has not answered the question before this one.
-es:
+es: Windows no ha respondido a la pregunta anterior a esta.
 
 [src/lang/stored.rs]
 
@@ -943,1132 +943,1132 @@ en: New version: {version}
 es: Versión nueva: {version}
 
 en: Version: {version}
-es:
+es: Versión: {version}
 
 en: Publisher: {name}
-es:
+es: Editor: {name}
 
 en: Changed, too large to compare
 es: Modificado, demasiado grande para compararlo
 
 en: Moved to the Recycle Bin: {count} ({size})
-es:
+es: Se movió a la Papelera de reciclaje: {count} ({size})
 
 en: Registry entries removed: {count}
-es:
+es: Entradas del Registro eliminadas: {count}
 
 en: Backup: {file}
-es:
+es: Copia de seguridad: {file}
 
 en: Not removed: {count}
-es:
+es: No se eliminó: {count}
 
 en: Command: Shows a message or sends one
-es:
+es: Comando: muestra un mensaje o envía uno
 
 en: Command: {command}
 es: Comando: {command}
 
 en: Place: Run key of this user
-es:
+es: Lugar: clave Run de este usuario
 
 en: Place: Run key of the PC
-es:
+es: Lugar: clave Run del PC
 
 en: Place: Startup folder of this user
-es:
+es: Lugar: carpeta Inicio de este usuario
 
 en: Place: Startup folder of all users
-es:
+es: Lugar: carpeta Inicio de todos los usuarios
 
 en: Place: Task Scheduler
-es:
+es: Lugar: Programador de tareas
 
 en: Place: Store app
-es:
+es: Lugar: aplicación de la Store
 
 en: Added: {line}
-es:
+es: Añadido: {line}
 
 en: Removed: {line}
-es:
+es: Quitado: {line}
 
 en: Browser: {name}
-es:
+es: Navegador: {name}
 
 en: Profile: {name}
-es:
+es: Perfil: {name}
 
 en: Permissions: could not be read
-es:
+es: Permisos: no se pudieron leer
 
 en: Permissions: none the browser warns about
-es:
+es: Permisos: ninguno de los que avisa el navegador
 
 en: New: Not seen before on this PC
-es:
+es: Nuevo: no visto antes en este PC
 
 en: May: Read and change everything on all websites
-es:
+es: Puede: Leer y cambiar todo en todos los sitios web
 
 en: May: Control other pages and extensions like a developer tool
-es:
+es: Puede: Controlar otras páginas y extensiones como una herramienta de desarrollo
 
 en: May: Read and change your browsing history
-es:
+es: Puede: Leer y cambiar tu historial de navegación
 
 en: May: Read your browsing history
-es:
+es: Puede: Leer tu historial de navegación
 
 en: May: See which websites you visit most
-es:
+es: Puede: Ver qué sitios web visitas más
 
 en: May: Read the icons of the websites you visit
-es:
+es: Puede: Leer los iconos de los sitios web que visitas
 
 en: May: See tabs you closed recently
-es:
+es: Puede: Ver las pestañas que has cerrado hace poco
 
 en: May: Block content on any page
-es:
+es: Puede: Bloquear contenido en cualquier página
 
 en: May: Replace the new tab page
-es:
+es: Puede: Sustituir la página de nueva pestaña
 
 en: May: Change your home page
-es:
+es: Puede: Cambiar tu página principal
 
 en: May: Change your search engine
-es:
+es: Puede: Cambiar tu buscador
 
 en: May: Change the pages the browser starts with
-es:
+es: Puede: Cambiar las páginas con las que se abre el navegador
 
 en: May: Change your accessibility settings
-es:
+es: Puede: Cambiar tu configuración de accesibilidad
 
 en: May: Read your accessibility settings
-es:
+es: Puede: Leer tu configuración de accesibilidad
 
 en: May: Use your microphone
-es:
+es: Puede: Usar tu micrófono
 
 en: May: Use your camera
-es:
+es: Puede: Usar tu cámara
 
 en: May: Read and change your bookmarks
-es:
+es: Puede: Leer y cambiar tus marcadores
 
 en: May: Read and change browser settings
-es:
+es: Puede: Leer y cambiar la configuración del navegador
 
 en: May: Read what you copy
-es:
+es: Puede: Leer lo que copias
 
 en: May: Change what you copy and paste
-es:
+es: Puede: Cambiar lo que copias y pegas
 
 en: May: Change what websites may use, such as cookies and the camera
-es:
+es: Puede: Cambiar lo que pueden usar los sitios web, como las cookies y la cámara
 
 en: May: See what is on your screen
-es:
+es: Puede: Ver lo que hay en tu pantalla
 
 en: May: Reach your data in open tabs through developer tools
-es:
+es: Puede: Acceder a tus datos en las pestañas abiertas mediante herramientas de desarrollo
 
 en: May: Manage your downloads
-es:
+es: Puede: Administrar tus descargas
 
 en: May: Open downloaded files
-es:
+es: Puede: Abrir archivos descargados
 
 en: May: Read the text of all open tabs
-es:
+es: Puede: Leer el texto de todas las pestañas abiertas
 
 en: May: Clear your history, cookies and other browsing data
-es:
+es: Puede: Borrar tu historial, las cookies y otros datos de navegación
 
 en: May: Run scripts of others on websites
-es:
+es: Puede: Ejecutar scripts de terceros en sitios web
 
 en: May: See where you are
-es:
+es: Puede: Ver dónde estás
 
 en: May: See your email address
-es:
+es: Puede: Ver tu dirección de correo electrónico
 
 en: May: Manage your apps, extensions and themes
-es:
+es: Puede: Administrar tus aplicaciones, extensiones y temas
 
 en: May: Talk to other programs on this PC
-es:
+es: Puede: Comunicarse con otros programas de este PC
 
 en: May: Show notifications
-es:
+es: Puede: Mostrar notificaciones
 
 en: May: Use security devices and certificates
-es:
+es: Puede: Usar dispositivos de seguridad y certificados
 
 en: May: Change your privacy settings
-es:
+es: Puede: Cambiar tu configuración de privacidad
 
 en: May: Read and change your reading list
-es:
+es: Puede: Leer y cambiar tu lista de lectura
 
 en: May: Store files in your online account
-es:
+es: Puede: Guardar archivos en tu cuenta en línea
 
 en: May: See and eject storage devices
-es:
+es: Puede: Ver y expulsar dispositivos de almacenamiento
 
 en: May: See and manage your tab groups
-es:
+es: Puede: Ver y administrar tus grupos de pestañas
 
 en: May: Hide and show tabs
-es:
+es: Puede: Ocultar y mostrar pestañas
 
 en: May: Read all text that is spoken aloud
-es:
+es: Puede: Leer todo el texto que se dice en voz alta
 
 en: May: Use "{permission}"
-es:
+es: Puede: Usar "{permission}"
 
 en: May: Read and change your data on all of {site}
-es:
+es: Puede: Leer y cambiar tus datos en todo {site}
 
 en: May: Read and change your data on {site}
-es:
+es: Puede: Leer y cambiar tus datos en {site}
 
 en: May: The same on {n} more websites
-es:
+es: Puede: Lo mismo en {n} sitios web más
 
 en: New: Read and change everything on all websites
-es:
+es: Nuevo: Leer y cambiar todo en todos los sitios web
 
 en: New: Control other pages and extensions like a developer tool
-es:
+es: Nuevo: Controlar otras páginas y extensiones como una herramienta de desarrollo
 
 en: New: Read and change your browsing history
-es:
+es: Nuevo: Leer y cambiar tu historial de navegación
 
 en: New: Read your browsing history
-es:
+es: Nuevo: Leer tu historial de navegación
 
 en: New: See which websites you visit most
-es:
+es: Nuevo: Ver qué sitios web visitas más
 
 en: New: Read the icons of the websites you visit
-es:
+es: Nuevo: Leer los iconos de los sitios web que visitas
 
 en: New: See tabs you closed recently
-es:
+es: Nuevo: Ver las pestañas que has cerrado hace poco
 
 en: New: Block content on any page
-es:
+es: Nuevo: Bloquear contenido en cualquier página
 
 en: New: Replace the new tab page
-es:
+es: Nuevo: Sustituir la página de nueva pestaña
 
 en: New: Change your home page
-es:
+es: Nuevo: Cambiar tu página principal
 
 en: New: Change your search engine
-es:
+es: Nuevo: Cambiar tu buscador
 
 en: New: Change the pages the browser starts with
-es:
+es: Nuevo: Cambiar las páginas con las que se abre el navegador
 
 en: New: Change your accessibility settings
-es:
+es: Nuevo: Cambiar tu configuración de accesibilidad
 
 en: New: Read your accessibility settings
-es:
+es: Nuevo: Leer tu configuración de accesibilidad
 
 en: New: Use your microphone
-es:
+es: Nuevo: Usar tu micrófono
 
 en: New: Use your camera
-es:
+es: Nuevo: Usar tu cámara
 
 en: New: Read and change your bookmarks
-es:
+es: Nuevo: Leer y cambiar tus marcadores
 
 en: New: Read and change browser settings
-es:
+es: Nuevo: Leer y cambiar la configuración del navegador
 
 en: New: Read what you copy
-es:
+es: Nuevo: Leer lo que copias
 
 en: New: Change what you copy and paste
-es:
+es: Nuevo: Cambiar lo que copias y pegas
 
 en: New: Change what websites may use, such as cookies and the camera
-es:
+es: Nuevo: Cambiar lo que pueden usar los sitios web, como las cookies y la cámara
 
 en: New: See what is on your screen
-es:
+es: Nuevo: Ver lo que hay en tu pantalla
 
 en: New: Reach your data in open tabs through developer tools
-es:
+es: Nuevo: Acceder a tus datos en las pestañas abiertas mediante herramientas de desarrollo
 
 en: New: Manage your downloads
-es:
+es: Nuevo: Administrar tus descargas
 
 en: New: Open downloaded files
-es:
+es: Nuevo: Abrir archivos descargados
 
 en: New: Read the text of all open tabs
-es:
+es: Nuevo: Leer el texto de todas las pestañas abiertas
 
 en: New: Clear your history, cookies and other browsing data
-es:
+es: Nuevo: Borrar tu historial, las cookies y otros datos de navegación
 
 en: New: Run scripts of others on websites
-es:
+es: Nuevo: Ejecutar scripts de terceros en sitios web
 
 en: New: See where you are
-es:
+es: Nuevo: Ver dónde estás
 
 en: New: See your email address
-es:
+es: Nuevo: Ver tu dirección de correo electrónico
 
 en: New: Manage your apps, extensions and themes
-es:
+es: Nuevo: Administrar tus aplicaciones, extensiones y temas
 
 en: New: Talk to other programs on this PC
-es:
+es: Nuevo: Comunicarse con otros programas de este PC
 
 en: New: Show notifications
-es:
+es: Nuevo: Mostrar notificaciones
 
 en: New: Use security devices and certificates
-es:
+es: Nuevo: Usar dispositivos de seguridad y certificados
 
 en: New: Change your privacy settings
-es:
+es: Nuevo: Cambiar tu configuración de privacidad
 
 en: New: Read and change your reading list
-es:
+es: Nuevo: Leer y cambiar tu lista de lectura
 
 en: New: Store files in your online account
-es:
+es: Nuevo: Guardar archivos en tu cuenta en línea
 
 en: New: See and eject storage devices
-es:
+es: Nuevo: Ver y expulsar dispositivos de almacenamiento
 
 en: New: See and manage your tab groups
-es:
+es: Nuevo: Ver y administrar tus grupos de pestañas
 
 en: New: Hide and show tabs
-es:
+es: Nuevo: Ocultar y mostrar pestañas
 
 en: New: Read all text that is spoken aloud
-es:
+es: Nuevo: Leer todo el texto que se dice en voz alta
 
 en: New: Use "{permission}"
-es:
+es: Nuevo: Usar "{permission}"
 
 en: New: Read and change your data on all of {site}
-es:
+es: Nuevo: Leer y cambiar tus datos en todo {site}
 
 en: New: Read and change your data on {site}
-es:
+es: Nuevo: Leer y cambiar tus datos en {site}
 
 en: New: The same on {n} more websites
-es:
+es: Nuevo: Lo mismo en {n} sitios web más
 
 en: Measure: Processor
-es:
+es: Medida: procesador
 
 en: Measure: Memory
-es:
+es: Medida: memoria
 
 en: Measure: Disk
-es:
+es: Medida: disco
 
 en: Highest: {value}
-es:
+es: Máximo: {value}
 
 en: Average: {value}
-es:
+es: Media: {value}
 
 en: Most: Unknown app ({percent})
-es:
+es: La que más: aplicación desconocida ({percent})
 
 en: Most: {app} ({percent})
-es:
+es: La que más: {app} ({percent})
 
 en: Also: {apps}
-es:
+es: También: {apps}
 
 en: Limit: {value}
-es:
+es: Límite: {value}
 
 en: App: Unknown app
-es:
+es: Aplicación: aplicación desconocida
 
 en: App: {app}
-es:
+es: Aplicación: {app}
 
 en: Rule: When CPU is over {limit} for 1 minute, tell me
-es:
+es: Regla: Cuando la CPU supere {limit} durante 1 minuto, avísame
 
 en: Rule: When CPU is over {limit} for 1 minute, lower its priority
-es:
+es: Regla: Cuando la CPU supere {limit} durante 1 minuto, baja su prioridad
 
 en: Rule: When CPU is over {limit} for 1 minute, use efficiency mode
-es:
+es: Regla: Cuando la CPU supere {limit} durante 1 minuto, usa el modo de eficiencia
 
 en: Rule: When CPU is over {limit} for {n} minutes, tell me
-es:
+es: Regla: Cuando la CPU supere {limit} durante {n} minutos, avísame
 
 en: Rule: When CPU is over {limit} for {n} minutes, lower its priority
-es:
+es: Regla: Cuando la CPU supere {limit} durante {n} minutos, baja su prioridad
 
 en: Rule: When CPU is over {limit} for {n} minutes, use efficiency mode
-es:
+es: Regla: Cuando la CPU supere {limit} durante {n} minutos, usa el modo de eficiencia
 
 en: Rule: When CPU is over {limit} for 1 hour, tell me
-es:
+es: Regla: Cuando la CPU supere {limit} durante 1 hora, avísame
 
 en: Rule: When CPU is over {limit} for 1 hour, lower its priority
-es:
+es: Regla: Cuando la CPU supere {limit} durante 1 hora, baja su prioridad
 
 en: Rule: When CPU is over {limit} for 1 hour, use efficiency mode
-es:
+es: Regla: Cuando la CPU supere {limit} durante 1 hora, usa el modo de eficiencia
 
 en: Rule: When CPU is over {limit} for {n} hours, tell me
-es:
+es: Regla: Cuando la CPU supere {limit} durante {n} horas, avísame
 
 en: Rule: When CPU is over {limit} for {n} hours, lower its priority
-es:
+es: Regla: Cuando la CPU supere {limit} durante {n} horas, baja su prioridad
 
 en: Rule: When CPU is over {limit} for {n} hours, use efficiency mode
-es:
+es: Regla: Cuando la CPU supere {limit} durante {n} horas, usa el modo de eficiencia
 
 en: Rule: When memory is over {limit} for 1 minute, tell me
-es:
+es: Regla: Cuando la memoria supere {limit} durante 1 minuto, avísame
 
 en: Rule: When memory is over {limit} for 1 minute, lower its priority
-es:
+es: Regla: Cuando la memoria supere {limit} durante 1 minuto, baja su prioridad
 
 en: Rule: When memory is over {limit} for 1 minute, use efficiency mode
-es:
+es: Regla: Cuando la memoria supere {limit} durante 1 minuto, usa el modo de eficiencia
 
 en: Rule: When memory is over {limit} for {n} minutes, tell me
-es:
+es: Regla: Cuando la memoria supere {limit} durante {n} minutos, avísame
 
 en: Rule: When memory is over {limit} for {n} minutes, lower its priority
-es:
+es: Regla: Cuando la memoria supere {limit} durante {n} minutos, baja su prioridad
 
 en: Rule: When memory is over {limit} for {n} minutes, use efficiency mode
-es:
+es: Regla: Cuando la memoria supere {limit} durante {n} minutos, usa el modo de eficiencia
 
 en: Rule: When memory is over {limit} for 1 hour, tell me
-es:
+es: Regla: Cuando la memoria supere {limit} durante 1 hora, avísame
 
 en: Rule: When memory is over {limit} for 1 hour, lower its priority
-es:
+es: Regla: Cuando la memoria supere {limit} durante 1 hora, baja su prioridad
 
 en: Rule: When memory is over {limit} for 1 hour, use efficiency mode
-es:
+es: Regla: Cuando la memoria supere {limit} durante 1 hora, usa el modo de eficiencia
 
 en: Rule: When memory is over {limit} for {n} hours, tell me
-es:
+es: Regla: Cuando la memoria supere {limit} durante {n} horas, avísame
 
 en: Rule: When memory is over {limit} for {n} hours, lower its priority
-es:
+es: Regla: Cuando la memoria supere {limit} durante {n} horas, baja su prioridad
 
 en: Rule: When memory is over {limit} for {n} hours, use efficiency mode
-es:
+es: Regla: Cuando la memoria supere {limit} durante {n} horas, usa el modo de eficiencia
 
 en: Rule: When disk use is over {limit} for 1 minute, tell me
-es:
+es: Regla: Cuando el uso de disco supere {limit} durante 1 minuto, avísame
 
 en: Rule: When disk use is over {limit} for 1 minute, lower its priority
-es:
+es: Regla: Cuando el uso de disco supere {limit} durante 1 minuto, baja su prioridad
 
 en: Rule: When disk use is over {limit} for 1 minute, use efficiency mode
-es:
+es: Regla: Cuando el uso de disco supere {limit} durante 1 minuto, usa el modo de eficiencia
 
 en: Rule: When disk use is over {limit} for {n} minutes, tell me
-es:
+es: Regla: Cuando el uso de disco supere {limit} durante {n} minutos, avísame
 
 en: Rule: When disk use is over {limit} for {n} minutes, lower its priority
-es:
+es: Regla: Cuando el uso de disco supere {limit} durante {n} minutos, baja su prioridad
 
 en: Rule: When disk use is over {limit} for {n} minutes, use efficiency mode
-es:
+es: Regla: Cuando el uso de disco supere {limit} durante {n} minutos, usa el modo de eficiencia
 
 en: Rule: When disk use is over {limit} for 1 hour, tell me
-es:
+es: Regla: Cuando el uso de disco supere {limit} durante 1 hora, avísame
 
 en: Rule: When disk use is over {limit} for 1 hour, lower its priority
-es:
+es: Regla: Cuando el uso de disco supere {limit} durante 1 hora, baja su prioridad
 
 en: Rule: When disk use is over {limit} for 1 hour, use efficiency mode
-es:
+es: Regla: Cuando el uso de disco supere {limit} durante 1 hora, usa el modo de eficiencia
 
 en: Rule: When disk use is over {limit} for {n} hours, tell me
-es:
+es: Regla: Cuando el uso de disco supere {limit} durante {n} horas, avísame
 
 en: Rule: When disk use is over {limit} for {n} hours, lower its priority
-es:
+es: Regla: Cuando el uso de disco supere {limit} durante {n} horas, baja su prioridad
 
 en: Rule: When disk use is over {limit} for {n} hours, use efficiency mode
-es:
+es: Regla: Cuando el uso de disco supere {limit} durante {n} horas, usa el modo de eficiencia
 
 en: Rule: When network use is over {limit} for 1 minute, tell me
-es:
+es: Regla: Cuando el uso de red supere {limit} durante 1 minuto, avísame
 
 en: Rule: When network use is over {limit} for 1 minute, lower its priority
-es:
+es: Regla: Cuando el uso de red supere {limit} durante 1 minuto, baja su prioridad
 
 en: Rule: When network use is over {limit} for 1 minute, use efficiency mode
-es:
+es: Regla: Cuando el uso de red supere {limit} durante 1 minuto, usa el modo de eficiencia
 
 en: Rule: When network use is over {limit} for {n} minutes, tell me
-es:
+es: Regla: Cuando el uso de red supere {limit} durante {n} minutos, avísame
 
 en: Rule: When network use is over {limit} for {n} minutes, lower its priority
-es:
+es: Regla: Cuando el uso de red supere {limit} durante {n} minutos, baja su prioridad
 
 en: Rule: When network use is over {limit} for {n} minutes, use efficiency mode
-es:
+es: Regla: Cuando el uso de red supere {limit} durante {n} minutos, usa el modo de eficiencia
 
 en: Rule: When network use is over {limit} for 1 hour, tell me
-es:
+es: Regla: Cuando el uso de red supere {limit} durante 1 hora, avísame
 
 en: Rule: When network use is over {limit} for 1 hour, lower its priority
-es:
+es: Regla: Cuando el uso de red supere {limit} durante 1 hora, baja su prioridad
 
 en: Rule: When network use is over {limit} for 1 hour, use efficiency mode
-es:
+es: Regla: Cuando el uso de red supere {limit} durante 1 hora, usa el modo de eficiencia
 
 en: Rule: When network use is over {limit} for {n} hours, tell me
-es:
+es: Regla: Cuando el uso de red supere {limit} durante {n} horas, avísame
 
 en: Rule: When network use is over {limit} for {n} hours, lower its priority
-es:
+es: Regla: Cuando el uso de red supere {limit} durante {n} horas, baja su prioridad
 
 en: Rule: When network use is over {limit} for {n} hours, use efficiency mode
-es:
+es: Regla: Cuando el uso de red supere {limit} durante {n} horas, usa el modo de eficiencia
 
 en: Measured: {value}
-es:
+es: Medido: {value}
 
 en: Did: Told you
-es:
+es: Acción: te avisó
 
 en: Did: Nothing, it had a low priority already
-es:
+es: Acción: nada, ya tenía una prioridad baja
 
 en: Did: Lowered the priority of 1 process
-es:
+es: Acción: bajó la prioridad de 1 proceso
 
 en: Did: Lowered the priority of {n} processes
-es:
+es: Acción: bajó la prioridad de {n} procesos
 
 en: Did: Turned on efficiency mode for 1 process
-es:
+es: Acción: activó el modo de eficiencia en 1 proceso
 
 en: Did: Turned on efficiency mode for {n} processes
-es:
+es: Acción: activó el modo de eficiencia en {n} procesos
 
 en: Did: Nothing. This is Task Control itself
-es:
+es: Acción: nada. Es el propio Task Control
 
 en: Did: Nothing. This is a core part of Windows
-es:
+es: Acción: nada. Es una parte esencial de Windows
 
 en: Did: Nothing. Windows stops working without this
-es:
+es: Acción: nada. Windows deja de funcionar sin esto
 
 en: Did: Nothing. This protects your PC
-es:
+es: Acción: nada. Esto protege tu PC
 
 en: Did: Nothing. This is part of Windows and has no file
-es:
+es: Acción: nada. Es parte de Windows y no tiene archivo
 
 en: Did: Nothing. Windows does not allow this
-es:
+es: Acción: nada. Windows no lo permite
 
 en: Did: Nothing. This belongs to another app
-es:
+es: Acción: nada. Pertenece a otra aplicación
 
 en: Did: Nothing. It has the priority Realtime and is left alone
-es:
+es: Acción: nada. Tiene la prioridad Tiempo real y no se toca
 
 en: Did: Nothing. Windows did not take the new priority
-es:
+es: Acción: nada. Windows no aceptó la nueva prioridad
 
 en: Did: Nothing. Windows does not say whether it saves power
-es:
+es: Acción: nada. Windows no dice si ahorra energía
 
 en: Did: Nothing. Windows did not take efficiency mode
-es:
+es: Acción: nada. Windows no aceptó el modo de eficiencia
 
 en: Did: Nothing. {why}
-es:
+es: Acción: nada. {why}
 
 en: Ended: Task Control was closed
-es:
+es: Fin: se cerró Task Control
 
 en: Ended: Recording was paused
-es:
+es: Fin: se pausó el registro
 
 en: Ended: You changed the rule
-es:
+es: Fin: cambiaste la regla
 
 en: Ended: You removed the rule
-es:
+es: Fin: quitaste la regla
 
 en: Ended: It was back under the limit
-es:
+es: Fin: volvió a estar por debajo del límite
 
 en: Undone: Not yet, efficiency mode is on for this app
-es:
+es: Deshecho: todavía no, el modo de eficiencia está activado para esta aplicación
 
 en: Undone: 1 process as before
-es:
+es: Deshecho: 1 proceso como antes
 
 en: Undone: {n} processes as before
-es:
+es: Deshecho: {n} procesos como antes
 
 en: Type: hibernation
-es:
+es: Tipo: hibernación
 
 en: Type: {type}
-es:
+es: Tipo: {type}
 
 en: Failed in: {file}
-es:
+es: Falló en: {file}
 
 en: Error code: {code}
-es:
+es: Código de error: {code}
 
 en: Error code of Windows: {code}
-es:
+es: Código de error de Windows: {code}
 
 en: Asked for by: {program}
-es:
+es: Solicitado por: {program}
 
 en: Reason: {reason}
-es:
+es: Motivo: {reason}
 
 en: Comment: {comment}
-es:
+es: Comentario: {comment}
 
 en: Power button: was held down
-es:
+es: Botón de encendido: se mantuvo pulsado
 
 en: Meanwhile: the PC was falling asleep or waking up
-es:
+es: Mientras tanto: el PC se estaba suspendiendo o reactivando
 
 en: Noticed: when Windows started again
-es:
+es: Se detectó: cuando Windows volvió a iniciarse
 
 en: A driver that could not be named held up a processor once, for {time}
-es:
+es: Un controlador al que no se le puede poner nombre detuvo un procesador una vez, durante {time}
 
 en: A driver that could not be named held up a processor {n} times, for up to {time}
-es:
+es: Un controlador al que no se le puede poner nombre detuvo un procesador {n} veces, hasta {time}
 
 en: {driver} held up a processor once, for {time}
-es:
+es: {driver} detuvo un procesador una vez, durante {time}
 
 en: {driver} held up a processor {n} times, for up to {time}
-es:
+es: {driver} detuvo un procesador {n} veces, hasta {time}
 
 en: No driver held up the PC in these {secs} seconds
-es:
+es: Ningún controlador detuvo el PC en estos {secs} segundos
 
 en: No driver was seen holding up the PC, but some moments are missing
-es:
+es: No se vio ningún controlador que detuviera el PC, pero faltan algunos momentos
 
 en: Driver: A driver that could not be named: once, up to {time}
-es:
+es: Controlador: un controlador al que no se le puede poner nombre: una vez, hasta {time}
 
 en: Driver: A driver that could not be named: {n} times, up to {time}
-es:
+es: Controlador: un controlador al que no se le puede poner nombre: {n} veces, hasta {time}
 
 en: Driver: {driver}: once, up to {time}
-es:
+es: Controlador: {driver}: una vez, hasta {time}
 
 en: Driver: {driver}: {n} times, up to {time}
-es:
+es: Controlador: {driver}: {n} veces, hasta {time}
 
 en: Longest turn: {time}
-es:
+es: Turno más largo: {time}
 
 en: Time: {secs} seconds
-es:
+es: Tiempo: {secs} segundos
 
 en: Not counted: 1 event
-es:
+es: No contado: 1 evento
 
 en: Not counted: {n} events
-es:
+es: No contados: {n} eventos
 
 en: The drive reports: It expects to fail soon. It no longer accepts changes. Copy your important files to another drive now.
-es:
+es: La unidad informa: Prevé fallar pronto. Ya no acepta cambios. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It expects to fail soon. It is no longer reliable. Copy your important files to another drive now.
-es:
+es: La unidad informa: Prevé fallar pronto. Ya no es fiable. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It expects to fail soon. Its spare memory is almost used up. Copy your important files to another drive now.
-es:
+es: La unidad informa: Prevé fallar pronto. Su memoria de reserva está casi agotada. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It expects to fail soon. Its protection against power loss has failed. Copy your important files to another drive now.
-es:
+es: La unidad informa: Prevé fallar pronto. Su protección contra cortes de luz ha fallado. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It expects to fail soon. Its errors went up from {old} to {now}. Copy your important files to another drive now.
-es:
+es: La unidad informa: Prevé fallar pronto. Sus errores subieron de {old} a {now}. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It no longer accepts changes. It is no longer reliable. Copy your important files to another drive now.
-es:
+es: La unidad informa: Ya no acepta cambios. Ya no es fiable. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It no longer accepts changes. Its spare memory is almost used up. Copy your important files to another drive now.
-es:
+es: La unidad informa: Ya no acepta cambios. Su memoria de reserva está casi agotada. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It no longer accepts changes. Its protection against power loss has failed. Copy your important files to another drive now.
-es:
+es: La unidad informa: Ya no acepta cambios. Su protección contra cortes de luz ha fallado. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It no longer accepts changes. Its errors went up from {old} to {now}. Copy your important files to another drive now.
-es:
+es: La unidad informa: Ya no acepta cambios. Sus errores subieron de {old} a {now}. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It is no longer reliable. Its spare memory is almost used up. Copy your important files to another drive now.
-es:
+es: La unidad informa: Ya no es fiable. Su memoria de reserva está casi agotada. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It is no longer reliable. Its protection against power loss has failed. Copy your important files to another drive now.
-es:
+es: La unidad informa: Ya no es fiable. Su protección contra cortes de luz ha fallado. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It is no longer reliable. Its errors went up from {old} to {now}. Copy your important files to another drive now.
-es:
+es: La unidad informa: Ya no es fiable. Sus errores subieron de {old} a {now}. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: Its spare memory is almost used up. Its protection against power loss has failed. Copy your important files to another drive now.
-es:
+es: La unidad informa: Su memoria de reserva está casi agotada. Su protección contra cortes de luz ha fallado. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: Its spare memory is almost used up. Its errors went up from {old} to {now}. Copy your important files to another drive now.
-es:
+es: La unidad informa: Su memoria de reserva está casi agotada. Sus errores subieron de {old} a {now}. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: Its protection against power loss has failed. Its errors went up from {old} to {now}. Copy your important files to another drive now.
-es:
+es: La unidad informa: Su protección contra cortes de luz ha fallado. Sus errores subieron de {old} a {now}. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It expects to fail soon. Copy your important files to another drive now.
-es:
+es: La unidad informa: Prevé fallar pronto. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It no longer accepts changes. Copy your important files to another drive now.
-es:
+es: La unidad informa: Ya no acepta cambios. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: It is no longer reliable. Copy your important files to another drive now.
-es:
+es: La unidad informa: Ya no es fiable. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: Its spare memory is almost used up. Copy your important files to another drive now.
-es:
+es: La unidad informa: Su memoria de reserva está casi agotada. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: Its protection against power loss has failed. Copy your important files to another drive now.
-es:
+es: La unidad informa: Su protección contra cortes de luz ha fallado. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: Its errors went up from {old} to {now}. Copy your important files to another drive now.
-es:
+es: La unidad informa: Sus errores subieron de {old} a {now}. Copia ahora tus archivos importantes a otra unidad.
 
 en: The drive reports: {report}
-es:
+es: La unidad informa: {report}
 
 en: The disk says: It expects to fail soon. It no longer accepts changes. Copy your important files to another drive now.
-es:
+es: El disco dice: Prevé fallar pronto. Ya no acepta cambios. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It expects to fail soon. It is no longer reliable. Copy your important files to another drive now.
-es:
+es: El disco dice: Prevé fallar pronto. Ya no es fiable. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It expects to fail soon. Its spare memory is almost used up. Copy your important files to another drive now.
-es:
+es: El disco dice: Prevé fallar pronto. Su memoria de reserva está casi agotada. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It expects to fail soon. Its protection against power loss has failed. Copy your important files to another drive now.
-es:
+es: El disco dice: Prevé fallar pronto. Su protección contra cortes de luz ha fallado. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It expects to fail soon. Its errors went up from {old} to {now}. Copy your important files to another drive now.
-es:
+es: El disco dice: Prevé fallar pronto. Sus errores subieron de {old} a {now}. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It no longer accepts changes. It is no longer reliable. Copy your important files to another drive now.
-es:
+es: El disco dice: Ya no acepta cambios. Ya no es fiable. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It no longer accepts changes. Its spare memory is almost used up. Copy your important files to another drive now.
-es:
+es: El disco dice: Ya no acepta cambios. Su memoria de reserva está casi agotada. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It no longer accepts changes. Its protection against power loss has failed. Copy your important files to another drive now.
-es:
+es: El disco dice: Ya no acepta cambios. Su protección contra cortes de luz ha fallado. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It no longer accepts changes. Its errors went up from {old} to {now}. Copy your important files to another drive now.
-es:
+es: El disco dice: Ya no acepta cambios. Sus errores subieron de {old} a {now}. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It is no longer reliable. Its spare memory is almost used up. Copy your important files to another drive now.
-es:
+es: El disco dice: Ya no es fiable. Su memoria de reserva está casi agotada. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It is no longer reliable. Its protection against power loss has failed. Copy your important files to another drive now.
-es:
+es: El disco dice: Ya no es fiable. Su protección contra cortes de luz ha fallado. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It is no longer reliable. Its errors went up from {old} to {now}. Copy your important files to another drive now.
-es:
+es: El disco dice: Ya no es fiable. Sus errores subieron de {old} a {now}. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: Its spare memory is almost used up. Its protection against power loss has failed. Copy your important files to another drive now.
-es:
+es: El disco dice: Su memoria de reserva está casi agotada. Su protección contra cortes de luz ha fallado. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: Its spare memory is almost used up. Its errors went up from {old} to {now}. Copy your important files to another drive now.
-es:
+es: El disco dice: Su memoria de reserva está casi agotada. Sus errores subieron de {old} a {now}. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: Its protection against power loss has failed. Its errors went up from {old} to {now}. Copy your important files to another drive now.
-es:
+es: El disco dice: Su protección contra cortes de luz ha fallado. Sus errores subieron de {old} a {now}. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It expects to fail soon. Copy your important files to another drive now.
-es:
+es: El disco dice: Prevé fallar pronto. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It no longer accepts changes. Copy your important files to another drive now.
-es:
+es: El disco dice: Ya no acepta cambios. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: It is no longer reliable. Copy your important files to another drive now.
-es:
+es: El disco dice: Ya no es fiable. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: Its spare memory is almost used up. Copy your important files to another drive now.
-es:
+es: El disco dice: Su memoria de reserva está casi agotada. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: Its protection against power loss has failed. Copy your important files to another drive now.
-es:
+es: El disco dice: Su protección contra cortes de luz ha fallado. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: Its errors went up from {old} to {now}. Copy your important files to another drive now.
-es:
+es: El disco dice: Sus errores subieron de {old} a {now}. Copia ahora tus archivos importantes a otra unidad.
 
 en: The disk says: {report}
-es:
+es: El disco dice: {report}
 
 en: Made by: Not known: it has no signature
-es:
+es: Hecho por: se desconoce, no tiene firma
 
 en: Made by: {name}
-es:
+es: Hecho por: {name}
 
 en: For: 1 second
-es:
+es: Durante: 1 segundo
 
 en: For: {n} seconds
-es:
+es: Durante: {n} segundos
 
 en: For: {n} minutes
-es:
+es: Durante: {n} minutos
 
 en: For: {n} hours
-es:
+es: Durante: {n} horas
 
 en: For: {n} days
-es:
+es: Durante: {n} días
 
 en: Full in: {n} hours
-es:
+es: Lleno en: {n} horas
 
 en: Full in: {n} days
-es:
+es: Lleno en: {n} días
 
 en: Stutters: {n} in {time} seconds
-es:
+es: Tirones: {n} en {time} segundos
 
 en: Stutters: {n} in {time} minutes
-es:
+es: Tirones: {n} en {time} minutos
 
 en: Stutters: {n} in {time} hours
-es:
+es: Tirones: {n} en {time} horas
 
 en: Stutters: {n} in {time} days
-es:
+es: Tirones: {n} en {time} días
 
 en: Longest: {time}
-es:
+es: El más largo: {time}
 
 en: Worst time: {start} to {end}
-es:
+es: Peor momento: de {start} a {end}
 
 en: At the same time: The game read a lot from the disk, {hits} of {n}
-es:
+es: Al mismo tiempo: el juego leía mucho del disco, {hits} de {n}
 
 en: At the same time: The graphics memory was full, {hits} of {n}
-es:
+es: Al mismo tiempo: la memoria de gráficos estaba llena, {hits} de {n}
 
 en: At the same time: This PC was almost out of memory, {hits} of {n}
-es:
+es: Al mismo tiempo: este PC estaba casi sin memoria, {hits} de {n}
 
 en: At the same time: The processor was close to its heat limit, {hits} of {n}
-es:
+es: Al mismo tiempo: el procesador estaba cerca de su límite de temperatura, {hits} de {n}
 
 en: At the same time: The graphics card was close to its heat limit, {hits} of {n}
-es:
+es: Al mismo tiempo: la tarjeta gráfica estaba cerca de su límite de temperatura, {hits} de {n}
 
 en: At the same time: {app} used the processor, {hits} of {n}
-es:
+es: Al mismo tiempo: {app} usaba el procesador, {hits} de {n}
 
 en: At the same time: {app} used the disk, {hits} of {n}
-es:
+es: Al mismo tiempo: {app} usaba el disco, {hits} de {n}
 
 en: At the same time: {app} used the graphics card, {hits} of {n}
-es:
+es: Al mismo tiempo: {app} usaba la tarjeta gráfica, {hits} de {n}
 
 en: Nearly all the time: The game read a lot from the disk
-es:
+es: Casi todo el tiempo: el juego leyó mucho del disco
 
 en: Nearly all the time: The graphics memory was full
-es:
+es: Casi todo el tiempo: la memoria de gráficos estuvo llena
 
 en: Nearly all the time: This PC was almost out of memory
-es:
+es: Casi todo el tiempo: este PC estuvo casi sin memoria
 
 en: Nearly all the time: The processor was close to its heat limit
-es:
+es: Casi todo el tiempo: el procesador estuvo cerca de su límite de temperatura
 
 en: Nearly all the time: The graphics card was close to its heat limit
-es:
+es: Casi todo el tiempo: la tarjeta gráfica estuvo cerca de su límite de temperatura
 
 en: While it ran well: Never
-es:
+es: Mientras iba bien: nunca
 
 en: While it ran well: Under 1% of the time
-es:
+es: Mientras iba bien: menos del 1 % del tiempo
 
 en: While it ran well: Only {percent} of the time
-es:
+es: Mientras iba bien: solo el {percent} del tiempo
 
 en: While it ran well: {percent} of the time
-es:
+es: Mientras iba bien: el {percent} del tiempo
 
 en: Share of the PC: {percent}
-es:
+es: Parte del PC: {percent}
 
 en: Free: {percent}
-es:
+es: Libre: {percent}
 
 en: Used most by: {app}
-es:
+es: Quien más lo usó: {app}
 
 en: Runs: In the background, without a window
-es:
+es: Se ejecuta: en segundo plano, sin ventana
 
 en: Now: It answers again
-es:
+es: Ahora: vuelve a responder
 
 en: Now: It has ended
-es:
+es: Ahora: ha terminado
 
 en: Place: The folder for downloads
-es:
+es: Lugar: la carpeta de descargas
 
 en: Place: A folder for temporary files
-es:
+es: Lugar: una carpeta de archivos temporales
 
 en: Place: The folder of Windows
-es:
+es: Lugar: la carpeta de Windows
 
 en: Leads to: Nowhere
-es:
+es: Lleva a: ninguna parte
 
 en: Leads to: {address}
-es:
+es: Lleva a: {address}
 
 en: Changed in: The hosts file of Windows
-es:
+es: Cambiado en: el archivo hosts de Windows
 
 en: Starts: With Windows, as a service
-es:
+es: Se inicia: con Windows, como servicio
 
 en: Starts: With Windows, as a driver
-es:
+es: Se inicia: con Windows, como controlador
 
 en: Starts: When you sign in
-es:
+es: Se inicia: cuando inicias sesión
 
 en: GitHub cannot be reached. Is this PC connected to the internet?
-es:
+es: No se puede acceder a GitHub. ¿Está este PC conectado a internet?
 
 en: GitHub sends downloads from a new place. Get this version by hand: {address}
-es:
+es: GitHub envía las descargas desde un lugar nuevo. Obtén esta versión a mano: {address}
 
 en: GitHub did not send the file. Try again later.
-es:
+es: GitHub no envió el archivo. Inténtalo más tarde.
 
 en: What came is not the file that we have signed, so it was deleted.
-es:
+es: Lo que llegó no es el archivo que firmamos, así que se eliminó.
 
 en: The file could not be written to the disk.
-es:
+es: No se pudo escribir el archivo en el disco.
 
 en: The part of Task Control that asks GitHub did not work.
-es:
+es: La parte de Task Control que pregunta a GitHub no funcionó.
 
 en: What GitHub sent cannot be used. It is not signed by the maker of Task Control.
-es:
+es: No se puede usar lo que envió GitHub. No está firmado por el autor de Task Control.
 
 en: What GitHub sent cannot be used. {why}
-es:
+es: No se puede usar lo que envió GitHub. {why}
 
 [src/launch.rs]
 
 en: Type the name or path of a program
-es:
+es: Escribe el nombre o la ruta de un programa
 
 en: Could not start it without administrator rights
-es:
+es: No se pudo iniciar sin derechos de administrador
 
 en: Could not start it as the user of this desktop
-es:
+es: No se pudo iniciar como el usuario de este escritorio
 
 en: Windows did not give the user's settings
-es:
+es: Windows no dio la configuración del usuario
 
 [src/links.rs]
 
 en: Windows cannot tell its connections now.
-es:
+es: Windows no puede indicar sus conexiones ahora.
 
 [src/place.rs]
 
 en: The new place could not be stored.
-es:
+es: No se pudo guardar la nueva ubicación.
 
 en: Old data is still being deleted. Try again in a moment.
-es:
+es: Todavía se están eliminando datos antiguos. Inténtalo de nuevo en un momento.
 
 en: Old data is left
-es:
+es: Quedan datos antiguos
 
 en: An app
-es:
+es: Una aplicación
 
 en: {name} is suspended and would run again, because Task Control has to begin again for this. Resume it in Apps, then try again.
-es:
+es: {name} está suspendido y volvería a ejecutarse, porque Task Control tiene que empezar de nuevo para esto. Reanúdalo en Aplicaciones y vuelve a intentarlo.
 
 en: {name} and {more} more are suspended and would run again, because Task Control has to begin again for this. Resume them in Apps, then try again.
-es:
+es: {name} y {more} más están suspendidos y volverían a ejecutarse, porque Task Control tiene que empezar de nuevo para esto. Reanúdalos en Aplicaciones y vuelve a intentarlo.
 
 en: Cancelled. The data is where it was.
-es:
+es: Cancelado. Los datos están donde estaban.
 
 en: The data is being moved already.
-es:
+es: Los datos ya se están moviendo.
 
 en: This folder belongs to Task Control. Choose another one.
-es:
+es: Esta carpeta pertenece a Task Control. Elige otra.
 
 en: The data is in this folder already.
-es:
+es: Los datos ya están en esta carpeta.
 
 en: The name of this folder cannot be used. Choose another one.
-es:
+es: No se puede usar el nombre de esta carpeta. Elige otra.
 
 en: Windows still deletes old data in this folder at the next restart. Restart the PC first.
-es:
+es: Windows todavía eliminará datos antiguos de esta carpeta en el próximo reinicio. Reinicia el PC primero.
 
 en: There is already a folder "{name}" here that other programs can change. Choose another place.
-es:
+es: Aquí ya hay una carpeta "{name}" que otros programas pueden cambiar. Elige otro lugar.
 
 en: There is already a folder "{name}" with other files here. Choose another place.
-es:
+es: Aquí ya hay una carpeta "{name}" con otros archivos. Elige otro lugar.
 
 en: Windows does not say how much space is free on this drive.
-es:
+es: Windows no dice cuánto espacio libre hay en esta unidad.
 
 en: There is not enough space on this drive: {need} are needed and {free} are free.
-es:
+es: No hay suficiente espacio en esta unidad: se necesitan {need} y quedan libres {free}.
 
 en: This is a folder in the network. Choose a folder on a drive of this PC.
-es:
+es: Esta carpeta está en la red. Elige una carpeta en una unidad de este PC.
 
 en: This folder is synchronised with a cloud. Choose one that stays on this PC only.
-es:
+es: Esta carpeta se sincroniza con una nube. Elige una que se quede solo en este PC.
 
 en: This drive can be taken out, and the history with it. Choose a drive that stays in the PC.
-es:
+es: Esta unidad se puede extraer, y el historial con ella. Elige una unidad que se quede en el PC.
 
 en: Choose a folder on a drive of this PC.
-es:
+es: Elige una carpeta en una unidad de este PC.
 
 en: {folder} is a link to another place. Choose the other place itself.
-es:
+es: {folder} es un vínculo a otro lugar. Elige directamente el otro lugar.
 
 en: This folder could not be opened. Choose another one.
-es:
+es: No se pudo abrir esta carpeta. Elige otra.
 
 en: This folder could not be opened.
-es:
+es: No se pudo abrir esta carpeta.
 
 en: Task Control cannot protect files on this drive. Choose one that is formatted with NTFS or ReFS.
-es:
+es: Task Control no puede proteger archivos en esta unidad. Elige una con formato NTFS o ReFS.
 
 en: This folder belongs to Windows. Choose another one.
-es:
+es: Esta carpeta pertenece a Windows. Elige otra.
 
 en: This history is used now, and recording goes on.
-es:
+es: Ahora se usa este historial y el registro continúa.
 
 en: A new history begins here, and recording goes on.
-es:
+es: Aquí empieza un historial nuevo y el registro continúa.
 
 en: The history has moved, and recording goes on.
-es:
+es: El historial se ha movido y el registro continúa.
 
 en: A memory dump is being saved. Try again when it is finished.
-es:
+es: Se está guardando un volcado de memoria. Inténtalo de nuevo cuando termine.
 
 en: There is no such folder.
-es:
+es: No existe esa carpeta.
 
 en: The folder has changed. Choose it again.
-es:
+es: La carpeta ha cambiado. Vuelve a elegirla.
 
 en: Another program is using the new folder.
-es:
+es: Otro programa está usando la carpeta nueva.
 
 en: The new folder could not be made ({why}).
-es:
+es: No se pudo crear la carpeta nueva ({why}).
 
 en: {file} could not be copied.
-es:
+es: No se pudo copiar {file}.
 
 en: The history is not open, so it cannot be moved.
-es:
+es: El historial no está abierto, así que no se puede mover.
 
 en: The history could not be read.
-es:
+es: No se pudo leer el historial.
 
 en: The name of the folder is not usable.
-es:
+es: El nombre de la carpeta no se puede usar.
 
 en: {file} was added while the data was copied, so nothing was moved. Try again.
-es:
+es: Se añadió {file} mientras se copiaban los datos, así que no se movió nada. Inténtalo de nuevo.
 
 en: The copy of the history is not usable.
-es:
+es: La copia del historial no se puede usar.
 
 en: The history could not be copied.
-es:
+es: No se pudo copiar el historial.
 
 en: It did not start.
-es:
+es: No se inició.
 
 en: It is still not there.
-es:
+es: Todavía no está ahí.
 
 en: Recording goes on.
-es:
+es: El registro continúa.
 
 en: Restart the PC first: Windows still deletes old data in that folder.
-es:
+es: Reinicia el PC primero: Windows todavía eliminará datos antiguos de esa carpeta.
 
 en: The standard folder is used now, and recording goes on.
-es:
+es: Ahora se usa la carpeta estándar y el registro continúa.
 
 en: {app}: priority {level}
-es:
+es: {app}: prioridad {level}
 
 en: {app}: efficiency mode
-es:
+es: {app}: modo de eficiencia
 
 en: {app}: automatic rule
 es:
