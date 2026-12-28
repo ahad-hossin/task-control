@@ -35,6 +35,7 @@ use crate::reg::{self, Root};
 use crate::sample::nt::Snapshot;
 use crate::single::{lower, real_path, same_path};
 use crate::system::services::{self, Care, Run};
+use crate::system::startup::{self, Com};
 use crate::{apps, control, place, setup};
 
 const UNREAD: &str = "Not everything on this PC could be read";
@@ -251,7 +252,7 @@ fn is_link(attributes: u32) -> bool {
 
 /// Names that Windows, or what comes with it, has in the places. Also what is in them.
 fn of_windows(name: &str) -> bool {
-    const NAMES: [&str; 20] = [
+    const NAMES: [&str; 22] = [
         "common files",
         "windowsapps",
         "modifiablewindowsapps",
@@ -267,14 +268,17 @@ fn of_windows(name: &str) -> bool {
         "virtualstore",
         "windows",
         "windowspowershell",
-        "$recycle.bin",
+        "inetpub",
+        "msocache",
+        "perflogs",
         "system volume information",
         "recovery",
         "boot",
         "efi",
     ];
     let name = name.to_lowercase();
-    let starts = ["microsoft", "windows ", "uso", "regid."];
+    // Also `$Recycle.Bin`, `$WinREAgent` and `Windows.old`.
+    let starts = ["microsoft", "windows ", "windows.", "uso", "regid.", "$"];
     NAMES.contains(&name.as_str()) || starts.iter().any(|s| name.starts_with(s))
 }
 
@@ -606,7 +610,7 @@ impl World {
             },
             What::File(path) => match fs::symlink_metadata(path) {
                 Ok(m) if m.is_dir() => Err(NOT_SAFE),
-                _ => self.may_offer(path),
+                _ => self.may_offer(path).and_then(|()| self.link_ours(path)),
             },
             What::Key(hive, key) => self.may_remove_key(hive, key),
             What::Value(hive, key, name) => {
@@ -675,6 +679,22 @@ impl World {
             Hive::User(_) => &self.user_env,
         };
         self.command_ours(&env.expand(text).ok_or(NOT_SAFE)?)
+    }
+
+    /// What a file in a menu or on a desktop leads to: the same as for an entry that starts it.
+    fn link_ours(&self, path: &Path) -> Yes {
+        let place = self
+            .places
+            .iter()
+            .find(|(p, root)| p.only_links() && inside(path, root));
+        let env = match place {
+            None => return Ok(()),
+            Some((Place::CommonMenu | Place::CommonDesktop, _)) => &self.env,
+            Some(_) => &self.user_env,
+        };
+        let _com = Com::start();
+        let command = startup::link(path).map_err(|_| NOT_SAFE)?;
+        self.command_ours(&env.expand(&command).ok_or(NOT_SAFE)?)
     }
 
     /// Every program that the command can mean is gone or in the folder of the app.
@@ -838,7 +858,6 @@ impl World {
             let root = reg::text(Root::Users, &key, "UserFolder").map_err(failed)?;
             self.yours.extend(root.map(PathBuf::from));
         }
-        self.yours.retain(|p| p.parent().is_some());
         Ok(())
     }
 
@@ -1179,6 +1198,71 @@ pub(super) mod tests {
 
     const YES: Yes = Ok(());
 
+    /// Writes a `.lnk`.
+    pub(in super::super) fn make_link(path: &Path, target: &Path) {
+        use windows::core::Interface;
+        use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+        let _com = Com::start();
+        // SAFETY: COM calls with texts that end with NUL.
+        unsafe {
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.SetPath(&HSTRING::from(target)).unwrap();
+            let file: IPersistFile = link.cast().unwrap();
+            file.Save(&HSTRING::from(path), true).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_link_in_a_menu_is_judged_by_what_it_starts() {
+        let dir = Dir::new("menu");
+        let own = dir.folder(r"PF\Foo");
+        let mine = dir.file(r"PF\Foo\foo.exe");
+        let other = dir.file(r"PF\Bar\bar.exe");
+        let text = dir.file(r"Documents\letter.txt");
+        let w = World::test(&dir.0, &app(Origin::Machine, "Foo", Some(own)));
+        for place in ["Desktop", r"ProgramData\Microsoft\Windows\Start Menu"] {
+            let link = dir.folder(place).join("Foo.lnk");
+            for (target, want) in [
+                (&mine, YES),
+                (&dir.0.join(r"PF\none\x.exe"), YES),
+                (&other, Err(OTHER)),
+                (&dir.0.join(r"Windows\none.exe"), Err(WINDOWS)),
+                (&text, Err(OTHER)),
+            ] {
+                make_link(&link, target);
+                assert_eq!(w.may_remove(&What::File(link.clone())), want, "{target:?}");
+            }
+            fs::write(&link, "no link").unwrap();
+            assert_eq!(w.may_remove(&What::File(link)), Err(NOT_SAFE));
+        }
+        let what = What::File(mine.clone());
+        assert_eq!(w.may_remove(&what), YES, "files elsewhere are not asked");
+    }
+
+    /// Documents can be moved to a drive of their own.
+    #[test]
+    fn a_drive_full_of_the_users_files() {
+        let dir = Dir::new("drive");
+        let foo = dir.folder(r"PF\Foo");
+        let mut w = World::test(&dir.0, &app(Origin::Machine, "Foo", None));
+        assert_eq!(w.may_offer(&foo), YES);
+        let drive = foo.ancestors().last().unwrap().to_path_buf();
+        w.yours.push(drive.clone());
+        // Unread or not: what is known stays.
+        let _ = w.read_clouds(
+            &Desk {
+                sid: w.sid.clone(),
+                donors: Vec::new(),
+            },
+            &app(Origin::Machine, "Foo", None),
+        );
+        w.finish();
+        assert!(w.yours.contains(&drive));
+        assert_eq!(w.may_offer(&foo), Err(YOURS));
+    }
+
     #[test]
     fn the_table_of_folders() {
         let dir = Dir::new("table");
@@ -1357,6 +1441,9 @@ pub(super) mod tests {
             (r"Drive\Program Files", Err(SHARED)),
             (r"Drive\Windows\x", Err(WINDOWS)),
             (r"Drive\Common Files\x", Err(WINDOWS)),
+            (r"Drive\Windows.old", Err(WINDOWS)),
+            (r"Drive\inetpub", Err(WINDOWS)),
+            (r"Drive\$WinREAgent", Err(WINDOWS)),
             (r"Task Control Data", Err(OURS)),
             (r"Task Control Data\removed", Err(OURS)),
             (r"Drive\Foo", YES),

@@ -719,7 +719,7 @@ pub(super) fn write_new(file: &Path, text: &str) -> Done {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::uninstall::guard::tests::app;
+    use crate::uninstall::guard::tests::{app, make_link};
     use crate::uninstall::keys::tests::Lab as KeyLab;
     use crate::uninstall::Origin;
     use std::os::windows::fs::OpenOptionsExt;
@@ -987,6 +987,8 @@ pub(super) mod tests {
         let data = lab.dir.folder(r"Local\TaskControlTest\Foo");
         fs::write(data.join("chat"), [0; 700]).unwrap();
         let link = lab.dir.file(r"Desktop\Foo.lnk");
+        make_link(&link, &lab.at(r"PF\Gone\foo.exe"));
+        let bytes = 700 + fs::metadata(&link).unwrap().len();
         let documents = lab.dir.folder("Documents");
         let hive = lab.keys.hive.clone();
         let key = lab.keys.top.clone();
@@ -1010,7 +1012,7 @@ pub(super) mod tests {
                 true
             },
         );
-        assert_eq!((out.files, out.bytes, out.entries), (2, 700 + 15, 1));
+        assert_eq!((out.files, out.bytes, out.entries), (2, bytes, 1));
         assert!(!data.exists() && !link.exists() && documents.exists());
         assert!(!reg::exists(Root::User, &key).unwrap());
         assert_eq!(seen, (0..=6).map(|n| (n, 6)).collect::<Vec<_>>());
