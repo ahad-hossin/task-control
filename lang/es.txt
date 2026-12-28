@@ -6555,7 +6555,7 @@ en: {name} waits for your answer
 es: {name} espera tu respuesta
 
 en: {name} is set up, and has not looked yet
-es: {name} está configurado y aún no ha mirado
+es: Ya se ha configurado {name}, que aún no ha mirado
 
 en: Your AI is not allowed to look
 es: Tu IA no tiene permiso para mirar
@@ -8372,7 +8372,7 @@ en: Started a program of {app} that is gone
 es: Iniciaba un programa de {app} que ya no está
 
 en: {app} was installed here
-es: Aquí estaba instalado {app}
+es: Aquí se instaló {app}
 
 en: Its entry names this folder
 es: Su entrada indica esta carpeta
