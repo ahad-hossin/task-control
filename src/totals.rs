@@ -358,8 +358,12 @@ mod tests {
         // In one transaction, as the roll-up has it.
         let tx = db.conn().unchecked_transaction().unwrap();
         fill_days(&tx, T0 + DAY).unwrap();
+        let filled = start.elapsed();
         tx.commit().unwrap();
-        println!("a day of 150 apps: {:?}", start.elapsed());
+        println!(
+            "a day of 150 apps: {filled:?}, with the commit {:?}",
+            start.elapsed()
+        );
         let start = std::time::Instant::now();
         let t = read(db.conn(), 7).unwrap();
         println!("read of 3 years: {:?}, {t:?}", start.elapsed());
