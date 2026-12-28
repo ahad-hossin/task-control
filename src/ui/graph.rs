@@ -7,7 +7,9 @@
 use crate::model::Measure;
 use crate::ui::fmt;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
+use crate::ui::kit::mix;
 use crate::ui::theme::{Color, Theme};
+use crate::ui::widgets::high_contrast_theme;
 
 /// Width of the label column at the right of a full graph.
 const GUTTER: f32 = 68.0;
@@ -21,6 +23,11 @@ const BLEND_FROM: f64 = 6000.0;
 const BLEND_TO: f64 = 10000.0;
 pub const RED_LIGHT: Color = Color(0xFFD9_3A3F);
 pub const RED_DARK: Color = Color(0xFFFF_6B6B);
+/// Up to this temperature, in 0.1 °C, a line has the cool color.
+const COOL: f64 = 400.0;
+/// Cool, half way and critical. Each can be read as text on the ground of its theme.
+const HEAT_LIGHT: [Color; 3] = [Color(0xFF1B_66C9), Color(0xFF8A_6100), Color(0xFFC4_2B31)];
+const HEAT_DARK: [Color; 3] = [Color(0xFF6C_B2FF), Color(0xFFF0_C452), RED_DARK];
 /// A longer list is merged before drawing, so a paint stays short whatever the caller sends.
 const MAX_POINTS: usize = 4096;
 const CORNER: f32 = 3.0;
@@ -199,6 +206,39 @@ pub fn scale(pts: &[Pt], measure: Measure) -> Scale {
             Scale { top, mid }
         }
     }
+}
+
+/// Values, in 0.1 °C, at which the colors of a temperature begin to change.
+fn heat_knots(critical: f64) -> [f64; 3] {
+    let cool = COOL.min(critical - 100.0);
+    [cool, (cool + critical) / 2.0, critical]
+}
+
+/// The color of the temperature `v`: cool up to 40 °C, and red from `critical` on. Both in 0.1 °C.
+pub fn heat(v: f64, critical: f64, t: &Theme) -> Color {
+    if high_contrast_theme(t) {
+        return t.text;
+    }
+    let [cool, half, _] = heat_knots(critical);
+    let tones = if t.dark { HEAT_DARK } else { HEAT_LIGHT };
+    let part = (v - cool) / (half - cool);
+    if part <= 1.0 {
+        mix(tones[0], tones[1], part.max(0.0) as f32)
+    } else {
+        mix(tones[1], tones[2], (part - 1.0).min(1.0) as f32)
+    }
+}
+
+/// `heat` from the top of a plot, where the value is `top`, to its bottom with the value `low`.
+fn heat_hues(low: f64, top: f64, critical: f64, t: &Theme) -> Vec<(f32, Color)> {
+    let mut at = vec![top];
+    let knots = heat_knots(critical).into_iter().rev();
+    at.extend(knots.filter(|v| low < *v && *v < top));
+    at.push(low);
+    let place = |v: f64| ((top - v) / (top - low)) as f32;
+    at.iter()
+        .map(|&v| (place(v), heat(v, critical, t)))
+        .collect()
 }
 
 fn is_mini(r: Rect) -> bool {
@@ -399,6 +439,52 @@ pub fn draw(
     step: i64,
     theme: &Theme,
 ) {
+    let fixed_range = matches!(measure, Measure::Cpu | Measure::Mem | Measure::Gpu);
+    let red = if theme.dark { RED_DARK } else { RED_LIGHT };
+    let hues = hues(scale, fixed_range, theme.accent, red);
+    draw_in(g, r, pts, scale, measure, step, &hues, theme);
+}
+
+/// `draw` in one color, for a graph with a line of temperatures over it: red is only for them.
+pub fn draw_plain(
+    g: &mut Gfx,
+    r: Rect,
+    pts: &[Pt],
+    scale: &Scale,
+    measure: Measure,
+    step: i64,
+    theme: &Theme,
+) {
+    let hues = hues(scale, false, theme.accent, theme.accent);
+    draw_in(g, r, pts, scale, measure, step, &hues, theme);
+}
+
+/// `draw` for temperatures, each in its color: see `heat`.
+pub fn draw_heat(
+    g: &mut Gfx,
+    r: Rect,
+    pts: &[Pt],
+    scale: &Scale,
+    critical: f64,
+    step: i64,
+    theme: &Theme,
+) {
+    let hues = heat_hues(0.0, scale.top, critical, theme);
+    draw_in(g, r, pts, scale, Measure::Temp, step, &hues, theme);
+}
+
+/// `hues` are the colors of the plot from its top (position 0) to its bottom (position 1).
+#[allow(clippy::too_many_arguments)]
+fn draw_in(
+    g: &mut Gfx,
+    r: Rect,
+    pts: &[Pt],
+    scale: &Scale,
+    measure: Measure,
+    step: i64,
+    hues: &[(f32, Color)],
+    theme: &Theme,
+) {
     let usable = [r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) && r.w > 0.0 && r.h > 0.0;
     if !usable {
         return;
@@ -486,9 +572,6 @@ pub fn draw(
         out
     };
     let lines: Vec<Vec<(f32, f32)>> = lay.runs.iter().map(|run| shape(&run.avg)).collect();
-    let fixed_range = matches!(measure, Measure::Cpu | Measure::Mem | Measure::Gpu);
-    let red = if theme.dark { RED_DARK } else { RED_LIGHT };
-    let hues = hues(scale, fixed_range, theme.accent, red);
     let paint = |top: u32, bottom: u32| -> Vec<(f32, Color)> {
         hues.iter()
             .map(|&(at, color)| {
@@ -512,6 +595,124 @@ pub fn draw(
     let solid = paint(0xFF, 0xFF);
     for line in &lines {
         g.gradient_line(line, &solid, y0, y1, width_px / px);
+    }
+    g.pop_clip();
+}
+
+/// Bottom and top of the scale of a line of temperatures, in 0.1 °C. It is the same for all lines
+/// with the same `critical`, unless one leaves it.
+pub fn heat_scale(steps: &[(f32, f32, &Pt)], critical: f64) -> (f64, f64) {
+    let ten = |v: f64| (v / 100.0).ceil() * 100.0;
+    let (mut low, mut high) = (200.0, ten(critical + 10.0));
+    for (_, _, p) in steps {
+        if p.avg < low {
+            low = 0.0;
+        }
+        high = high.max(ten(p.peak.max(p.avg)));
+    }
+    (low, if high.is_finite() { high } else { 1200.0 })
+}
+
+/// Height on a plot of the temperature `v`, on the scale `heat_scale` gives.
+pub fn heat_y(plot: Rect, (low, high): (f64, f64), v: f64) -> f32 {
+    let part = ((v - low) / (high - low)).clamp(0.0, 1.0);
+    plot.y + plot.h - if part.is_finite() { part as f32 } else { 0.0 } * plot.h
+}
+
+/// Lines through the middle of the points, one for each stretch without a gap: through their
+/// averages, or their peaks. `steps` has the left and right edge of each point.
+///
+/// Points closer than the line with its rim is thick become one, which keeps a full graph fast.
+fn heat_runs(
+    steps: &[(f32, f32, &Pt)],
+    y: impl Fn(f64) -> f32,
+    peaks: bool,
+) -> Vec<Vec<(f32, f32)>> {
+    const NEAR: f32 = 2.5;
+    let mut out: Vec<Vec<(f32, f32)>> = Vec::new();
+    for run in steps.chunk_by(|a, b| b.0 <= a.1) {
+        let mut line = Vec::with_capacity(run.len() + 2);
+        let mut rest = run;
+        while let Some(&(a, _, _)) = rest.first() {
+            let more = rest[1..].iter().take_while(|s| s.1 - a <= NEAR).count();
+            let (these, next) = rest.split_at(1 + more);
+            let v = if peaks {
+                these
+                    .iter()
+                    .fold(0.0, |v: f64, s| v.max(s.2.peak).max(s.2.avg))
+            } else {
+                these.iter().map(|s| s.2.avg).sum::<f64>() / these.len() as f64
+            };
+            let b = these[more].1;
+            line.push(((a + b) / 2.0, y(v)));
+            rest = next;
+        }
+        // Up to where the points begin and end.
+        if let (Some(&first), Some(&last)) = (line.first(), line.last()) {
+            line.insert(0, (run[0].0, first.1));
+            line.push((run[run.len() - 1].1, last.1));
+        }
+        out.push(straightened(&line));
+    }
+    out
+}
+
+/// `line` without the points it passes within a third of a pixel anyway. Its x never goes back.
+fn straightened(line: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    const OFF: f32 = 0.33;
+    let mut out: Vec<(f32, f32)> = line.first().copied().into_iter().collect();
+    // Slopes from the last point kept that come near enough to all points since.
+    let all = (f32::NEG_INFINITY, f32::INFINITY);
+    let mut may = all;
+    for two in line.windows(2) {
+        let (before, p) = (two[0], two[1]);
+        let slope = |from: (f32, f32), y: f32| (y - from.1) / (p.0 - from.0).max(0.01);
+        let from = out[out.len() - 1];
+        if !(may.0..=may.1).contains(&slope(from, p.1)) {
+            out.push(before);
+            may = all;
+        }
+        let from = out[out.len() - 1];
+        may.0 = may.0.max(slope(from, p.1 - OFF));
+        may.1 = may.1.min(slope(from, p.1 + OFF));
+    }
+    out.extend(line.last());
+    out
+}
+
+/// Draws a line of temperatures over the graph in `r`, on the scale of `heat_scale`.
+///
+/// It can be told from the use below it without its color: it goes straight from point to point
+/// instead of in steps, has no fill, and a rim of the ground's color keeps it
+/// apart where the two cross. `merged` is whether the points say more with their peaks.
+pub fn draw_temp(
+    g: &mut Gfx,
+    r: Rect,
+    steps: &[(f32, f32, &Pt)],
+    scale: (f64, f64),
+    critical: f64,
+    merged: bool,
+    t: &Theme,
+) {
+    let plot = plot_rect(r);
+    let (y0, y1) = (plot.y, plot.y + plot.h);
+    let hues = heat_hues(scale.0, scale.1, critical, t);
+    let y = |v| heat_y(plot, scale, v);
+    let lines = heat_runs(steps, y, false);
+    // A little thicker than the line of the use, which its fill makes the stronger one.
+    const WIDTH: f32 = 1.5;
+    // Room for half of the line where it is at the very top.
+    g.push_clip(r);
+    if merged {
+        // How hot it got within each point: a line too, for areas belong to the use.
+        let soft: Vec<_> = hues.iter().map(|h| (h.0, with_alpha(h.1, 0x80))).collect();
+        for peaks in heat_runs(steps, y, true) {
+            g.gradient_line(&peaks, &soft, y0, y1, 1.0);
+        }
+    }
+    for line in &lines {
+        g.polyline(line, t.bg_bottom, WIDTH + 2.0);
+        g.gradient_line(line, &hues, y0, y1, WIDTH);
     }
     g.pop_clip();
 }
@@ -992,6 +1193,118 @@ mod tests {
         }
     }
 
+    /// Contrast of two colors, from 1 to 21.
+    fn contrast(a: Color, b: Color) -> f64 {
+        let light = |c: Color| {
+            let of = |shift: u32, part: f64| {
+                let v = f64::from(c.0 >> shift & 0xFF) / 255.0;
+                let v = if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                };
+                v * part
+            };
+            of(16, 0.2126) + of(8, 0.7152) + of(0, 0.0722) + 0.05
+        };
+        let (a, b) = (light(a), light(b));
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn a_temperature_has_one_color_on_every_scale() {
+        for mode in [Mode::Light, Mode::Dark] {
+            let t = resolve(mode, Accent::Teal);
+            let tones = if t.dark { HEAT_DARK } else { HEAT_LIGHT };
+            let at = |v| heat(v, 950.0, &t);
+            assert_eq!([at(0.0), at(400.0)], [tones[0]; 2]);
+            assert_eq!(at(675.0), tones[1]);
+            assert_eq!([at(950.0), at(1300.0)], [tones[2]; 2]);
+            for v in (0..130).map(|v| f64::from(v) * 10.0) {
+                for ground in [t.bg_top, t.bg_bottom] {
+                    let seen = contrast(at(v), ground);
+                    assert!(seen >= 4.5, "{v} has {seen}");
+                }
+            }
+            // What the brush has at the height of a value is the color of that value.
+            for (low, top) in [(200.0, 1000.0), (0.0, 600.0), (0.0, 1200.0)] {
+                let hues = heat_hues(low, top, 950.0, &t);
+                assert!(hues.is_sorted_by(|a, b| a.0 < b.0));
+                assert_eq!((hues[0].0, hues[hues.len() - 1].0), (0.0, 1.0));
+                for v in [250.0, 390.0, 520.0, 590.0] {
+                    let place = ((top - v) / (top - low)) as f32;
+                    let next = hues.iter().position(|h| h.0 >= place).unwrap();
+                    let (a, b) = (hues[next - 1], hues[next]);
+                    let got = mix(a.1, b.1, (place - a.0) / (b.0 - a.0));
+                    for shift in [0, 8, 16] {
+                        let of = |c: Color| (c.0 >> shift & 0xFF) as i32;
+                        assert!((of(got) - of(at(v))).abs() <= 2, "{v} of {low} to {top}");
+                    }
+                }
+            }
+            // The lowest limit there can be still leaves room for the way to it.
+            assert_eq!(heat(400.0, 400.0, &t), tones[2]);
+            assert_eq!(heat(300.0, 400.0, &t), tones[0]);
+        }
+    }
+
+    #[test]
+    fn a_line_of_temperatures_has_its_own_scale_and_gaps() {
+        let p = [pt(0, 450.0), pt(1, 500.0), pt(5, 600.0)];
+        let steps = [
+            (10.0, 20.0, &p[0]),
+            (20.0, 30.0, &p[1]),
+            (50.0, 60.0, &p[2]),
+        ];
+        assert_eq!(heat_scale(&steps, 950.0), (200.0, 1000.0));
+        assert_eq!(heat_scale(&[], 700.0), (200.0, 800.0));
+        let odd = [pt(0, 150.0), pt(1, 1010.0), pt(2, f64::INFINITY)];
+        let all: Vec<_> = odd.iter().map(|p| (0.0, 1.0, p)).collect();
+        assert_eq!(heat_scale(&all[..2], 950.0), (0.0, 1100.0));
+        assert_eq!(heat_scale(&all, 950.0), (0.0, 1200.0));
+
+        let plot = Rect {
+            x: 0.0,
+            y: 100.0,
+            w: 100.0,
+            h: 80.0,
+        };
+        let y = |v| heat_y(plot, (200.0, 1000.0), v);
+        assert_eq!([y(200.0), y(600.0), y(1000.0)], [180.0, 140.0, 100.0]);
+        assert_eq!([y(0.0), y(2000.0), y(f64::NAN)], [180.0, 100.0, 180.0]);
+        let runs = heat_runs(&steps, |v| v as f32, false);
+        assert_eq!(
+            runs,
+            [
+                vec![(10.0, 450.0), (15.0, 450.0), (25.0, 500.0), (30.0, 500.0)],
+                vec![(50.0, 600.0), (60.0, 600.0)],
+            ]
+        );
+        // Close together: one point with the average, or with the highest peak.
+        let high = Pt {
+            peak: 700.0,
+            ..p[1]
+        };
+        let near = [(0.0, 0.5, &p[0]), (0.5, 1.0, &high), (1.0, 5.0, &p[2])];
+        let of = |peaks| heat_runs(&near, |v| v as f32, peaks);
+        let ends = |a, b| vec![vec![(0.0, a), (0.5, a), (3.0, b), (5.0, b)]];
+        assert_eq!(of(false), ends(475.0, 600.0));
+        assert_eq!(of(true), ends(700.0, 600.0));
+
+        // A slow wave needs few points, and is still where it was.
+        let wave: Vec<_> = (0..700)
+            .map(|i| (i as f32, 50.0 + 40.0 * (i as f32 / 60.0).sin()))
+            .collect();
+        let few = straightened(&wave);
+        assert!(few.len() < 120, "{}", few.len());
+        for (x, y) in wave {
+            let i = few.partition_point(|p| p.0 < x).max(1);
+            let (a, b) = (few[i - 1], few[i]);
+            let at = a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0);
+            assert!((at - y).abs() < 0.4, "{x}: {at} for {y}");
+        }
+    }
+
     #[test]
     fn corners_are_rounded_only_where_there_is_room() {
         let step = [(0.0, 10.0), (20.0, 10.0), (20.0, 30.0), (40.0, 30.0)];
@@ -1457,15 +1770,39 @@ mod tests {
         for (name, pts, step) in &lists {
             let s = scale(pts, Measure::Cpu);
             let (mut whole, mut graph_only) = (Vec::new(), Vec::new());
-            for frame in 0..220 {
+            let plot = plot_rect(graph);
+            let wide = plot.w / pts.len() as f32;
+            let warm: Vec<Pt> = (0..pts.len() as i64)
+                .map(|i| Pt {
+                    peak: 800.0,
+                    // Up and down eight times: heat does not jump.
+                    ..pt(
+                        i,
+                        600.0 + 200.0 * (i as f64 / pts.len() as f64 * 50.0).sin(),
+                    )
+                })
+                .collect();
+            let steps: Vec<_> = (warm.iter().enumerate())
+                .map(|(i, p)| (plot.x + i as f32 * wide, plot.x + (i + 1) as f32 * wide, p))
+                .collect();
+            let mut line_only = Vec::new();
+            for frame in 0..440 {
+                // Every other frame has the line, so both see the same load of the PC.
+                let line = frame % 2 == 1;
                 let start = Instant::now();
                 g.begin(t.bg_top);
                 let drawing = Instant::now();
                 draw(&mut g, graph, pts, &s, Measure::Cpu, *step, &t);
                 let drawn = drawing.elapsed();
+                if line {
+                    let scale = heat_scale(&steps, 950.0);
+                    draw_temp(&mut g, graph, &steps, scale, 950.0, *step > 1, &t);
+                }
                 assert!(!g.end());
                 // The first frames build caches.
-                if frame >= 20 {
+                if frame >= 40 && line {
+                    line_only.push(start.elapsed().as_secs_f64() * 1e3);
+                } else if frame >= 40 {
                     whole.push(start.elapsed().as_secs_f64() * 1e3);
                     graph_only.push(drawn.as_secs_f64() * 1e3);
                 }
@@ -1478,6 +1815,10 @@ mod tests {
                 whole[whole.len() * 95 / 100],
                 median(graph_only)
             );
+            // The quarter that other programs disturbed least.
+            line_only.sort_by(f64::total_cmp);
+            let more = line_only[line_only.len() / 4] - whole[whole.len() / 4];
+            println!("    with a line of temperatures: {more:.2} ms more");
         }
     }
 }

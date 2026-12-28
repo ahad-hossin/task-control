@@ -132,7 +132,7 @@ pub struct Layout {
     pub headline: Rect,
     /// `graph::plot_rect` gives the part with the plot.
     pub graph: Rect,
-    /// Between the graph and the time labels. Without height while `strip::shown` is false.
+    /// Scale of the temperature, left of the graph. Without width while there is none.
     pub strip: Rect,
     pub time_labels: Rect,
     /// Per-core or device button and facts, on the line that the range buttons end.
@@ -841,7 +841,7 @@ impl Monitor {
         let banners = self.banners();
         let overview = timebar::overview_shown(self);
         let l = layout(r.w, r.h, banners.len(), overview);
-        let mut l = l.with(strip::shown(self));
+        let mut l = l.with(!self.per_core() && strip::has_scale(self));
         // The text under a wrong date needs a line of its own.
         let room = timebar::error_room(self).min(l.list.h);
         l.search.y += room;
@@ -863,7 +863,6 @@ impl Monitor {
             }
             self.draw_graph(g, ui, t);
             badges::draw(self, g, ui, l.graph, t);
-            strip::draw(self, g, ui, l.strip, t);
         }
         let left = timebar::draw(self, g, ui, l.time_controls, t);
         let facts = rect(
@@ -1090,7 +1089,15 @@ impl Monitor {
         let r = self.layout.graph;
         let (pts, step, measure) = self.picture();
         let scale = graph::scale(pts, measure);
-        graph::draw(g, r, pts, &scale, measure, step, t);
+        let heat = (measure == Measure::Temp).then(|| strip::critical(self, self.view.device));
+        match heat {
+            Some(critical) => graph::draw_heat(g, r, pts, &scale, critical, step, t),
+            None if strip::shown(self) => {
+                graph::draw_plain(g, r, pts, &scale, measure, step, t);
+            }
+            None => graph::draw(g, r, pts, &scale, measure, step, t),
+        }
+        strip::draw(self, g, self.layout.strip, t);
         let plot = graph::plot_rect(r);
         let (from, to) = self.span();
         // A dot where the line is now.
@@ -1098,7 +1105,8 @@ impl Monitor {
         if let (Some(p), Range::Live(_)) = (last.filter(|p| end_of(p) >= to), self.view.range) {
             let y = plot.y + plot.h - scale.y(p.avg) * plot.h;
             let dot = rect(plot.x + plot.w - 2.5, y - 2.5, 5.0, 5.0);
-            g.rrect(dot, 2.5, Some(t.accent), None);
+            let color = heat.map_or(t.accent, |critical| graph::heat(p.avg, critical, t));
+            g.rrect(dot, 2.5, Some(color), None);
         }
         ui.add(Widget {
             action: timebar::PIN,
@@ -1139,7 +1147,10 @@ impl Monitor {
             Measure::Power => "Power use",
         };
         let value = self.current().map(|v| value_text(measure, v));
-        let value = value.unwrap_or("unknown".into());
+        let mut value = value.unwrap_or("unknown".into());
+        if let Some(temp) = strip::text(self).filter(|_| strip::shown(self)) {
+            value = format!("{value}, {temp}");
+        }
         match self.device_name() {
             Some(name) => format!("{what} of {name}: {value}"),
             None => format!("{what}: {value}"),
@@ -1326,15 +1337,19 @@ impl Monitor {
     /// The buttons at the left of the details line, if the tab has any. Returns where the rest
     /// of the line starts.
     fn draw_button(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
-        let x = self.draw_choice(g, ui, r, t);
+        let mut x = self.draw_choice(g, ui, r, t);
         let special = matches!(self.view.measure, Measure::Temp | Measure::Power);
-        let Some((id, text)) = power::button(self).filter(|_| special) else {
+        if let Some((id, text)) = power::button(self).filter(|_| special) {
+            let w = parts::plain_width(g, text).min((r.w * 0.45).max(120.0));
+            let at = rect(x - 8.0, r.y, w, r.h);
+            parts::plain(g, ui, id, at, text, None, text, t);
+            x = at.x + w + 8.0;
+        }
+        if self.per_core() {
             return x;
-        };
-        let w = parts::plain_width(g, text).min((r.w * 0.45).max(120.0));
-        let at = rect(x - 8.0, r.y, w, r.h);
-        parts::plain(g, ui, id, at, text, None, text, t);
-        at.x + w + 8.0
+        }
+        let room = rect(x, r.y, (r.x + r.w - x).max(0.0), r.h);
+        strip::draw_fact(self, g, ui, room, t)
     }
 
     /// Use and size of all page files together.
@@ -1871,12 +1886,14 @@ fn draw_banners(g: &mut Gfx, ui: &mut Ui, r: Rect, all: &[(u32, String)], t: &Th
 // --- Layout ---
 
 impl Layout {
-    /// Makes room for the temperature strip. The graph gives it up.
-    fn with(mut self, strip: bool) -> Layout {
+    /// Makes room for the scale of the temperature. The graph gives it up.
+    fn with(mut self, scale: bool) -> Layout {
+        const WIDE: f32 = 44.0;
         let g = &mut self.graph;
-        if strip {
-            g.h -= 12.0;
-            self.strip = rect(g.x, g.y + g.h, g.w, 12.0);
+        if scale {
+            self.strip = rect(g.x, g.y, WIDE, g.h);
+            g.x += WIDE;
+            g.w = (g.w - WIDE).max(0.0);
         }
         self
     }
