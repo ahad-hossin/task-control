@@ -37,6 +37,7 @@ use crate::db::pick_level;
 use crate::model::*;
 use crate::recorder::{lock, Query, Reply};
 use crate::rollup::reconstruct;
+use crate::ui::axis::Axis;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::graph::{self, Pt};
 use crate::ui::kit::{self, edge, faded, font, rect, Look};
@@ -142,33 +143,15 @@ pub fn period_range(p: Period, now: i64, bounds: Option<(i64, i64)>) -> (i64, i6
     (now.saturating_sub(secs), now)
 }
 
-/// The part of `range` between `x0` and `x1` on a graph `width` wide, in either order. The ends
-/// may lie outside. `None` for a drag so short that it is a click, or with no part of it inside.
-pub fn zoom(range: (i64, i64), x0: f32, x1: f32, width: f32) -> Option<(i64, i64)> {
+/// The part of `axis` between `x0` and `x1` on it, in either order. The ends may lie outside.
+/// `None` for a drag so short that it is a click, or with no part of it inside.
+pub fn zoom(axis: &Axis, x0: f32, x1: f32) -> Option<(i64, i64)> {
     if (x1 - x0).abs() < CLICK {
         return None;
     }
-    let (a, b) = (x0.min(x1).max(0.0), x0.max(x1).min(width));
-    let part = slider_to_range(range, (a.into(), b.into()), width.into());
-    (a < b).then(|| within(range, part))
-}
-
-/// The times at two places on a slider `w` wide that stands for `whole`.
-pub fn slider_to_range(whole: (i64, i64), x: (f64, f64), w: f64) -> (i64, i64) {
-    let len = whole.1 as f64 - whole.0 as f64;
-    let at = |x: f64| {
-        whole
-            .0
-            .saturating_add((x / w.max(1.0) * len).round() as i64)
-    };
-    (at(x.0), at(x.1))
-}
-
-/// Where `range` begins and ends on that slider.
-pub fn range_to_slider(whole: (i64, i64), range: (i64, i64), w: f64) -> (f64, f64) {
-    let len = (whole.1 as f64 - whole.0 as f64).max(1.0);
-    let at = |t: i64| ((t as f64 - whole.0 as f64) / len).clamp(0.0, 1.0) * w;
-    (at(range.0), at(range.1))
+    let (a, b) = (x0.min(x1).max(0.0), x0.max(x1).min(axis.width() as f32));
+    let at = |x: f32| axis.time(x.into()).round() as i64;
+    (a < b).then(|| within(axis.range(), (at(a), at(b))))
 }
 
 /// `part` moved and stretched so that it is not too short and lies in `whole`.
@@ -236,6 +219,16 @@ struct Form {
     error: Option<(u32, &'static str)>,
 }
 
+/// How fine the points are that were asked for.
+#[derive(Clone, Copy, Debug)]
+struct Fit {
+    level: Level,
+    /// Seconds per point.
+    secs: f64,
+    /// Questions before this one for the same picture.
+    round: u8,
+}
+
 /// What the time bar keeps between frames: `Monitor::timebar`.
 pub struct State {
     period: Period,
@@ -247,10 +240,12 @@ pub struct State {
     /// Give this widget the focus with the next frame.
     focus: Option<u32>,
 
-    /// The question for the graph that has not been answered. The level is `None` for the bounds.
-    pending: Option<(u64, Option<Level>)>,
+    /// The question for the graph that has not been answered: `None` for the bounds.
+    pending: Option<(u64, Option<Fit>)>,
     /// The same for the points in `back`.
-    mini: Option<(u64, Level)>,
+    mini: Option<(u64, Fit)>,
+    /// The oldest time per level, as the database said it last.
+    oldest: [Option<i64>; 3],
     /// `set_view` is called with the answer already on its way.
     settled: bool,
     /// Level of the points on the graph.
@@ -296,6 +291,7 @@ impl Default for State {
             focus: None,
             pending: None,
             mini: None,
+            oldest: [None; 3],
             settled: false,
             level: Level::S1,
             missing: false,
@@ -370,7 +366,14 @@ pub fn load(m: &mut Monitor) {
 }
 
 fn ask_bounds(m: &mut Monitor) {
-    match m.ask(Part::Timebar, Query::Bounds) {
+    // "All time" begins with the first value of what is shown, not with the first row.
+    let (measure, device) = (m.view.measure, m.view.device);
+    let query = if grows(&m.timebar) {
+        Query::BoundsOf { measure, device }
+    } else {
+        Query::Bounds
+    };
+    match m.ask(Part::Timebar, query) {
         Some(id) => m.timebar.pending = Some((id, None)),
         None => failed(m),
     }
@@ -378,6 +381,7 @@ fn ask_bounds(m: &mut Monitor) {
 
 /// Asks for what the ring does not have and takes the rest from there.
 fn ask_points(m: &mut Monitor, oldest: [Option<i64>; 3]) {
+    m.timebar.oldest = oldest;
     let width = plot_rect(m.layout.graph).w;
     m.timebar.pending = None;
     m.timebar.asked = (m.now(), width);
@@ -385,8 +389,8 @@ fn ask_points(m: &mut Monitor, oldest: [Option<i64>; 3]) {
         (m.timebar.level, m.timebar.missing) = (Level::S1, false);
         (m.timebar.note, m.timebar.retry) = (None, (0, 0));
     } else {
-        match ask_graph(m, m.visible(), width, oldest) {
-            Some((id, level)) => m.timebar.pending = Some((id, Some(level))),
+        match ask_graph(m, m.visible(), width) {
+            Some((id, fit)) => m.timebar.pending = Some((id, Some(fit))),
             None => failed(m),
         }
     }
@@ -396,27 +400,87 @@ fn ask_points(m: &mut Monitor, oldest: [Option<i64>; 3]) {
     if in_ring(m, span.0) {
         set_mini(m, Vec::new(), Level::S1);
     } else {
-        m.timebar.mini = ask_graph(m, span, m.timebar.track.w, oldest);
+        m.timebar.mini = ask_graph(m, span, m.timebar.track.w);
     }
 }
 
-fn ask_graph(
-    m: &mut Monitor,
-    (from, to): (i64, i64),
-    width: f32,
-    oldest: [Option<i64>; 3],
-) -> Option<(u64, Level)> {
-    let level = pick_level(from, to, oldest);
+/// Asks for the points of a range, `width` wide, whose breaks are not known yet.
+fn ask_graph(m: &mut Monitor, (from, to): (i64, i64), width: f32) -> Option<(u64, Fit)> {
+    let level = pick_level(from, to, m.timebar.oldest);
+    let width = width.max(1.0);
+    let fit = Fit {
+        level,
+        secs: ((to - from) as f64 / f64::from(width)).max(level.secs() as f64),
+        round: 0,
+    };
     let query = Query::Graph {
         level,
         // The step that `from` lies in began before it.
         from: from - from.rem_euclid(level.secs()),
         to,
-        buckets: width.max(1.0) as u32,
+        buckets: width as u32,
         measure: m.view.measure,
         device: m.view.device,
     };
-    Some((m.ask(Part::Timebar, query)?, level))
+    Some((m.ask(Part::Timebar, query)?, fit))
+}
+
+/// Asks again, only for the stretches with data, when the answer `pts` shows that breaks leave
+/// them much more room than was thought. `None` when the points are fine enough.
+///
+/// shortcut: one level for all stretches. A short one from before the seconds that are kept makes
+/// all of them minutes; give each stretch its own level if that is ever seen.
+fn ask_finer(
+    m: &mut Monitor,
+    (from, to): (i64, i64),
+    width: f32,
+    fit: Fit,
+    pts: &[Pt],
+) -> Option<(u64, Fit)> {
+    if fit.round >= 3 {
+        return None;
+    }
+    let mark = |t| Pt { t, ..Pt::default() };
+    let mut all = vec![mark(from)];
+    all.extend(pts.iter().map(|p| Pt {
+        t: p.t.max(from),
+        ..*p
+    })); // the step it starts in
+    all.push(mark(to));
+    let axis = Axis::of(&all, fit.level.secs(), width)?;
+    axis.breaks().next()?;
+    let parts = axis.parts();
+    let first = parts.iter().find(|p| !p.empty)?.from;
+    let secs: i64 = parts
+        .iter()
+        .filter(|p| !p.empty)
+        .map(|p| p.to - p.from)
+        .sum();
+    let level = pick_level(first, first + secs, m.timebar.oldest);
+    let next = Fit {
+        level,
+        secs: axis.per_px.max(level.secs() as f64),
+        round: fit.round + 1,
+    };
+    if next.secs * 1.3 >= fit.secs {
+        return None;
+    }
+    let mut asked: Vec<(i64, i64, u32)> = Vec::new();
+    for (i, p) in parts.iter().enumerate().filter(|(_, p)| !p.empty) {
+        // A point says when it began and how much it has, not when the last second of that was.
+        let end = parts
+            .get(i + 1)
+            .map_or(to, |b| b.to.min(p.to + fit.secs.ceil() as i64));
+        let begin = p.from - p.from.rem_euclid(level.secs());
+        let many = (end - begin) as f64 / next.secs;
+        asked.push((begin, end, many.ceil().max(1.0) as u32));
+    }
+    let (measure, device) = (m.view.measure, m.view.device);
+    let job = Box::new(move |db: &mut crate::db::Db| {
+        let pts = db.graph_parts(level, &asked, measure, device)?;
+        Ok(Reply::Graph(pts))
+    });
+    Some((m.ask_db(Part::Timebar, job)?, next))
 }
 
 fn set_mini(m: &mut Monitor, pts: Vec<Pt>, level: Level) {
@@ -509,21 +573,33 @@ pub fn on_reply(m: &mut Monitor, id: u64, reply: Reply) -> bool {
         look(m);
         return wanted;
     }
-    if let Some((_, level)) = st.mini.filter(|q| q.0 == id) {
+    if let Some((_, fit)) = st.mini.filter(|q| q.0 == id) {
         st.mini = None;
         match reply {
-            Reply::Graph(pts) => set_mini(m, pts, level),
+            Reply::Graph(pts) => {
+                let (whole, wide) = (span(m), m.timebar.track.w);
+                m.timebar.mini = ask_finer(m, whole, wide, fit, &pts);
+                if m.timebar.mini.is_some() {
+                    return false;
+                }
+                set_mini(m, pts, fit.level);
+            }
             _ => no_mini(m),
         }
         return true;
     }
-    let Some((_, level)) = st.pending.filter(|q| q.0 == id) else {
+    let Some((_, fit)) = st.pending.filter(|q| q.0 == id) else {
         return false; // a later question has taken its place
     };
-    match (reply, level) {
+    match (reply, fit) {
         (Reply::Bounds(bounds), None) => {
             if grows(st) {
-                let oldest = bounds.iter().flatten().map(|b| b.0).min();
+                // A row of 5 minutes begins before the first value in it, which a finer one has.
+                let mut oldest = bounds[2].map(|b| b.0);
+                for (b, secs) in [(bounds[1], 300), (bounds[0], 60)] {
+                    let near = |t: &i64| oldest.is_none_or(|o| *t < o + secs);
+                    oldest = b.map(|b| b.0).filter(near).or(oldest);
+                }
                 let newest = bounds.iter().flatten().map(|b| b.1).max();
                 let now = m.now();
                 let (from, to) = period_range(Period::AllTime, now, oldest.zip(newest));
@@ -533,11 +609,17 @@ pub fn on_reply(m: &mut Monitor, id: u64, reply: Reply) -> bool {
             }
             ask_points(m, bounds.map(|b| b.map(|b| b.0)));
         }
-        (Reply::Graph(pts), Some(level)) => {
-            (st.pending, st.level, st.worked) = (None, level, true);
-            st.missing = false;
+        (Reply::Graph(pts), Some(fit)) => {
+            st.worked = true;
+            let width = plot_rect(m.layout.graph).w;
+            if let Some((id, fit)) = ask_finer(m, m.visible(), width, fit, &pts) {
+                m.timebar.pending = Some((id, Some(fit)));
+                return false;
+            }
+            let st = &mut m.timebar;
+            (st.pending, st.level, st.missing) = (None, fit.level, false);
             (st.note, st.retry) = (None, (0, 0));
-            m.set_points(pts, level.secs());
+            m.set_points(pts, fit.level.secs());
         }
         _ => failed(m),
     }
@@ -780,6 +862,30 @@ fn span(m: &Monitor) -> (i64, i64) {
     m.timebar.back.as_ref().map_or(m.visible(), |b| b.span)
 }
 
+/// The times on the slider, which begin at the left end of `State::track`.
+fn slider_axis(m: &Monitor) -> Axis {
+    let w = m.timebar.track.w;
+    let axis = match &m.timebar.back {
+        Some(b) => Axis::of(&b.pts, b.step, w),
+        None => Axis::of(m.points(), m.timebar.level.secs(), w),
+    };
+    // While points are on their way, those there are of another range.
+    let axis = axis.filter(|a| a.range() == span(m));
+    axis.unwrap_or_else(|| Axis::plain(span(m), w))
+}
+
+/// Seconds that the edge `grip` of `part`, or its start, moves by with `dx` on the axis. At least
+/// one if `dx` is not 0.
+fn seconds(axis: &Axis, part: (i64, i64), grip: Grip, dx: f64) -> i64 {
+    let edge = if grip == Grip::Right { part.1 } else { part.0 };
+    let by = axis.time(axis.x(edge) + dx).round() as i64 - edge;
+    match dx {
+        _ if dx < 0.0 => by.min(-1),
+        _ if dx > 0.0 => by.max(1),
+        _ => 0,
+    }
+}
+
 /// Lets the graph follow the frame that is being dragged, one answer at a time.
 fn drive(m: &mut Monitor) {
     if let Some(Drag::Frame { range, .. }) = m.timebar.drag {
@@ -921,10 +1027,12 @@ fn act(m: &mut Monitor, action: u32) {
             set_pin(m, newest.filter(|_| m.view.pinned.is_none()));
         }
         SLIDER if !repeated => {
-            let (from, to) = m.visible();
-            let quarter = (to - from) / 4;
+            let (part, axis) = (m.visible(), slider_axis(m));
+            let quarter = (axis.x(part.1) - axis.x(part.0)) / 4.0;
+            let from = part.0 + seconds(&axis, part, Grip::Left, quarter);
+            let to = part.1 + seconds(&axis, part, Grip::Right, -quarter);
             m.timebar.moves += 1;
-            settle(m, (from + quarter, to - quarter));
+            settle(m, (from, to));
         }
         _ => {
             let at = action
@@ -965,8 +1073,7 @@ fn graph_seen(m: &Monitor) -> bool {
 }
 
 fn mouse_move(m: &mut Monitor, x: f32, y: f32) -> bool {
-    let whole = span(m);
-    let wide = m.timebar.track.w;
+    let axis = m.timebar.sliding().then(|| slider_axis(m));
     match &mut m.timebar.drag {
         Some(Drag::Select { x: at, .. }) => {
             *at = x;
@@ -979,8 +1086,9 @@ fn mouse_move(m: &mut Monitor, x: f32, y: f32) -> bool {
             start,
             range,
         }) => {
-            let (a, b) = slider_to_range(whole, (0.0, (x - *x0).into()), wide.into());
-            *range = moved(whole, *start, *grip, b - a);
+            let axis = axis.expect("the frame is dragged");
+            let by = seconds(&axis, *start, *grip, (x - *x0).into());
+            *range = moved(axis.range(), *start, *grip, by);
             drive(m);
             return true;
         }
@@ -1051,10 +1159,15 @@ fn mouse_down(m: &mut Monitor, x: f32, y: f32) -> bool {
     let near = ((b - a) / 3.0).min(8.0);
     let grip = if x < a - near || x > b + near {
         // Beside the frame: it comes to the pointer.
-        let track = m.timebar.track;
-        let at = f64::from(x - track.x);
-        let mid = slider_to_range(whole, (at, at), track.w.into()).0;
-        start = moved(whole, start, Grip::All, mid - (start.0 + start.1) / 2);
+        let axis = slider_axis(m);
+        let mid = (axis.x(start.0) + axis.x(start.1)) / 2.0;
+        let by = f64::from(x - m.timebar.track.x) - mid;
+        start = moved(
+            whole,
+            start,
+            Grip::All,
+            seconds(&axis, start, Grip::All, by),
+        );
         Grip::All
     } else if x < a + near {
         Grip::Left
@@ -1091,9 +1204,7 @@ fn mouse_up(m: &mut Monitor, x: f32, y: f32) -> bool {
                 x0
             };
             // What is on the graph, which may still be the picture before.
-            let step = m.timebar.level.secs();
-            let shown = graph::time_range(m.points(), step).unwrap_or(m.visible());
-            if let Some(part) = zoom(shown, start - plot.x, x - plot.x, plot.w) {
+            if let Some(part) = zoom(&m.axis(), start - plot.x, x - plot.x) {
                 show_part(m, part);
             }
             true
@@ -1181,18 +1292,19 @@ fn graph_key(m: &mut Monitor, vk: VIRTUAL_KEY, ctrl: bool) -> bool {
 
 fn slider_key(m: &mut Monitor, vk: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
     let (whole, now) = (span(m), m.visible());
-    let len = now.1 - now.0;
-    let by = match vk {
-        VK_LEFT => -(len / 10).max(1),
-        VK_RIGHT => (len / 10).max(1),
-        VK_HOME => whole.0 - now.1,
-        VK_END => whole.1 - now.0,
-        _ => return false,
-    };
     let grip = match (ctrl, shift) {
         (true, _) => Grip::Left,
         (_, true) => Grip::Right,
         _ => Grip::All,
+    };
+    let axis = slider_axis(m);
+    let tenth = (axis.x(now.1) - axis.x(now.0)) / 10.0;
+    let by = match vk {
+        VK_LEFT => seconds(&axis, now, grip, -tenth),
+        VK_RIGHT => seconds(&axis, now, grip, tenth),
+        VK_HOME => whole.0 - now.1,
+        VK_END => whole.1 - now.0,
+        _ => return false,
     };
     let part = moved(whole, now, grip, by);
     if part != now {
@@ -1249,10 +1361,30 @@ fn pinned_text(m: &Monitor) -> Option<String> {
 
 /// What a screen reader says for the graph after its name.
 pub fn spoken(m: &Monitor) -> String {
-    match pinned_text(m) {
-        Some(pinned) => format!("{}, pinned at {pinned}", range_text(m)),
-        None => range_text(m),
+    let mut text = range_text(m);
+    if let Some(pinned) = pinned_text(m) {
+        text = format!("{text}, pinned at {pinned}");
     }
+    for hole in m.axis().breaks() {
+        text = format!("{text}. Nothing recorded, {}", from_to(m, hole));
+    }
+    text
+}
+
+fn from_to(m: &Monitor, (from, to): (i64, i64)) -> String {
+    format!("{} to {}", when(m, from, false), when(m, to, false))
+}
+
+/// From and to of the stretch without data that `t` lies in.
+fn hole_at(m: &Monitor, t: i64) -> (i64, i64) {
+    let (from, to) = m.axis().range();
+    let data = || m.points().iter().filter(|p| p.n > 0);
+    let step = m.timebar.level.secs();
+    let ends = data()
+        .filter(|p| p.t <= t)
+        .map(|p| p.t + i64::from(p.n).max(step));
+    let next = data().map(|p| p.t).filter(|n| *n > t).min();
+    (ends.max().unwrap_or(from), next.unwrap_or(to))
 }
 
 /// What the tooltip says under the time, besides the apps: names and values at the time `t`.
@@ -1414,8 +1546,9 @@ fn draw_return(g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
 /// Left and right edge of the frame around `part`, never too thin to be grabbed.
 fn frame_px(m: &Monitor, part: (i64, i64)) -> (f32, f32) {
     let track = m.timebar.track;
-    let (a, b) = range_to_slider(span(m), part, track.w.into());
-    let (a, b) = (a as f32, b as f32);
+    let axis = slider_axis(m);
+    let at = |t: i64| (axis.x(t) as f32).clamp(0.0, track.w);
+    let (a, b) = (at(part.0), at(part.1));
     let wide = (b - a).max(12.0).min(track.w);
     let a = ((a + b - wide) / 2.0).clamp(0.0, track.w - wide);
     (track.x + a, track.x + a + wide)
@@ -1786,7 +1919,12 @@ fn draw_tooltip(m: &Monitor, g: &mut Gfx, h: &Hover, x: f32, r: Rect, t: &Theme)
             _ => "Apps on all GPUs",
         });
     let footer = tip.others.is_some() || (rows == TOP && row.is_none());
-    let lines = if h.gap { Vec::new() } else { lines(m, h.t) };
+    let lines = if h.gap {
+        // Whether the PC was off or only this program is not known.
+        vec![(from_to(m, hole_at(m, h.t)).into(), String::new())]
+    } else {
+        lines(m, h.t)
+    };
     let mut height = 48.0 + rows as f32 * ROW + lines.len() as f32 * LINE;
     height += if note.is_some() { 20.0 } else { 0.0 };
     height += if footer { 40.0 } else { 0.0 };
@@ -1809,10 +1947,14 @@ fn draw_tooltip(m: &Monitor, g: &mut Gfx, h: &Hover, x: f32, r: Rect, t: &Theme)
         let left = rect(at.x + PAD, y, (wide - w - 10.0).max(0.0), ROW);
         g.text(a, left, font, ink.0, Align::Left);
     };
-    let time = when(m, h.t, m.timebar.level == Level::S1);
+    let time = if h.gap {
+        "Nothing recorded".into()
+    } else {
+        when(m, h.t, m.timebar.level == Level::S1)
+    };
     // Until the row itself is known, the value is that of the point.
     let total = if h.gap {
-        "No data".into()
+        String::new()
     } else {
         let of_row = current.and(tip.total);
         let of_point = || point_text(m, h.t);
@@ -1986,7 +2128,7 @@ mod tests {
         for _ in 0..20 {
             for (q, id) in asked(rx) {
                 let answer = match q {
-                    Query::Bounds => Reply::Bounds(STORED),
+                    Query::Bounds | Query::BoundsOf { .. } => Reply::Bounds(STORED),
                     Query::Graph { from, to, .. } => {
                         graphs.push(q);
                         Reply::Graph(vec![pt(from, avg, (to - from - 20) as u32)])
@@ -2067,34 +2209,20 @@ mod tests {
 
     #[test]
     fn zooming_by_drag() {
-        let all = (0, 1000);
-        assert_eq!(zoom(all, 100.0, 300.0, 1000.0), Some((100, 300)));
-        assert_eq!(zoom(all, 300.0, 100.0, 1000.0), Some((100, 300)));
-        assert_eq!(zoom(all, 100.0, 103.0, 1000.0), None, "a click");
+        let all = &Axis::plain((0, 1000), 1000.0);
+        assert_eq!(zoom(all, 100.0, 300.0), Some((100, 300)));
+        assert_eq!(zoom(all, 300.0, 100.0), Some((100, 300)));
+        assert_eq!(zoom(all, 100.0, 103.0), None, "a click");
         // From and to the outside.
-        assert_eq!(zoom(all, -50.0, 200.0, 1000.0), Some((0, 200)));
-        assert_eq!(zoom(all, 900.0, 5000.0, 1000.0), Some((900, 1000)));
-        assert_eq!(zoom(all, -50.0, -10.0, 1000.0), None);
-        assert_eq!(zoom(all, 1010.0, 1090.0, 1000.0), None);
+        assert_eq!(zoom(all, -50.0, 200.0), Some((0, 200)));
+        assert_eq!(zoom(all, 900.0, 5000.0), Some((900, 1000)));
+        assert_eq!(zoom(all, -50.0, -10.0), None);
+        assert_eq!(zoom(all, 1010.0, 1090.0), None);
         // Never shorter than ten seconds, also at the edges.
-        assert_eq!(zoom(all, 500.0, 504.0, 1000.0), Some((497, 507)));
-        assert_eq!(zoom(all, 0.0, 5.0, 1000.0), Some((0, 10)));
-        assert_eq!(zoom(all, 995.0, 1000.0, 1000.0), Some((990, 1000)));
-        assert_eq!(zoom((0, 4), 0.0, 5.0, 1000.0), Some((0, 4)));
-    }
-
-    #[test]
-    fn slider_round_trip() {
-        for len in [300, 10_800, DAY, 30 * DAY, 365 * DAY, 20 * 365 * DAY] {
-            let whole = (T0 - len, T0);
-            for w in [24.0, 311.0, 541.5, 1700.0] {
-                for (a, b) in [(0, 1), (0, len), (len / 3, len / 2), (len - 10, len)] {
-                    let part = (whole.0 + a, whole.0 + b);
-                    let back = slider_to_range(whole, range_to_slider(whole, part, w), w);
-                    assert!((back.0 - part.0).abs() <= 1 && (back.1 - part.1).abs() <= 1);
-                }
-            }
-        }
+        assert_eq!(zoom(all, 500.0, 504.0), Some((497, 507)));
+        assert_eq!(zoom(all, 0.0, 5.0), Some((0, 10)));
+        assert_eq!(zoom(all, 995.0, 1000.0), Some((990, 1000)));
+        assert_eq!(zoom(&Axis::plain((0, 4), 1000.0), 0.0, 5.0), Some((0, 4)));
     }
 
     #[test]
@@ -2221,7 +2349,7 @@ mod tests {
         assert!(!reply(
             &mut m,
             day,
-            Reply::Graph(vec![pt(T0 - 999, 7.0, 60)])
+            Reply::Graph(vec![pt(T0 - DAY, 7.0, 86_380)])
         ));
         assert!(!reply(&mut m, now[0].1, Reply::Failed));
         assert!(!reply(&mut m, last + 100, Reply::Failed));
@@ -2230,9 +2358,9 @@ mod tests {
         assert!(reply(
             &mut m,
             last,
-            Reply::Graph(vec![pt(T0 - 999, 9.0, 60)])
+            Reply::Graph(vec![pt(T0 - DAY, 9.0, 86_380)])
         ));
-        assert_eq!(m.points()[1], pt(T0 - 999, 9.0, 60));
+        assert_eq!(m.points()[1], pt(T0 - DAY, 9.0, 86_380));
         assert!(!m.timebar.waiting());
         // A new question for the same range that fails leaves the points where they are.
         ask_bounds(&mut m);
@@ -2259,7 +2387,7 @@ mod tests {
         assert_eq!(at, [0, 2, 6, 14, 30, 62, 126, 190]);
         assert_eq!(m.timebar.note, Some("History is being opened"));
         assert!(m.points().len() > 20, "what the ring has");
-        assert!(spoken(&m).ends_with("History is being opened"));
+        assert!(spoken(&m).contains("History is being opened. Nothing recorded, "));
         serve(&mut m, &rx, 1.0);
         for t in 200..264 {
             tick(&mut m, T0 + t);
@@ -2317,7 +2445,7 @@ mod tests {
                 tick(&mut m, t);
                 for (q, id) in asked(&rx) {
                     let answer = match q {
-                        Query::Bounds => Reply::Bounds([Some((T0 - 3, t)), None, None]),
+                        Query::BoundsOf { .. } => Reply::Bounds([Some((T0 - 3, t)), None, None]),
                         _ => Reply::Graph(Vec::new()),
                     };
                     reply(&mut m, id, answer);
@@ -2667,7 +2795,7 @@ mod tests {
         reply(&mut m, id, Reply::Graph(pts.collect()));
         let p = plot(&m);
         let go = |m: &mut Monitor, s: i64| {
-            let x = p.x + s as f32 / 10_800.0 * p.w;
+            let x = m.x_at(from + s) + 0.01;
             m.on_event(&Event::MouseMove { x, y: p.y + 9.0 })
         };
         let time = |q: &(Query, u64)| match q.0 {
@@ -3021,6 +3149,9 @@ mod tests {
                 for (q, id) in asked(rx) {
                     let out = match q {
                         Query::Bounds => Reply::Bounds(db.bounds().unwrap()),
+                        Query::BoundsOf { measure, device } => {
+                            Reply::Bounds(db.bounds_of(measure, device).unwrap())
+                        }
                         Query::Graph {
                             level,
                             from,
@@ -3118,6 +3249,338 @@ mod tests {
         }
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Answers all that is asked, as the writer does. Returns the graph questions.
+    fn work(m: &mut Monitor, rx: &Receiver<WriterMsg>, db: &mut Db) {
+        for _ in 0..40 {
+            for msg in rx.try_iter().collect::<Vec<_>>() {
+                let (id, answer) = match msg {
+                    WriterMsg::Query(q, id) => (id, recorder::answer(db, &q)),
+                    WriterMsg::Db(job, id) => (id, job(db)),
+                    _ => continue,
+                };
+                reply(m, id, answer.unwrap());
+            }
+        }
+    }
+
+    /// From and to in seconds before `T0`, and whether watts and temperatures were recorded.
+    type Stretch = (i64, i64, bool);
+
+    /// A PC whose history has only these stretches. Seconds of the last three days, and minutes.
+    fn history(name: &str, parts: &[Stretch]) -> (std::path::PathBuf, Db, Vec<Row>) {
+        let dir = test_dir(name);
+        let mut db = crate::db::open(&dir).unwrap().0.unwrap();
+        let one = |t: i64, n: u32, watts: bool| {
+            let mut row = row_at(t, n, None);
+            let load = load_at(t.div_euclid(20) * 20);
+            let heat = |cold: f64| (cold + 400.0 * load) as u64;
+            row.sys.v[S_NET_TX] = Some(900 * u64::from(n));
+            if watts {
+                for (i, w) in [
+                    (S_E_CPU, 900.0),
+                    (S_E_GPU, 1500.0),
+                    (S_E_EST, 300.0),
+                    (S_E_LOSS, 90.0),
+                ] {
+                    row.sys.v[i] = Some((w * (0.3 + load)) as u64 * u64::from(n));
+                }
+                row.sys.v[S_CPU_TEMP] = Some(heat(420.0));
+                let n = u64::from(n);
+                let devs = [
+                    entry(1, &[(D_DISK_R, 90_000 * n), (D_TEMP, heat(350.0))]),
+                    entry(3, &[(D_GPU, 2000), (D_TEMP, heat(400.0))]),
+                ];
+                row.dev = pack::encode(&devs, true);
+            }
+            row
+        };
+        let mut ring = Vec::new();
+        for &(from, to, watts) in parts {
+            let (a, b) = (T0 - from, T0 - to);
+            let minutes = (a.div_euclid(60) * 60..b).step_by(60);
+            let rows: Vec<Row> = minutes.map(|t| one(t, 60, watts)).collect();
+            db.write_rows(Level::M1, &rows).unwrap();
+            let fives = (a.div_euclid(300) * 300..b).step_by(300);
+            let rows: Vec<Row> = fives.map(|t| one(t, 300, watts)).collect();
+            db.write_rows(Level::M5, &rows).unwrap();
+            if from <= 3 * DAY {
+                let rows: Vec<Row> = (a..b).map(|t| one(t, 1, watts)).collect();
+                db.write_rows(Level::S1, &rows).unwrap();
+                ring.extend(rows.into_iter().filter(|r| r.t >= T0 - 330));
+            }
+        }
+        (dir, db, ring)
+    }
+
+    /// The window on that PC.
+    fn open_on(ring: Vec<Row>) -> (Monitor, Receiver<WriterMsg>) {
+        let shared = crate::ui::monitor::tests::shared([]);
+        shared.recording.store(true, Relaxed);
+        let (tx, rx) = channel();
+        shared.writer.set(tx).ok().unwrap();
+        names(&shared);
+        lock(&shared.live).ring = ring.into();
+        (Monitor::new(shared), rx)
+    }
+
+    /// Some minutes of a first try, 34 hours of nothing, and 20 minutes with watts.
+    const TRIED: [Stretch; 2] = [(125_600, 125_300, false), (1200, 0, true)];
+
+    fn look_at(m: &mut Monitor, rx: &Receiver<WriterMsg>, db: &mut Db, what: (Measure, Period)) {
+        m.set_view(View {
+            measure: what.0,
+            ..m.view
+        });
+        choose(m, what.1);
+        work(m, rx, db);
+        assert!(!m.timebar.waiting() && m.view.measure == what.0);
+    }
+
+    /// Width of all that is not a break, as a part of the graph.
+    fn used(m: &Monitor) -> f64 {
+        let axis = m.axis();
+        let parts = axis.parts().iter().filter(|p| !p.empty);
+        parts.map(|p| p.right - p.left).sum::<f64>() / axis.width()
+    }
+
+    #[test]
+    fn no_graph_spends_its_width_on_time_without_data() {
+        let (dir, mut db, ring) = history("breaks", &TRIED);
+        let (mut m, rx) = open_on(ring);
+        // It begins with the first value of what is shown.
+        look_at(&mut m, &rx, &mut db, (Measure::Power, Period::AllTime));
+        assert_eq!(m.visible(), (T0 - 1200, T0));
+        assert_eq!((m.axis().breaks().count(), m.timebar.level), (0, Level::S1));
+        look_at(&mut m, &rx, &mut db, (Measure::Cpu, Period::AllTime));
+        assert_eq!(m.visible(), (T0 - 125_600, T0));
+        assert_eq!(
+            m.axis().breaks().collect::<Vec<_>>(),
+            [(T0 - 125_300, T0 - 1200)]
+        );
+        for period in [Period::AllTime, Period::Day1, Period::Days30] {
+            for measure in [
+                Measure::Cpu,
+                Measure::Mem,
+                Measure::Disk,
+                Measure::Gpu,
+                Measure::Net,
+                Measure::Procs,
+                Measure::Temp,
+                Measure::Power,
+            ] {
+                look_at(&mut m, &rx, &mut db, (measure, period));
+                let what = format!("{measure:?} {period:?}: {:?}", m.axis());
+                assert!(used(&m) > 0.9, "{what}");
+                // And has the points for that width: at most 3 DIPs from one to the next.
+                let points = m.points().iter().filter(|p| p.n > 0).count();
+                assert!(points as f32 > plot(&m).w / 3.0, "{points} points, {what}");
+                assert_eq!(m.timebar.level, Level::S1, "{what}");
+            }
+        }
+        // The temperature and the watts come for the same stretches.
+        assert!(strip::shown(&m));
+        let t = m.points()[300].t;
+        assert_eq!(lines(&m, t).len(), 5, "four parts and a temperature");
+        // The slider has the same axis, there and back.
+        lay_slider(&mut m);
+        let axis = slider_axis(&m);
+        assert_eq!(axis.breaks().count(), 1);
+        let track = m.timebar.track;
+        let y = track.y + 9.0;
+        let at = |part: f64| (track.x + (axis.width() * part) as f32, y);
+        drag(&mut m, at(0.0), at(0.5));
+        work(&mut m, &rx, &mut db);
+        let (from, to) = m.visible();
+        assert!((axis.x(from) - axis.width() / 2.0).abs() < 1.0, "{from}");
+        assert_eq!(to, T0);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn events_in_a_break_share_one_mark() {
+        let (dir, mut db, ring) = history("break-more", &TRIED);
+        // One event in each stretch, and three while nothing was recorded.
+        for t in [T0 - 125_500, T0 - 90_000, T0 - 50_000, T0 - 9000, T0 - 600] {
+            let sql = "INSERT INTO event(t,until,kind,key,subject,detail,n,read)
+                       VALUES(?1,?1,1,'k','x','',1,0)";
+            db.conn().execute(sql, [t]).unwrap();
+        }
+        let (mut m, rx) = open_on(ring);
+        look_at(&mut m, &rx, &mut db, (Measure::Cpu, Period::AllTime));
+        let axis = m.axis();
+        badges::load(&mut m, axis.width() as f32);
+        work(&mut m, &rx, &mut db);
+        let marks = badges::known(&m);
+        assert_eq!(marks, [(T0 - 125_500, 1), (T0 - 9000, 3), (T0 - 600, 1)]);
+        let hole = *axis.parts().iter().find(|p| p.empty).unwrap();
+        assert_eq!(axis.mark(marks[1].0), (hole.left + hole.right) / 2.0);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_break_can_be_pointed_at() {
+        let (dir, mut db, ring) = history("break-mouse", &TRIED);
+        let (mut m, rx) = open_on(ring);
+        look_at(&mut m, &rx, &mut db, (Measure::Cpu, Period::AllTime));
+        let p = plot(&m);
+        let hole = *m.axis().parts().iter().find(|p| p.empty).unwrap();
+        let mid = p.x + ((hole.left + hole.right) / 2.0) as f32;
+        m.on_event(&Event::MouseMove {
+            x: mid,
+            y: p.y + 9.0,
+        });
+        let h = m.timebar.hover.as_ref().unwrap();
+        assert!(h.gap);
+        assert_eq!(hole_at(&m, h.t), (T0 - 125_300, T0 - 1200));
+        let text = from_to(&m, hole_at(&m, h.t));
+        assert!(spoken(&m).ends_with(&format!(". Nothing recorded, {text}")));
+        // Nothing to pin there; the keys go over it.
+        drag(&mut m, (mid, p.y + 9.0), (mid, p.y + 9.0));
+        assert_eq!(m.view.pinned, None);
+        set_pin(&mut m, Some(T0 - 1200));
+        assert!(press(&mut m, GRAPH, VK_LEFT, false, false));
+        assert!((T0 - 125_310..T0 - 125_290).contains(&m.view.pinned.unwrap()));
+        set_pin(&mut m, None);
+        // Selecting from before it to behind it.
+        let left = p.x + hole.left as f32 - 9.0;
+        drag(&mut m, (left, p.y + 9.0), (p.x + p.w / 2.0, p.y + 9.0));
+        let (from, to) = m.visible();
+        assert!(
+            (T0 - 125_330..T0 - 125_300).contains(&from),
+            "{}",
+            from - T0
+        );
+        assert!((T0 - 850..T0 - 700).contains(&to), "{}", to - T0);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn odd_histories() {
+        let hour = 3600;
+        // Recording paused two hours ago; two nights; one row; the ring empty in all of them.
+        let cases: [(&str, &[Stretch], Period, usize); 4] = [
+            ("paused", &[(20 * hour, 2 * hour, true)], Period::Day1, 2),
+            (
+                "nights",
+                &[
+                    (60 * hour, 48 * hour, true),
+                    (36 * hour, 24 * hour, true),
+                    (12 * hour, 0, true),
+                ],
+                Period::Days3,
+                3,
+            ),
+            ("single", &[(9 * hour, 9 * hour - 1, true)], Period::Day1, 2),
+            ("other", &[(9 * hour, 8 * hour, false)], Period::Day1, 2),
+        ];
+        for (name, parts, period, breaks) in cases {
+            let (dir, mut db, ring) = history(name, parts);
+            let (mut m, rx) = open_on(ring);
+            push(&m, unknown_row(T0 - 1));
+            m.on_event(&Event::Tick);
+            look_at(&mut m, &rx, &mut db, (Measure::Cpu, period));
+            assert_eq!(m.axis().breaks().count(), breaks, "{name}");
+            assert!(name == "single" || used(&m) > 0.85, "{name}");
+            let points = m.points().iter().filter(|p| p.n > 0).count();
+            assert!(
+                points > 200 || name == "single" && points == 1,
+                "{name}: {points}"
+            );
+            drop(db);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A second in which nothing is known.
+    fn unknown_row(t: i64) -> Row {
+        Row {
+            t,
+            sys: SysVals {
+                n: 1,
+                ..SysVals::default()
+            },
+            dev: pack::encode(&[], true),
+            apps: pack::encode(&[], true),
+        }
+    }
+
+    /// Every tab with "All", "1 day" and "1 month", on a PC that was tried two days ago, and on one
+    /// that is off at night and was off for a long weekend.
+    #[test]
+    #[ignore = "writes pictures to the temp folder"]
+    fn breaks_visual() {
+        let tag = std::env::var("BREAKS_TAG").unwrap_or("after".into());
+        let dark = resolve(Mode::Dark, Accent::Teal);
+        let hour = 3600;
+        let days = (0..9i64).rev().filter(|d| !(3..6).contains(d));
+        let used: Vec<_> = days
+            .map(|d| (d * DAY + 10 * hour, (d * DAY - 2 * hour).max(0), true))
+            .collect();
+        for (pc, parts) in [("tried", &TRIED[..]), ("used", &used[..])] {
+            let (dir, mut db, ring) = history(&format!("breaks-{pc}"), parts);
+            let (mut m, rx) = open_on(ring);
+            for (measure, tab) in [
+                (Measure::Cpu, "cpu"),
+                (Measure::Mem, "mem"),
+                (Measure::Disk, "disk"),
+                (Measure::Gpu, "gpu"),
+                (Measure::Net, "net"),
+                (Measure::Procs, "procs"),
+                (Measure::Temp, "temp"),
+                (Measure::Power, "power"),
+            ] {
+                for (period, range) in [
+                    (Period::AllTime, "all"),
+                    (Period::Day1, "day"),
+                    (Period::Days30, "month"),
+                ] {
+                    look_at(&mut m, &rx, &mut db, (measure, period));
+                    let name = format!("breaks-{tag}-{pc}-{tab}-{range}");
+                    picture(&name, &mut m, DEFAULT, 100, &dark, |m| {
+                        work(m, &rx, &mut db)
+                    });
+                }
+            }
+            // The pointer on a break, and a time without a value.
+            look_at(&mut m, &rx, &mut db, (Measure::Cpu, Period::AllTime));
+            let mid = |m: &Monitor| {
+                let part = *m.axis().parts().iter().find(|p| p.empty).unwrap();
+                plot(m).x + ((part.left + part.right) / 2.0) as f32
+            };
+            picture(
+                &format!("breaks-{tag}-{pc}-hover"),
+                &mut m,
+                DEFAULT,
+                100,
+                &dark,
+                |m| {
+                    work(m, &rx, &mut db);
+                    let (x, y) = (mid(m), plot(m).y + 60.0);
+                    m.on_event(&Event::MouseMove { x, y });
+                },
+            );
+            m.set_view(View {
+                measure: Measure::Power,
+                range: Range::Fixed(T0 - 125_600, T0 - 125_300),
+                ..m.view
+            });
+            work(&mut m, &rx, &mut db);
+            picture(
+                &format!("breaks-{tag}-{pc}-empty"),
+                &mut m,
+                DEFAULT,
+                100,
+                &dark,
+                |m| work(m, &rx, &mut db),
+            );
+            drop(db);
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// CPU time of this thread so far, from its cycles: `GetThreadTimes` counts whole clock ticks,

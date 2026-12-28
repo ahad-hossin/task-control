@@ -9,8 +9,9 @@
 //! - **Points.** `points` are the ones on the graph, kept up to date from the live ring at each
 //!   tick. The ring holds 5 minutes; for more, the time bar asks the database and hands the
 //!   answer to `set_points`. New rows are then added to that.
-//! - **Time and place.** `visible` is the range asked for. `x_at` and `time_at` go between a time
-//!   and a place on the graph; `time_at` gives nothing while the per-core view hides the graph.
+//! - **Time and place.** `visible` is the range asked for. `axis` says where each time is on the
+//!   graph: long stretches without data are narrow. `x_at` and `time_at` use it; `time_at` gives
+//!   nothing while the per-core view hides the graph.
 //! - **Queries.** `ask` sends one and returns its request ID. The answer comes to `on_reply` of
 //!   the part that asked, also when it is no longer wanted: compare the ID with the last one.
 //! - **IDs.** Widgets and actions are numbered from `MONITOR_IDS`, `TIMEBAR_IDS` and `LIST_IDS`.
@@ -47,6 +48,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use crate::model::*;
 use crate::pack;
 use crate::recorder::{lock, DbJob, Details, Notice, Query, Reply, Shared, DEV_DISK, DEV_GPU};
+use crate::ui::axis::Axis;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::graph::{self, Pt, Scale};
 use crate::ui::kit::{edge, faded, font, rect};
@@ -179,6 +181,8 @@ pub struct Monitor {
     pts: Vec<Pt>,
     /// Seconds per database row of `pts`.
     step: i64,
+    /// Seconds that a new row may be away from the point it is added to.
+    bucket: i64,
     /// Points, step and measure from before the view changed. They stay on the graph for as long
     /// as the time bar waits for the new ones.
     held: Option<(Vec<Pt>, i64, Measure)>,
@@ -235,6 +239,7 @@ impl Monitor {
             now: clock.map_or(0, |d| d.as_secs() as i64),
             pts: Vec::new(),
             step: 1,
+            bucket: 0,
             held: None,
             seen: None,
             dev_gen: None,
@@ -369,44 +374,50 @@ impl Monitor {
         self.step = step.max(1);
         let levels = [Level::S1, Level::M1, Level::M5];
         let level = levels.into_iter().find(|l| l.secs() >= step);
-        strip::points_changed(self, level.unwrap_or(Level::M5));
-        power::points_changed(self, level.unwrap_or(Level::M5));
+        self.set_bucket();
         let view = self.view;
         let shared = self.shared.clone();
         for row in lock(&shared.live).ring.iter().filter(|r| r.t >= have) {
             self.add(row, value(&view, row));
         }
         self.fit();
+        strip::points_changed(self, level.unwrap_or(Level::M5));
+        power::points_changed(self, level.unwrap_or(Level::M5));
+        list::points_changed(self);
+    }
+
+    /// The times on the graph, which begin at the left end of its plot.
+    pub fn axis(&self) -> Axis {
+        let (pts, step, _) = self.picture();
+        let w = graph::plot_rect(self.layout.graph).w;
+        Axis::of(pts, step, w).unwrap_or_else(|| Axis::plain(self.visible(), w))
     }
 
     /// Where time `t` is on the graph, in the window's DIPs. Outside the plot for other times.
     pub fn x_at(&self, t: i64) -> f32 {
-        let (from, to) = self.span();
-        let plot = graph::plot_rect(self.layout.graph);
-        plot.x + ((t as f64 - from as f64) / (to as f64 - from as f64)) as f32 * plot.w
+        graph::plot_rect(self.layout.graph).x + self.axis().x(t) as f32
     }
 
     /// The time at `x` on the graph. `None` beside the plot and while there is no graph.
     pub fn time_at(&self, x: f32) -> Option<i64> {
-        let (from, to) = self.span();
+        let axis = self.axis();
+        let (from, to) = axis.range();
         let plot = graph::plot_rect(self.layout.graph);
         let part = f64::from((x - plot.x) / plot.w);
         let on = !self.per_core() && (0.0..=1.0).contains(&part);
-        let t = from as f64 + part * (to as f64 - from as f64);
-        on.then(|| (t as i64).clamp(from, to - 1))
+        on.then(|| (axis.time(part * axis.width()) as i64).clamp(from, to - 1))
     }
 
-    /// The visible range for a question about rows of `level`, and how many points fit on the
-    /// graph.
-    pub fn db_range(&self, level: Level) -> (i64, i64, u32) {
-        let (from, to) = self.visible();
-        let width = graph::plot_rect(self.layout.graph).w;
-        // The step that `from` lies in began before it.
-        (
-            from - from.rem_euclid(level.secs()),
-            to,
-            width.max(1.0) as u32,
-        )
+    /// The stretches with data for a question about rows of `level`: from, to, and how many points
+    /// fit on the graph.
+    pub fn db_parts(&self, level: Level) -> Vec<(i64, i64, u32)> {
+        let axis = self.axis();
+        let parts = axis.parts().iter().filter(|p| !p.empty);
+        // The step that a stretch begins in began before it.
+        let floor = |t: i64| t - t.rem_euclid(level.secs());
+        parts
+            .map(|p| (floor(p.from), p.to, (p.right - p.left).max(1.0) as u32))
+            .collect()
     }
 
     /// Asks the database. `None` when there is no writer.
@@ -433,16 +444,11 @@ impl Monitor {
 
     // --- Values ---
 
-    /// First and last time of the plot, as the graph works them out from the points.
-    fn span(&self) -> (i64, i64) {
-        let (pts, step, _) = self.picture();
-        graph::time_range(pts, step).unwrap_or(self.visible())
-    }
-
     /// Reads the whole ring again, after the view has changed.
     fn reload(&mut self) {
         self.pts.clear();
         self.step = 1;
+        self.bucket = 0;
         self.seen = None;
         self.dev = None;
         self.take_rows();
@@ -537,12 +543,8 @@ impl Monitor {
             pts.pop();
         }
         let Some(v) = value else { return };
-        // Not more points than the graph is wide.
-        let (from, to) = self.visible();
-        let wide = graph::plot_rect(self.layout.graph).w as i64;
-        let bucket = to.saturating_sub(from) / wide.max(1);
         match pts.last_mut() {
-            Some(p) if t - p.t < bucket && t <= end_of(p).saturating_add(step) => {
+            Some(p) if t - p.t < self.bucket && t <= end_of(p).saturating_add(step) => {
                 let n = f64::from(p.n);
                 p.avg = (p.avg * n + v) / (n + 1.0);
                 p.peak = p.peak.max(v);
@@ -568,6 +570,26 @@ impl Monitor {
         let mark = |t| Pt { t, ..Pt::default() };
         self.pts.insert(0, mark(from));
         self.pts.push(mark(to));
+        self.set_bucket();
+        let mut pts = take(&mut self.pts);
+        self.thin(&mut pts, self.step);
+        self.pts = pts;
+    }
+
+    /// Joins points of the graph, or of a line over it, that are by far more than it is wide: while
+    /// nothing is stored the ring fills a long range second by second.
+    pub fn thin(&self, pts: &mut Vec<Pt>, step: i64) {
+        if pts.len() > 2 * graph::plot_rect(self.layout.graph).w as usize {
+            *pts = graph::thin(pts, self.bucket, step);
+        }
+    }
+
+    /// Not more points than the graph is wide, where it has any.
+    fn set_bucket(&mut self) {
+        let w = graph::plot_rect(self.layout.graph).w;
+        let axis = Axis::of(&self.pts, self.step, w);
+        let some = self.pts.iter().any(|p| p.n > 0);
+        self.bucket = axis.filter(|_| some).map_or(0, |a| a.per_px as i64);
     }
 
     fn note_devices(&mut self, devs: &[Entry]) {
@@ -1052,6 +1074,12 @@ impl Monitor {
     fn draw_graph(&self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
         let r = self.layout.graph;
         let (pts, step, measure) = self.picture();
+        if pts.iter().all(|p| p.n == 0) {
+            let text = self.nothing(measure);
+            g.text(&text, r, font(13, 400), t.text_secondary, Align::Center);
+            ui.add(Widget::new(GRAPH, Role::Image, badges::above(r), text));
+            return;
+        }
         let scale = graph::scale(pts, measure);
         let heat = (measure == Measure::Temp).then(|| strip::critical(self, self.view.device));
         match heat {
@@ -1063,7 +1091,8 @@ impl Monitor {
         }
         strip::draw(self, g, self.layout.strip, t);
         let plot = graph::plot_rect(r);
-        let (from, to) = self.span();
+        let axis = self.axis();
+        let to = axis.range().1;
         // A dot where the line is now.
         let last = pts.iter().rev().find(|p| p.n > 0);
         if let (Some(p), Range::Live(_)) = (last.filter(|p| end_of(p) >= to), self.view.range) {
@@ -1079,22 +1108,31 @@ impl Monitor {
         });
 
         let labels = self.layout.time_labels;
-        let per_sec = plot.w / to.saturating_sub(from).max(1) as f32;
-        let right = plot.x + plot.w;
-        // Some way past the right edge, so that a new label fades in as the old one fades out.
-        let ahead = (40.0 / per_sec) as i64;
-        for (at, text) in ticks(from, to, plot.w, ahead) {
-            let x = self.x_at(at);
-            let half = g.text_width(&text, SMALL).ceil() / 2.0 + 1.0;
-            // Gone before it is left of the graph.
-            let seen = ((x - half - plot.x) / 24.0).min((right + 40.0 - x) / 40.0);
-            if seen <= 0.0 {
-                continue;
-            }
+        let live = matches!(self.view.range, Range::Live(_));
+        let wide = |text: &str| g.text_width(text, SMALL).ceil();
+        for (x, w, seen, text) in place(&axis, live, wide) {
+            let at = rect(plot.x + x - w / 2.0, labels.y, w, labels.h);
             let color = faded(t.text_secondary, seen);
-            let at = rect(x - half, labels.y, 2.0 * half, labels.h);
             g.text(&text, at, SMALL, color, Align::Center);
         }
+    }
+
+    /// In place of a graph without a value.
+    fn nothing(&self, measure: Measure) -> String {
+        if lock(&self.shared.live).ring.is_empty() {
+            return "Waiting for values from Windows".into();
+        }
+        let what = match measure {
+            Measure::Cpu => "CPU",
+            Measure::Mem => "memory",
+            Measure::Disk => "disk",
+            Measure::Gpu => "GPU",
+            Measure::Net => "network",
+            Measure::Procs => "process",
+            Measure::Temp => "temperature",
+            Measure::Power => "power",
+        };
+        format!("No {what} values were recorded in this time")
     }
 
     /// What a screen reader says for the graph.
@@ -1929,9 +1967,76 @@ fn grid(n: usize, w: f32, h: f32) -> (usize, f32, (f32, f32)) {
 const LABEL_W: f32 = 92.0;
 const DAY: i64 = 86_400;
 
-/// Times and texts under a plot `w` wide that shows `from` to `to`, on round local times, going
-/// on for `ahead` seconds after `to`.
-fn ticks(from: i64, to: i64, w: f32, ahead: i64) -> Vec<(i64, String)> {
+/// The labels that have room under a graph: middle, width, how much of it is seen, and text.
+fn place(
+    axis: &Axis,
+    live: bool,
+    mut wide: impl FnMut(&str) -> f32,
+) -> Vec<(f32, f32, f32, String)> {
+    let mut out = Vec::new();
+    let (mut end, mut owed) = (f32::MIN, false);
+    for (t, mut text, dated) in labels_of(axis) {
+        if owed {
+            text = fmt::axis_time(t, 2 * DAY); // the label with the date had no room
+        }
+        let x = axis.x(t) as f32;
+        let w = wide(&text) + 2.0;
+        let left = x - w / 2.0;
+        // Gone before it is left of the graph. A new one comes with its time, not before.
+        let come = if live {
+            (axis.width() as f32 - x) / 12.0
+        } else {
+            1.0
+        };
+        let seen = (left / 24.0).min(come).min(1.0);
+        let fits = seen > 0.0 && left >= end + 8.0;
+        owed = !fits && (owed || dated);
+        if fits {
+            end = left + w;
+            out.push((x, w, seen, text));
+        }
+    }
+    out
+}
+
+/// Times and texts under a graph, none of them in a break, and whether a text says the date that
+/// the ones after it leave out. After a break it is said again.
+fn labels_of(axis: &Axis) -> Vec<(i64, String, bool)> {
+    let (from, to) = axis.range();
+    let whole = to.saturating_sub(from);
+    let parts = axis.parts().iter().filter(|p| !p.empty);
+    let secs: i64 = parts
+        .clone()
+        .map(|p| p.to.saturating_sub(p.from))
+        .fold(0, i64::saturating_add);
+    let wide: f64 = parts.clone().map(|p| p.right - p.left).sum();
+    let step = step_for(secs, wide as f32);
+    let day = |t: i64| fmt::axis_time(t, i64::MAX);
+    let mut out = Vec::new();
+    let mut before = None;
+    for p in parts {
+        let len = p.to.saturating_sub(p.from);
+        // Within a day the time is enough, once the date was said.
+        let short = secs < whole && len <= DAY;
+        let all = ticks(p.from, p.to, step, if short { len } else { whole });
+        let other = before.map_or(whole > DAY, |b| b != day(p.from));
+        let dated = short && other && step < DAY;
+        before = Some(day(p.to));
+        out.extend(all.into_iter().enumerate().map(|(i, (t, text))| {
+            let dated = dated && i == 0;
+            let text = if dated {
+                fmt::axis_time(t, 2 * DAY)
+            } else {
+                text
+            };
+            (t, text, dated)
+        }));
+    }
+    out
+}
+
+/// Seconds between two labels, for `span` seconds on `w` DIPs.
+fn step_for(span: i64, w: f32) -> i64 {
     const STEPS: [i64; 27] = [
         1,
         2,
@@ -1961,18 +2066,24 @@ fn ticks(from: i64, to: i64, w: f32, ahead: i64) -> Vec<(i64, String)> {
         365 * DAY,
         730 * DAY,
     ];
-    // Up to the year 10680; Windows' calendar goes further, and the database does not.
-    let (from, to) = (from.clamp(0, 1 << 38), to.clamp(0, 1 << 38));
-    let span = to.saturating_sub(from).max(1);
+    let span = span.clamp(1, 1 << 38);
     let most = (w / LABEL_W).max(1.0) as i64;
-    let end = to + ahead.clamp(0, span);
     let fits = |step: &i64| step * most >= span;
-    let step = STEPS.into_iter().find(fits).unwrap_or(span / most + 1);
+    STEPS.into_iter().find(fits).unwrap_or(span / most + 1)
+}
+
+/// Round local times between `from` and `to`, `step` seconds apart, and their texts where `whole`
+/// seconds are shown.
+fn ticks(from: i64, to: i64, step: i64, whole: i64) -> Vec<(i64, String)> {
+    // Up to the year 10680; Windows' calendar goes further, and the database does not.
+    let (from, end) = (from.clamp(0, 1 << 38), to.clamp(0, 1 << 38));
+    let span = whole.max(1);
     // Minutes without seconds, days without a time.
     let shown = if step >= DAY {
         span.max(31 * DAY)
     } else if step >= 60 {
-        span.max(601)
+        // A month with few recorded hours has labels hours apart.
+        span.clamp(601, 30 * DAY)
     } else {
         span.min(600)
     };
@@ -2504,21 +2615,29 @@ pub(crate) mod tests {
             range: Range::Live(10_800),
             ..m.view
         });
-        assert_eq!(times(&m).len(), 8, "the ring alone, in buckets of 14 s");
+        assert_eq!(times(&m).len(), 100, "the ring alone, which has the room");
+        let plot = graph::plot_rect(m.layout.graph);
+        assert!(m.x_at(T0) > plot.x + 0.6 * plot.w && m.x_at(T0) < plot.x + 0.7 * plot.w);
         // The database has all but the last 10 seconds.
         let from = m.visible().0;
         m.set_points(vec![pt(from - 30, 5.0, 60), pt(T0, 300.0, 90)], 60);
         let data: Vec<Pt> = m.points().iter().filter(|p| p.n > 0).copied().collect();
         assert_eq!(data[0], pt(from, 5.0, 30), "cut at the edge");
         assert_eq!(data[1], pt(T0, 300.0, 90));
-        assert_eq!(data[2], pt(T0 + 90, 100.0, 10));
+        assert_eq!(data[2], pt(T0 + 90, 100.0, 1));
         // New rows go on from there.
         for i in 100..200 {
             tick(&mut m, row(T0 + i, 100));
         }
         let n: u32 = m.points().iter().filter(|p| p.t >= T0).map(|p| p.n).sum();
         assert_eq!(n, 200);
-        assert!(m.points().len() < 15);
+        // Hours in which nothing is stored: not more points than twice the width.
+        for i in 200..3200 {
+            tick(&mut m, row(T0 + i, 100));
+        }
+        let n: u32 = m.points().iter().filter(|p| p.t >= T0).map(|p| p.n).sum();
+        assert_eq!(n, 3200);
+        assert!(m.points().len() as f32 <= 2.0 * plot.w + 3.0);
 
         // A fixed range takes no rows from outside, and stands still.
         let fixed = Range::Fixed(T0 + 50, T0 + 60);
@@ -2526,8 +2645,9 @@ pub(crate) mod tests {
             range: fixed,
             ..m.view
         });
+        m.set_points((50..60).map(|i| pt(T0 + i, 100.0, 1)).collect(), 1);
         assert_eq!(times(&m), (T0 + 50..T0 + 60).collect::<Vec<_>>());
-        tick(&mut m, row(T0 + 200, 1));
+        tick(&mut m, row(T0 + 3200, 1));
         assert_eq!(times(&m).len(), 10);
         assert_eq!(m.visible(), (T0 + 50, T0 + 60));
         let plot = graph::plot_rect(m.layout.graph);
@@ -2743,6 +2863,7 @@ pub(crate) mod tests {
 
     #[test]
     fn time_labels_for_any_range() {
+        let at = |from: i64, to: i64, w: f32| labels_of(&Axis::plain((from, to), w));
         let year = 365 * DAY;
         for span in [
             1,
@@ -2762,10 +2883,10 @@ pub(crate) mod tests {
         ] {
             for w in [540.0, 753.0, 1820.0] {
                 for from in [T0, T0 + 12_345, 1_774_746_000, 0] {
-                    let out = ticks(from, from + span, w, 0);
+                    let out = at(from, from + span, w);
                     let what = format!("{span} s in {w} from {from}: {out:?}");
                     assert!(out.is_sorted_by(|a, b| a.0 < b.0), "{what}");
-                    let inside = |t: &(i64, String)| (from..from + span).contains(&t.0);
+                    let inside = |t: &(i64, String, bool)| (from..from + span).contains(&t.0);
                     assert!(out.iter().all(inside), "{what}");
                     assert!(out.iter().all(|t| !t.1.is_empty()), "{what}");
                     let least = if span < 4 || span > 9 * year { 0 } else { 1 };
@@ -2780,22 +2901,56 @@ pub(crate) mod tests {
             }
         }
         // 5 minutes: whole minutes without seconds, half minutes with them.
-        let out = ticks(T0 + 7, T0 + 307, 753.0, 0);
+        let out = at(T0 + 7, T0 + 307, 753.0);
         assert_eq!(out[0].0, T0 + 60);
         assert_eq!((out.len(), out[0].1.len()), (5, 5));
-        let out = ticks(T0 + 7, T0 + 307, 1820.0, 0);
+        let out = at(T0 + 7, T0 + 307, 1820.0);
         assert_eq!((out[0].0, out[0].1.len()), (T0 + 30, 8));
         // The same places while the range moves on.
-        let more = ticks(T0 + 8, T0 + 308, 753.0, 0);
+        let more = at(T0 + 8, T0 + 308, 753.0);
         assert_eq!(more[0].0, T0 + 60);
         // Days start at local midnight.
-        for (t, text) in ticks(T0, T0 + 5 * DAY, 753.0, 0) {
+        for (t, text, _) in at(T0, T0 + 5 * DAY, 753.0) {
             assert_eq!(fmt::axis_time(t, DAY), "00:00", "{text}");
         }
         for (from, to) in [(i64::MIN, i64::MAX), (i64::MAX, i64::MIN), (0, 0), (-5, 5)] {
-            assert!(ticks(from, to, 753.0, 9).len() < 40);
+            assert!(at(from, to, 753.0).len() < 40);
         }
-        ticks(T0, T0 + 300, 0.0, i64::MAX);
+        at(T0, T0 + 300, 0.0);
+    }
+
+    #[test]
+    fn time_labels_around_breaks() {
+        let pt = |t, n| Pt {
+            t,
+            n,
+            ..Pt::default()
+        };
+        // 5 minutes, 34 hours of nothing, 20 minutes.
+        for w in (300..1400).map(|w| w as f32) {
+            let (a, b) = (pt(T0, 300), pt(T0 + 122_700, 1200));
+            let axis = Axis::of(&[a, b], 60, w).unwrap();
+            let hole = *axis.parts().iter().find(|p| p.empty).unwrap();
+            for live in [false, true] {
+                let out = place(&axis, live, |text| 6.5 * text.len() as f32);
+                let what = format!("{w}: {out:?}");
+                let none_in_it = |l: &(f32, f32, f32, String)| {
+                    f64::from(l.0) <= hole.left + 0.01 || f64::from(l.0) >= hole.right - 0.01
+                };
+                assert!(out.iter().all(none_in_it), "{what}");
+                assert!(
+                    out.iter().all(|l| l.0 <= w && l.0 - l.1 / 2.0 >= 0.0),
+                    "{what}"
+                );
+                assert!(out
+                    .windows(2)
+                    .all(|l| l[0].0 + l[0].1 / 2.0 < l[1].0 - l[1].1 / 2.0));
+                // The first after it says the day.
+                let next = out.iter().find(|l| f64::from(l.0) >= hole.right - 0.01);
+                assert!(next.is_none_or(|l| l.3.len() > 5), "{what}");
+                assert!(w < 500.0 || next.is_some(), "{what}");
+            }
+        }
     }
 
     #[test]

@@ -350,9 +350,10 @@ struct Sums {
 }
 
 impl Minis {
-    fn new(span: (i64, i64), step: i64) -> Minis {
+    /// `secs` of the range were recorded.
+    fn new(span: (i64, i64), secs: i64, step: i64) -> Minis {
         Minis {
-            width: ((span.1 - span.0 + COLUMNS - 1) / COLUMNS).max(step),
+            width: ((secs + COLUMNS - 1) / COLUMNS).max(step),
             span,
             ..Minis::default()
         }
@@ -501,6 +502,27 @@ fn is_off(measure: Measure, unknown: &Unknown) -> bool {
     }
 }
 
+/// The stretches of the range that have values, as far as the graph knows them, and their seconds.
+fn recorded(m: &Monitor) -> (Vec<(i64, i64)>, i64) {
+    let mut parts = vec![m.visible()];
+    if !m.timebar.waiting() {
+        let axis = m.axis();
+        let known = axis.parts().iter().filter(|p| !p.empty);
+        parts = known.map(|p| (p.from, p.to)).collect();
+    }
+    let secs = parts.iter().map(|p| p.1.saturating_sub(p.0));
+    let secs = secs.fold(0, i64::saturating_add);
+    (parts, secs)
+}
+
+/// The graph has got new points from the database. Only now it is known where nothing was
+/// recorded, on which the mini graphs shall not spend their columns.
+pub fn points_changed(m: &mut Monitor) {
+    if recorded(m).0 != [m.visible()] {
+        reload_minis(m);
+    }
+}
+
 /// Starts the mini graphs over, after the view has changed.
 fn reload_minis(m: &mut Monitor) {
     let (span, first) = (m.visible(), lock(&m.shared.live).ring.front().map(|r| r.t));
@@ -515,21 +537,46 @@ fn reload_minis(m: &mut Monitor) {
         if m.list.asked.is_some() {
             m.list.ask_again = true; // one at a time: a drag changes the range quickly
         } else {
-            ask_rows(m, level_for(span.1.saturating_sub(span.0)));
+            let level = level_for(recorded(m).1);
+            // The seconds may be gone already where the graph has minutes.
+            let least = m.timebar.level;
+            ask_rows(
+                m,
+                if least.secs() > level.secs() {
+                    least
+                } else {
+                    level
+                },
+            );
         }
     }
 }
 
 fn ask_rows(m: &mut Monitor, level: Level) {
-    let (from, to) = m.visible();
-    let query = Query::Rows {
-        level,
-        from,
-        to,
-        max_rows: 2 * COLUMNS as u32,
+    let (parts, secs) = recorded(m);
+    let max_rows = 2 * COLUMNS as u32;
+    let id = if let [(from, to)] = parts[..] {
+        let query = Query::Rows {
+            level,
+            from,
+            to,
+            max_rows,
+        };
+        m.ask(Part::List, query)
+    } else {
+        let job = Box::new(move |db: &mut crate::db::Db| {
+            let mut out = Vec::new();
+            for (from, to) in parts {
+                let share = (to - from) as f64 / secs.max(1) as f64;
+                let rows = (share * f64::from(max_rows)).ceil() as u32;
+                out.extend(db.rows(level, from, to, rows.max(1))?);
+            }
+            Ok(Reply::Rows(out))
+        });
+        m.ask_db(Part::List, job)
     };
     m.list.ask_again = false;
-    m.list.asked = m.ask(Part::List, query).map(|id| (id, level));
+    m.list.asked = id.map(|id| (id, level));
     if m.list.asked.is_none() {
         fill_minis(m, &[], Level::S1);
     }
@@ -546,7 +593,7 @@ fn fill_minis(m: &mut Monitor, rows: &[Row], level: Level) {
         let seen = live.ring.back().map(|r| r.t);
         (ring, seen, is_off(measure, &live.unknown))
     };
-    let mut minis = Minis::new(span, level.secs());
+    let mut minis = Minis::new(span, recorded(m).1, level.secs());
     let rows: Vec<Second> = rows.iter().map(Second::from).collect();
     minis.feed(&rows, measure, level == Level::S1, i64::MIN, false);
     minis.feed(&ring, measure, true, after, off);
@@ -1847,6 +1894,7 @@ mod tests {
     use crate::facts;
     use crate::recorder::WriterMsg;
     use crate::ui::actions::Flow;
+    use crate::ui::axis::Axis;
     use crate::ui::gfx::testutil::*;
 
     use crate::ui::theme::{resolve, Accent, Color, Mode};
@@ -2006,7 +2054,9 @@ mod tests {
     /// The next question of the list. The time bar asks the others.
     fn asked(rx: &Receiver<WriterMsg>) -> Option<(Query, u64)> {
         rx.try_iter().find_map(|msg| match msg {
-            WriterMsg::Query(Query::Bounds | Query::Graph { .. }, _) => None,
+            WriterMsg::Query(Query::Bounds | Query::BoundsOf { .. } | Query::Graph { .. }, _) => {
+                None
+            }
             WriterMsg::Query(q, id) => Some((q, id)),
             _ => None,
         })
@@ -2635,6 +2685,42 @@ mod tests {
         lock(&shared.live).unknown.net = false;
         tick(&mut m, T0 + 150, &[entry(1, &[(A_PROCS, 1)])]);
         assert_eq!(last(&m), T0 + 150);
+    }
+
+    #[test]
+    fn mini_graphs_leave_out_breaks() {
+        let shared = shared(1);
+        second(&shared, T0, true, &cpu(&[1]));
+        let rx = with_writer(&shared);
+        let mut m = screen(&shared);
+        // A day with an hour at its start and one at its end.
+        let from = T0 - 86_400;
+        show(&mut m, |v| v.range = Range::Fixed(from, T0));
+        m.timebar = Default::default(); // its answer has come
+        let part = |t: i64| (0..60).map(move |i| t + 60 * i);
+        let times: Vec<i64> = part(from).chain(part(T0 - 3600)).collect();
+        let pt = |t: &i64| Pt {
+            t: *t,
+            avg: 1.0,
+            peak: 1.0,
+            n: 60,
+        };
+        m.set_points(times.iter().map(pt).collect(), 60);
+        let level = m.list.asked.unwrap();
+        while m.list.asked == Some(level) {
+            assert!(!on_reply(&mut m, level.0, Reply::Rows(Vec::new())));
+        }
+        let (id, _) = m.list.asked.unwrap();
+        let jobs = rx
+            .try_iter()
+            .filter(|q| matches!(q, WriterMsg::Db(_, i) if *i == id));
+        assert_eq!(jobs.count(), 1, "one question for both stretches");
+        let rows = times.iter().map(|t| row(*t, 60, true, &cpu(&[500])));
+        assert!(on_reply(&mut m, id, Reply::Rows(rows.collect())));
+        let pts = m.list.minis.points(1);
+        // All 60 columns are for the two hours: one for each 2 minutes.
+        assert_eq!(pts.iter().filter(|p| p.n > 0).count(), 60);
+        assert_eq!(Axis::of(&pts, 1, 130.0).unwrap().breaks().count(), 1);
     }
 
     #[test]

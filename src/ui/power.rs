@@ -126,9 +126,13 @@ pub fn points_changed(m: &mut Monitor, level: Level) {
     if m.view.measure != Measure::Power {
         return;
     }
-    let (from, to, buckets) = m.db_range(level);
+    let parts = m.db_parts(level);
     let job = Box::new(move |db: &mut crate::db::Db| {
-        split::graph(db.conn(), level, from, to, buckets).map(Reply::Power)
+        let mut out = Vec::new();
+        for (from, to, buckets) in parts {
+            out.extend(split::graph(db.conn(), level, from, to, buckets)?);
+        }
+        Ok(Reply::Power(out))
     });
     match m.ask_db(Part::Power, job) {
         Some(id) => m.power.track.asked = Some((id, level)),

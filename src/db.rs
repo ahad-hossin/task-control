@@ -565,6 +565,37 @@ fn cols() -> String {
     format!("t,n,{},dev,apps", SYS_COLS.join(","))
 }
 
+/// What a graph reads: the value, the value weighted for the average, and the peak.
+fn columns(measure: Measure) -> (&'static str, &'static str, &'static str) {
+    match measure {
+        Measure::Cpu => ("cpu", "cpu*n", "coalesce(cpu_pk,cpu)"),
+        Measure::Mem => ("mem", "mem*n", "coalesce(mem_pk,mem)"),
+        Measure::Gpu => ("gpu", "gpu*n", "coalesce(gpu_pk,gpu)"),
+        Measure::Procs => ("procs", "procs*n", "coalesce(procs_pk,procs)"),
+        Measure::Disk => (
+            "disk_r+disk_w",
+            "disk_r+disk_w",
+            "coalesce(disk_pk,(disk_r+disk_w)*1.0/n)",
+        ),
+        Measure::Net => (
+            "net_rx+net_tx",
+            "net_rx+net_tx",
+            "coalesce(net_pk,(net_rx+net_tx)*1.0/n)",
+        ),
+        Measure::Temp => (
+            "cpu_temp",
+            "cpu_temp*n",
+            "coalesce(cpu_temp_pk,cpu_temp)",
+        ),
+        // Only the CPU has to be known: a part that is not is left out of the sum.
+        Measure::Power => (
+            "e_cpu",
+            "e_cpu+coalesce(e_gpu,0)+coalesce(e_est,0)+coalesce(e_loss,0)",
+            "coalesce(power_pk,(e_cpu+coalesce(e_gpu,0)+coalesce(e_est,0)+coalesce(e_loss,0))*1.0/n)",
+        ),
+    }
+}
+
 /// What a graph reads from: the index over the system columns and `dev` where the level has one.
 pub(crate) fn graph_source(level: Level) -> String {
     match level {
@@ -901,6 +932,76 @@ impl Db {
         Ok(out)
     }
 
+    /// `bounds` of the rows in which `measure` has a value, for `device` as in `graph`.
+    pub fn bounds_of(
+        &self,
+        measure: Measure,
+        device: Option<u32>,
+    ) -> Result<[Option<(i64, i64)>; 3]> {
+        let all = self.bounds()?;
+        let mut out = [None; 3];
+        // From the coarsest on, which holds the oldest: a finer level need not be searched for what
+        // came before the first value there, nor for what is rolled up and has none.
+        let mut since = i64::MIN;
+        for level in [Level::M5, Level::M1, Level::S1] {
+            let Some((_, newest)) = all[level as usize] else {
+                continue;
+            };
+            let first = self.first(level, since, measure, device)?;
+            out[level as usize] = first.map(|t| (t, newest));
+            since = first.unwrap_or(since.max(newest.saturating_add(level.secs())));
+        }
+        Ok(out)
+    }
+
+    /// The first row from `since` on in which `measure` has a value.
+    fn first(
+        &self,
+        level: Level,
+        since: i64,
+        measure: Measure,
+        device: Option<u32>,
+    ) -> Result<Option<i64>> {
+        let from = graph_source(level);
+        let (Some(id), Measure::Disk | Measure::Gpu | Measure::Temp) = (device, measure) else {
+            let val = columns(measure).0;
+            let sql = format!(
+                "SELECT t FROM {from} WHERE t>=?1 AND {val} IS NOT NULL ORDER BY t LIMIT 1"
+            );
+            let mut stmt = self.conn.prepare_cached(&sql)?;
+            return stmt.query_row([since], |r| r.get(0)).optional();
+        };
+        let sql = format!("SELECT t,dev FROM {from} WHERE t>=?1 ORDER BY t");
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut rows = stmt.query([since])?;
+        while let Some(r) = rows.next()? {
+            let (Some(t), Ok(ValueRef::Blob(bytes))) = (int(r, 0), r.get_ref(1)) else {
+                continue;
+            };
+            let devs = pack::decode(bytes).map(|d| d.1).unwrap_or_default();
+            let known = |e: &Entry| measure != Measure::Temp || e.mask >> D_TEMP & 1 == 1;
+            if devs.iter().any(|e| e.id == id && known(e)) {
+                return Ok(Some(t));
+            }
+        }
+        Ok(None)
+    }
+
+    /// `graph` for each of `parts`, which are from, to and the most points, in time order.
+    pub fn graph_parts(
+        &self,
+        level: Level,
+        parts: &[(i64, i64, u32)],
+        measure: Measure,
+        device: Option<u32>,
+    ) -> Result<Vec<Pt>> {
+        let mut out = Vec::new();
+        for &(from, to, buckets) in parts {
+            out.extend(self.graph(level, from, to, buckets, measure, device)?);
+        }
+        Ok(out)
+    }
+
     /// Disk and Net plot read plus write and received plus sent, Temp the CPU, Power everything together in
     /// 0.1 W. `device` reads one entry of the packed `dev` list; it counts for Disk, GPU and Temp.
     ///
@@ -928,34 +1029,7 @@ impl Db {
         if let (Some(id), Measure::Disk | Measure::Gpu | Measure::Temp) = (device, measure) {
             return self.graph_device(level, from, to, (span, buckets), measure, id);
         }
-        // (value, value weighted for the average, peak)
-        let (val, num, peak) = match measure {
-            Measure::Cpu => ("cpu", "cpu*n", "coalesce(cpu_pk,cpu)"),
-            Measure::Mem => ("mem", "mem*n", "coalesce(mem_pk,mem)"),
-            Measure::Gpu => ("gpu", "gpu*n", "coalesce(gpu_pk,gpu)"),
-            Measure::Procs => ("procs", "procs*n", "coalesce(procs_pk,procs)"),
-            Measure::Disk => (
-                "disk_r+disk_w",
-                "disk_r+disk_w",
-                "coalesce(disk_pk,(disk_r+disk_w)*1.0/n)",
-            ),
-            Measure::Net => (
-                "net_rx+net_tx",
-                "net_rx+net_tx",
-                "coalesce(net_pk,(net_rx+net_tx)*1.0/n)",
-            ),
-            Measure::Temp => (
-                "cpu_temp",
-                "cpu_temp*n",
-                "coalesce(cpu_temp_pk,cpu_temp)",
-            ),
-            // Only the CPU has to be known: a part that is not is left out of the sum.
-            Measure::Power => (
-                "e_cpu",
-                "e_cpu+coalesce(e_gpu,0)+coalesce(e_est,0)+coalesce(e_loss,0)",
-                "coalesce(power_pk,(e_cpu+coalesce(e_gpu,0)+coalesce(e_est,0)+coalesce(e_loss,0))*1.0/n)",
-            ),
-        };
+        let (val, num, peak) = columns(measure);
         // One aggregate per bucket: the rows are read in key order inside SQLite, with no sort and no
         // per-row call. `total` cannot overflow.
         let sql = format!(
@@ -1836,6 +1910,86 @@ mod tests {
         );
         assert_eq!(db.moment(Level::S1, 603).unwrap(), None);
         assert_eq!(db.moment(Level::M1, 602).unwrap(), None);
+    }
+
+    #[test]
+    fn bounds_of_what_has_a_value() {
+        let tmp = Temp::new("bounds-of");
+        let (mut db, _) = tmp.open();
+        let none = [None; 3];
+        assert_eq!(db.bounds_of(Measure::Cpu, None).unwrap(), none);
+        // The CPU from 0 on, watts from 600, a disk from 900 and its temperature from 1200.
+        let make = |t: i64| {
+            let mut r = s1(t, 100);
+            r.sys.v[S_E_CPU] = (t >= 600).then_some(400);
+            let mut dev = Vec::new();
+            if t >= 900 {
+                dev.push(entry(3, &[(D_DISK_R, 1)]));
+            }
+            if t >= 1200 {
+                dev[0] = entry(3, &[(D_DISK_R, 1), (D_TEMP, 380)]);
+            }
+            r.dev = pack::encode(&dev, true);
+            r
+        };
+        for (level, from) in [(Level::M5, 0), (Level::M1, 0), (Level::S1, 1000)] {
+            let rows: Vec<Row> = (from..1500)
+                .step_by(level.secs() as usize)
+                .map(make)
+                .collect();
+            db.write_rows(level, &rows).unwrap();
+        }
+        let first = |m, dev| db.bounds_of(m, dev).unwrap().map(|b| b.map(|b| b.0));
+        let all = |s1, m1, m5| [Some(s1), Some(m1), Some(m5)];
+        assert_eq!(first(Measure::Cpu, None), all(1000, 0, 0));
+        assert_eq!(first(Measure::Power, None), all(1000, 600, 600));
+        assert_eq!(first(Measure::Disk, Some(3)), all(1000, 900, 900));
+        assert_eq!(first(Measure::Temp, Some(3)), all(1200, 1200, 1200));
+        assert_eq!(first(Measure::Temp, None), [None; 3]);
+        assert_eq!(first(Measure::Disk, Some(4)), [None; 3]);
+        assert_eq!(
+            db.bounds_of(Measure::Cpu, None).unwrap()[2],
+            Some((0, 1200))
+        );
+    }
+
+    /// Run with: `cargo test --release --lib bench_all_time -- --ignored --nocapture`
+    #[test]
+    #[ignore = "speed measurement; run in a release build"]
+    fn bench_all_time() {
+        let tmp = Temp::new("bench-all");
+        let (mut db, _) = tmp.open();
+        bench_fill(&mut db, &mut Lcg(7), Level::M5, 365 * DAY, T0, true);
+        let time = |name: &str, f: &mut dyn FnMut() -> usize| {
+            let mut best = f64::MAX;
+            for _ in 0..3 {
+                let at = Instant::now();
+                f();
+                best = best.min(at.elapsed().as_secs_f64() * 1000.0);
+            }
+            println!("{name}: {best:.1} ms");
+        };
+        let from = T0 - 365 * DAY;
+        // 8 hours of each day are left out.
+        let parts: Vec<_> = (0..365)
+            .map(|d| (from + d * DAY, from + d * DAY + 57_600, 3))
+            .collect();
+        for (name, m, dev) in [
+            ("CPU", Measure::Cpu, None),
+            ("power", Measure::Power, None),
+            ("one disk", Measure::Disk, Some(1)),
+            ("a device that never was", Measure::Disk, Some(99)),
+        ] {
+            time(&format!("first value, {name}"), &mut || {
+                db.bounds_of(m, dev).unwrap().len()
+            });
+            time(&format!("graph, {name}"), &mut || {
+                db.graph(Level::M5, from, T0, 700, m, dev).unwrap().len()
+            });
+            time(&format!("graph in 365 parts, {name}"), &mut || {
+                db.graph_parts(Level::M5, &parts, m, dev).unwrap().len()
+            });
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@
 pub mod actions;
 pub mod appicons;
 pub mod apps;
+pub mod axis;
 pub mod badges;
 pub mod cost;
 pub mod details;

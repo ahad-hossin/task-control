@@ -5,6 +5,7 @@
 //! and every coordinate handed to the drawing layer is finite and inside the graph.
 
 use crate::model::Measure;
+use crate::ui::axis::{Axis, BREAK};
 use crate::ui::fmt;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::kit::mix;
@@ -139,6 +140,24 @@ pub fn downsample(pts: &[Pt], n: usize) -> Vec<Pt> {
             merged
         })
         .collect()
+}
+
+/// `pts` in time order with neighbors joined as long as they have no gap between them and begin
+/// within `secs` of each other. `step` is the seconds per row.
+pub fn thin(pts: &[Pt], secs: i64, step: i64) -> Vec<Pt> {
+    let mut out: Vec<Pt> = Vec::with_capacity(pts.len());
+    for p in pts {
+        match out.last_mut() {
+            Some(q) if q.n > 0 && p.n > 0 && p.t - q.t < secs && p.t <= end_of(q, step) => {
+                let (a, b) = (f64::from(q.n), f64::from(p.n));
+                q.avg = (q.avg * a + p.avg * b) / (a + b);
+                q.peak = q.peak.max(p.peak);
+                q.n = q.n.saturating_add(p.n);
+            }
+            _ => out.push(*p),
+        }
+    }
+    out
 }
 
 /// The smallest of `first * base^k * mults[i]` that is at least `v`.
@@ -329,8 +348,9 @@ struct Layout {
     merged: bool,
 }
 
-/// Where everything goes inside `plot`. Every coordinate is finite and inside `plot`.
-fn layout(plot: Rect, pts: &[Pt], scale: &Scale, step: i64) -> Layout {
+/// Where everything goes inside `plot`, with the times of `axis`. Every coordinate is finite and
+/// inside `plot`.
+fn layout(plot: Rect, pts: &[Pt], scale: &Scale, step: i64, axis: &Axis) -> Layout {
     let step = step.max(1);
     let pts = clean(pts);
     let (left, right, base) = (plot.x, plot.x + plot.w, plot.y + plot.h);
@@ -339,8 +359,7 @@ fn layout(plot: Rect, pts: &[Pt], scale: &Scale, step: i64) -> Layout {
         out.gaps.push((left, right));
         return out;
     };
-    let span = (t1 as f64 - t0 as f64).max(1.0);
-    let x = |t: i64| left + ((t as f64 - t0 as f64) / span).clamp(0.0, 1.0) as f32 * plot.w;
+    let x = |t: i64| left + (axis.x(t) as f32).clamp(0.0, plot.w);
     let y = |v: f64| base - scale.y(v) * plot.h;
 
     // Time up to which the plot is filled, by data or by a gap.
@@ -426,7 +445,7 @@ fn label(measure: Measure, v: f64) -> String {
 /// `step` is the level's seconds per row, used to find gaps: recording that stops for more
 /// than one step is drawn as a dotted gray line with a plug icon, while zero use is a
 /// solid line at the bottom. A point with `n == 0` marks the start or end of the range.
-/// `pts` spans the whole width: see `time_range`.
+/// `pts` spans the whole width: see `time_range`. Long stretches without data are narrow: `Axis`.
 ///
 /// A full graph keeps a label column at its right: see `plot_rect`. An `r` under 160 by 48
 /// is drawn as a mini graph: line and fill only, edge to edge.
@@ -489,17 +508,21 @@ fn draw_in(
     if !usable {
         return;
     }
-    let merged;
-    let pts = if pts.len() > MAX_POINTS {
-        merged = downsample(pts, MAX_POINTS / 2);
-        &merged[..]
-    } else {
-        pts
-    };
     let mini = is_mini(r);
     let plot = plot_rect(r);
+    let axis = Axis::of(pts, step, plot.w).unwrap_or(Axis::plain((0, 1), plot.w));
+    let mut merged;
+    let mut pts = pts;
+    if pts.len() > MAX_POINTS {
+        let secs = axis.per_px * axis.width() / (MAX_POINTS / 2) as f64;
+        merged = thin(pts, secs as i64 + 1, step);
+        if merged.len() > MAX_POINTS {
+            merged = downsample(pts, MAX_POINTS / 2);
+        }
+        pts = &merged;
+    }
     let base = plot.y + plot.h;
-    let lay = layout(plot, pts, scale, step);
+    let lay = layout(plot, pts, scale, step, &axis);
     let gray = theme.text_secondary;
 
     g.push_clip(r);
@@ -527,7 +550,7 @@ fn draw_in(
         }
     }
     for &(xa, xb) in &lay.gaps {
-        if !mini && xb - xa >= 40.0 {
+        if !mini && xb - xa >= BREAK - 0.5 {
             let cx = (xa + xb) / 2.0;
             g.line((xa, base), (cx - 11.0, base), gray, 1.0, true);
             g.line((cx + 11.0, base), (xb, base), gray, 1.0, true);
@@ -753,6 +776,11 @@ mod tests {
 
     const KB: f64 = 1024.0;
     const MB: f64 = 1024.0 * 1024.0;
+
+    fn lay_out(plot: Rect, pts: &[Pt], scale: &Scale, step: i64) -> Layout {
+        let axis = Axis::of(pts, step, plot.w).unwrap_or(Axis::plain((0, 1), plot.w));
+        layout(plot, pts, scale, step, &axis)
+    }
 
     fn pt(t: i64, avg: f64) -> Pt {
         Pt {
@@ -1032,7 +1060,7 @@ mod tests {
         for pts in odd_lists() {
             for s in scales {
                 for step in [1, 60, 0, -5, i64::MAX, i64::MIN] {
-                    check(&layout(PLOT, &pts, &s, step));
+                    check(&lay_out(PLOT, &pts, &s, step));
                 }
             }
         }
@@ -1040,18 +1068,18 @@ mod tests {
 
     #[test]
     fn empty_list_is_one_gap() {
-        let lay = layout(PLOT, &[], &PCT, 1);
+        let lay = lay_out(PLOT, &[], &PCT, 1);
         assert!(lay.runs.is_empty());
         assert_eq!(lay.gaps, [(20.0, 820.0)]);
         // Markers alone say the same over their range.
-        let lay = layout(PLOT, &[marker(0), marker(100)], &PCT, 1);
+        let lay = lay_out(PLOT, &[marker(0), marker(100)], &PCT, 1);
         assert!(lay.runs.is_empty());
         assert_eq!(lay.gaps, [(20.0, 820.0)]);
     }
 
     #[test]
     fn single_point_fills_the_width() {
-        let lay = layout(PLOT, &[pt(100, 5000.0)], &PCT, 1);
+        let lay = lay_out(PLOT, &[pt(100, 5000.0)], &PCT, 1);
         assert!(lay.gaps.is_empty());
         assert_eq!(lay.runs.len(), 1);
         assert_eq!(lay.runs[0].avg, [(20.0, 110.0), (820.0, 110.0)]);
@@ -1060,7 +1088,7 @@ mod tests {
     #[test]
     fn zero_use_is_a_line_at_the_bottom_and_not_a_gap() {
         let pts: Vec<Pt> = (0..10).map(|i| pt(i, 0.0)).collect();
-        let lay = layout(PLOT, &pts, &PCT, 1);
+        let lay = lay_out(PLOT, &pts, &PCT, 1);
         assert!(lay.gaps.is_empty());
         assert_eq!(lay.runs.len(), 1);
         assert!(lay.runs[0].avg.iter().all(|p| p.1 == 210.0));
@@ -1071,7 +1099,7 @@ mod tests {
     #[test]
     fn equal_timestamps_draw_one_step() {
         let pts = [pt(7, 2500.0), pt(7, 5000.0), pt(7, 7500.0)];
-        let lay = layout(PLOT, &pts, &PCT, 1);
+        let lay = lay_out(PLOT, &pts, &PCT, 1);
         check(&lay);
         assert_eq!(lay.runs.len(), 1);
         assert_eq!(lay.runs[0].avg.last(), Some(&(820.0, 60.0)));
@@ -1084,7 +1112,7 @@ mod tests {
             .filter(|t| !(10..50).contains(t))
             .map(|t| pt(t, 1000.0))
             .collect();
-        let lay = layout(PLOT, &pts, &PCT, 1);
+        let lay = lay_out(PLOT, &pts, &PCT, 1);
         assert_eq!(lay.runs.len(), 2);
         assert_eq!(lay.gaps, [(100.0, 420.0)]);
         assert_eq!(lay.runs[0].avg.last().map(|p| p.0), Some(100.0));
@@ -1094,7 +1122,7 @@ mod tests {
             .filter(|t| *t != 40)
             .map(|t| pt(t, 1000.0))
             .collect();
-        let lay = layout(PLOT, &pts, &PCT, 1);
+        let lay = lay_out(PLOT, &pts, &PCT, 1);
         assert!(lay.gaps.is_empty());
         assert_eq!(lay.runs.len(), 1);
     }
@@ -1105,14 +1133,30 @@ mod tests {
         let mut pts = vec![marker(0)];
         pts.extend((10200..10800).map(|t| pt(t, 1000.0)));
         assert_eq!(time_range(&pts, 1), Some((0, 10800)));
-        let lay = layout(PLOT, &pts, &PCT, 1);
+        let lay = lay_out(PLOT, &pts, &PCT, 1);
         assert_eq!(lay.gaps.len(), 1);
         assert_eq!(lay.gaps[0].0, 20.0);
-        assert!((lay.gaps[0].1 - 775.56).abs() < 0.01, "{:?}", lay.gaps);
+        // Not to scale: a narrow break, and the rest is for what was recorded.
+        assert_eq!(lay.gaps[0].1, 20.0 + BREAK);
         // Recording stopped before the end of the range.
         let pts = [pt(0, 1.0), pt(1, 1.0), marker(10)];
-        let lay = layout(PLOT, &pts, &PCT, 1);
+        let lay = lay_out(PLOT, &pts, &PCT, 1);
         assert_eq!(lay.gaps, [(180.0, 820.0)]);
+    }
+
+    #[test]
+    fn thin_joins_neighbors_but_no_gap() {
+        let mut pts = vec![marker(0)];
+        pts.extend((10..20).chain(25..30).map(|t| pt(t, t as f64)));
+        let out = thin(&pts, 5, 1);
+        let all: Vec<_> = out.iter().map(|p| (p.t, p.avg, p.peak, p.n)).collect();
+        let expect = [
+            (0, 0.0, 0.0, 0),
+            (10, 12.0, 14.0, 5),
+            (15, 17.0, 19.0, 5),
+            (25, 27.0, 29.0, 5),
+        ];
+        assert_eq!(all, expect);
     }
 
     #[test]
@@ -1120,20 +1164,23 @@ mod tests {
         // 3 hours of one row per second, merged to 800 buckets of 13.5 s.
         let rows: Vec<Pt> = (0..10800).map(|t| pt(t, 1000.0)).collect();
         let pts = downsample(&rows, 800);
-        let lay = layout(PLOT, &pts, &PCT, 1);
+        let lay = lay_out(PLOT, &pts, &PCT, 1);
         assert!(lay.gaps.is_empty(), "{:?}", lay.gaps);
         assert_eq!(lay.runs.len(), 1);
         assert!(lay.merged);
-        // The same with 20 minutes missing: one gap, in the right place.
+        // The same with 20 minutes missing: one gap, a narrow one, in the right place.
         let rows: Vec<Pt> = (0..10800)
             .filter(|t| !(3600..4800).contains(t))
             .map(|t| pt(t, 1000.0))
             .collect();
-        let lay = layout(PLOT, &downsample(&rows, 800), &PCT, 1);
+        let lay = lay_out(PLOT, &downsample(&rows, 800), &PCT, 1);
         assert_eq!(lay.gaps.len(), 1);
         let (xa, xb) = lay.gaps[0];
-        assert!((xa - (20.0 + 800.0 / 3.0)).abs() < 1.5, "{xa}");
-        assert!((xb - (20.0 + 800.0 * 4800.0 / 10800.0)).abs() < 1.5, "{xb}");
+        assert!(
+            (xa - (20.0 + (800.0 - BREAK) * 3600.0 / 9600.0)).abs() < 1.5,
+            "{xa}"
+        );
+        assert!((xb - xa - BREAK).abs() < 0.01, "{xb}");
         // Unmerged rows are not marked merged, at any level.
         let minutes: Vec<Pt> = (0..60)
             .map(|i| Pt {
@@ -1143,7 +1190,7 @@ mod tests {
                 n: 60,
             })
             .collect();
-        assert!(!layout(PLOT, &minutes, &PCT, 60).merged);
+        assert!(!lay_out(PLOT, &minutes, &PCT, 60).merged);
     }
 
     #[test]
@@ -1155,7 +1202,7 @@ mod tests {
             n: 10,
         };
         let pts = [row(0, 5000.0), row(10, 5000.0), row(20, 1000.0)];
-        let lay = layout(PLOT, &pts, &PCT, 1);
+        let lay = lay_out(PLOT, &pts, &PCT, 1);
         assert!(lay.merged);
         let run = &lay.runs[0];
         assert_eq!(run.peak.len(), run.avg.len());

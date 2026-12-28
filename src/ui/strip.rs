@@ -77,6 +77,7 @@ impl<const N: usize> Track<N> {
         let from = m.visible().0;
         for pts in &mut self.pts {
             pts.retain(|p| end_of(p, self.step) > from);
+            m.thin(pts, self.step);
         }
     }
 
@@ -124,14 +125,8 @@ fn end_of(p: &Pt, step: i64) -> i64 {
 /// point holds until the next one unless a gap comes first.
 pub fn spans<'a>(m: &Monitor, pts: &'a [Pt], step: i64) -> Vec<(f32, f32, &'a Pt)> {
     let plot = plot_rect(m.layout.graph);
-    // `x_at` looks at all points of the graph, so it is asked only twice.
-    let (from, to) = m.visible();
-    let (left, right) = (m.x_at(from), m.x_at(to));
-    let per_sec = f64::from(right - left) / (to as f64 - from as f64);
-    let x = |t: i64| {
-        let x = f64::from(left) + (t as f64 - from as f64) * per_sec;
-        (x as f32).clamp(plot.x, plot.x + plot.w)
-    };
+    let axis = m.axis();
+    let x = |t: i64| (plot.x + axis.x(t) as f32).clamp(plot.x, plot.x + plot.w);
     let mut out = Vec::with_capacity(pts.len());
     for (i, p) in pts.iter().enumerate() {
         let end = match (end_of(p, step), pts.get(i + 1)) {
@@ -240,32 +235,35 @@ pub fn points_changed(m: &mut Monitor, level: Level) {
     if !monitor::shown(Measure::Temp) {
         return; // no sensor has answered in this run
     }
-    let (from, to, buckets) = m.db_range(level);
-    let all = parts_of(m);
-    let id = if all.len() > 1 && matches!(m.view.range, Range::Fixed(..)) {
+    let parts = m.db_parts(level);
+    let mut all = parts_of(m);
+    if !matches!(m.view.range, Range::Fixed(..)) {
+        all = vec![of.1];
+    }
+    let id = if let ([device], [(from, to, buckets)]) = (&all[..], &parts[..]) {
+        let query = Query::Graph {
+            level,
+            from: *from,
+            to: *to,
+            buckets: *buckets,
+            measure: Measure::Temp,
+            device: *device,
+        };
+        m.ask(Part::Strip, query)
+    } else {
         // The one that was hottest then.
         let job = Box::new(move |db: &mut crate::db::Db| {
             let mut best = (f64::MIN, of.1, Vec::new());
-            for part in all {
-                let pts = db.graph(level, from, to, buckets, Measure::Temp, part)?;
+            for device in all {
+                let pts = db.graph_parts(level, &parts, Measure::Temp, device)?;
                 let top = pts.iter().map(|p| p.peak).fold(f64::MIN, f64::max);
                 if top > best.0 {
-                    best = (top, part, pts);
+                    best = (top, device, pts);
                 }
             }
             Ok(Reply::Hottest(best.1, best.2))
         });
         m.ask_db(Part::Strip, job)
-    } else {
-        let query = Query::Graph {
-            level,
-            from,
-            to,
-            buckets,
-            measure: Measure::Temp,
-            device: of.1,
-        };
-        m.ask(Part::Strip, query)
     };
     match id {
         Some(id) => m.strip.track.asked = Some((id, level)),

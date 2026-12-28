@@ -334,6 +334,11 @@ pub enum Query {
         t: i64,
     },
     Bounds,
+    /// The same for the rows in which the measure has a value.
+    BoundsOf {
+        measure: Measure,
+        device: Option<u32>,
+    },
     /// `Db::get_setting`.
     Setting(String),
 }
@@ -493,7 +498,7 @@ struct Writer {
     waiting: Vec<DbJob>,
 }
 
-fn answer(db: &Db, q: &Query) -> rusqlite::Result<Reply> {
+pub(crate) fn answer(db: &Db, q: &Query) -> rusqlite::Result<Reply> {
     Ok(match *q {
         Query::Graph {
             level,
@@ -511,6 +516,7 @@ fn answer(db: &Db, q: &Query) -> rusqlite::Result<Reply> {
         } => Reply::Rows(db.rows(level, from, to, max_rows)?),
         Query::Moment { level, t } => Reply::Moment(db.moment(level, t)?),
         Query::Bounds => Reply::Bounds(db.bounds()?),
+        Query::BoundsOf { measure, device } => Reply::Bounds(db.bounds_of(measure, device)?),
         Query::Setting(ref key) => Reply::Setting(db.get_setting(key)?),
     })
 }
