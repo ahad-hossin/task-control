@@ -421,13 +421,13 @@ pub(crate) fn nothing_suspended(shared: &Shared) -> Done {
 }
 
 /// Ends the running copy in good order and starts it once more, without a new process: that would
-/// need its own rights. `news` is said in Settings afterwards.
-fn begin_again(shared: &Shared, news: &str) {
+/// need its own rights. `news` is said in Settings afterwards, which opens for that.
+pub(crate) fn begin_again<'a>(shared: &Shared, news: impl Into<Option<&'a str>>) {
     // The user has ended it, or Windows or the uninstallation: then it ends.
     if shared.wait_stop(Duration::ZERO) {
         return;
     }
-    *lock(&NEWS) = Some(news.into());
+    *lock(&NEWS) = news.into().map(String::from);
     AGAIN.store(true, SeqCst);
     let hwnd = shared.ui_hwnd.load(SeqCst);
     if hwnd != 0 {
@@ -784,9 +784,22 @@ type Held = Option<(PathBuf, Owned<HANDLE>, Owned<HANDLE>)>;
 /// Does what the user agreed to. It may take minutes. If all goes well the program begins again and
 /// uses the new folder; an error means that everything is as before.
 pub(crate) fn go(shared: &Arc<Shared>, agreed: &Plan) -> Done {
+    transfer(shared, agreed)?;
+    let news = match agreed.there {
+        true => "This history is used now, and recording goes on.",
+        false if agreed.begin => "A new history begins here, and recording goes on.",
+        false => "The history has moved, and recording goes on.",
+    };
+    begin_again(shared, news);
+    Ok(())
+}
+
+/// The same without beginning again: the caller sees to that, or to the end of this copy. The next
+/// copy to start uses the new folder.
+pub(crate) fn transfer(shared: &Arc<Shared>, agreed: &Plan) -> Done {
     nothing_suspended(shared)?;
     let _one = alone()?;
-    let claim = Claim::take(agreed.bytes)?;
+    let _claim = Claim::take(agreed.bytes)?;
     // The other way round `dump` looks here, so only one of the two goes on.
     if dump::now().is_some() {
         return Err("A memory dump is being saved. Try again when it is finished.".into());
@@ -817,13 +830,6 @@ pub(crate) fn go(shared: &Arc<Shared>, agreed: &Plan) -> Done {
             false => carry(&way, shared, &now)?,
         }
     }
-    drop(claim);
-    let news = match agreed.there {
-        true => "This history is used now, and recording goes on.",
-        false if agreed.begin => "A new history begins here, and recording goes on.",
-        false => "The history has moved, and recording goes on.",
-    };
-    begin_again(shared, news);
     Ok(())
 }
 
