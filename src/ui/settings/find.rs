@@ -134,10 +134,23 @@ impl Row {
     }
 }
 
-/// Every word of `asked` begins a word of `said`.
+/// A small letter without its accent: many do not type them.
+fn bare(c: char) -> char {
+    match c {
+        'á' | 'à' | 'â' | 'ä' => 'a',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ó' | 'ò' | 'ô' | 'ö' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' => 'u',
+        'ñ' => 'n',
+        c => c,
+    }
+}
+
+/// Every word of `asked` begins a word of `said`. Accents do not count.
 fn fits(asked: &str, said: &str) -> bool {
     let words = |s: &str| {
-        let s = s.to_lowercase();
+        let s: String = s.to_lowercase().chars().map(bare).collect();
         let all = s.split(|c: char| !c.is_alphanumeric()).map(String::from);
         all.filter(|w| !w.is_empty()).collect::<Vec<_>>()
     };

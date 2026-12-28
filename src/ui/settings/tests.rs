@@ -679,6 +679,22 @@ fn everyday_words_find_a_setting() {
     }
 }
 
+#[test]
+fn the_search_ignores_accents() {
+    let (p, _rx) = lively(true);
+    let t = light();
+    for (language, with, without) in [
+        (Lang::Spanish, "configuración", "configuracion"),
+        (Lang::German, "löschen", "loschen"),
+    ] {
+        lang::within(language, || {
+            let found = p.found(with, &t);
+            assert!(!found.is_empty(), "{with}");
+            assert_eq!(p.found(without, &t), found, "{without}");
+        });
+    }
+}
+
 /// The words that the search shows as examples, in the language they are shown in.
 #[test]
 fn the_search_works_in_every_language() {
