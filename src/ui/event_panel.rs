@@ -9,9 +9,8 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
 use crate::events::store;
-use crate::events::{Kind, Stored};
+use crate::events::{self, Kind, Stored};
 use crate::facts::Sign;
-use crate::lang;
 use crate::model::Measure;
 use crate::recorder::{lock, Reply, Shared};
 use crate::ui::events::{subject, Clock, Subject};
@@ -185,22 +184,23 @@ impl EventPanel {
             y = at + h + GAP;
         }
         if !s.ev.detail.is_empty() {
-            y = self.draw_detail(g, ui, rect(r.x, y, r.w, 0.0), &s.ev.detail, t);
+            y = self.draw_detail(g, ui, rect(r.x, y, r.w, 0.0), &s.ev, t);
         }
         y
     }
 
     /// The lines of `Event::detail`: label at the left, value beside it. Returns where it ends.
-    fn draw_detail(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, detail: &str, t: &Theme) -> f32 {
+    fn draw_detail(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, ev: &events::Event, t: &Theme) -> f32 {
         let inner = r;
         // Whatever comes before the first ": " is a label, unless it is too long for one.
         // Stored in English: whether a line has a label is decided there.
-        let shown: Vec<_> = detail
+        let shown: Vec<_> = ev
+            .detail
             .lines()
             .map(|l| {
                 let labeled = l.split_once(": ");
                 let labeled = labeled.is_some_and(|(label, _)| label.chars().count() <= 24);
-                (lang::stored(l), labeled)
+                (events::line(ev, l), labeled)
             })
             .collect();
         let lines: Vec<_> = shown

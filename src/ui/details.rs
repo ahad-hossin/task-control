@@ -1298,7 +1298,12 @@ impl Details {
         let (disabled, blocked) = (s.disabled == Some(true), s.blocked == Some(true));
         let w = (r.w - 24.0) / 4.0;
         let tiles = [
-            (KILL, "close_square", t!("End"), running && guard.is_none()),
+            (
+                KILL,
+                "close_square",
+                t!("End", "verb"),
+                running && guard.is_none(),
+            ),
             if disabled {
                 (DISABLE, "power", t!("Enable"), true)
             } else {

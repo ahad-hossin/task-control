@@ -72,6 +72,14 @@ const KINDS: [(Kind, &str, &str); 3] = [
     (Kind::Own, n!("Own size"), n!("Own size")),
 ];
 
+/// The word in the box.
+fn short(kind: &(Kind, &'static str, &'static str)) -> &'static str {
+    match kind.0 {
+        Kind::None => t!("None", "page file"),
+        _ => lang::get(kind.1),
+    }
+}
+
 /// What is chosen for a drive.
 struct Pick {
     letter: char,
@@ -540,7 +548,7 @@ impl PageFile {
         let set = matches!(&s.set, Set::Own(all) if all.iter().any(|a| a.0 == p.letter));
         let choice = usable || set;
         let id = p.id();
-        let widths = KINDS.iter().map(|k| kit::choice_width(g, lang::get(k.1)));
+        let widths = KINDS.iter().map(|k| kit::choice_width(g, short(k)));
         let most = widths.fold(0.0, f32::max);
         let w = if choice { r.w - most - 12.0 } else { r.w };
         let ink = if choice { t.text } else { t.text_secondary };
@@ -551,7 +559,7 @@ impl PageFile {
         ui.add(Widget::new(id + TOLD, Role::Text, at, said));
         let mut y = r.y + 20.0 + more_h;
         if choice {
-            let label = lang::get(KINDS[p.kind as usize].1);
+            let label = short(&KINDS[p.kind as usize]);
             let at = rect(r.x + r.w - most, r.y + 4.0, most, 28.0);
             let said = tf!(
                 "Page file on {drive}: {label}",

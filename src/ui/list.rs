@@ -2019,7 +2019,7 @@ impl State {
                     // One that is set can be taken away.
                     let fixed = |why: Option<String>| why.filter(|_| row.state.prio.is_none());
                     let buttons = [
-                        (END, t!("End"), why_not(shared, row.app, Verb::Kill)),
+                        (END, t!("End", "verb"), why_not(shared, row.app, Verb::Kill)),
                         (SUSPEND, pause.0, why_not(shared, row.app, pause.1)),
                         (
                             PRIORITY,

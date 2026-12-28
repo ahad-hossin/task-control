@@ -64,10 +64,10 @@ impl State {
         let left = row.x + 16.0;
         let mut end = row.x + row.w - 16.0;
         if self.0.as_ref().is_some_and(|c| c.end) {
-            let w = kit::button_width(g, t!("End"));
+            let w = kit::button_width(g, t!("End", "verb"));
             end -= w;
             let at = rect(end, row.y + 15.0, w, 30.0);
-            kit::button(g, ui, END, at, t!("End"), Look::Main, true, t);
+            kit::button(g, ui, END, at, t!("End", "verb"), Look::Main, true, t);
             let name = self.0.as_ref().map_or("", |c| &c.name);
             if let Some(widget) = ui.widgets.last_mut() {
                 widget.name = tf!("End: {name}", name = name);

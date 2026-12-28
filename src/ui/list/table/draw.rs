@@ -1082,7 +1082,12 @@ pub fn draw_line(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, t: &Theme) -> Option
     let mut end = r.x + r.w;
     let mut tip = None;
     // At its right end, always at the same place.
-    let names = [t!("End"), t!("Suspend"), t!("Priority"), t!("Details")];
+    let names = [
+        t!("End", "verb"),
+        t!("Suspend"),
+        t!("Priority"),
+        t!("Details"),
+    ];
     let widths = names.map(|n| kit::button_width(g, n));
     let buttons = widths.iter().sum::<f32>() + 3.0 * 6.0;
     if m.view.pinned.is_none() {
@@ -1228,7 +1233,7 @@ impl List {
             g.text(name, rect(left, y, w, 28.0), APP, t.text, Align::Left);
         }
         let names = [
-            t!("End"),
+            t!("End", "verb"),
             if paused { t!("Resume") } else { t!("Suspend") },
             t!("Priority"),
             t!("Details"),

@@ -724,7 +724,7 @@ pub(super) fn subject(names: &Registry, s: &Stored) -> Subject {
     let known = s.app.and_then(|id| Some((id, names.meta(id)?)));
     let Some((id, meta)) = known else {
         return Subject {
-            name: lang::stored(&s.ev.subject).into_owned(),
+            name: events::subject(s).into_owned(),
             by: String::new(),
             item: matches!(
                 s.ev.kind.group(),
@@ -739,7 +739,7 @@ pub(super) fn subject(names: &Registry, s: &Stored) -> Subject {
     let item = item && !s.ev.subject.is_empty() && s.ev.subject != meta.name;
     let unsigned = !item && matches!(meta.sign, Sign::None | Sign::Bad);
     let by = match item {
-        true => lang::stored(&s.ev.subject),
+        true => events::subject(s),
         false if unsigned => t!("Unsigned").into(),
         false => meta.by().into(),
     };

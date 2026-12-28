@@ -376,7 +376,7 @@ impl Settings {
             let text = match chord {
                 _ if waits => t!("Press the new keys\u{2026}").into(),
                 Some(chord) => keys::show(chord),
-                None => t!("None").into(),
+                None => t!("None", "shortcut").into(),
             };
             match chord.filter(|_| !waits) {
                 Some(chord) => draw_keys(g, ui, id, at, &text, chord.mods.count_ones(), t),
