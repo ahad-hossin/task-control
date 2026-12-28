@@ -39,6 +39,9 @@ const DAY: i64 = 86_400;
 pub struct State {
     /// When each app was last in front, in Unix seconds. Of this run.
     front: Mutex<HashMap<u32, i64>>,
+    /// Processes with a window that does not respond, as of the last second in which they were
+    /// asked: not while the PC is overloaded or a dump is written.
+    pub hung: Mutex<Vec<u32>>,
 }
 
 fn unix_now() -> i64 {

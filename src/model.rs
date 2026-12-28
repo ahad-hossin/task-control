@@ -49,7 +49,7 @@ impl Level {
 }
 
 /// Number of fields an entry can hold.
-pub const NF: usize = 16;
+pub const NF: usize = 19;
 
 /// One app or device in a packed list. Bit `i` of `mask` set means `v[i]` is present.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -77,6 +77,12 @@ pub const A_DISK_PK: usize = 13;
 pub const A_NET_PK: usize = 14;
 /// 0.1 J in this step, from CPU and GPU above idle.
 pub const A_ENERGY: usize = 15;
+/// Frames shown, the time they took in us, and the frame time of the slowest 1% of each second
+/// times the seconds of `A_FRAME_US`. All sums: FPS is `A_FRAMES * 1e6 / A_FRAME_US`, the slowest 1%
+/// `A_SLOW_US * 1e6 / A_FRAME_US`. Left out: not measured.
+pub const A_FRAMES: usize = 16;
+pub const A_FRAME_US: usize = 17;
+pub const A_SLOW_US: usize = 18;
 
 // Device fields.
 pub const D_DISK_R: usize = 0;

@@ -59,7 +59,7 @@ use crate::ui::screens::{Cmd, Page, Panel};
 use crate::ui::theme::Theme;
 use crate::ui::timebar::{app_value, from_ring, point_at, Range};
 use crate::ui::widgets::{Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID};
-use crate::ui::{badges, fmt, list, overload, power, settings, strip, timebar};
+use crate::ui::{badges, compare, fmt, list, overload, power, settings, strip, timebar};
 
 /// Widget IDs and action numbers of this file, and of each part.
 pub const MONITOR_IDS: Ids<u32> = 0x100..0x1_0000;
@@ -161,6 +161,7 @@ pub enum Part {
     Badges,
     Strip,
     Power,
+    Compare,
     Headline,
 }
 
@@ -176,6 +177,7 @@ pub struct Monitor {
     pub strip: strip::State,
     pub badges: badges::State,
     pub power: power::State,
+    pub compare: compare::State,
     /// Rectangles of this frame, in the window's DIPs.
     pub layout: Layout,
     /// The widget with the keyboard focus.
@@ -243,6 +245,7 @@ impl Monitor {
             list: Default::default(),
             strip: Default::default(),
             badges: Default::default(),
+            compare: compare::State,
             power: Default::default(),
             layout: layout(853.0, 843.0, 0, false),
             focus: None,
@@ -327,6 +330,7 @@ impl Monitor {
         self.let_go();
         list::view_changed(self, &old);
         badges::view_changed(self, &old);
+        compare::view_changed(self, &old);
         strip::view_changed(self, &old);
         power::view_changed(self, &old);
         true
@@ -780,8 +784,10 @@ impl Monitor {
         self.stale |= listed; // a move of the mouse can let the rows go
         let used = timebar::on_event(self, ev) | listed;
         // What these show is part of `draw`.
-        let more =
-            badges::on_event(self, ev) | strip::on_event(self, ev) | power::on_event(self, ev);
+        let more = badges::on_event(self, ev)
+            | strip::on_event(self, ev)
+            | power::on_event(self, ev)
+            | compare::on_event(self, ev);
         self.stale |= more;
         used | more
     }
@@ -869,6 +875,7 @@ impl Monitor {
             },
             Part::Strip => strip::on_reply(self, id, reply),
             Part::Power => power::on_reply(self, id, reply),
+            Part::Compare => compare::on_reply(self, id, reply),
         };
         self.let_go();
         redraw
@@ -1223,7 +1230,8 @@ impl Monitor {
             ui.add(Widget::new(GRAPH, Role::Image, badges::above(r), text));
             return;
         }
-        let scale = self.scale(pts, measure);
+        let scale = compare::scale(self, self.scale(pts, measure));
+        compare::draw(self, g, r, &scale, t);
         let heat = (measure == Measure::Temp).then(|| strip::critical(self, self.view.device));
         match heat {
             Some(critical) => graph::draw_heat(g, r, pts, &scale, critical, step, t),
@@ -1977,6 +1985,7 @@ fn events_of(part: Part) -> fn(&mut Monitor, &Event) -> bool {
         Part::Badges => badges::on_event,
         Part::Strip => strip::on_event,
         Part::Power => power::on_event,
+        Part::Compare => compare::on_event,
         Part::Headline => |_, _| false,
     }
 }

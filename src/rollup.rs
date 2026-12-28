@@ -15,10 +15,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::model::{
     DevUse, Entry, Kind, Row, SysVals, A_CPU, A_CPU_PK, A_DISK_PK, A_DISK_R, A_DISK_W, A_ENERGY,
-    A_GPU, A_GPU_PK, A_MEM, A_MEM_PK, A_NET_PK, A_NET_RX, A_NET_TX, A_PROCS, A_VRAM, A_VRAM_PK,
-    D_DISK_ACT_PK, D_DISK_PK, D_DISK_R, D_DISK_W, D_GPU_PK, D_TEMP, D_TEMP_PK, D_VRAM_PK, NF, NS,
-    SYS_KIND, S_DISK_PK, S_DISK_R, S_DISK_W, S_E_CPU, S_E_EST, S_E_GPU, S_E_LOSS, S_NET_PK,
-    S_NET_RX, S_NET_TX, S_POWER_PK,
+    A_FRAMES, A_GPU, A_GPU_PK, A_MEM, A_MEM_PK, A_NET_PK, A_NET_RX, A_NET_TX, A_PROCS, A_VRAM,
+    A_VRAM_PK, D_DISK_ACT_PK, D_DISK_PK, D_DISK_R, D_DISK_W, D_GPU_PK, D_TEMP, D_TEMP_PK,
+    D_VRAM_PK, NF, NS, SYS_KIND, S_DISK_PK, S_DISK_R, S_DISK_W, S_E_CPU, S_E_EST, S_E_GPU,
+    S_E_LOSS, S_NET_PK, S_NET_RX, S_NET_TX, S_POWER_PK,
 };
 use crate::pack;
 
@@ -31,7 +31,8 @@ const ACTIVE_MASK: u32 = 1 << A_CPU
     | 1 << A_GPU
     | 1 << A_NET_RX
     | 1 << A_NET_TX
-    | 1 << A_ENERGY;
+    | 1 << A_ENERGY
+    | 1 << A_FRAMES;
 
 /// How each app field rolls up. A `Peak` field is fed by its `Avg` field or by `APP_RATE`.
 const APP_KIND: [Kind; NF] = [
@@ -51,6 +52,9 @@ const APP_KIND: [Kind; NF] = [
     Kind::Peak,
     Kind::Peak,
     Kind::Sum, // energy
+    Kind::Sum, // frames
+    Kind::Sum, // frame time
+    Kind::Sum, // slow frame time
 ];
 const DEV_KIND: [Kind; NF] = [
     Kind::Sum,                      // disk_r
@@ -64,6 +68,9 @@ const DEV_KIND: [Kind; NF] = [
     Kind::Max, // vram_total
     Kind::Peak,
     Kind::Avg(Some(D_TEMP_PK)), // temperature
+    Kind::Peak,
+    Kind::Peak,
+    Kind::Peak,
     Kind::Peak,
     Kind::Peak,
     Kind::Peak,

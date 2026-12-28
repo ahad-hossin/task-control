@@ -1093,7 +1093,11 @@ pub(crate) fn rules_to_go(place: &Place) -> Vec<String> {
         let app = r.path.rsplit('\\').next().unwrap_or_default().to_string();
         match Prio::from_stored(r.value).filter(|_| r.kind == RuleKind::Priority) {
             Some(prio) => format!("{app}: priority {}", prio_name(prio)),
-            None => format!("{app}: processor cores"),
+            None => match r.kind {
+                RuleKind::Efficiency => format!("{app}: efficiency mode"),
+                RuleKind::Auto => format!("{app}: automatic rule"),
+                _ => format!("{app}: processor cores"),
+            },
         }
     };
     read().unwrap_or_default().into_iter().map(words).collect()

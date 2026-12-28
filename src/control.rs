@@ -36,6 +36,8 @@ use windows::Win32::UI::Shell::{
     FOLDERID_ProgramData, FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
 };
 
+pub mod auto;
+
 use crate::apps::{fold, is_file_path, under, wide, windows_dir, AppMeta};
 use crate::block::{self, Firewall};
 use crate::db::{self, Db};
@@ -146,12 +148,16 @@ pub enum Activity {
     Location,
 }
 
-/// `kind` in the table `rule`. 4 and 5 are kept for phase 6.
+/// `kind` in the table `rule`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum RuleKind {
     Disable = 1,
     Network = 2,
     Priority = 3,
+    /// Efficiency mode. `Rule::undo`: the `Prio` before in bits 0..4, throttling before in bit 4.
+    Efficiency = 4,
+    /// An automatic rule. `Rule::value`: `auto::Auto::pack`.
+    Auto = 5,
     /// `Rule::value`: the mask of the cores, as `i64` bits.
     Cores = 6,
 }
@@ -178,6 +184,8 @@ impl RuleKind {
             RuleKind::Network,
             RuleKind::Priority,
             RuleKind::Cores,
+            RuleKind::Efficiency,
+            RuleKind::Auto,
         ];
         all.into_iter().find(|k| *k as i64 == n)
     }
@@ -192,6 +200,11 @@ pub struct State {
     pub prio: Option<Prio>,
     /// The cores of the kept rule, one bit for each logical processor.
     pub cores: Option<u64>,
+    /// Efficiency mode is on.
+    pub efficiency: bool,
+    pub auto: Option<auto::Auto>,
+    /// The automatic rule has changed something and not yet undone it.
+    pub acting: bool,
     pub paused: bool,
     /// Not all of its processes were paused when that was last changed.
     pub partly: bool,
@@ -373,6 +386,16 @@ pub enum Job {
         keep: bool,
     },
     Look(u32),
+    /// Efficiency mode on or off.
+    Efficiency(u32, bool),
+    /// The automatic rule of an app. `None` takes it away and undoes it.
+    Auto(u32, Option<auto::Auto>),
+    /// From `Watch`: an automatic rule starts or stops acting. `value`: what was measured.
+    AutoAct {
+        app: u32,
+        on: bool,
+        value: u64,
+    },
     /// Saves the memory of a process of the app; `Report::note` is the file, and maybe a second line about it. `dump::now` tells
     /// how far it is, and `dump::cancel` stops it.
     Dump {
@@ -871,7 +894,10 @@ pub(crate) fn rules_of_ours_alone(conn: &Connection) -> rusqlite::Result<Vec<Rul
 
 /// Windows has nothing to compare them with.
 fn ours_alone(kind: RuleKind) -> bool {
-    matches!(kind, RuleKind::Priority | RuleKind::Cores)
+    matches!(
+        kind,
+        RuleKind::Priority | RuleKind::Cores | RuleKind::Efficiency | RuleKind::Auto
+    )
 }
 
 fn stored(conn: &Connection) -> rusqlite::Result<Stored> {
@@ -977,6 +1003,9 @@ impl Worker {
             Job::Disable(..)
                 | Job::Network(..)
                 | Job::Priority(..)
+                | Job::Efficiency(..)
+                | Job::Auto(..)
+                | Job::AutoAct { .. }
                 | Job::Cores { .. }
                 | Job::Started(_)
                 | Job::Drifted(_)
@@ -1006,6 +1035,8 @@ impl Worker {
             Job::Network(app, on) => self.lasting(app, RuleKind::Network, on),
             Job::Priority(app, prio) => self.priority(app, prio),
             Job::Cores { app, mask, keep } => self.cores(app, mask, keep),
+            // Not made yet.
+            Job::Efficiency(..) | Job::Auto(..) => Report::default(),
             Job::Look(app) => return self.look(id, app),
             Job::Dump { app, key } => return self.dump(id, app, key, false),
             Job::Estimate(app, key) => return self.dump(id, app, key, true),
@@ -1047,6 +1078,8 @@ impl Worker {
                 RuleKind::Network => state.blocked = Some(rule.holds),
                 RuleKind::Priority => state.prio = Prio::from_stored(rule.value),
                 RuleKind::Cores => state.cores = Some(rule.value as u64),
+                RuleKind::Efficiency => state.efficiency = true,
+                RuleKind::Auto => state.auto = auto::Auto::unpack(rule.value),
             }
             new.list.push(rule.clone());
         }
@@ -1422,7 +1455,7 @@ impl Worker {
         match kind {
             RuleKind::Disable => (self.block.enable)(path),
             RuleKind::Network => (self.block.uncut)(path),
-            RuleKind::Priority | RuleKind::Cores => Ok(()),
+            RuleKind::Priority | RuleKind::Cores | RuleKind::Efficiency | RuleKind::Auto => Ok(()),
         }
     }
 
