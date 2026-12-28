@@ -3,8 +3,8 @@
 Makes a signing key, or a signed release of Task Control in .claude\cache\release\<version>.
 
 .DESCRIPTION
-It uploads and publishes nothing and creates no tag. The password of a key is asked by OpenSSL itself, the one
-that comes with Git; this script never sees it.
+It uploads and publishes nothing and creates no tag. A small window asks for the password of a key, so that it
+can be pasted. The password is only handed to OpenSSL, the one that comes with Git, and never written or shown.
 
 A release needs: a clean main equal to origin/main (it is fetched for that), the same version in Cargo.toml and
 assets\app.rc, KEYS and BASE in src\update.rs filled in, and passing tests. The folder then holds update.txt
@@ -97,9 +97,57 @@ function ConvertTo-RawSignature([byte[]]$Der) {
     , $raw
 }
 
+# Only what every keyboard and code page has, or the password could not be typed elsewhere.
+function Test-Password([string]$Text) { $Text -cmatch '^[\x21-\x7e]([\x20-\x7e]{10,}[\x21-\x7e])$' }
+
+# A window with one field to paste or type into.
+function Read-Password([string]$Title) {
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $form = New-Object Windows.Forms.Form -Property @{
+        Text = 'Task Control'; ClientSize = '440,176'; StartPosition = 'CenterScreen'; TopMost = $true
+        FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false
+        Font = New-Object Drawing.Font 'Segoe UI', 10
+    }
+    $head = New-Object Windows.Forms.Label -Property @{ Text = $Title; Location = '16,14'; Size = '408,24' }
+    $field = New-Object Windows.Forms.TextBox -Property @{
+        Location = '16,44'; Width = 408; UseSystemPasswordChar = $true; AccessibleName = $Title
+    }
+    $show = New-Object Windows.Forms.CheckBox -Property @{ Text = 'Show'; Location = '16,78'; Size = '80,24' }
+    $hint = New-Object Windows.Forms.Label -Property @{ Location = '100,80'; Size = '324,40' }
+    $ok = New-Object Windows.Forms.Button -Property @{
+        Text = 'OK'; Location = '228,130'; Size = '94,32'; DialogResult = 'OK'; Enabled = $false
+    }
+    $cancel = New-Object Windows.Forms.Button -Property @{
+        Text = 'Cancel'; Location = '330,130'; Size = '94,32'; DialogResult = 'Cancel'
+    }
+    $say = {
+        $ok.Enabled = Test-Password $field.Text
+        $hint.Text = if ($ok.Enabled) { "$($field.Text.Length) characters" }
+        else { "$($field.Text.Length) characters. At least 12 letters, digits or signs, no space at the ends." }
+    }
+    $field.add_TextChanged($say)
+    $show.add_CheckedChanged({ $field.UseSystemPasswordChar = -not $show.Checked })
+    $form.Controls.AddRange(@($head, $field, $show, $hint, $ok, $cancel))
+    $form.AcceptButton = $ok
+    $form.CancelButton = $cancel
+    & $say
+    try {
+        if ($form.ShowDialog() -ne 'OK') { throw 'Cancelled. Nothing was made.' }
+        $field.Text
+    } finally {
+        $form.Dispose()
+    }
+}
+
+# Runs $Do while OpenSSL can read the password. The environment is seen only by programs of this user.
+function Use-Password([string]$Title, [scriptblock]$Do) {
+    $env:TC_KEY_PASSWORD = Read-Password $Title
+    try { & $Do } finally { $env:TC_KEY_PASSWORD = '' }
+}
+
 # x and y, as 64 bytes. $Scratch is a file that is written and deleted.
 function Get-PublicKey([string]$OpenSsl, [string]$KeyFile, [string]$Scratch) {
-    & $OpenSsl pkey -in $KeyFile -pubout -outform DER -out $Scratch
+    & $OpenSsl pkey -in $KeyFile -passin env:TC_KEY_PASSWORD -pubout -outform DER -out $Scratch
     if ($LASTEXITCODE) { throw 'OpenSSL could not read the key.' }
     $der = [IO.File]::ReadAllBytes($Scratch)
     Remove-Item -LiteralPath $Scratch
@@ -109,11 +157,10 @@ function Get-PublicKey([string]$OpenSsl, [string]$KeyFile, [string]$Scratch) {
 }
 
 function New-KeyFile([string]$OpenSsl, [string]$Path) {
-    if (Test-Path -LiteralPath $Path) { throw "$Path exists. It is not overwritten." }
-    Write-Host 'OpenSSL asks for a new password twice, then once more. Use a long one: it protects the key.'
     try {
         # shortcut: OpenSSL's default password stretching (2048 rounds), so the password has to be long.
-        & $OpenSsl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -aes-256-cbc -out $Path
+        & $OpenSsl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -aes-256-cbc `
+            -pass env:TC_KEY_PASSWORD -out $Path
         if ($LASTEXITCODE) { throw 'OpenSSL made no key.' }
         $public = Get-PublicKey $OpenSsl $Path "$Path.pub"
     } catch {
@@ -140,7 +187,7 @@ function Write-Release([string]$OpenSsl, [string]$KeyFile, [string]$Exe, [string
     $signed = (New-Object Text.UTF8Encoding $false).GetBytes(($lines -join "`n") + "`n")
     $in, $out = (Join-Path $Dir 'signed'), (Join-Path $Dir 'signature')
     [IO.File]::WriteAllBytes($in, $signed)
-    & $OpenSsl dgst -sha256 -sign $KeyFile -out $out $in
+    & $OpenSsl dgst -sha256 -sign $KeyFile -passin env:TC_KEY_PASSWORD -out $out $in
     if ($LASTEXITCODE) { throw 'OpenSSL did not sign.' }
     $raw = ConvertTo-RawSignature ([IO.File]::ReadAllBytes($out))
     Remove-Item -LiteralPath $in, $out
@@ -175,7 +222,8 @@ if ($NewKey) {
     if ($dir -ne [IO.Path]::GetPathRoot($dir)) { $dir = $dir.TrimEnd('\') }
     if (Test-InRepository $dir) { throw 'A key never goes into the repository. Name another folder.' }
     $path = Join-Path $dir 'taskcontrol-update.key'
-    $public = New-KeyFile $openssl $path
+    if (Test-Path -LiteralPath $path) { throw "$path exists. It is not overwritten." }
+    $public = Use-Password "New password for the key in $dir" { New-KeyFile $openssl $path }
     Write-Host "`nThe key: $path`nFor KEYS in src\update.rs:"
     Write-Host "    [$(($public | ForEach-Object { '0x{0:x2}' -f $_ }) -join ', ')],"
     $hex = [BitConverter]::ToString($public).Replace('-', '').ToLowerInvariant()
@@ -233,8 +281,9 @@ try {
     $built = (Get-Item -LiteralPath $exe).VersionInfo.FileVersion
     if ($built -ne $version) { throw "The program says it is $built. Run tools\app-res.ps1." }
 
-    Write-Host 'OpenSSL now asks for the password of the key.'
-    Write-Release $openssl $Key $exe $version $new $MinSchema $work
+    Use-Password 'Password of the key that signs' {
+        Write-Release $openssl $Key $exe $version $new $MinSchema $work
+    }
     Test-Release $work $InstalledKey
     Rename-Item -LiteralPath $work -NewName $version
 } finally {
