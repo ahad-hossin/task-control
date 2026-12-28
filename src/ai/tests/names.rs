@@ -476,24 +476,62 @@ fn the_view_does_not_touch_the_rest_of_shared() {
     }
 }
 
+/// Whether each word in `text` that changes a table is one that `file` may use. SQL is the same in
+/// small letters, so a sentence with such a word needs another word.
+fn may_change(file: &str, text: &str) -> bool {
+    let allowed = CHANGES.iter().find(|c| c.0 == file);
+    let allowed = allowed.map_or(&[][..], |c| c.1);
+    let words = text
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|w| SQL.contains(&w.to_ascii_uppercase().as_str()))
+        .count();
+    words == allowed.iter().filter(|a| text.starts_with(*a)).count()
+}
+
 #[test]
 fn only_the_tables_of_the_ai_are_changed() {
     for (file, source, _) in FILES {
-        let allowed = CHANGES
-            .iter()
-            .find(|c| c.0 == file)
-            .map_or(&[][..], |c| c.1);
         for t in tokens(&without_tests(file, source)) {
             let Token::Text(text) = t else { continue };
-            let words: Vec<_> = text
-                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .filter(|w| SQL.contains(&w.to_ascii_uppercase().as_str()))
-                .filter(|w| w.chars().all(char::is_uppercase) || text.contains(" FROM "))
-                .collect();
-            let fits = allowed.iter().filter(|a| text.starts_with(*a)).count();
-            assert_eq!(words.len(), fits, "{file}: {text}");
+            assert!(may_change(file, &text), "{file}: {text}");
         }
     }
+    assert!(may_change("flags.rs", "INSERT INTO flag(client) VALUES(1)"));
+    for bad in [
+        "UPDATE ai_client SET state=2",
+        "update ai_client set state=2",
+        "Delete from rule",
+        "INSERT INTO flag(client) VALUES(1); update rule set made=0",
+    ] {
+        assert!(!may_change("flags.rs", bad), "{bad}");
+    }
+}
+
+/// The modules of `ai` in a list that no test here reads.
+fn not_read(list: &str) -> Vec<String> {
+    let of_ai = |name: &String| {
+        let name = name.strip_prefix("crate::ai::")?;
+        match name.split_once("::") {
+            Some((module, _)) => Some(format!("{module}.rs")),
+            // Of `mod.rs` only the types, which do nothing.
+            None => name
+                .starts_with(char::is_lowercase)
+                .then(|| "mod.rs".into()),
+        }
+    };
+    let mut all: Vec<_> = listed(list).iter().filter_map(of_ai).collect();
+    all.retain(|m| !FILES.iter().any(|f| f.0 == m));
+    all
+}
+
+/// Whoever moves a part of these files into a new one has to put that into `FILES`.
+#[test]
+fn every_file_of_the_ai_that_is_named_is_read() {
+    for (file, _, list) in FILES {
+        assert_eq!(not_read(list), [""; 0], "{file}");
+    }
+    assert_eq!(not_read("crate::ai::helper: go"), ["helper.rs"]);
+    assert_eq!(not_read("crate::ai: About go"), ["mod.rs"]);
 }
 
 /// This test reads what it should.
