@@ -14,7 +14,6 @@ use crate::events::store::{self, Filter};
 use crate::events::{Kind, Mark, Stored};
 use crate::recorder::{lock, Reply};
 use crate::ui::events::subject;
-use crate::ui::fmt;
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::graph::plot_rect;
 use crate::ui::kit::{edge, font, rect};
@@ -23,6 +22,7 @@ use crate::ui::screens::{Cmd, Page, Panel};
 use crate::ui::theme::Theme;
 use crate::ui::timebar::Range;
 use crate::ui::widgets::{inside, Event, Menu, MenuItem, Role, Ui, Widget};
+use crate::ui::{axis, fmt};
 
 /// Actions of the menu of a badge: its events, and the page with all.
 const PICK: u32 = BADGE_IDS.start + 1;
@@ -40,8 +40,8 @@ const NAMED: usize = 10;
 const AHEAD: i64 = 60;
 const DAY: i64 = 86_400;
 
-/// Range, buckets and `events_gen`.
-type Key = (Range, u32, u32);
+/// Range, buckets, `events_gen`, and where stretches with and without data meet.
+type Key = (Range, u32, u32, Vec<i64>);
 
 #[derive(Default)]
 pub struct State {
@@ -72,24 +72,54 @@ struct Badge {
 pub fn view_changed(_m: &mut Monitor, _old: &View) {} // `draw` looks for itself
 
 /// Asks for the marks if those there are do not fit what is shown.
-fn load(m: &mut Monitor, wide: f32) {
+pub(super) fn load(m: &mut Monitor, wide: f32) {
     let gen = m.shared.events_gen.load(Relaxed);
     let buckets = (wide / NEAR).max(1.0) as u32;
-    let key = (m.view.range, buckets, gen);
-    if m.badges.asked.is_some() || m.badges.have == Some(key) {
+    if m.badges.asked.is_some() || m.timebar.waiting() {
+        return; // the graph may still show another range
+    }
+    let axis = m.axis();
+    let edges = axis.parts().windows(2).map(|two| two[0].to).collect();
+    let key = (m.view.range, buckets, gen, edges);
+    if m.badges.have.as_ref() == Some(&key) {
         return;
     }
-    let (from, mut to) = m.visible();
-    let mut parts = buckets;
-    if let Range::Live(_) = key.0 {
-        let secs = to.saturating_sub(from).max(1);
-        parts += (AHEAD * i64::from(buckets) / secs) as u32 + 1;
-        to = to.saturating_add(secs * i64::from(parts - buckets) / i64::from(buckets));
-    }
+    let live = matches!(key.0, Range::Live(_));
+    let last = axis.parts().len() - 1;
+    let ask = |(i, p): (usize, &axis::Part)| {
+        let secs = p.to.saturating_sub(p.from).max(1);
+        // A break has one mark, whatever it holds.
+        let many = match p.empty {
+            true => 1,
+            false => (((p.right - p.left) as f32 / NEAR) as i64).max(1),
+        };
+        // Some buckets more, each as long as the others.
+        let ahead = if live && i == last {
+            AHEAD * many / secs + 1
+        } else {
+            0
+        };
+        (
+            p.from,
+            p.to.saturating_add(secs * ahead / many),
+            (many + ahead) as u32,
+        )
+    };
+    let parts: Vec<_> = axis.parts().iter().enumerate().map(ask).collect();
     let job = Box::new(move |db: &mut crate::db::Db| {
-        store::marks(db.conn(), from, to, parts).map(Reply::Marks)
+        let mut out = Vec::new();
+        for (from, to, buckets) in parts {
+            out.extend(store::marks(db.conn(), from, to, buckets)?);
+        }
+        Ok(Reply::Marks(out))
     });
     m.badges.asked = m.ask_db(Part::Badges, job).map(|id| (id, key));
+}
+
+/// Time and number of each mark.
+#[cfg(test)]
+pub fn known(m: &Monitor) -> Vec<(i64, u32)> {
+    m.badges.marks.iter().map(|k| (k.t, k.n)).collect()
 }
 
 /// Joins what is too close, from the newest on, so that they stay together while the graph moves.
@@ -243,13 +273,13 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         ui.focus = Some(id);
     }
     // Times and places are those of the graph, which may still wait for its points.
-    let on = |mark: &Mark| (plot.x..=plot.x + plot.w).contains(&m.x_at(mark.t));
-    let first = m.badges.marks.partition_point(|k| m.x_at(k.t) < plot.x);
+    let axis = m.axis();
+    let first = m.badges.marks.partition_point(|k| axis.x(k.t) < 0.0);
     let marks = &m.badges.marks[first..];
-    let marks = &marks[..marks.partition_point(on)];
+    let marks = &marks[..marks.partition_point(|k| axis.x(k.t) <= axis.width())];
     let span = span(m);
     let mut seen: Vec<Badge> = Vec::new();
-    for (x, mark) in join(marks, |t| m.x_at(t)) {
+    for (x, mark) in join(marks, |t| plot.x + axis.mark(t) as f32) {
         let mut id = BADGES + mark.id.rem_euclid(i64::from(BADGE_IDS.end - BADGES)) as u32;
         while seen.iter().any(|b| b.id == id) {
             id = if id + 1 < BADGE_IDS.end {

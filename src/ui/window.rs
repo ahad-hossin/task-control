@@ -3385,7 +3385,9 @@ mod tests {
                 };
                 any = true;
                 let reply = match query {
-                    Query::Bounds => Reply::Bounds([Some((self.t - 86_400 * 400, self.t - 1)); 3]),
+                    Query::Bounds | Query::BoundsOf { .. } => {
+                        Reply::Bounds([Some((self.t - 86_400 * 400, self.t - 1)); 3])
+                    }
                     Query::Graph { from, to, .. } => {
                         let step = (to - from) / 200;
                         let pt = |i: i64| {

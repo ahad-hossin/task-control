@@ -50,7 +50,7 @@ const AGAIN: u32 = 300;
 pub struct State {
     /// The layers, in 0.1 W.
     track: Track<4>,
-    /// Device and 0.1 °C of every sensor in the newest row.
+    /// See `temps`.
     temps: Vec<(u32, u64)>,
     /// 0.1 J since midnight, and the question for it that is on its way.
     today: Option<u64>,
@@ -89,20 +89,19 @@ fn restart(m: &mut Monitor) {
     m.power.track = track;
 }
 
-fn read_temps(m: &mut Monitor) {
+/// Device and 0.1 °C of every sensor in the newest row.
+pub fn temps(m: &Monitor) -> Vec<(u32, u64)> {
     let live = lock(&m.shared.live);
     let devs = live.ring.back().and_then(|r| pack::decode(&r.dev).ok());
     let devs = devs.map_or(Vec::new(), |d| d.1);
     let warm = devs.iter().filter(|e| e.mask >> D_TEMP & 1 == 1);
-    let temps = warm.map(|e| (e.id, e.v[D_TEMP])).collect();
-    drop(live);
-    m.power.temps = temps;
+    warm.map(|e| (e.id, e.v[D_TEMP])).collect()
 }
 
 /// `m.view` has changed from `old`.
 pub fn view_changed(m: &mut Monitor, old: &View) {
     if m.view.measure == Measure::Temp {
-        read_temps(m);
+        m.power.temps = temps(m);
     }
     if m.view.measure != Measure::Power {
         m.power.track = Track::default();
@@ -127,9 +126,13 @@ pub fn points_changed(m: &mut Monitor, level: Level) {
     if m.view.measure != Measure::Power {
         return;
     }
-    let (from, to, buckets) = m.db_range(level);
+    let parts = m.db_parts(level);
     let job = Box::new(move |db: &mut crate::db::Db| {
-        split::graph(db.conn(), level, from, to, buckets).map(Reply::Power)
+        let mut out = Vec::new();
+        for (from, to, buckets) in parts {
+            out.extend(split::graph(db.conn(), level, from, to, buckets)?);
+        }
+        Ok(Reply::Power(out))
     });
     match m.ask_db(Part::Power, job) {
         Some(id) => m.power.track.asked = Some((id, level)),
@@ -141,7 +144,7 @@ pub fn points_changed(m: &mut Monitor, level: Level) {
 pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
     match *ev {
         Event::Tick if m.view.measure == Measure::Temp => {
-            read_temps(m);
+            m.power.temps = temps(m);
             false
         }
         Event::Tick if m.view.measure == Measure::Power => {

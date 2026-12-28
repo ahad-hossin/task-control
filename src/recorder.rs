@@ -350,6 +350,11 @@ pub enum Query {
         t: i64,
     },
     Bounds,
+    /// The same for the rows in which the measure has a value.
+    BoundsOf {
+        measure: Measure,
+        device: Option<u32>,
+    },
     /// `Db::get_setting`.
     Setting(String),
 }
@@ -358,6 +363,8 @@ pub enum Query {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Reply {
     Graph(Vec<Pt>),
+    /// The device whose temperature was the highest, `None` for the CPU, and its points.
+    Hottest(Option<u32>, Vec<Pt>),
     Rows(Vec<Row>),
     Moment(Option<(Row, Vec<Entry>)>),
     Bounds([Option<(i64, i64)>; 3]),
@@ -511,7 +518,7 @@ struct Writer {
     waiting: Vec<DbJob>,
 }
 
-fn answer(db: &Db, q: &Query) -> rusqlite::Result<Reply> {
+pub(crate) fn answer(db: &Db, q: &Query) -> rusqlite::Result<Reply> {
     Ok(match *q {
         Query::Graph {
             level,
@@ -536,6 +543,7 @@ fn answer(db: &Db, q: &Query) -> rusqlite::Result<Reply> {
         } => Reply::Rows(db.dev_rows(level, from, to, device, width)?),
         Query::Moment { level, t } => Reply::Moment(db.moment(level, t)?),
         Query::Bounds => Reply::Bounds(db.bounds()?),
+        Query::BoundsOf { measure, device } => Reply::Bounds(db.bounds_of(measure, device)?),
         Query::Setting(ref key) => Reply::Setting(db.get_setting(key)?),
     })
 }
