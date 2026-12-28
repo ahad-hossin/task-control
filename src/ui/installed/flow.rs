@@ -58,14 +58,6 @@ pub(super) fn status_height(g: &mut Gfx, title: &str, text: &str, w: f32) -> f32
     (g.paragraph(title, (0.0, 0.0), w, TITLE, None) + text + 4.0).max(DISC + 4.0)
 }
 
-/// What of an uninstallation that failed may be done without its uninstaller.
-///
-/// shortcut: the reason is only words, and "cancelled" in it is how a refusal of the user is told
-/// from a failure; upgrade when `Step::StillInstalled` says it.
-fn may_force(app: &App, why: &str) -> bool {
-    matches!(app.how, How::Command(_)) && !why.to_lowercase().contains("cancel")
-}
-
 impl Installed {
     fn finds(&self) -> &[Find] {
         match self.flow.as_ref().map(|f| &f.step) {
@@ -107,7 +99,10 @@ impl Installed {
         match (a, flow.step) {
             (BACK, _) => self.send(Order::Close),
             (AGAIN | FORCE, Step::StillInstalled(_) | Step::Failed(_)) => {
-                self.send(Order::Close);
+                // Without its uninstaller is only possible from here.
+                if a == AGAIN {
+                    self.send(Order::Close);
+                }
                 self.wish(flow.app, a == FORCE);
             }
             (STOP, Step::Running { .. } | Step::Removing { .. }) => {
@@ -230,7 +225,7 @@ impl Installed {
                         buttons(vec![vec![stop]]),
                         Part::Hint(
                             "Use it only if that window has closed and nothing happens here. Task \
-                             Control then looks for itself whether the app is gone."
+                             Control then checks whether the app is gone."
                                 .into(),
                         ),
                     ],
@@ -239,7 +234,7 @@ impl Installed {
             Step::StillInstalled(why) => {
                 let mut all = vec![vec![button(AGAIN, "Try again", true), back(false)]];
                 let mut parts = Vec::new();
-                let force = may_force(&flow.app, why);
+                let force = uninstall::may_force(&self.shared);
                 if force {
                     all.push(vec![button(FORCE, "Remove without uninstaller", false)]);
                 }

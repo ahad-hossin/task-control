@@ -181,7 +181,7 @@ pub(crate) struct Ctl {
     /// Grows with each flow and each `close`: a thread of an old one changes nothing any more.
     flow: AtomicU64,
     /// The uninstaller was cancelled, or may still run: the app is not removed without it.
-    no_force: AtomicBool,
+    pub(crate) no_force: AtomicBool,
     forced: AtomicBool,
     /// When the app was gone, so that both writes of its event are one.
     gone: AtomicI64,
@@ -397,6 +397,15 @@ fn uninstall_flow(
     }
     set(s, number, Step::Finds(finds, notes));
     Ok(())
+}
+
+/// Whether `begin` may take the app of the flow away without its uninstaller, which has failed.
+pub fn may_force(s: &Shared) -> bool {
+    let flow = lock(&s.uninstall);
+    let failed = |f: &Flow| {
+        matches!(f.step, Step::StillInstalled(_)) && matches!(f.app.how, How::Command(_))
+    };
+    flow.as_ref().is_some_and(failed) && !s.uninstall_ctl.no_force.load(SeqCst)
 }
 
 /// Does not wait for the uninstaller any longer. That goes on by itself. While removing: stops

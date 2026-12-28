@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering::SeqCst;
 
 use super::*;
 use crate::control::{Job, Report};
@@ -479,12 +480,16 @@ fn every_step_has_a_way_on() {
     step(&mut p, name, Step::Running { since: 0 });
     act(&mut p, STOP);
     assert_eq!(orders(), [Order::StopWaiting]);
+    let shared = p.installed.shared.clone();
+    let no_force = |on| shared.uninstall_ctl.no_force.store(on, SeqCst);
+    no_force(true);
     step(
         &mut p,
         name,
         Step::StillInstalled("It was cancelled.".into()),
     );
     assert!(has(&p, AGAIN) && has(&p, BACK) && !has(&p, FORCE));
+    no_force(false);
     step(&mut p, name, Step::Searching);
     step(
         &mut p,
@@ -493,10 +498,7 @@ fn every_step_has_a_way_on() {
     );
     assert!(has(&p, FORCE));
     act(&mut p, FORCE);
-    assert!(matches!(
-        &orders()[..],
-        [Order::Close, Order::Begin(_, true)]
-    ));
+    assert!(matches!(&orders()[..], [Order::Begin(_, true)]));
     step(&mut p, name, Step::Done(done()));
     act(&mut p, KEPT_AGAIN);
     assert!(matches!(&orders()[..], [Order::Remove(what)] if what.len() == 2));
