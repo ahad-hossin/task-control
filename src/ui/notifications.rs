@@ -185,10 +185,10 @@ pub(super) fn tell_new(shared: &Shared, db: &mut Db) -> rusqlite::Result<()> {
         shared.notify(Notice::Alert(Box::new(crate::recorder::NewAlert {
             id: a.id,
             cause: a.cause,
-            title: clean(&engine::title(a), NAME_MAX),
-            text: clean(&engine::why(a), NAME_MAX),
+            title: clean(&a.title(), NAME_MAX),
+            text: clean(&a.why(), NAME_MAX),
             app: a.app,
-            act: engine::acts(a).first().copied(),
+            act: a.acts().first().copied(),
             more: new.len() as u32 - 1,
         })));
     }
@@ -281,7 +281,7 @@ impl Entry {
     fn title(&self) -> String {
         match self {
             Entry::Flag(f) => format!("Your AI flagged {}", f.subject.name),
-            Entry::Alert(a) => engine::title(a),
+            Entry::Alert(a) => a.title(),
         }
     }
 

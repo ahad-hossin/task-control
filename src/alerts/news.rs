@@ -215,7 +215,7 @@ fn hosts(db: &Connection, ev: &Event) -> Option<Found> {
             let bad = |name: &&str| {
                 let name = name.to_lowercase();
                 let of = |d: &&str| name == **d || name.ends_with(&format!(".{d}"));
-                elsewhere(&ip) || PROTECT.iter().any(|d| of(&d))
+                elsewhere(&ip) || PROTECT.iter().any(of)
             };
             Some((words.find(bad)?, ip))
         })

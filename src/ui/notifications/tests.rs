@@ -28,80 +28,6 @@ pub fn quiet(_: &rusqlite::Connection) -> rusqlite::Result<Quiet> {
     Ok(Quiet::default())
 }
 
-pub fn title(a: &Alert) -> String {
-    let n = &a.name;
-    match a.cause {
-        Cause::Crash if a.count > 1 => format!("{n} crashed {} times today", a.count),
-        Cause::Crash => format!("{n} crashed"),
-        Cause::NotResponding if a.live => format!("{n} is not responding"),
-        Cause::NotResponding => format!("{n} did not respond for a while"),
-        Cause::Cpu => format!("{n} uses far more processor than usual"),
-        Cause::Memory => format!("{n} takes more and more memory"),
-        Cause::Disk => format!("{n} writes far more to the disk than usual"),
-        Cause::Upload => format!("{n} sends far more than it ever has"),
-        Cause::Hot => format!("The processor is too hot, most of it from {n}"),
-        Cause::DiskFull => format!("{n} is almost full"),
-        Cause::DiskHealth => format!("{n} reports a fault"),
-        Cause::Restarted => "Windows ended without being shut down".into(),
-        Cause::Unsafe => format!("{n} is new, unsigned and starts with Windows"),
-    }
-}
-
-pub fn why(a: &Alert) -> String {
-    match a.cause {
-        Cause::Crash => "It closed by itself. What was not saved there may be lost.",
-        Cause::NotResponding => {
-            "Its window has not reacted to anything for some time. It may be busy, or stuck."
-        }
-        Cause::Cpu => {
-            "It works in the background and you are not using it. That makes the PC slower and \
-             louder, and may be a fault in the program."
-        }
-        Cause::Memory => {
-            "It has grown for 3 hours without giving anything back. Programs that do that make \
-             the PC slow in the end."
-        }
-        Cause::Disk => "It has written 84 GB since this morning, in the background.",
-        Cause::Upload => {
-            "It sends in the background. That can be a backup, but also data that should not \
-             leave this PC."
-        }
-        Cause::Hot => {
-            "It has been over your limit for 5 minutes. The PC slows down to protect itself."
-        }
-        Cause::DiskFull => "Windows and programs need some free space, or they stop working well.",
-        Cause::DiskHealth => {
-            "It may stop working one day. Copy your important files to another disk now; after \
-             that there is time for everything else."
-        }
-        Cause::Restarted => {
-            "The power was cut, or Windows itself crashed. It is running well again."
-        }
-        Cause::Unsafe => {
-            "Nobody has signed it, and it came yesterday. Good programs do that too, but so do bad \
-             ones. Keep it only if you know where it is from."
-        }
-    }
-    .into()
-}
-
-pub fn acts(a: &Alert) -> Vec<Act> {
-    match a.cause {
-        Cause::Crash => vec![Act::Open, Act::Details, Act::Normal],
-        Cause::NotResponding if a.live => vec![Act::Later, Act::End, Act::Restart],
-        Cause::NotResponding => vec![Act::Normal],
-        Cause::Cpu => vec![Act::End, Act::LowerPriority, Act::Normal],
-        Cause::Memory => vec![Act::Restart, Act::Normal],
-        Cause::Disk => vec![Act::End, Act::Details, Act::Normal],
-        Cause::Upload => vec![Act::Block, Act::Details, Act::Normal],
-        Cause::Hot => vec![Act::End, Act::SetLimit, Act::Normal],
-        Cause::DiskFull => vec![Act::Storage, Act::Later],
-        Cause::DiskHealth => vec![Act::Details, Act::Later],
-        Cause::Restarted => vec![Act::Details, Act::Normal],
-        Cause::Unsafe => vec![Act::Disable, Act::End, Act::Normal],
-    }
-}
-
 const HOUR: i64 = 3600;
 
 /// An alert about an app of `gallery::APPS`, noticed `ago` seconds ago.
@@ -964,7 +890,7 @@ fn alerts_and_flags_are_one_list_and_the_worst_opens() {
     assert_eq!(keys(&p)[..2], [Key::Alert(2), Key::Flag(1)]);
     let ui = draw(&mut p, DEFAULT);
     find(&ui, "Your AI flagged Field Notes, Dangerous");
-    find(&ui, "Chatter is not responding, Serious, Now, for 2 min");
+    find(&ui, "Chatter is not answering, Serious, Now, for 2 min");
     find(&ui, "4 things wait for your decision");
 }
 
@@ -976,7 +902,7 @@ fn a_decision_settles_in_its_place_and_can_be_undone() {
     assert_eq!(decided(), [Choice::Alert(3, FlagState::Kept, None)]);
     assert_eq!((keys(&p)[0], p.badge()), (Key::Alert(3), 1));
     assert_eq!(p.grab, Some(row_id(Key::Alert(1))));
-    let words = "Cloud Drive uses far more processor than usual: You will not be told again";
+    let words = "Cloud Drive keeps the processor busy: You will not be told again";
     find(&draw(&mut p, DEFAULT), words);
     // The answer of the database moves nothing.
     let mut kept = busy(&shared);
@@ -1034,7 +960,7 @@ fn what_was_done_is_said_and_undone_only_where_it_can_be() {
         find(&ui, "All is well.");
         find(
             &ui,
-            &format!("Cloud Drive uses far more processor than usual: {words}"),
+            &format!("Cloud Drive keeps the processor busy: {words}"),
         );
         match undo {
             Some(verb) => {

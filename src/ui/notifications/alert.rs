@@ -6,6 +6,7 @@ use crate::apps::clean;
 use crate::model::Measure;
 use crate::recorder::lock;
 use crate::ui::actions::{self, Verb};
+use crate::ui::settings::Row;
 
 use super::part::{fact, Button, Line, Part};
 use super::picture::{self, Picture};
@@ -15,30 +16,8 @@ use super::*;
 pub(super) mod engine {
     #[cfg(not(test))]
     pub use crate::alerts::{decide, list, quiet};
-    use crate::alerts::{Act, Alert};
     #[cfg(test)]
     pub use crate::ui::notifications::tests::{list, quiet};
-
-    pub fn title(a: &Alert) -> String {
-        #[cfg(test)]
-        return crate::ui::notifications::tests::title(a);
-        #[cfg(not(test))]
-        a.title()
-    }
-
-    pub fn why(a: &Alert) -> String {
-        #[cfg(test)]
-        return crate::ui::notifications::tests::why(a);
-        #[cfg(not(test))]
-        a.why()
-    }
-
-    pub fn acts(a: &Alert) -> Vec<Act> {
-        #[cfg(test)]
-        return crate::ui::notifications::tests::acts(a);
-        #[cfg(not(test))]
-        a.acts()
-    }
 }
 
 /// What a button of an alert does.
@@ -253,7 +232,7 @@ impl Notifications {
     }
 
     pub(super) fn alert_card(&self, a: &Alert) -> Vec<Part> {
-        let mut out = vec![Part::Why(engine::why(a))];
+        let mut out = vec![Part::Why(a.why())];
         let decided = matches!(a.state, FlagState::Kept | FlagState::Acted);
         let back_again = a.cause == Cause::Crash && self.runs(a.app);
         if !decided && passes(a.cause) && !a.live {
@@ -321,7 +300,7 @@ impl Notifications {
         if past {
             leave.push(self.alert_button(a, On::Fine, "OK"));
         }
-        for what in engine::acts(a) {
+        for what in a.acts() {
             if what == Act::Open && back_again {
                 continue;
             }
@@ -443,7 +422,7 @@ impl Notifications {
                 (Some(verb), Some(app)) => run(self, app, verb),
                 _ => self.choose(decide(FlagState::Waiting)),
             },
-            On::Act(Act::SetLimit) => self.out.push(Cmd::Open(Panel::Settings)),
+            On::Act(Act::SetLimit) => self.out.push(Cmd::Open(Panel::Setting(Row::Limits))),
             On::Act(Act::Storage) => self.out.push(Cmd::Act(0, Verb::Storage)),
             On::Act(Act::Details) => self.out.push(match (a.event, a.app, a.cause) {
                 (_, _, Cause::DiskFull | Cause::DiskHealth) => Cmd::Go(Page::System),
