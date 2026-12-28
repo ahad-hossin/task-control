@@ -28,6 +28,7 @@ use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETAUTOHIDEBAREX, APPBARDAT
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::events;
+use crate::lang;
 use crate::place;
 use crate::recorder::{lock, Notice, Query, Reply, Shared, WriterMsg};
 use crate::steady;
@@ -149,17 +150,17 @@ const BARS_WAIT: Duration = Duration::from_millis(100);
 
 /// Setting, name for the user, mode.
 pub const MODES: [(&str, &str, Mode); 3] = [
-    ("light", "Light", Mode::Light),
-    ("dark", "Dark", Mode::Dark),
-    ("system", "System", Mode::System),
+    ("light", n!("Light"), Mode::Light),
+    ("dark", n!("Dark"), Mode::Dark),
+    ("system", n!("System"), Mode::System),
 ];
 pub const ACCENTS: [(&str, &str, Accent); 6] = [
-    ("teal", "Teal", Accent::Teal),
-    ("purple", "Purple", Accent::Purple),
-    ("blue", "Blue", Accent::Blue),
-    ("green", "Green", Accent::Green),
-    ("orange", "Orange", Accent::Orange),
-    ("pink", "Pink", Accent::Pink),
+    ("teal", n!("Teal"), Accent::Teal),
+    ("purple", n!("Purple"), Accent::Purple),
+    ("blue", n!("Blue"), Accent::Blue),
+    ("green", n!("Green"), Accent::Green),
+    ("orange", n!("Orange"), Accent::Orange),
+    ("pink", n!("Pink"), Accent::Pink),
 ];
 /// Setting keys. The accent of the light theme is at `ACCENT_KEYS[0]`, of the dark one at 1.
 const PLACE_KEY: &str = "window";
@@ -1123,16 +1124,17 @@ impl Window {
     }
 
     fn cog_items(&self) -> Vec<MenuItem> {
-        let mut items = vec![MenuItem::note("Theme")];
+        let mut items = vec![MenuItem::note(t!("Theme"))];
         for (i, (_, name, mode)) in MODES.iter().enumerate() {
-            items.push(MenuItem::new(*name, THEME + i as u32).checked(*mode == self.mode));
+            items
+                .push(MenuItem::new(lang::get(name), THEME + i as u32).checked(*mode == self.mode));
         }
-        items.extend([MenuItem::separator(), MenuItem::note("Accent")]);
+        items.extend([MenuItem::separator(), MenuItem::note(t!("Accent"))]);
         let dark = self.theme.dark;
         let mode = if dark { Mode::Dark } else { Mode::Light };
         for (i, (_, name, accent)) in ACCENTS.iter().enumerate() {
             items.push(
-                MenuItem::new(*name, ACCENT + i as u32)
+                MenuItem::new(lang::get(name), ACCENT + i as u32)
                     .checked(*accent == self.accents[usize::from(dark)])
                     .swatch(theme::resolve(mode, *accent).accent),
             );
@@ -1140,19 +1142,19 @@ impl Window {
         items.extend([
             MenuItem::separator(),
             MenuItem::note(self.history_size()),
-            MenuItem::new("About", ABOUT),
-            MenuItem::new("Exit", EXIT),
+            MenuItem::new(t!("About"), ABOUT),
+            MenuItem::new(t!("Exit"), EXIT),
         ]);
         items
     }
 
     fn history_size(&self) -> String {
         let Some(dir) = &self.shared.data_dir else {
-            return "History: off".into();
+            return t!("History: off").into();
         };
         let size = |name: &str| std::fs::metadata(dir.join(name)).map_or(0, |m| m.len());
         let bytes = size("history.db") + size("history.db-wal");
-        format!("History: {} MB", bytes.div_ceil(1 << 20))
+        tf!("History: {size} MB", size = bytes.div_ceil(1 << 20))
     }
 
     // --- Input. Points are in DIPs. ---
@@ -1545,7 +1547,7 @@ impl Window {
         let Some(strip) = &self.strip else { return };
         let (text, act) = (&strip.text, strip.act.map(|a| a.0));
         self.ui.strip.clone_from(text);
-        let show_w = kit::button_width(g, "Show");
+        let show_w = kit::button_width(g, t!("Show"));
         let act_w = act.map_or(0.0, |label| kit::button_width(g, label) + 8.0);
         let text_w = g.text_width(text, font(14, 500)).ceil() + 1.0;
         // Beside a panel in a small window there is no room for the words.
@@ -1580,16 +1582,16 @@ impl Window {
             &mut self.ui,
             STRIP_SHOW,
             show,
-            "Show",
+            t!("Show"),
             Look::Plain,
             true,
             t,
         );
         if let Some(w) = self.ui.widgets.last_mut() {
-            w.name = "Show in Alerts".into();
+            w.name = t!("Show in Alerts").into();
         }
         let icon = ("close", 14.0);
-        kit::icon_button(g, &mut self.ui, STRIP_CLOSE, close, icon, "Close", t);
+        kit::icon_button(g, &mut self.ui, STRIP_CLOSE, close, icon, t!("Close"), t);
     }
 
     /// The menu, card or dialog in front, or the last one on its way out. It grows out of what
@@ -1797,7 +1799,7 @@ impl Window {
                     rect(x - 5.0, mid - 14.0, 28.0, 28.0),
                     ("alt_arrow_left", 20.0),
                 );
-                kit::icon_button(g, &mut self.ui, *id, at, icon, "Back to Settings", t);
+                kit::icon_button(g, &mut self.ui, *id, at, icon, t!("Back to Settings"), t);
             }
             TitleIcon::App { app, path } => self.ui.icons.draw(g, *app, path, icon, t),
         }
@@ -1815,7 +1817,7 @@ impl Window {
             PANEL_CLOSE,
             close,
             ("close", 18.0),
-            "Close panel",
+            t!("Close panel"),
             t,
         );
         let line = p.y + HEAD_H - 0.5;
@@ -1913,9 +1915,13 @@ impl Window {
 
         let scale = g.scale();
         let names = [
-            "Minimize",
-            if zoomed { "Restore" } else { "Maximize" },
-            "Close",
+            t!("Minimize"),
+            if zoomed {
+                t!("Restore")
+            } else {
+                t!("Maximize")
+            },
+            t!("Close"),
         ];
         for (i, r) in title_buttons(w).into_iter().enumerate() {
             let id = MIN + i as u32;
@@ -1981,8 +1987,8 @@ impl Window {
             })
             .collect();
         let y = h - 8.0 - RAIL_ITEM.0;
-        items.push((None, RUN, "play", "Run", y - RAIL_ITEM.1));
-        items.push((None, COG, "settings", "Settings", y));
+        items.push((None, RUN, "play", t!("Run"), y - RAIL_ITEM.1));
+        items.push((None, COG, "settings", t!("Settings"), y));
         for (page, id, icon, name, y) in items {
             let open = panel == Some(below(id).owner()) || menu && id == COG;
             let on = page.map_or(open, |p| p == self.page);
@@ -2020,7 +2026,7 @@ impl Window {
                 expanded: page.is_none().then_some(false),
                 value: match badge {
                     0 => String::new(),
-                    n => format!("{n} new"),
+                    n => tf!("{n} new", n = n),
                 },
                 ..Widget::new(id, page.map_or(Role::Button, |_| Role::Tab), r, name)
             });
@@ -2259,19 +2265,19 @@ impl Window {
 
 /// The About card.
 fn draw_about(g: &mut Gfx, ui: &mut Ui, (w, h): (f32, f32), t: &Theme) {
-    const LINES: [(&str, bool); 12] = [
-        (concat!("Version ", env!("CARGO_PKG_VERSION")), false),
-        ("Icons", true),
-        ("Solar by 480 Design, CC BY 4.0, recolored", false),
+    // Credits and licences stay as their owners word them.
+    const LINES: [(&str, bool); 11] = [
+        (n!("Icons"), true),
+        ("Solar by 480 Design, CC BY 4.0, recolored", false), // lang: no
         ("https://creativecommons.org/licenses/by/4.0/", false),
-        ("Font", true),
-        ("Roboto, SIL Open Font License 1.1", false),
-        ("Copyright 2011 The Roboto Project Authors", false),
-        ("Database", true),
-        ("SQLite, public domain", false),
-        ("Motion and glass", true),
-        ("Parts of Smooth, MIT License", false),
-        ("Copyright (c) 2026 Smooth contributors", false),
+        (n!("Font"), true),
+        ("Roboto, SIL Open Font License 1.1", false), // lang: no
+        ("Copyright 2011 The Roboto Project Authors", false), // lang: no
+        (n!("Database"), true),
+        ("SQLite, public domain", false), // lang: no
+        (n!("Motion and glass"), true),
+        ("Parts of Smooth, MIT License", false), // lang: no
+        ("Copyright (c) 2026 Smooth contributors", false), // lang: no
     ];
     g.dim();
     let (cw, ch) = (400.0f32.min(w - 16.0), 458.0f32.min(h - 16.0));
@@ -2294,7 +2300,10 @@ fn draw_about(g: &mut Gfx, ui: &mut Ui, (w, h): (f32, f32), t: &Theme) {
     g.text("Task Control", title, font(14, 700), t.text, Align::Left);
     ui.add(Widget::new(CARD, Role::Text, title, "Task Control"));
     let mut y = card.y + 62.0;
-    for (i, (line, head)) in LINES.into_iter().enumerate() {
+    let version = tf!("Version {version}", version = env!("CARGO_PKG_VERSION"));
+    let lines = LINES.map(|(line, head)| (if head { lang::get(line) } else { line }, head));
+    let lines = std::iter::once((version.as_str(), false)).chain(lines);
+    for (i, (line, head)) in lines.enumerate() {
         y += if head { 12.0 } else { 0.0 };
         let r = rect(x, y, wide, 22.0);
         let (f, color) = if head {
@@ -2307,11 +2316,11 @@ fn draw_about(g: &mut Gfx, ui: &mut Ui, (w, h): (f32, f32), t: &Theme) {
         ui.add(Widget::new(id, Role::Text, r, line));
         y += 22.0;
     }
-    let text = "Run the setup again";
+    let text = t!("Run the setup again");
     let at = rect(x, y + 16.0, kit::button_width(g, text), 32.0);
     kit::button(g, ui, SETUP, at, text, Look::Plain, true, t);
     let close = rect(card.x + cw - 48.0, card.y + 20.0, 32.0, 32.0);
-    kit::icon_button(g, ui, DISMISS, close, ("close", 16.0), "Close", t);
+    kit::icon_button(g, ui, DISMISS, close, ("close", 16.0), t!("Close"), t);
 }
 
 /// Owner number of the window's own requests.
