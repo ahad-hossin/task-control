@@ -485,7 +485,7 @@ en: {app} was updated and runs again: {why}
 es: {app} se actualizó y vuelve a ejecutarse: {why}
 
 en: {app} was updated. It stays disabled.
-es: {app} se actualizó. Sigue deshabilitado.
+es: {app} se actualizó. Se mantiene deshabilitado su inicio.
 
 en: {app} was updated. Its network stays blocked.
 es: {app} se actualizó. Su red sigue bloqueada.
@@ -1942,10 +1942,10 @@ en: An app
 es: Una aplicación
 
 en: {name} is suspended and would run again, because Task Control has to begin again for this. Resume it in Apps, then try again.
-es: {name} está suspendido y volvería a ejecutarse, porque Task Control tiene que empezar de nuevo para esto. Reanúdalo en Aplicaciones y vuelve a intentarlo.
+es: {name} volvería a ejecutarse aunque ahora está en suspensión, porque Task Control tiene que empezar de nuevo para esto. Reanúdalo todo en Aplicaciones y vuelve a intentarlo.
 
 en: {name} and {more} more are suspended and would run again, because Task Control has to begin again for this. Resume them in Apps, then try again.
-es: {name} y {more} más están suspendidos y volverían a ejecutarse, porque Task Control tiene que empezar de nuevo para esto. Reanúdalos en Aplicaciones y vuelve a intentarlo.
+es: {name} y {more} más volverían a ejecutarse aunque ahora están en suspensión, porque Task Control tiene que empezar de nuevo para esto. Reanúdalo todo en Aplicaciones y vuelve a intentarlo.
 
 en: Cancelled. The data is where it was.
 es: Cancelado. Los datos están donde estaban.
@@ -2898,7 +2898,7 @@ en: {name} is still stopping. Try again later
 es: {name} todavía se está deteniendo. Inténtalo más tarde
 
 en: {name} is disabled, so Windows does not start it. You can change that in the Services window of Windows
-es: {name} está deshabilitado, así que Windows no lo inicia. Puedes cambiarlo en la ventana Servicios de Windows
+es: El servicio {name} está deshabilitado, así que Windows no lo inicia. Puedes cambiarlo en la ventana Servicios de Windows
 
 en: {name} did not start: {why}
 es: {name} no se inició: {why}
@@ -2907,882 +2907,882 @@ en: {name} started and ended by itself. Some services do that when there is noth
 es: {name} se inició y terminó solo. Algunos servicios hacen eso cuando no hay nada que hacer
 
 en: {name} started and ended with error {error}
-es:
+es: {name} se inició y terminó con el error {error}
 
 en: {name} is still starting. Look again later
-es:
+es: {name} todavía se está iniciando. Vuelve a mirar más tarde
 
 en: Already stopped: {names}
-es:
+es: Ya detenidos: {names}
 
 en: It is still running
-es:
+es: Todavía se está ejecutando
 
 en: It does not accept being stopped now
-es:
+es: Ahora no admite que se detenga
 
 en: {name} cannot be stopped. {why}
-es:
+es: No se puede detener {name}. {why}
 
 en: {name} cannot be stopped, because {other} needs it and cannot be stopped. {why}
-es:
+es: No se puede detener {name} porque {other} lo necesita y no se puede detener. {why}
 
 en: These services need {name} and have to stop first: {names}
-es:
+es: Estos servicios necesitan {name} y tienen que detenerse primero: {names}
 
 en: {name} did not stop: {why}
-es:
+es: {name} no se detuvo: {why}
 
 en: There was no time left to stop {name}
-es:
+es: No quedó tiempo para detener {name}
 
 en: {name} is still stopping. Look again later
-es:
+es: {name} todavía se está deteniendo. Vuelve a mirar más tarde
 
 en: {name} is still being started or stopped
-es:
+es: {name} todavía se está iniciando o deteniendo
 
 en: Windows has no memory left for this
-es:
+es: A Windows no le queda memoria para esto
 
 en: {name} has not answered yet. Look again later
-es:
+es: {name} todavía no ha respondido. Vuelve a mirar más tarde
 
 en: {name} is gone
-es:
+es: {name} ya no está
 
 en: Windows does not allow it
-es:
+es: Windows no lo permite
 
 en: It is gone
-es:
+es: Ya no está
 
 en: It, or a service it needs, is disabled
-es:
+es: Está deshabilitado, o lo está un servicio que necesita
 
 en: A service it needs did not start
-es:
+es: Un servicio que necesita no se inició
 
 en: The account it runs as cannot sign in
-es:
+es: La cuenta con la que se ejecuta no puede iniciar sesión
 
 en: It did not answer in time
-es:
+es: No respondió a tiempo
 
 en: Its file is missing
-es:
+es: Falta su archivo
 
 en: Unnamed
-es:
+es: Sin nombre
 
 [src/system/startup.rs]
 
 en: Windows' on/off record of this entry cannot be read
-es:
+es: No se puede leer el registro de activado/desactivado de Windows para esta entrada
 
 en: This entry cannot be read
-es:
+es: No se puede leer esta entrada
 
 en: Set by your organization
-es:
+es: Lo ha establecido tu organización
 
 en: This entry is gone
-es:
+es: Esta entrada ya no está
 
 en: Windows did not keep the change
-es:
+es: Windows no conservó el cambio
 
 en: Shows a message or sends one
-es:
+es: Muestra un mensaje o envía uno
 
 [src/ui/actions.rs]
 
 en: The file has changed since your AI looked at it.
-es:
+es: El archivo ha cambiado desde que tu IA lo examinó.
 
 en: Low
-es:
+es: Baja
 
 en: Below normal
-es:
+es: Por debajo de lo normal
 
 en: Normal
-es:
+es: Normal
 
 en: Above normal
-es:
+es: Por encima de lo normal
 
 en: High
-es:
+es: Alta
 
 en(verb): End
-es:
+es: Finalizar
 
 en: End with everything it started
-es:
+es: Finalizar con todo lo que inició
 
 en: Suspend
-es:
+es: Suspender
 
 en: Resume
-es:
+es: Reanudar
 
 en: Command line
-es:
+es: Línea de comandos
 
 en: Save memory dump
-es:
+es: Guardar volcado de memoria
 
 en: Cancel the memory dump
-es:
+es: Cancelar el volcado de memoria
 
 en: Delete file
-es:
+es: Eliminar archivo
 
 en: Disable
-es:
+es: Deshabilitar
 
 en: Enable
-es:
+es: Habilitar
 
 en: Block network
-es:
+es: Bloquear red
 
 en: Allow network
-es:
+es: Permitir red
 
 en: CPU priority
-es:
+es: Prioridad de CPU
 
 en: Efficiency mode
-es:
+es: Modo de eficiencia
 
 en: Add a rule…
-es:
+es: Añadir una regla…
 
 en: Change the rule…
-es:
+es: Cambiar la regla…
 
 en: Details
-es:
+es: Detalles
 
 en: Events
-es:
+es: Eventos
 
 en: Restart
-es:
+es: Reiniciar
 
 en: Open again
-es:
+es: Abrir de nuevo
 
 en: End and open again
-es:
+es: Finalizar y abrir de nuevo
 
 en: Storage
-es:
+es: Almacenamiento
 
 en: {name} cannot be ended
-es:
+es: No se puede finalizar {name}
 
 en: {name} could not be ended
-es:
+es: No se pudo finalizar {name}
 
 en: {name} was only partly ended
-es:
+es: {name} solo se finalizó en parte
 
 en: A process of {name} cannot be ended
-es:
+es: No se puede finalizar un proceso de {name}
 
 en: A process of {name} could not be ended
-es:
+es: No se pudo finalizar un proceso de {name}
 
 en: A process of {name} was only partly ended
-es:
+es: Un proceso de {name} solo se finalizó en parte
 
 en: A process of {name} and what it started cannot be ended
-es:
+es: No se puede finalizar un proceso de {name} ni lo que inició
 
 en: A process of {name} and what it started could not be ended
-es:
+es: No se pudo finalizar un proceso de {name} ni lo que inició
 
 en: A process of {name} and what it started was only partly ended
-es:
+es: Un proceso de {name} y lo que inició solo se finalizaron en parte
 
 en: {name} and what it started cannot be ended
-es:
+es: No se puede finalizar {name} ni lo que inició
 
 en: {name} and what it started could not be ended
-es:
+es: No se pudo finalizar {name} ni lo que inició
 
 en: {name} and what it started was only partly ended
-es:
+es: {name} y lo que inició solo se finalizaron en parte
 
 en: {name} cannot be suspended
-es:
+es: No se puede suspender {name}
 
 en: {name} could not be suspended
-es:
+es: No se pudo suspender {name}
 
 en: {name} was only partly suspended
-es:
+es: {name} solo se suspendió en parte
 
 en: A process of {name} cannot be suspended
-es:
+es: No se puede suspender un proceso de {name}
 
 en: A process of {name} could not be suspended
-es:
+es: No se pudo suspender un proceso de {name}
 
 en: A process of {name} was only partly suspended
-es:
+es: Un proceso de {name} solo se suspendió en parte
 
 en: {name} cannot be resumed
-es:
+es: No se puede reanudar {name}
 
 en: {name} could not be resumed
-es:
+es: No se pudo reanudar {name}
 
 en: {name} was only partly resumed
-es:
+es: {name} solo se reanudó en parte
 
 en: A process of {name} cannot be resumed
-es:
+es: No se puede reanudar un proceso de {name}
 
 en: A process of {name} could not be resumed
-es:
+es: No se pudo reanudar un proceso de {name}
 
 en: A process of {name} was only partly resumed
-es:
+es: Un proceso de {name} solo se reanudó en parte
 
 en: The command line of {name} cannot be read
-es:
+es: No se puede leer la línea de comandos de {name}
 
 en: The command line of {name} could not be read
-es:
+es: No se pudo leer la línea de comandos de {name}
 
 en: The command line of {name} was only partly read
-es:
+es: La línea de comandos de {name} solo se leyó en parte
 
 en: The memory of {name} cannot be saved
-es:
+es: No se puede guardar la memoria de {name}
 
 en: The memory of {name} could not be saved
-es:
+es: No se pudo guardar la memoria de {name}
 
 en: The memory of {name} was only partly saved
-es:
+es: La memoria de {name} solo se guardó en parte
 
 en: The memory dump cannot be cancelled
-es:
+es: No se puede cancelar el volcado de memoria
 
 en: The memory dump could not be cancelled
-es:
+es: No se pudo cancelar el volcado de memoria
 
 en: The memory dump was only partly cancelled
-es:
+es: El volcado de memoria solo se canceló en parte
 
 en: The memory dump cannot be deleted
-es:
+es: No se puede eliminar el volcado de memoria
 
 en: The memory dump could not be deleted
-es:
+es: No se pudo eliminar el volcado de memoria
 
 en: The memory dump was only partly deleted
-es:
+es: El volcado de memoria solo se eliminó en parte
 
 en: {name} cannot be disabled
-es:
+es: No se puede deshabilitar {name}
 
 en: {name} could not be disabled
-es:
+es: No se pudo deshabilitar {name}
 
 en: {name} was only partly disabled
-es:
+es: {name} solo se deshabilitó en parte
 
 en: {name} cannot be enabled
-es:
+es: No se puede habilitar {name}
 
 en: {name} could not be enabled
-es:
+es: No se pudo habilitar {name}
 
 en: {name} was only partly enabled
-es:
+es: {name} solo se habilitó en parte
 
 en: The network of {name} cannot be blocked
-es:
+es: No se puede bloquear la red de {name}
 
 en: The network of {name} could not be blocked
-es:
+es: No se pudo bloquear la red de {name}
 
 en: The network of {name} was only partly blocked
-es:
+es: La red de {name} solo se bloqueó en parte
 
 en: The network of {name} cannot be allowed
-es:
+es: No se puede permitir la red de {name}
 
 en: The network of {name} could not be allowed
-es:
+es: No se pudo permitir la red de {name}
 
 en: The network of {name} was only partly allowed
-es:
+es: La red de {name} solo se permitió en parte
 
 en: The priority of {name} cannot be changed
-es:
+es: No se puede cambiar la prioridad de {name}
 
 en: The priority of {name} could not be changed
-es:
+es: No se pudo cambiar la prioridad de {name}
 
 en: The priority of {name} was only partly changed
-es:
+es: La prioridad de {name} solo se cambió en parte
 
 en: The rule for {name} cannot be changed
-es:
+es: No se puede cambiar la regla de {name}
 
 en: The rule for {name} could not be changed
-es:
+es: No se pudo cambiar la regla de {name}
 
 en: The rule for {name} was only partly changed
-es:
+es: La regla de {name} solo se cambió en parte
 
 en: Efficiency mode of {name} cannot be turned on
-es:
+es: No se puede activar el modo de eficiencia de {name}
 
 en: Efficiency mode of {name} could not be turned on
-es:
+es: No se pudo activar el modo de eficiencia de {name}
 
 en: Efficiency mode of {name} was only partly turned on
-es:
+es: El modo de eficiencia de {name} solo se activó en parte
 
 en: Efficiency mode of {name} cannot be turned off
-es:
+es: No se puede desactivar el modo de eficiencia de {name}
 
 en: Efficiency mode of {name} could not be turned off
-es:
+es: No se pudo desactivar el modo de eficiencia de {name}
 
 en: Efficiency mode of {name} was only partly turned off
-es:
+es: El modo de eficiencia de {name} solo se desactivó en parte
 
 en: {name} cannot be opened
-es:
+es: No se puede abrir {name}
 
 en: {name} could not be opened
-es:
+es: No se pudo abrir {name}
 
 en: {name} was only partly opened
-es:
+es: {name} solo se abrió en parte
 
 en: The page of Windows about storage cannot be opened
-es:
+es: No se puede abrir la página de Windows sobre el almacenamiento
 
 en: The page of Windows about storage could not be opened
-es:
+es: No se pudo abrir la página de Windows sobre el almacenamiento
 
 en: The page of Windows about storage was only partly opened
-es:
+es: La página de Windows sobre el almacenamiento solo se abrió en parte
 
 en: Explorer cannot be restarted
-es:
+es: No se puede reiniciar el Explorador
 
 en: Explorer could not be restarted
-es:
+es: No se pudo reiniciar el Explorador
 
 en: Explorer was only partly restarted
-es:
+es: El Explorador solo se reinició en parte
 
 en: {name} cannot be restarted
-es:
+es: No se puede reiniciar {name}
 
 en: {name} could not be restarted
-es:
+es: No se pudo reiniciar {name}
 
 en: {name} was only partly restarted
-es:
+es: {name} solo se reinició en parte
 
 en: Its file is not known
-es:
+es: No se conoce su archivo
 
 en: It is running
-es:
+es: Se está ejecutando
 
 en: There is no such page
-es:
+es: No existe esa página
 
 en: This process has ended already
-es:
+es: Este proceso ya ha terminado
 
 en: {n} process will be ended.
-es:
+es: Se finalizará {n} proceso.
 
 en: {n} processes will be ended.
-es:
+es: Se finalizarán {n} procesos.
 
 en: Work that is not saved is lost.
-es:
+es: Se pierde el trabajo que no esté guardado.
 
 en: Protected and left alone: {list}.
-es:
+es: Protegidos y sin tocar: {list}.
 
 en: End {name}?
-es:
+es: ¿Finalizar {name}?
 
 en: End {name} and open it again?
-es:
+es: ¿Finalizar {name} y abrirlo de nuevo?
 
 en: Process {pid} will be ended.
-es:
+es: Se finalizará el proceso {pid}.
 
 en: End one process of {name}?
-es:
+es: ¿Finalizar un proceso de {name}?
 
 en: End {name} and {n} process it started?
-es:
+es: ¿Finalizar {name} y {n} proceso que inició?
 
 en: End {name} and {n} processes it started?
-es:
+es: ¿Finalizar {name} y {n} procesos que inició?
 
 en: Process {pid} of {name} will be ended.
-es:
+es: Se finalizará el proceso {pid} de {name}.
 
 en: Process {pid} of {name} will be ended, with what it started: {list}.
-es:
+es: Se finalizará el proceso {pid} de {name}, con lo que inició: {list}.
 
 en: End {n} program that {name} started?
-es:
+es: ¿Finalizar {n} programa que inició {name}?
 
 en: End {n} programs that {name} started?
-es:
+es: ¿Finalizar {n} programas que inició {name}?
 
 en: End {name} and {n} program it started?
-es:
+es: ¿Finalizar {name} y {n} programa que inició?
 
 en: End {name} and {n} programs it started?
-es:
+es: ¿Finalizar {name} y {n} programas que inició?
 
 en: {name} itself has ended.
-es:
+es: {name} en sí ya ha terminado.
 
 en: {name} itself has ended. It started: {list}.
-es:
+es: {name} en sí ya ha terminado. Inició: {list}.
 
 en: {n} process of {name} will be ended, with what it started: {list}.
-es:
+es: Se finalizará {n} proceso de {name}, con lo que inició: {list}.
 
 en: {n} processes of {name} will be ended, with what it started: {list}.
-es:
+es: Se finalizarán {n} procesos de {name}, con lo que inició: {list}.
 
 en: What another program has started of it goes on.
-es:
+es: Lo que otro programa haya iniciado de él sigue funcionando.
 
 en: It cannot start until you enable it again.
-es:
+es: No puede iniciarse hasta que lo vuelvas a habilitar.
 
 en: {n} process will be ended now.
-es:
+es: Ahora se finalizará {n} proceso.
 
 en: {n} processes will be ended now.
-es:
+es: Ahora se finalizarán {n} procesos.
 
 en: If Windows starts it anyway, it is ended at once.
-es:
+es: Si Windows lo inicia de todos modos, se finaliza al momento.
 
 en: Disable {name}?
-es:
+es: ¿Deshabilitar {name}?
 
 en: Block the network of {name}?
-es:
+es: ¿Bloquear la red de {name}?
 
 en: It cannot use the network until you allow it again.
-es:
+es: No podrá usar la red hasta que la vuelvas a permitir.
 
 en: Its file is not known. Its name is\n{path}
-es:
+es: No se conoce su archivo. Su nombre es\n{path}
 
 en: This is part of Windows. Without it, Windows may not work as it should.\n{path}
-es:
+es: Esto es parte de Windows. Sin ello, Windows puede no funcionar como debería.\n{path}
 
 en: Its signature has not been checked yet. Its file is\n{path}
-es:
+es: Su firma todavía no se ha comprobado. Su archivo es\n{path}
 
 en: It has no valid signature. Its file is\n{path}
-es:
+es: No tiene una firma válida. Su archivo es\n{path}
 
 en: Don't ask again
-es:
+es: No volver a preguntar
 
 en: Cancel
-es:
+es: Cancelar
 
 en: End all
-es:
+es: Finalizar todo
 
 en: End and open
-es:
+es: Finalizar y abrir
 
 en: {n} more
-es:
+es: {n} más
 
 en: {out} and {last}
-es:
+es: {out} y {last}
 
 en: This app is not known
-es:
+es: Esta aplicación no se conoce
 
 en: Cannot be disabled, blocked or have a rule
-es:
+es: No se puede deshabilitar, bloquear ni tener una regla
 
 en: Not running
-es:
+es: No se está ejecutando
 
 en: Only {name}, not what it started
-es:
+es: Solo {name}, no lo que inició
 
 en: {name}, ID {id}
-es:
+es: {name}, id. {id}
 
 en: It has started nothing that runs
-es:
+es: No ha iniciado nada que se esté ejecutando
 
 en: Another one is being saved
-es:
+es: Se está guardando otro
 
 en: The Delete key ends it too
-es:
+es: La tecla Supr también lo finaliza
 
 en: Not set
-es:
+es: Sin establecer
 
 en: Only {name}
-es:
+es: Solo {name}
 
 en: Restart Explorer?
-es:
+es: ¿Reiniciar el Explorador?
 
 en: The taskbar and the desktop disappear for a moment. Open folder windows close and do not come back.
-es:
+es: La barra de tareas y el escritorio desaparecen un momento. Las ventanas de carpetas abiertas se cierran y no vuelven.
 
 en: Another program is using the clipboard. Try again.
-es:
+es: Otro programa está usando el portapapeles. Inténtalo de nuevo.
 
 en: It was not copied
-es:
+es: No se copió
 
 en: Nothing was done
-es:
+es: No se hizo nada
 
 en: Task Control cannot do this now. Start it again and try once more.
-es:
+es: Task Control no puede hacer esto ahora. Inícialo de nuevo y vuelve a intentarlo.
 
 en: Close
-es:
+es: Cerrar
 
 en: Command line of {name}, ID {id}
-es:
+es: Línea de comandos de {name}, id. {id}
 
 en: Copy takes all of it.
-es:
+es: Copiar se lo lleva todo.
 
 en: It was started without one.
-es:
+es: Se inició sin ninguna.
 
 en: Copy
-es:
+es: Copiar
 
 en: Windows does not say how large it gets.
-es:
+es: Windows no dice cuánto llega a ocupar.
 
 en: The memory could not be saved
-es:
+es: No se pudo guardar la memoria
 
 en: The file for process {pid} gets about {needed}. {free} are free. The program stands still until it is saved.
-es:
+es: El archivo del proceso {pid} ocupará unos {needed}. Quedan libres {free}. El programa se queda parado hasta que se guarde.
 
 en: The file holds all that the program has in memory, which can include passwords. Only administrators can open it.
-es:
+es: El archivo contiene todo lo que el programa tiene en memoria, que puede incluir contraseñas. Solo los administradores pueden abrirlo.
 
 en: Save the memory of {name}?
-es:
+es: ¿Guardar la memoria de {name}?
 
 en: Save
-es:
+es: Guardar
 
 en: Only programs that run as administrator can open it. Delete it when you no longer need it: it can hold passwords.
-es:
+es: Solo los programas que se ejecutan como administrador pueden abrirlo. Elimínalo cuando ya no lo necesites: puede contener contraseñas.
 
 en: The memory dump is saved
-es:
+es: Se guardó el volcado de memoria
 
 en: Copy path
-es:
+es: Copiar ruta
 
 en: The app
-es:
+es: La aplicación
 
 en: It cannot start again, but some of it still runs.
-es:
+es: No puede volver a iniciarse, pero parte sigue ejecutándose.
 
 en: {name} is disabled, but not ended
-es:
+es: {name} se deshabilitó, pero no se finalizó
 
 en: {name} was ended, but could not be opened again
-es:
+es: {name} se finalizó, pero no se pudo abrir de nuevo
 
 en(inside a sentence): the app
-es:
+es: la aplicación
 
 en: It worked for {n} process, but not for {bad}.
-es:
+es: Funcionó con {n} proceso, pero no con {bad}.
 
 en: It worked for {n} processes, but not for {bad}.
-es:
+es: Funcionó con {n} procesos, pero no con {bad}.
 
 en: Process {pid}: {why}
-es:
+es: Proceso {pid}: {why}
 
 en: And {more} more.
-es:
+es: Y {more} más.
 
 en: The network is blocked. Connections that are open now may stay open until {name} is started again.
-es:
+es: La red está bloqueada. Las conexiones abiertas ahora pueden seguir abiertas hasta que se vuelva a iniciar {name}.
 
 en: It is not known whether this worked
-es:
+es: No se sabe si funcionó
 
 en: The page of Windows could not be opened
-es:
+es: No se pudo abrir la página de Windows
 
 en: The memory dump is deleted
-es:
+es: Se eliminó el volcado de memoria
 
 en: The memory dump was not deleted
-es:
+es: El volcado de memoria no se eliminó
 
 en: It is not known whether this worked.
-es:
+es: No se sabe si funcionó.
 
 en: The entry in Alerts stays as it was.
-es:
+es: La entrada en Alertas queda como estaba.
 
 [src/ui/ai_panel.rs]
 
 en: AI access does not work: another program uses the name that Task Control needs for it. Task Control keeps trying.
-es:
+es: El acceso de IA no funciona: otro programa usa el nombre que Task Control necesita para ello. Task Control sigue intentándolo.
 
 en: AI access is not available: Task Control was started with the password of another account than the one you are signed in with.
-es:
+es: El acceso de IA no está disponible: Task Control se inició con la contraseña de una cuenta distinta de aquella con la que has iniciado sesión.
 
 en: AI access does not work: Windows refused it. Task Control keeps trying.
-es:
+es: El acceso de IA no funciona: Windows lo rechazó. Task Control sigue intentándolo.
 
 en: Overview of the PC
-es:
+es: Vista general del PC
 
 en: List of apps
-es:
+es: Lista de aplicaciones
 
 en: One app
-es:
+es: Una aplicación
 
 en: What starts with Windows
-es:
+es: Lo que se inicia con Windows
 
 en: Services and drivers
-es:
+es: Servicios y controladores
 
 en: Open connections
-es:
+es: Conexiones abiertas
 
 en: Its own flags
-es:
+es: Sus propios avisos
 
 en: Flagged something
-es:
+es: Avisó de algo
 
 en: Waited for you
-es:
+es: Te esperó
 
 en: Refused
-es:
+es: Rechazado
 
 en: Too many at once
-es:
+es: Demasiados a la vez
 
 en: Not answered
-es:
+es: Sin respuesta
 
 en: Another AI
-es:
+es: Otra IA
 
 en: In Claude Desktop, open Settings, Developer, Edit Config. Put this into the file, save it, and start Claude Desktop again. If the file has an "mcpServers" part already, add only what is inside it.
-es:
+es: En Claude Desktop, abre Settings, Developer, Edit Config. Pon esto en el archivo, guárdalo e inicia Claude Desktop de nuevo. Si el archivo ya tiene una parte "mcpServers", añade solo lo que hay dentro.
 
 en: Run this line once in a terminal.
-es:
+es: Ejecuta esta línea una vez en un terminal.
 
 en: Most AI programs that know MCP take this form. Their help says where it belongs.
-es:
+es: La mayoría de los programas de IA que conocen MCP aceptan este formato. Su ayuda dice dónde va.
 
 en: It was not copied: another program is using the clipboard. Try again.
-es:
+es: No se copió: otro programa está usando el portapapeles. Inténtalo de nuevo.
 
 en: Remove {name}?
-es:
+es: ¿Quitar {name}?
 
 en: It cannot look at this PC any more, and its key stops working. To let it look again you have to add it again.\n\nWhat it has flagged stays in Alerts.
-es:
+es: Ya no podrá ver este PC y su clave deja de funcionar. Para que vuelva a verlo tienes que añadirlo de nuevo.\n\nLo que haya avisado se queda en Alertas.
 
 en: Remove
-es:
+es: Quitar
 
 en: It could not be added. The history file cannot be used now.
-es:
+es: No se pudo añadir. El archivo de historial no se puede usar ahora.
 
 en: Has not come yet
-es:
+es: Aún no ha venido
 
 en: Waits for your answer
-es:
+es: Espera tu respuesta
 
 en: May look
-es:
+es: Puede mirar
 
 en: Not allowed
-es:
+es: No permitido
 
 en: Decide
-es:
+es: Decidir
 
 en: Signed by {name}
-es:
+es: Firmado por {name}
 
 en: No valid signature
-es:
+es: Sin firma válida
 
 en: Last time: {time}
-es:
+es: Última vez: {time}
 
 en: To allow it after all, remove it and add it again.
-es:
+es: Para permitirlo al final, quítalo y añádelo de nuevo.
 
 en: Text to copy
-es:
+es: Texto para copiar
 
 en: Copied
-es:
+es: Copiado
 
 en: Done
-es:
+es: Listo
 
 en: The text has the key for this AI: it is shown only now, and stays out of the clipboard history. Then ask the AI to look at your PC. When it comes for the first time, Alerts asks you whether it may.
-es:
+es: El texto tiene la clave para esta IA: solo se muestra ahora y no queda en el historial del portapapeles. Después pide a la IA que mire tu PC. Cuando venga por primera vez, Alertas te preguntará si puede.
 
 en: This copy of Task Control is not installed. If you install or move it, the path in the text has to be changed too.
-es:
+es: Esta copia de Task Control no está instalada. Si la instalas o la mueves, también hay que cambiar la ruta del texto.
 
 en: Something else
-es:
+es: Otra cosa
 
 en: An AI you removed
-es:
+es: Una IA que quitaste
 
 en: Show less
-es:
+es: Mostrar menos
 
 en: Show more
-es:
+es: Mostrar más
 
 en: Claude or another AI can look at this PC through Task Control and flag what seems wrong. It can change nothing here. Only you decide what happens.
-es:
+es: Claude u otra IA puede ver este PC a través de Task Control y avisar de lo que parezca ir mal. No puede cambiar nada aquí. Solo tú decides lo que pasa.
 
 en: What it can see
-es:
+es: Qué puede ver
 
 en: Your apps, who made them, where they lie and what they use. What starts with Windows, services and drivers, events, and open connections with the addresses they lead to. When your hosts file changes: how many lines, and the names of the websites and computers in them.\nNothing else that is in your files, and never your windows or what you type. Your user name is taken out of paths.
-es:
+es: Tus aplicaciones, quién las hizo, dónde están y qué usan. Lo que se inicia con Windows, servicios y controladores, eventos y conexiones abiertas con las direcciones a las que llevan. Cuando cambia tu archivo hosts: cuántas líneas y los nombres de los sitios web y equipos que contienen.\nNada más de lo que hay en tus archivos, y nunca tus ventanas ni lo que escribes. Tu nombre de usuario se quita de las rutas.
 
 en: Good to know
-es:
+es: Conviene saberlo
 
 en: What it reads goes to the company that runs the AI.\nAn AI that can use a terminal can still change this PC there. Task Control cannot stop that.
-es:
+es: Lo que lee va a la empresa que ofrece la IA.\nUna IA que pueda usar un terminal todavía puede cambiar este PC desde ahí. Task Control no puede impedirlo.
 
 en: Let my AI look at this PC
-es:
+es: Permitir que mi IA vea este PC
 
 en: Show it command lines too
-es:
+es: Mostrarle también las líneas de comandos
 
 en: How each program was started. That can hold passwords.
-es:
+es: Cómo se inició cada programa. Puede contener contraseñas.
 
 en: Your AIs
-es:
+es: Tus IA
 
 en: Add an AI
-es:
+es: Añadir una IA
 
 en: Add {name}
-es:
+es: Añadir {name}
 
 en: You get a short text to put into its settings.
-es:
+es: Recibes un texto corto para poner en su configuración.
 
 en: What it asked
-es:
+es: Lo que pidió
 
 en: Which AIs are added cannot be read now: the history file cannot be used.
-es:
+es: Ahora no se puede leer qué IA están añadidas: no se puede usar el archivo de historial.
 
 en: Your AI
-es:
+es: Tu IA
 
 [src/ui/apps.rs]
 
 en: Disabled
-es:
+es: Deshabilitadas
 
 en: Network blocked
-es:
+es: Red bloqueada
 
 en: CPU priority set
-es:
+es: Prioridad de CPU fijada
 
 en: Has a rule
-es:
+es: Con regla
 
 en: Network
-es:
+es: Red
 
 en: Microphone
-es:
+es: Micrófono
 
 en: Camera
-es:
+es: Cámara
 
 en: Location
-es:
+es: Ubicación
 
 en: Not checked yet
-es:
+es: Sin comprobar aún
 
 en: App packages
-es:
+es: Paquetes de aplicaciones
 
 en: Any app
-es:
+es: Cualquier aplicación
 
 en: Any activity
-es:
+es: Cualquier actividad
 
 en: Expand all
-es:
+es: Expandir todo
 
 en: All groups are open
-es:
+es: Todos los grupos están abiertos
 
 en: Collapse all
-es:
+es: Contraer todo
 
 en: All groups are closed
-es:
+es: Todos los grupos están cerrados
 
 en: Show older apps
 es:
