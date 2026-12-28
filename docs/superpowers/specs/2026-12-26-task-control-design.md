@@ -16,7 +16,7 @@ Budgets, measured on the owner's PC (Ryzen 9 9900X, RTX 5080, about 345 processe
 | Private memory, tray only | under 15 MB | not measured |
 | Private memory, window open | under 40 MB | about 328 MB |
 | CPU, whole processor | under 0.5% | about 2.3% |
-| Installed size | about 5 MB, including the carried driver files (about 150 KB, section 4) | 78 MB |
+| Installed size | under 7 MB, including the carried driver files (about 150 KB, section 4) | 78 MB |
 
 Each build phase ends by measuring these. A missed budget is reported and fixed before the next phase.
 
