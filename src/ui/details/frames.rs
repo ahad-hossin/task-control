@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::{Part, Seen, CARD_IDS, CARD_ID_STEP, DASH, OWNER};
 use crate::apps::{self, AppKind};
-use crate::frames::{self, Live, Pt, Sec};
+use crate::frames::{self, Live, Pt, Sec, Sum};
 use crate::model::A_GPU;
 use crate::recorder::{lock, Reply};
 use crate::ui::apps::unix_now;
@@ -21,6 +21,8 @@ const DRAWS: u64 = 1000;
 /// The history gets a point each minute, a little after its end.
 const EVERY: Duration = Duration::from_secs(75);
 const RETRY: Duration = Duration::from_secs(3);
+
+pub(in crate::ui) const WAITING: &str = "Waiting for the next frames.";
 
 #[derive(Default)]
 pub(super) struct Card {
@@ -55,23 +57,31 @@ fn fps(frame_us: f64) -> String {
     }
 }
 
-fn now(s: &Sec) -> [String; 2] {
+/// Of this second, and of its slowest 1%.
+pub(in crate::ui) fn now(s: &Sec) -> [String; 2] {
     let each = f64::from(s.us) / f64::from(s.frames.max(1));
     [fps(each), fps(f64::from(s.slow_us))]
 }
 
-/// The same two of a whole stretch, in which a minute counts for as long as it was played.
-fn mean(past: &[Pt]) -> [String; 2] {
-    let (mut frames, mut us, mut slow) = (0.0, 0.0, 0.0);
+/// The same two of a longer time.
+pub(in crate::ui) fn mean(sum: &Sum) -> [String; 2] {
+    sum.means().map(fps)
+}
+
+fn sum(past: &[Pt]) -> Sum {
+    let mut sum = Sum::default();
     for p in past.iter().filter(|p| p.fps > 0.0) {
-        let time = f64::from(p.n) / p.fps * 1e6;
-        frames += f64::from(p.n);
-        us += time;
-        slow += p.slow_ms * 1e3 * time;
+        sum.add(p.n, f64::from(p.n) / p.fps * 1e6, p.slow_ms * 1e3);
     }
-    match frames > 0.0 {
-        true => [fps(us / frames), fps(slow / us)],
-        false => [DASH.into(), DASH.into()],
+    sum
+}
+
+/// Why a game that is played has no frame rate.
+pub(in crate::ui) fn trouble(live: &Live) -> Option<String> {
+    match live {
+        Live::NoFrames(_) => Some("This game does not tell its frame rate.".into()),
+        Live::Failed(_, why) => Some(format!("The frame rate cannot be read. {why}")),
+        _ => None,
     }
 }
 
@@ -145,20 +155,13 @@ impl super::Card for Card {
             Live::Now(s) => out.push(numbers("Now", now(s))),
             Live::Waiting(_) => {
                 out.push(numbers("Now", [DASH.into(), DASH.into()]));
-                out.push(note("Waiting for the next frames."));
+                out.push(note(WAITING));
             }
-            Live::NoFrames(_) => {
-                out.push(Part::Words(
-                    "This game does not tell its frame rate.".into(),
-                    false,
-                ));
-            }
-            Live::Failed(_, why) => {
-                let text = format!("The frame rate cannot be read. {why}");
-                out.push(Part::Words(text, false));
+            live @ (Live::NoFrames(_) | Live::Failed(..)) => {
+                out.extend(trouble(live).map(|text| Part::Words(text, false)));
             }
             Live::Off if !self.past.is_empty() => {
-                out.push(numbers("Average", mean(&self.past)));
+                out.push(numbers("Average", mean(&sum(&self.past))));
             }
             Live::Off if self.marked == Some(true) => {
                 out.push(note("Measured from the next time this is in front."));
@@ -175,7 +178,7 @@ impl super::Card for Card {
                 n: 60,
             });
             let time = when(first.t, last.t);
-            let [all, slow] = mean(&self.past);
+            let [all, slow] = mean(&sum(&self.past));
             let said = format!("Frame rate from {time}: {all}, slowest 1% {slow}");
             out.push(Part::Chart(pts.collect(), said));
             let most = self.past.iter().map(|p| p.fps).fold(0.0, f64::max);

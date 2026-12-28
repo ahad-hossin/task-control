@@ -8,6 +8,7 @@ pub mod probe;
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
+use std::time::Instant;
 
 use rusqlite::{Connection, Result};
 use windows::core::{w, GUID, PCWSTR};
@@ -56,6 +57,38 @@ pub enum Live {
     NoFrames(u32),
     /// The frames of this app cannot be read, and why.
     Failed(u32, String),
+}
+
+/// Frames of a longer time. The slowest 1% of it is the mean of the slowest 1% of each second (or
+/// minute), in which each counts for as long as it was played. That is also what the history has.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Sum {
+    frames: f64,
+    us: f64,
+    slow: f64,
+}
+
+impl Sum {
+    /// `frames` that took `us`, the slowest 1% of them `slow_us` each.
+    pub fn add(&mut self, frames: u32, us: f64, slow_us: f64) {
+        self.frames += f64::from(frames);
+        self.us += us;
+        self.slow += slow_us * us;
+    }
+
+    /// Mean time of a frame and of one of the slowest 1%, in us. Not a number without any.
+    pub fn means(&self) -> [f64; 2] {
+        [self.us / self.frames, self.slow / self.us]
+    }
+}
+
+/// The game that is played now, from when it was taken for one until it has ended or was away for
+/// longer than `AWAY`. Seconds without a frame count for `since`, not for `sum`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Play {
+    /// When its frames began to be measured, which is a little after the game was started.
+    pub since: Instant,
+    pub sum: Sum,
 }
 
 // ----- What the events say -----
@@ -482,12 +515,8 @@ impl Watch {
             !procs.contains_key(&g.key)
                 || path(s, g.app).is_some_and(|p| marked(s, &p) == Some(false))
         });
-        let game = self.rule.tick(front, over);
+        let game = self.choose(s, front, over);
         self.given_up.retain(|g| procs.contains_key(&g.0));
-        if game != before {
-            self.trace = None;
-            (self.heard, self.silent, self.ended) = (false, 0, 0);
-        }
         let Some(game) = game else {
             // Still told while the user looks at us instead of the game.
             let last = self.given_up.last().map(|g| g.1.clone());
@@ -519,7 +548,7 @@ impl Watch {
         let sec = sec(game.app, us).filter(|_| whole);
         self.silent = if sec.is_some() { 0 } else { self.silent + 1 };
         if let Some(sec) = sec {
-            tell(s, Live::Now(sec));
+            count(s, sec);
         } else if !self.heard && self.silent >= SILENT {
             self.trace = None;
             self.give_up(s, game, Live::NoFrames(game.app));
@@ -527,6 +556,21 @@ impl Watch {
             tell(s, Live::Waiting(game.app));
         }
         sec
+    }
+
+    /// The game of this second. Another one, or none, begins or ends a play.
+    fn choose(&mut self, s: &Shared, front: Option<Front>, over: bool) -> Option<Game> {
+        let before = self.rule.game;
+        let game = self.rule.tick(front, over);
+        if game != before {
+            self.trace = None;
+            (self.heard, self.silent, self.ended) = (false, 0, 0);
+            *lock(&s.play) = game.map(|_| Play {
+                since: Instant::now(),
+                sum: Sum::default(),
+            });
+        }
+        game
     }
 
     fn listen(&mut self, s: &Shared, procs: &HashMap<ProcKey, u32>, game: Game) {
@@ -563,8 +607,18 @@ impl Watch {
     /// Ends the session, as for a pause.
     pub fn stop(&mut self, s: &Shared) {
         *self = Watch::default();
+        *lock(&s.play) = None;
         tell(s, Live::Off);
     }
+}
+
+/// Adds a second to the play, and tells it.
+fn count(s: &Shared, sec: Sec) {
+    if let Some(play) = lock(&s.play).as_mut() {
+        let slow = f64::from(sec.slow_us);
+        play.sum.add(sec.frames, f64::from(sec.us), slow);
+    }
+    tell(s, Live::Now(sec));
 }
 
 fn tell(s: &Shared, now: Live) {

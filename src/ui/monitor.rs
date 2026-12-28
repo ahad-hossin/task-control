@@ -19,8 +19,8 @@
 //!   reader says the name of a widget and then its value, so a value goes into only one of them.
 //!
 //! **Drawing** goes banners, tabs, headline with the main control of the tab at its right end,
-//! graph, `timebar::draw`, details line, `list::draw`, `timebar::draw_over`. This is also the
-//! order the Tab key follows.
+//! graph, `timebar::draw`, details line, `game::draw`, `list::draw`, `timebar::draw_over`. This is
+//! also the order the Tab key follows.
 //!
 //! `draw_over` is a step of its own, `Monitor::draw_over`: while the mouse moves over the graph
 //! only that step is repeated. For this, `on_event` sets `stale` for everything that may change
@@ -59,7 +59,9 @@ use crate::ui::screens::{Cmd, Page, Panel};
 use crate::ui::theme::{Color, Theme};
 use crate::ui::timebar::{app_value, from_ring, point_at, Range};
 use crate::ui::widgets::{high_contrast_theme, Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID};
-use crate::ui::{badges, compare, fmt, list, overload, power, settings, strip, timebar, ways};
+use crate::ui::{
+    badges, compare, fmt, game, list, overload, power, settings, strip, timebar, ways,
+};
 
 /// Widget IDs and action numbers of this file, and of each part.
 pub const MONITOR_IDS: Ids<u32> = 0x100..0x1_0000;
@@ -149,6 +151,8 @@ pub struct Layout {
     pub time_controls: Rect,
     /// Overview strip or own dates. Without height while neither is shown.
     pub overview: Rect,
+    /// The game that is played. Without height while there is none to show.
+    pub game: Rect,
     pub search: Rect,
     pub list: Rect,
 }
@@ -230,6 +234,7 @@ pub struct Monitor {
     /// What this screen and its parts ask the window for.
     pub commands: Vec<Cmd>,
     overload: overload::State,
+    pub game: game::State,
 }
 
 impl Monitor {
@@ -250,7 +255,7 @@ impl Monitor {
             compare: Default::default(),
             power: Default::default(),
             ways: Default::default(),
-            layout: layout(853.0, 843.0, 0, false),
+            layout: layout(853.0, 843.0, 0, false, false),
             focus: None,
             sys: SysVals::default(),
             details: Details::default(),
@@ -279,8 +284,10 @@ impl Monitor {
             asked: Vec::new(),
             commands: Vec::new(),
             overload: overload::State::default(),
+            game: Default::default(),
         };
         m.reload();
+        game::tick(&mut m);
         let view = m.view;
         strip::view_changed(&mut m, &view);
         m
@@ -799,7 +806,7 @@ impl Monitor {
             | strip::on_event(self, ev)
             | power::on_event(self, ev)
             | compare::on_event(self, ev);
-        let more = more | (matches!(ev, Event::Tick) && ways::tick(self));
+        let more = more | (matches!(ev, Event::Tick) && ways::tick(self) | game::tick(self));
         self.stale |= more;
         used | more
     }
@@ -825,6 +832,7 @@ impl Monitor {
             DETAILS => self.facts_menu = true,
             PAGE_FILE => self.commands.push(Cmd::Open(Panel::PageFile)),
             overload::END => self.commands.extend(self.overload.end()),
+            game::OPEN => self.commands.extend(game::open(self)),
             DEVICE_ALL..CORE => {
                 let id = action - DEVICE_ALL;
                 let device = (id != 0).then_some(id);
@@ -924,7 +932,7 @@ impl Monitor {
         let r = rect(r.x, r.y + top, r.w, r.h - top);
         let banners = self.banners();
         let overview = timebar::overview_shown(self);
-        let mut l = layout(r.w, r.h, banners.len(), overview);
+        let mut l = layout(r.w, r.h, banners.len(), overview, game::shown(self));
         let folded = list::table::folded(self);
         if folded {
             l = list::table::without_graph(l, r.h);
@@ -932,6 +940,7 @@ impl Monitor {
         let mut l = l.with(!self.per_core() && strip::has_scale(self));
         // The text under a wrong date needs a line of its own.
         let room = timebar::error_room(self).min(l.list.h);
+        l.game.y += room;
         l.search.y += room;
         l.list.y += room;
         l.list.h -= room;
@@ -967,6 +976,7 @@ impl Monitor {
                 l.details.h,
             );
             self.draw_details(g, ui, facts, t);
+            game::draw(self, g, ui, l.game, t);
         }
         list::draw(self, g, ui, l.list, t);
         if let Some((name, above)) = tip {
@@ -2289,6 +2299,7 @@ impl Layout {
             &mut self.details,
             &mut self.time_controls,
             &mut self.overview,
+            &mut self.game,
             &mut self.search,
             &mut self.list,
             &mut self.strip,
@@ -2300,12 +2311,14 @@ impl Layout {
     }
 }
 
-/// `w` and `h` are the content area in DIPs. `banners` is how many there are to show.
+/// `w` and `h` are the content area in DIPs. `banners` is how many there are to show, `game` whether
+/// one is played.
 ///
 /// From the top: tabs, headline, graph, the line of facts and ranges, the overview strip if there
-/// is one, search and list. The graph and the list share the rest; in a very low window the graph
-/// shrinks no more and the list keeps two rows.
-pub fn layout(w: f32, h: f32, banners: usize, overview: bool) -> Layout {
+/// is one, the game, search and list. The graph and the list share the rest; in a very low window the
+/// graph shrinks no more and the list keeps two rows. The game has its room from the list, so that the
+/// graph stays as it is when one begins.
+pub fn layout(w: f32, h: f32, banners: usize, overview: bool, game: bool) -> Layout {
     /// From the banners to the graph.
     const TOP: f32 = 100.0;
     /// From the graph to the list, without the overview strip.
@@ -2314,17 +2327,21 @@ pub fn layout(w: f32, h: f32, banners: usize, overview: bool) -> Layout {
     const GRAPH_MIN: f32 = 100.0;
     let strip = if overview { OVERVIEW } else { 0.0 };
     let rest = TOP + BELOW + strip;
-    let room = ((h - rest - GRAPH_MIN - 2.0 * list::ROW_H) / BANNER_STEP).max(1.0);
+    let game = if game { game::STEP } else { 0.0 };
+    let rows = 2.0 * list::ROW_H;
+    let room = ((h - rest - game - GRAPH_MIN - rows) / BANNER_STEP).max(1.0);
     let banner = banners.min(room as usize).min(4) as f32 * BANNER_STEP;
     // The list answers what to do, so it has the larger part.
-    let graph = ((h - banner - rest) * 0.4).clamp(GRAPH_MIN, 420.0).round();
+    let most = (h - banner - rest - game - rows).clamp(GRAPH_MIN, 420.0);
+    let graph = ((h - banner - rest) * 0.4).clamp(GRAPH_MIN, most).round();
     let wide = (w - 2.0 * MARGIN).max(0.0);
     let row = |y: f32, h: f32| rect(MARGIN, y, wide, h);
     let top = banner + TOP;
     let below = top + graph;
     let line = row(below + 22.0, 28.0);
-    let search = below + 58.0 + strip;
-    let list = below + BELOW + strip;
+    let own = below + 58.0 + strip;
+    let search = own + game;
+    let list = below + BELOW + strip + game;
     Layout {
         banner: row(8.0, banner),
         tabs: row(banner + 8.0, 42.0),
@@ -2338,6 +2355,7 @@ pub fn layout(w: f32, h: f32, banners: usize, overview: bool) -> Layout {
         } else {
             Rect::default()
         },
+        game: row(own, (game - parts::GAP).max(0.0)),
         search: row(search, parts::SEARCH_H),
         list: row(list, (h - list).max(0.0)),
         strip: Rect::default(),
@@ -2708,13 +2726,16 @@ pub(crate) mod tests {
     #[test]
     fn layout_at_the_default_and_maximized_size() {
         // The content area of a window of 853 by 959 starts 44 below its top.
-        let l = layout(853.0, 843.0, 0, false).at(0.0, 44.0);
+        let l = layout(853.0, 843.0, 0, false, false).at(0.0, 44.0);
         assert_eq!((l.tabs.y, l.tabs.y + l.tabs.h), (52.0, 94.0));
         assert_eq!((l.graph.y, l.graph.y + l.graph.h), (144.0, 401.0));
         assert!(l.list.h > l.graph.h, "the list has the larger part");
         assert_eq!((l.details, l.overview.h), (l.time_controls, 0.0));
         assert_eq!(l.list.y + l.list.h, 887.0);
-        let l = layout(1920.0, 924.0, 0, true);
+        let with = layout(853.0, 843.0, 0, false, true).at(0.0, 44.0);
+        assert_eq!((with.graph, with.details), (l.graph, l.details));
+        assert_eq!(with.list.y, l.list.y + game::STEP);
+        let l = layout(1920.0, 924.0, 0, true, false);
         assert_eq!(l.graph.w, 1920.0 - 2.0 * MARGIN);
         assert_eq!(list::ROW_H, 36.0);
         assert!(l.graph.h > 257.0 && l.overview.h > 0.0);
@@ -2728,11 +2749,14 @@ pub(crate) mod tests {
             (785.0, 843.0),
             (3772.0, 2044.0),
         ] {
-            for (banners, overview) in (0..12).flat_map(|n| [(n, false), (n, true)]) {
-                let l = layout(w, h, banners, overview);
+            for n in 0..48 {
+                let (banners, overview, game) = (n / 4, n & 1 == 1, n & 2 == 2);
+                let l = layout(w, h, banners, overview, game);
                 let mut rows = vec![l.banner, l.tabs, l.headline, l.graph];
                 rows.extend([l.time_labels, l.details]);
                 rows.extend(overview.then_some(l.overview));
+                assert_eq!(l.game.h > 0.0, game);
+                rows.extend(game.then_some(l.game));
                 rows.extend([l.search, l.list]);
                 for two in rows.windows(2) {
                     assert!(two[0].y + two[0].h <= two[1].y, "{w} {h} {banners} {two:?}");
@@ -2744,7 +2768,7 @@ pub(crate) mod tests {
         }
         // Sizes that should not come up do not break it either.
         for (w, h) in [(0.0, 0.0), (10.0, 10.0)] {
-            let l = layout(w, h, 3, true);
+            let l = layout(w, h, 3, true, true);
             assert!(l.list.h >= 0.0 && l.graph.w >= 0.0);
         }
     }

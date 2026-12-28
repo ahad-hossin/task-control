@@ -9,7 +9,7 @@
 //! What a file says of itself is marked as that. Only `Sign` tells who it is from.
 
 mod auto;
-mod frames;
+pub(super) mod frames;
 mod freeze;
 mod links;
 mod totals;
@@ -131,7 +131,7 @@ macro_rules! seen {
 
 /// The database is asked again this long after it gave no answer.
 const RETRY: Duration = Duration::from_secs(3);
-const DASH: &str = "\u{2013}";
+pub(super) const DASH: &str = "\u{2013}";
 const READING: &str = "Reading";
 
 /// What the database has of the file.

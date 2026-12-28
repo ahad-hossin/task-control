@@ -588,6 +588,51 @@ fn a_session_that_cannot_start_is_said() {
     assert_eq!(*lock(&s.frames), Live::Off);
 }
 
+/// A second at 60 FPS and half of one at 120: the time that was played counts, not the seconds.
+#[test]
+fn a_play_has_its_own_average() {
+    let s = Shared::new(None);
+    let mut w = Watch::default();
+    let one = |us, frames, slow_us| Sec {
+        app: 1,
+        frames,
+        us,
+        slow_us,
+    };
+    // Without a game nothing is added up.
+    count(&s, one(1_000_000, 60, 25_000));
+    assert_eq!(*lock(&s.play), None);
+
+    w.choose(&s, front(1, Some(true), false), false);
+    let play = || lock(&s.play).unwrap();
+    assert!(play().sum.means().iter().all(|v| v.is_nan()));
+    count(&s, one(1_000_000, 60, 25_000));
+    count(&s, one(500_000, 60, 10_000));
+    assert_eq!(play().sum.means(), [12_500.0, 20_000.0]);
+    assert_eq!(*lock(&s.frames), Live::Now(one(500_000, 60, 10_000)));
+
+    // A look at something else goes on with it, and a longer one ends it.
+    let before = play();
+    for _ in 0..AWAY {
+        w.choose(&s, front(2, None, false), false);
+    }
+    w.choose(&s, front(1, Some(true), false), false);
+    assert_eq!(play(), before);
+    for _ in 0..=AWAY {
+        w.choose(&s, front(2, None, false), false);
+    }
+    assert_eq!(*lock(&s.play), None);
+    w.choose(&s, front(1, Some(true), false), false);
+    assert_eq!(play().sum, Sum::default());
+    assert!(play().since >= before.since);
+    // Another game takes over at once, and a pause ends everything.
+    count(&s, one(1_000_000, 60, 25_000));
+    w.choose(&s, front(2, Some(true), false), true);
+    assert_eq!(play().sum, Sum::default());
+    w.stop(&s);
+    assert_eq!(*lock(&s.play), None);
+}
+
 // ----- What was recorded -----
 
 /// Minutes with frames of app 7 at `ts`, each with `fps`, beside a program that is no game.
