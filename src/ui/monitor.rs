@@ -1024,7 +1024,7 @@ impl Monitor {
     }
 
     /// The value and the sentence of the headline.
-    fn headline(&mut self) -> (String, String) {
+    pub(super) fn headline(&mut self) -> (String, String) {
         let measure = self.view.measure;
         let time = |t: i64| fmt::axis_time(t, 600);
         let (value, at, when) = if let Some(p) = self.view.pinned {
@@ -1037,8 +1037,13 @@ impl Monitor {
             });
             let v = (n > 0).then(|| (sum / n as f64).round() as u64);
             let long = (to - from).max(601);
+            let what = if v.is_some() {
+                "on average"
+            } else {
+                "Nothing recorded"
+            };
             let text = format!(
-                "on average from {} to {}",
+                "{what} from {} to {}",
                 fmt::axis_time(from, long),
                 fmt::axis_time(to, long)
             );
@@ -1105,6 +1110,7 @@ impl Monitor {
         let text = sentence(&words);
         match value {
             Some(v) => (value_text(measure, v), text),
+            None if at.is_none() && when.is_some() => ("Not known".into(), text),
             None => (text, String::new()),
         }
     }
@@ -1828,7 +1834,7 @@ struct Words<'a> {
 fn sentence(w: &Words) -> String {
     let past = w.when.is_some();
     // No single moment, so no app can be named.
-    if let Some(when) = w.when.filter(|_| w.value.is_some() && !w.moment) {
+    if let Some(when) = w.when.filter(|_| !w.moment) {
         return when.into();
     }
     let text = what(w, past);
