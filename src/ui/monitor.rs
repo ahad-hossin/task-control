@@ -56,7 +56,7 @@ use crate::ui::screens::{Cmd, Page, Panel};
 use crate::ui::theme::Theme;
 use crate::ui::timebar::{app_value, from_ring, point_at, Range};
 use crate::ui::widgets::{Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID};
-use crate::ui::{badges, fmt, list, power, settings, strip, timebar};
+use crate::ui::{badges, fmt, list, overload, power, settings, strip, timebar};
 
 /// Widget IDs and action numbers of this file, and of each part.
 pub const MONITOR_IDS: Ids<u32> = 0x100..0x1_0000;
@@ -217,6 +217,7 @@ pub struct Monitor {
     asked: Vec<(u64, Part)>,
     /// What this screen and its parts ask the window for.
     pub commands: Vec<Cmd>,
+    overload: overload::State,
 }
 
 impl Monitor {
@@ -262,6 +263,7 @@ impl Monitor {
             tabs_hidden: String::new(),
             asked: Vec::new(),
             commands: Vec::new(),
+            overload: overload::State::default(),
         };
         m.reload();
         let view = m.view;
@@ -753,6 +755,7 @@ impl Monitor {
             DEVICE => self.device_menu = true,
             DETAILS => self.facts_menu = true,
             PAGE_FILE => self.commands.push(Cmd::Open(Panel::PageFile)),
+            overload::END => self.commands.extend(self.overload.end()),
             DEVICE_ALL..CORE => {
                 let id = action - DEVICE_ALL;
                 let device = (id != 0).then_some(id);
@@ -842,6 +845,9 @@ impl Monitor {
         self.hide_tabs();
         self.stale = false;
         self.want_cores(true);
+        let shared = self.shared.clone();
+        let top = self.overload.draw(&shared, g, ui, r, t);
+        let r = rect(r.x, r.y + top, r.w, r.h - top);
         let banners = self.banners();
         let overview = timebar::overview_shown(self);
         let l = layout(r.w, r.h, banners.len(), overview);

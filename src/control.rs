@@ -398,9 +398,14 @@ type Stored = (Vec<Rule>, Vec<(u32, i64)>);
 
 /// Sends `job` to the control thread and returns its request ID. The answer is `Reply::Action`,
 /// or `Reply::App` for a `Look`. `None` when there is no such thread.
+///
+/// Ending programs has a thread of its own: this one may be waiting for the firewall, for the
+/// history file or for a file on a network drive.
 pub fn ask(shared: &Shared, owner: u8, job: Job) -> Option<u64> {
     let id = Shared::new_id(owner);
-    let control = shared.control.get()?;
+    let urgent = matches!(job, Job::Kill { .. } | Job::KillTree { .. });
+    let ender = shared.ender.get().filter(|_| urgent);
+    let control = ender.or(shared.control.get())?;
     control.send(Job::Asked(id, Box::new(job))).ok()?;
     Some(id)
 }
@@ -460,6 +465,27 @@ pub fn spawn(shared: Arc<Shared>, jobs: Receiver<Job>, block: block::Api) -> Joi
         .name("control".into())
         .spawn(run)
         .expect("the control thread could not be started")
+}
+
+/// Starts the thread that ends programs, before the ordinary ones. It ends on `Job::Stop`.
+pub fn spawn_ender(shared: Arc<Shared>, jobs: Receiver<Job>) -> std::io::Result<JoinHandle<()>> {
+    let run = move || {
+        crate::sample::go_first();
+        // The first use reads from the disk.
+        own_path();
+        defender();
+        windows_dir();
+        let worker = Worker::new(shared, block::Api::default());
+        while let Ok(Job::Asked(id, job)) = jobs.recv() {
+            let report = match *job {
+                Job::Kill { app, only } => worker.kill(app, only),
+                Job::KillTree { app, root } => worker.kill_tree(app, root),
+                _ => continue,
+            };
+            worker.answer(id, Reply::Action(report));
+        }
+    };
+    std::thread::Builder::new().name("ender".into()).spawn(run)
 }
 
 fn unix_now() -> i64 {
@@ -2118,7 +2144,13 @@ mod target {
         /// checked: only `open` and `open_shell` hand out what may be acted on.
         fn opened(pid: u32, right: PROCESS_ACCESS_RIGHTS) -> Result<Target, No> {
             // SAFETY: plain call; the handle is closed by `Owned`.
-            let h = match unsafe { OpenProcess(right, false, pid) } {
+            let open = |right| unsafe { OpenProcess(right, false, pid) };
+            // For `end`, which also works without.
+            let more = match right.contains(PROCESS_TERMINATE) {
+                true => right | PROCESS_SET_INFORMATION,
+                false => right,
+            };
+            let h = match open(more).or_else(|_| open(right)) {
                 Ok(h) => unsafe { Owned::new(h) },
                 Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => {
                     return Err(No::Gone);
@@ -2235,9 +2267,20 @@ mod target {
         }
 
         /// Ends the process. It is gone a moment later: see `ended`.
+        ///
+        /// Each of its threads has to run once more for that, which it cannot do behind a program
+        /// that uses up the processors. So it goes ahead for its last moment.
         pub fn end(&self) -> Result<(), No> {
+            let before = self.class().filter(|c| *c != Prio::High);
+            if before.is_some() {
+                let _ = self.set_class(Prio::High);
+            }
             // SAFETY: the handle is open.
-            match unsafe { TerminateProcess(self.act()?, 1) } {
+            let res = unsafe { TerminateProcess(self.act()?, 1) };
+            if let (Err(_), Some(before)) = (&res, before) {
+                let _ = self.set_class(before); // it goes on
+            }
+            match res {
                 Err(_) if self.ended(Duration::ZERO) => Err(No::Gone),
                 res => Ok(res?),
             }
@@ -3084,6 +3127,75 @@ mod tests {
         assert!(!p.lives(one) && p.runs(two));
         let r = do_job(&mut w, only(one));
         assert_eq!((r.done, r.failed.len()), (0, 1));
+    }
+
+    /// The control thread hangs on something, as the firewall may, and "End" works all the same.
+    #[test]
+    fn end_does_not_wait_for_the_control_thread() {
+        let mut p = Program::new("ender");
+        let key = p.start();
+        let shared = Shared::new(None);
+        let a = see(&shared, &p.path, &[key]);
+        let (tx, held) = channel();
+        shared.control.set(tx).unwrap();
+        let (tx, jobs) = channel();
+        let thread = spawn_ender(shared.clone(), jobs).unwrap();
+        shared.ender.set(tx).unwrap();
+
+        let kill = Job::Kill { app: a, only: None };
+        let id = ask(&shared, 8, kill).unwrap();
+        let begun = Instant::now();
+        while p.lives(key) || lock(&shared.replies).is_empty() {
+            assert!(begun.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (of, reply) = lock(&shared.replies).remove(0);
+        assert!(matches!(reply, Reply::Action(r) if of == id && r.done == 1));
+        // The rest still goes the old way.
+        ask(&shared, 8, Job::Suspend(a)).unwrap();
+        assert!(matches!(
+            held.try_iter().collect::<Vec<_>>()[..],
+            [Job::Asked(..)]
+        ));
+        shared.ender.get().unwrap().send(Job::Stop).unwrap();
+        thread.join().unwrap();
+    }
+
+    /// From "End" to the end of the process, with two processors under a load of high priority.
+    #[test]
+    #[ignore = "loads two processors for up to 40 s"]
+    fn pressure_end_times() {
+        use crate::steady::tests::{two_processors, Load};
+        use windows::Win32::System::Threading::{SetPriorityClass, HIGH_PRIORITY_CLASS};
+        two_processors();
+        let mut p = Program::new("pressure");
+        let keys = [(); 6].map(|()| p.start());
+        let shared = Shared::new(None);
+        let a = see(&shared, &p.path, &keys);
+        let (tx, jobs) = channel();
+        shared.control.set(tx).unwrap();
+        spawn(shared.clone(), jobs, Fake::default().api());
+        let _load = Load::start(true);
+        let mut end = |key| {
+            let begun = Instant::now();
+            let only = Some(key);
+            ask(&shared, 8, Job::Kill { app: a, only }).unwrap();
+            while p.lives(key) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            begun.elapsed()
+        };
+        println!("before: {:?}", end(keys[0]));
+        println!("before: {:?}", end(keys[1]));
+        let (tx, jobs) = channel();
+        spawn_ender(shared.clone(), jobs).unwrap();
+        shared.ender.set(tx).unwrap();
+        let me = unsafe { GetCurrentProcess() };
+        unsafe { SetPriorityClass(me, HIGH_PRIORITY_CLASS) }.unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        for key in &keys[2..] {
+            println!("now: {:?}", end(*key));
+        }
     }
 
     // ---- suspend (R1)
