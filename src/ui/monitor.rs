@@ -1152,17 +1152,56 @@ impl Monitor {
         }
     }
 
+    /// What was sent and received at the moment of the headline. `None` where only the sum is
+    /// known, as for a range of time.
+    fn both_ways(&mut self) -> Option<(u64, u64)> {
+        if self.view.measure != Measure::Net {
+            return None;
+        }
+        let parts = |sys: &SysVals| Some((sys.v[S_NET_TX]?, sys.v[S_NET_RX]?));
+        match (self.view.pinned, self.view.range) {
+            (Some(t), _) => {
+                // The point of the graph may stand for more rows than this one.
+                let v = point_at(&self.pts, self.step, t)?.avg.round();
+                let (sent, got) = self.apps_at(t).and_then(|(sys, _)| parts(sys))?;
+                let all = sent.saturating_add(got).max(1);
+                let sent = (v * sent as f64 / all as f64).round();
+                Some((sent as u64, (v - sent).max(0.0) as u64))
+            }
+            (None, Range::Fixed(..)) => None,
+            _ => parts(&self.sys),
+        }
+    }
+
     /// Value, sentence and buttons. The buttons have their room first, then the value. Returns the
     /// whole name on the main control if that is cut there and under the pointer.
     fn draw_headline(&mut self, g: &mut Gfx, ui: &mut Ui, t: &Theme) -> Option<(String, Rect)> {
         let r = self.layout.headline;
-        let (value, text) = self.headline();
+        let (mut value, text) = self.headline();
+        let ways = self.both_ways();
         let control = self.control();
         let control = control.map(|c| (c.place(g, r, self.past()), c));
         let right = control.as_ref().map_or(r.x + r.w, |(at, _)| at.x - 8.0);
         let big = font(30, 500);
-        let w = g.text_width(&value, big).ceil() + 1.0;
-        g.text(&value, rect(r.x, r.y, w, r.h), big, t.text, Align::Left);
+        let w = if let Some((sent, got)) = ways {
+            let (sent, got) = (fmt::rate(sent), fmt::rate(got));
+            // What follows stands still while the numbers change.
+            let room = g.text_width(RATE, big).ceil() + 1.0;
+            let mut x = r.x;
+            for (text, up) in [(&sent, true), (&got, false)] {
+                draw_way(g, (x + 9.0, r.y + r.h / 2.0), up, t);
+                x += 26.0;
+                let w = room.max(g.text_width(text, big).ceil() + 1.0);
+                g.text(text, rect(x, r.y, w, r.h), big, t.text, Align::Left);
+                x += w + 16.0;
+            }
+            value = format!("Sent {sent}, received {got}");
+            x - 16.0 - r.x
+        } else {
+            let w = g.text_width(&value, big).ceil() + 1.0;
+            g.text(&value, rect(r.x, r.y, w, r.h), big, t.text, Align::Left);
+            w
+        };
         let back = if self.past() {
             timebar::return_width(g)
         } else {
@@ -1709,12 +1748,8 @@ impl Monitor {
                     );
                 }
             }
-            Measure::Net => {
-                put("Received", v[S_NET_RX].map(fmt::rate), RATE);
-                put("Sent", v[S_NET_TX].map(fmt::rate), RATE);
-            }
             // In the line above the graph.
-            Measure::Procs => {}
+            Measure::Net | Measure::Procs => {}
             Measure::Temp | Measure::Power => return power::items(self),
         }
         out
@@ -2056,6 +2091,14 @@ pub fn value_text(measure: Measure, v: u64) -> String {
 /// Text on a tab. `None` when the value is unknown; a tab that never had one is hidden.
 pub fn tab_value(measure: Measure, sys: &SysVals) -> Option<String> {
     total(measure, sys).map(|v| total_text(measure, v, sys))
+}
+
+/// An arrow up for what is sent, or down for what is received, around `at`.
+fn draw_way(g: &mut Gfx, at: (f32, f32), up: bool, t: &Theme) {
+    let dir = if up { -1.0 } else { 1.0 };
+    let p = |x: f32, y: f32| (at.0 + x, at.1 + y * dir);
+    g.line(p(0.0, -9.0), p(0.0, 8.0), t.accent, 2.5, false);
+    g.polyline(&[p(-7.0, 2.0), p(0.0, 9.0), p(7.0, 2.0)], t.accent, 2.5);
 }
 
 /// Up time: the two largest units.
@@ -2709,6 +2752,36 @@ pub(crate) mod tests {
         assert_eq!(sentence(&power), "Which part takes most is not known");
         power.card = false;
         assert_eq!(sentence(&power), "The processor takes most of it");
+    }
+
+    #[test]
+    fn headline_tells_sent_and_received_apart() {
+        let rows = busy_rows(300).into_iter().enumerate().map(|(i, mut r)| {
+            r.apps = pack::encode(&[entry(1, &[(A_NET_TX, 1)])], true);
+            let n = u64::from(r.sys.n);
+            // Twice as much at the moment that is pinned below.
+            let much = if i == 150 { 2000 } else { 1000 };
+            (r.sys.v[S_NET_TX], r.sys.v[S_NET_RX]) = (Some(3 * much * n), Some(much * n));
+            r
+        });
+        let mut m = Monitor::new(shared(rows));
+        open(&mut m, Measure::Net);
+        assert_eq!(m.both_ways(), Some((3000, 1000)));
+        m.set_view(View {
+            pinned: Some(T0 + 150),
+            ..m.view
+        });
+        let (sent, got) = m.both_ways().expect("both");
+        assert_eq!((sent + got, sent), (8000, 6000));
+        // Only the sum is known of a range.
+        m.set_view(View {
+            pinned: None,
+            range: Range::Fixed(T0 + 100, T0 + 200),
+            ..m.view
+        });
+        assert_eq!(m.both_ways(), None);
+        open(&mut m, Measure::Disk);
+        assert_eq!(m.both_ways(), None);
     }
 
     #[test]
