@@ -290,7 +290,7 @@ impl Shared {
     }
 
     /// Lets every `wait_stop` return true from now on.
-    fn end(&self) {
+    pub(crate) fn end(&self) {
         *lock(&self.ending) = true;
         self.ended.notify_all();
     }

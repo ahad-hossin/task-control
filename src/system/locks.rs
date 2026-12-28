@@ -153,7 +153,7 @@ fn open(path: &Path, follow: bool) -> windows::core::Result<Owned<HANDLE>> {
 }
 
 /// The processes that use the file or folder: open, as a loaded library, or to work in.
-fn users(h: HANDLE) -> windows::core::Result<Vec<u32>> {
+pub(crate) fn users(h: HANDLE) -> windows::core::Result<Vec<u32>> {
     // The count, and the process IDs from the next multiple of 8 bytes on.
     let mut buf = vec![0usize; 512];
     loop {
