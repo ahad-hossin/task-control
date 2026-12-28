@@ -272,6 +272,8 @@ impl News {
 const ON: &str = "updates";
 /// When GitHub was asked last, in Unix seconds. Not set if it could not be reached.
 const LAST: &str = "updates_last";
+/// Why the last look did not work, or empty: known also after a restart.
+const MISSED: &str = "updates_missed";
 /// `update.txt` of the newest version that was offered. It is judged again whenever it is read.
 const NEWS: &str = "update_news";
 /// The version that the user does not want to be reminded of.
