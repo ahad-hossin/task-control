@@ -72,12 +72,17 @@ pub fn arrange(m: &mut Monitor, g: &mut Gfx, r: Rect) -> Rect {
         .map(|&c| (c, t.cols.widths.get(&c).copied()))
         .map(|(c, w)| (c, w.unwrap_or_else(|| standard_width(g, c, sys))))
         .collect();
+    // The names of the groups stand in the first column too.
+    let groups = [AppKind::App, AppKind::Background, AppKind::Windows].map(|k| type_text(k, 88));
+    let groups = groups.map(|text| g.text_width(&text, TYPE).ceil() + 1.0);
+    let names = groups.into_iter().fold(0.0, f32::max) + TWIST + PAD;
+    let names = names.max(NAME_MIN);
     let own = t.cols.widths.get(&Name).copied();
     let sum = |all: &[(Col, f32)]| all.iter().map(|c| c.1).sum::<f32>();
     let mut free = NAME_BESIDE.min(r.w * 0.4);
     if t.cols.standard() {
-        free = NAME_MIN;
-        let least = own.unwrap_or(NAME_MIN);
+        free = names;
+        let least = own.unwrap_or(names);
         for col in LEAVE {
             if least + sum(&all) <= r.w {
                 break;
@@ -943,7 +948,7 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
                 let of = |l: &&Line| matches!(l, Line::Row(i) if s.rows[*i].kind == kind);
                 let text = type_text(kind, s.lines.iter().filter(of).count());
                 let at = rect(r.x + TWIST, y, name_end - r.x - TWIST, ROW_H);
-                g.text(&text, at, TYPE, t.text_secondary, Align::Left);
+                parts::lines(g, &text, at, TYPE, t.text_secondary);
                 let id = super::super::HEAD + kind as u32;
                 ui.add(Widget::new(id, Role::Text, seen, text));
             }
@@ -956,7 +961,7 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
                     false => (windows_text(count), APP),
                 };
                 let at = rect(r.x + TWIST, y, name_end - r.x - TWIST, ROW_H);
-                g.text(&text, at, font, t.text_secondary, Align::Left);
+                parts::lines(g, &text, at, font, t.text_secondary);
                 let vals = tb.sum(s.rows.iter().filter(|r| s.is_left_out(r)).map(|r| r.app));
                 let of = Cells {
                     vals: &vals,
@@ -1088,7 +1093,8 @@ pub fn draw_line(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, t: &Theme) -> Option
         t!("Priority"),
         t!("Details"),
     ];
-    let widths = names.map(|n| kit::button_width(g, n));
+    let mut widths = names.map(|n| kit::button_width(g, n));
+    widths[1] = widths[1].max(kit::button_width(g, t!("Resume")));
     let buttons = widths.iter().sum::<f32>() + 3.0 * 6.0;
     if m.view.pinned.is_none() {
         end -= buttons + 12.0;
@@ -1225,8 +1231,9 @@ impl List {
             Some((name, why, paused, note)) => (name.as_str(), why.clone(), *paused, note),
             None => ("", none, false, &None),
         };
-        if !name.is_empty() {
-            let w = (g.text_width(name, APP).ceil() + 1.0).min(x - 10.0 - from - 9.0);
+        let room = x - 10.0 - from - 9.0;
+        if !name.is_empty() && room >= 24.0 {
+            let w = (g.text_width(name, APP).ceil() + 1.0).min(room);
             let left = x - 10.0 - w;
             let mark = rect(left - 9.0, y + 6.0, MARK, 16.0);
             g.rrect(mark, MARK / 2.0, Some(t.accent), None);

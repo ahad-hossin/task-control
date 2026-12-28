@@ -195,7 +195,10 @@ pub fn draw_dump(g: &mut Gfx, ui: &mut Ui, ids: (u32, u32), r: Rect, s: &Status,
     let of = tf!("{done} of about {all}", done = done, all = all);
     let line = rect(r.x, r.y + 4.0, r.w - w - 16.0, 18.0);
     g.text(&text, line, SMALL, t.text, Align::Left);
-    g.text(&of, line, SMALL, t.text_secondary, Align::Right);
+    // How much it will be shows the bar too.
+    let both = g.text_width(&text, SMALL) + g.text_width(&of, SMALL) + 8.0;
+    let shown = if both > line.w { &done } else { &of };
+    g.text(shown, line, SMALL, t.text_secondary, Align::Right);
     let track = rect(line.x, r.y + 26.0, line.w, 4.0);
     g.rrect(track, 2.0, Some(faded(t.text, 0.08)), edge(t));
     let part = (s.written as f32 / s.expected.max(1) as f32).clamp(0.0, 1.0);

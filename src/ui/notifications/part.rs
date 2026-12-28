@@ -195,9 +195,14 @@ impl Part {
                 // One line stands in the middle of its button.
                 let top = if button.is_some() { 5.0 } else { 0.0 };
                 let h = g.paragraph(value, (x, r.y + top), w - 8.0, SMALL, text);
+                let label_w = LABEL_W - 8.0;
+                let label_h = g
+                    .paragraph(label, (0.0, 0.0), label_w, SMALL, None)
+                    .max(18.0);
+                let h = h.max(label_h);
                 if let Some(ui) = ui {
-                    let at = rect(r.x, r.y + top, LABEL_W - 8.0, 18.0);
-                    g.text(label, at, SMALL, t.text_secondary, Align::Left);
+                    let at = rect(r.x, r.y + top, label_w, label_h);
+                    parts::lines(g, label, at, SMALL, t.text_secondary);
                     let at = rect(r.x, r.y + top, r.w - button_w, h);
                     ui.add(Widget::new(id, Role::Text, at, format!("{label}: {value}")));
                     if let Some(b) = button {

@@ -177,7 +177,10 @@ impl Picture {
         ui.add(Widget::new(id, Role::Text, r, self.spoken()));
         let line = rect(r.x, r.y, r.w, 20.0);
         g.text(self.caption(), line, SMALL, t.text_secondary, Align::Left);
-        let plot = rect(r.x, r.y + 24.0, (r.w - NAMES_W).max(40.0), PLOT_H);
+        let usually = self.usual.map(|v| self.usually(v));
+        let usually_w = usually.map_or(0.0, |s| g.text_width(&s, font(12, 400)).ceil() + 13.0);
+        let names_w = NAMES_W.max(usually_w).min(r.w / 2.0);
+        let plot = rect(r.x, r.y + 24.0, (r.w - names_w).max(40.0), PLOT_H);
         let Some(pts) = &self.pts else {
             let at = rect(plot.x, plot.y, plot.w, plot.h);
             g.text(

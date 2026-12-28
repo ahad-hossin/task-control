@@ -9,7 +9,7 @@ use crate::system::locks;
 use crate::ui::cost::Price;
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::kit::{edge, faded, font, lit, rect};
-use crate::ui::parts::{INDENT, NAME, SMALL, TEXT};
+use crate::ui::parts::{self, INDENT, NAME, SMALL, TEXT};
 use crate::ui::theme::{self, Mode, Theme};
 use crate::ui::widgets::{Role, TextBox, Ui, Widget};
 use crate::ui::window;
@@ -332,7 +332,7 @@ pub fn draw_spans(
     segments(g, ui, first, (names, chosen, 66.0), end, t)
 }
 
-/// Choices side by side, `w` wide each, with the right end at `end`. Each is what it shows and
+/// Choices side by side, each `w` wide or more, with the right end at `end`. Each is what it shows and
 /// what it is called, with the IDs from `first` on. Returns where they begin.
 pub fn segments<const N: usize>(
     g: &mut Gfx,
@@ -342,6 +342,9 @@ pub fn segments<const N: usize>(
     (end, y): (f32, f32),
     t: &Theme,
 ) -> f32 {
+    let w = names.iter().fold(w, |w, (text, _)| {
+        w.max(g.text_width(text, font(13, 500)).ceil() + 17.0)
+    });
     let all = rect(end - N as f32 * w, y, N as f32 * w, 28.0);
     g.rrect(all, 14.0, Some(t.period_button), edge(t));
     let at = ui.eased(first + N as u32 + 1, chosen as f32);
@@ -392,7 +395,7 @@ pub fn field(
             "" => (hint, t.text_secondary),
             words => (words, t.text),
         };
-        g.text(words, inner, TEXT, ink, Align::Left);
+        parts::lines(g, words, inner, TEXT, ink);
     }
     ui.add(Widget {
         value: text.text.clone(),

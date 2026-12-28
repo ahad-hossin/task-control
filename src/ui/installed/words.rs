@@ -121,6 +121,12 @@ pub(super) fn cell(a: &App, column: Sort, now: i64) -> String {
     }
 }
 
+/// The longest values that a cell can have, besides the date and the size.
+pub(super) fn longest(now: i64) -> [String; 4] {
+    let past = |days| ago(now - days * DAY, now);
+    [past(1), past(30), past(364), t!("Not seen").into()]
+}
+
 /// The same in a sentence of its own, for the open row and the screen reader.
 pub(super) fn fact(a: &App, column: Sort, now: i64) -> String {
     match column {

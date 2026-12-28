@@ -63,6 +63,45 @@ pub fn snap(g: &Gfx, y: f32) -> f32 {
     (y * g.scale()).round() / g.scale()
 }
 
+/// The least width at which `text` takes two lines.
+pub fn half_width(g: &mut Gfx, text: &str, f: Font) -> f32 {
+    let whole = g.text_width(text, f);
+    let ends = text.match_indices(' ').map(|(at, _)| at);
+    let widths = ends.map(|at| {
+        let (a, b) = text.split_at(at);
+        g.text_width(a, f).max(g.text_width(b.trim_start(), f))
+    });
+    widths.fold(whole, f32::min).ceil() + 1.0
+}
+
+/// `text` in the middle of `r`: on one line, else on more or in a smaller font, whatever has room.
+/// What does not fit even then ends in an ellipsis.
+#[cfg_attr(test, track_caller)]
+pub fn lines(g: &mut Gfx, text: &str, r: Rect, f: Font, ink: Color) {
+    let sized = |size| font(size, f.weight);
+    let least = f.size.min(12);
+    let one = |g: &mut Gfx, size| g.text_width(text, sized(size)).ceil() <= r.w;
+    // One size less is hardly seen.
+    for size in [f.size, f.size.saturating_sub(1).max(least)] {
+        if one(g, size) {
+            return g.text(text, r, sized(size), ink, Align::Left);
+        }
+    }
+    for size in (least..=f.size).rev() {
+        let f = sized(size);
+        // A word is not broken. Below the last line is space that nobody misses.
+        let mut words = text.split_whitespace();
+        let high = g.paragraph(text, (0.0, 0.0), r.w, f, None);
+        if high <= r.h + 6.0 && words.all(|w| g.text_width(w, f).ceil() <= r.w) {
+            let y = snap(g, r.y + (r.h - high) / 2.0);
+            g.paragraph(text, (r.x, y), r.w, f, Some(ink));
+            return;
+        }
+    }
+    let size = (least..=f.size).rev().find(|s| one(g, *s));
+    g.text(text, r, sized(size.unwrap_or(f.size)), ink, Align::Left);
+}
+
 /// A field to type into, with an icon at its left and, once there is text, a button `clear` at
 /// its right.
 #[allow(clippy::too_many_arguments)]
@@ -134,7 +173,7 @@ pub fn chip(
     text: &str,
     t: &Theme,
 ) -> f32 {
-    let w = (g.text_width(text, LABEL).ceil() + 43.0).min(end - x);
+    let w = chip_width(g, text).min(end - x);
     if w < 60.0 {
         return x;
     }
@@ -153,6 +192,33 @@ pub fn chip(
         )
     });
     x + w
+}
+
+/// The filters that are on, each with its ID and action, one after the other from the top of `r` and
+/// on as many lines as they need. Returns the height of all, with the space below.
+pub fn chips(
+    g: &mut Gfx,
+    ui: &mut Ui,
+    r: Rect,
+    all: impl IntoIterator<Item = (u32, u32, String)>,
+    t: &Theme,
+) -> f32 {
+    const STEP: f32 = 36.0;
+    let (mut x, mut y) = (r.x, r.y);
+    for (id, action, text) in all {
+        if x > r.x && x + chip_width(g, &text) > r.x + r.w {
+            (x, y) = (r.x, y + STEP);
+        }
+        x = chip(g, ui, (id, action), (x, y, r.x + r.w), &text, t) + GAP;
+    }
+    match x > r.x {
+        true => y + STEP - r.y,
+        false => 0.0,
+    }
+}
+
+fn chip_width(g: &mut Gfx, text: &str) -> f32 {
+    g.text_width(text, LABEL).ceil() + 43.0
 }
 
 /// The space between two tabs.

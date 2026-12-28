@@ -700,7 +700,7 @@ impl Screen for Apps {
         let (x, w) = (r.x + MARGIN, (r.w - 2.0 * MARGIN).max(0.0));
         let filter = kit::choice_width(g, t!("Filter"));
         let y = r.y + parts::TOP;
-        let at = (x + w - filter - 12.0, y + 2.0);
+        let at = (x + w - filter - 12.0, y + 2.0, w - filter - 124.0);
         let end = draw_hide(g, ui, HIDE, at, self.hide, t) - 12.0;
         let field = rect(x, y, (end - x).max(0.0), parts::SEARCH_H);
         let words = ("magnifier", t!("Search"), t!("Search apps"));
@@ -709,8 +709,7 @@ impl Screen for Apps {
         kit::choice(g, ui, FILTER, self.anchor, t!("Filter"), t!("Filter"), t);
         let mut top = parts::TOP + parts::SEARCH_H + 8.0;
         if self.activity.is_some() || self.only.contains(&true) {
-            self.draw_chips(g, ui, rect(x, r.y + top, w, 28.0), t);
-            top += 36.0;
+            top += self.draw_chips(g, ui, rect(x, r.y + top, w, 28.0), t);
         }
         self.list = rect(x, r.y + top, w, (r.h - top).max(0.0));
         self.scroll.set(self.list, self.height);
@@ -804,24 +803,20 @@ impl Screen for Apps {
 
 impl Apps {
     /// A chip for each filter that is on. A click takes it away.
-    fn draw_chips(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
+    fn draw_chips(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
         let activity = self.activity.map(|a| {
             let text = a.map_or(t!("Any activity"), |i| lang::get(ACTIVITIES[i].1));
-            (CHIPS, ACTIVITY_BY, text)
+            (CHIPS, ACTIVITY_BY, text.to_string())
         });
         let only = (0..ONLY.len()).filter(|i| self.only[*i]);
         let only = only.map(|i| {
             (
                 CHIPS + 1 + i as u32,
                 ONLY_IDS + i as u32,
-                lang::get(ONLY[i]),
+                lang::get(ONLY[i]).to_string(),
             )
         });
-        let mut x = r.x;
-        for (id, action, text) in activity.into_iter().chain(only) {
-            let at = (x, r.y, r.x + r.w);
-            x = parts::chip(g, ui, (id, action), at, text, t) + parts::GAP;
-        }
+        parts::chips(g, ui, r, activity.into_iter().chain(only), t)
     }
 
     fn draw_lines(&self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
@@ -968,7 +963,10 @@ fn draw_row(
         n if n > 1 => tf!("{n} processes", n = n),
         _ => String::new(),
     };
-    let room = if r.w < 600.0 { 84.0 } else { 100.0 };
+    let least: f32 = if r.w < 600.0 { 84.0 } else { 100.0 };
+    let longest = [t!("Not running"), &tf!("{n} processes", n = 88)];
+    let widths = longest.map(|text| g.text_width(text, SMALL).ceil() + 1.0);
+    let room = widths.into_iter().fold(least, f32::max);
     let at = rect(end - room, r.y, room, r.h);
     g.text(&state, at, SMALL, t.text_secondary, Align::Right);
     end -= room + 12.0;

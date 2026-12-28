@@ -561,17 +561,11 @@ impl Events {
             (GROUP_CHIP, group.map(String::from)),
             (UNREAD_CHIP, self.filter.unread.then(|| t!("Unread").into())),
         ];
-        let mut y = r.y + parts::SEARCH_H + 8.0;
-        let mut x = r.x;
-        for (id, text) in chips {
-            let Some(text) = text else { continue };
-            let at = (x, y, r.x + r.w);
-            x = parts::chip(g, ui, (id, id), at, &text, t) + parts::GAP;
-        }
-        if x > r.x {
-            y += 36.0;
-        }
-        y
+        let chips = chips
+            .into_iter()
+            .filter_map(|(id, text)| Some((id, id, text?)));
+        let y = r.y + parts::SEARCH_H + 8.0;
+        y + parts::chips(g, ui, rect(r.x, y, r.w, 28.0), chips, t)
     }
 
     /// What to say in place of the rows.

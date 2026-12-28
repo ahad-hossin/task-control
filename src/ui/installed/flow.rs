@@ -411,11 +411,16 @@ impl Installed {
         ui.add(Widget::new(HEAD, Role::Text, line, a.name.clone()));
 
         let (now, over) = step_of(&flow.step);
-        let widths = STEPS_NAMES.map(|s| 28.0 + g.text_width(lang::get(s), LABEL).ceil() + 1.0);
+        let mut widths = STEPS_NAMES.map(|s| 28.0 + g.text_width(lang::get(s), LABEL).ceil() + 1.0);
+        let all = steps(flow);
+        // Where there is no room for all names, only the step of now has its own.
+        let only = widths[all.clone()].iter().map(|w| w + 20.0).sum::<f32>() - 20.0 > r.w;
+        for i in all.clone().filter(|i| only && *i != now) {
+            widths[i] = 20.0;
+        }
         let gap = (r.w - widths.iter().sum::<f32>()) / 3.0 - 16.0;
         let gap = gap.clamp(4.0, 40.0);
         let (mut x, y) = (r.x, r.y + 36.0);
-        let all = steps(flow);
         for i in all.clone() {
             let name = lang::get(STEPS_NAMES[i]);
             let done = i < now || i == now && over;
@@ -440,7 +445,9 @@ impl Installed {
             }
             let at = rect(x + 28.0, y, widths[i] - 28.0, 28.0);
             let look = if current { font(13, 600) } else { LABEL };
-            g.text(name, at, look, ink, Align::Left);
+            if at.w > 0.0 {
+                g.text(name, at, look, ink, Align::Left);
+            }
             x += widths[i] + 8.0;
             if i + 1 < all.end {
                 let mid = parts::snap(g, y + 14.0);
@@ -490,7 +497,7 @@ impl Installed {
             (n, s) if s.is_empty() => tf!("{n} of {of} ticked", n = n, of = of),
             (n, s) => tf!("{n} of {of} ticked, {size}", n = n, of = of, size = s),
         };
-        g.text(&text, line, NAME, t.text, Align::Left);
+        parts::lines(g, &text, line, NAME, t.text);
         ui.add(Widget::new(TICKED, Role::Text, line, text));
         kit::button(g, ui, BACK, left, leave, kit::Look::Plain, true, t);
         kit::button(g, ui, REMOVE, at, &label, kit::Look::Main, n > 0, t);
@@ -622,7 +629,7 @@ impl Installed {
         };
         g.text(&many, count, SMALL, t.text_secondary, Align::Left);
         let below = rect(line.x, r.y + 25.0, line.w, 20.0);
-        g.text(text, below, SMALL, t.text_secondary, Align::Left);
+        parts::lines(g, text, below, SMALL, t.text_secondary);
         let value = tf!("{things}, {n} ticked.", things = sum.words(), n = ticked);
         let value = format!("{value} {text}");
         ui.add(Widget {

@@ -3,9 +3,9 @@
 use super::{updates, Row, Settings, Shown, FIND, MORE};
 use crate::lang;
 use crate::ui::dialog::Look;
-use crate::ui::gfx::{Align, Gfx, Rect};
+use crate::ui::gfx::{Gfx, Rect};
 use crate::ui::kit::{self, edge, faded, font, rect};
-use crate::ui::parts::SMALL;
+use crate::ui::parts::{self, SMALL};
 use crate::ui::screens::Cmd;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{Menu, MenuItem, Role, Ui, Widget};
@@ -304,7 +304,7 @@ impl Settings {
             let card = rect(r.x, top, r.w, y - top);
             g.rrect(card, 12.0, Some(t.card), Some(line));
             let at = rect(x, top + 11.0, w, 20.0);
-            g.text(&o.title, at, font(15, 600), t.text, Align::Left);
+            parts::lines(g, &o.title, at, font(15, 600), t.text);
             ui.add(Widget::new(id(HEAD), Role::Text, at, o.title.as_str()));
             g.paragraph(&o.text, (x, words.y), w, SMALL, Some(t.text_secondary));
             ui.add(Widget::new(id(WORDS), Role::Text, words, o.text.as_str()));

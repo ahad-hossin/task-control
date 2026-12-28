@@ -934,7 +934,11 @@ impl Monitor {
         let r = rect(r.x, r.y + top, r.w, r.h - top);
         let banners = self.banners();
         let overview = timebar::overview_shown(self);
-        let mut l = layout(r.w, r.h, banners.len(), overview, game::shown(self));
+        let tabs = self.tabs(g, r.w - 2.0 * MARGIN);
+        // More rows of tabs take their room from all that is below them.
+        let more = (tabs.len().max(1) - 1) as f32 * TABS_STEP;
+        let l = layout(r.w, r.h - more, banners.len(), overview, game::shown(self));
+        let mut l = l.below_tabs(more);
         let folded = list::table::folded(self);
         if folded {
             l = list::table::without_graph(l, r.h);
@@ -953,7 +957,7 @@ impl Monitor {
         self.layout = l.at(r.x, r.y);
         let l = self.layout;
         draw_banners(g, ui, l.banner, &banners, t);
-        self.draw_tabs(g, ui, t);
+        self.draw_tabs(g, ui, &tabs, t);
         let tip = match list::table::is_on(&self.view) {
             true => list::table::draw_line(self, g, ui, t),
             false => self.draw_headline(g, ui, t),
@@ -1024,24 +1028,47 @@ impl Monitor {
         }
     }
 
-    fn draw_tabs(&mut self, g: &mut Gfx, ui: &mut Ui, t: &Theme) {
-        let r = self.layout.tabs;
-        let mut tabs: Vec<Tab> = Vec::new();
-        for compact in [false, true] {
-            // One that is hidden shows while it is open: an event can lead there.
-            let open = self.view.measure;
-            let all = TABS
-                .iter()
-                .filter(|(m, _)| *m == open || shown(*m) && !self.hidden(*m));
-            tabs = all
-                .map(|&(measure, name)| Tab::new(g, measure, lang::get(name), &self.sys, compact))
+    /// The tabs in a row `w` wide: smaller where it is narrow, and on more rows where even that is
+    /// not enough.
+    fn tabs(&self, g: &mut Gfx, w: f32) -> Vec<Vec<Tab>> {
+        // One that is hidden shows while it is open: an event can lead there.
+        let open = self.view.measure;
+        let all = TABS
+            .iter()
+            .filter(|(m, _)| *m == open || shown(*m) && !self.hidden(*m));
+        let mut tabs = Vec::new();
+        for pad in [12.0, 6.0, 4.0] {
+            tabs = (all.clone())
+                .map(|&(measure, name)| Tab::new(g, measure, lang::get(name), &self.sys, pad))
                 .collect();
-            if row_width(&tabs) <= r.w {
-                break;
+            if row_width(&tabs) <= w {
+                return vec![tabs];
             }
         }
+        let mut rows: Vec<Vec<Tab>> = vec![Vec::new()];
+        for tab in tabs {
+            let row = rows
+                .last_mut()
+                .filter(|row| row.is_empty() || row_width(row) + tab_gap(&tab) + tab.w <= w);
+            match row {
+                Some(row) => row.push(tab),
+                None => rows.push(vec![tab]),
+            }
+        }
+        rows
+    }
+
+    fn draw_tabs(&mut self, g: &mut Gfx, ui: &mut Ui, rows: &[Vec<Tab>], t: &Theme) {
+        for (i, tabs) in rows.iter().enumerate() {
+            let r = self.layout.tabs;
+            let r = rect(r.x, r.y + i as f32 * TABS_STEP, r.w, r.h);
+            self.draw_tab_row(g, ui, r, tabs, t);
+        }
+    }
+
+    fn draw_tab_row(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, tabs: &[Tab], t: &Theme) {
         let mut x = r.x;
-        for tab in &tabs {
+        for tab in tabs {
             let id = TAB + tab.measure as u32;
             let on = tab.measure == self.view.measure;
             let at = rect(x, r.y, tab.w, r.h);
@@ -1058,7 +1085,7 @@ impl Monitor {
                 value: tab_value(tab.measure, &self.sys).unwrap_or(t!("unknown").into()),
                 ..Widget::new(id, Role::Tab, at, tab.name)
             });
-            x += at.w + parts::TAB_GAP;
+            x += at.w + tab_gap(tab);
         }
     }
 
@@ -1235,17 +1262,12 @@ impl Monitor {
             r.h - 4.0,
         );
         let small = font(14, 400);
-        let two = match g.text_width(&text, small).ceil() > at.w {
-            true => g.paragraph(&text, (0.0, 0.0), at.w, small, None),
-            false => 0.0,
+        // Two lines where one is too short for it.
+        let place = match g.text_width(&text, small).ceil() > at.w {
+            true => rect(at.x, r.y, at.w, r.h),
+            false => at,
         };
-        // Two lines where one is too short for it, or else what fits into one.
-        if two > 0.0 && two <= r.h {
-            let y = parts::snap(g, r.y + (r.h - two) / 2.0);
-            g.paragraph(&text, (at.x, y), at.w, small, Some(t.text));
-        } else {
-            g.text(&text, at, small, t.text, Align::Left);
-        }
+        parts::lines(g, &text, place, small, t.text);
         let name = if text.is_empty() {
             value
         } else {
@@ -1574,7 +1596,7 @@ impl Monitor {
         // That of the Power tab is its main control.
         let temp = self.view.measure == Measure::Temp;
         if let Some((id, text)) = power::button(self).filter(|_| temp) {
-            let w = parts::plain_width(g, text).min((r.w * 0.45).max(120.0));
+            let w = parts::plain_width(g, text).min((r.w + 8.0).max(120.0));
             let at = rect(x - 8.0, r.y, w, r.h);
             parts::plain(g, ui, id, at, text, None, text, t);
             x = at.x + w + 8.0;
@@ -1873,7 +1895,7 @@ pub const CONTROL_H: f32 = 32.0;
 
 /// `text`, at most `w` wide. Its middle goes when it is longer, because names of disks often
 /// differ only at the end.
-fn without_middle(g: &mut Gfx, text: &str, font: Font, w: f32) -> String {
+pub(super) fn without_middle(g: &mut Gfx, text: &str, font: Font, w: f32) -> String {
     if g.text_width(text, font).ceil() <= w {
         return text.into();
     }
@@ -1906,8 +1928,9 @@ const FACT: Font = font(12, 500);
 const VALUE: Font = font(13, 500);
 
 impl Tab {
-    /// `compact` is for windows too narrow for the normal size.
-    fn new(g: &mut Gfx, measure: Measure, name: &'static str, sys: &SysVals, compact: bool) -> Tab {
+    /// `pad` is less than 12 in windows too narrow for the normal size.
+    fn new(g: &mut Gfx, measure: Measure, name: &'static str, sys: &SysVals, pad: f32) -> Tab {
+        let compact = pad < 12.0;
         let percent = matches!(measure, Measure::Cpu | Measure::Gpu);
         let value = match total(measure, sys) {
             Some(v) if percent && compact => format!("{}%", (v + 50) / 100),
@@ -1924,7 +1947,6 @@ impl Tab {
             Measure::Power => "~88.8 W",
             _ => RATE,
         };
-        let pad = if compact { 6.0 } else { 12.0 };
         let value_w = g.text_width(&value, VALUE).max(g.text_width(room, VALUE));
         let w = value_w.max(g.text_width(name, SMALL)).ceil() + 1.0 + 2.0 * pad;
         Tab {
@@ -1937,9 +1959,14 @@ impl Tab {
     }
 }
 
+/// The space behind it.
+fn tab_gap(tab: &Tab) -> f32 {
+    parts::TAB_GAP.min(tab.pad)
+}
+
 fn row_width(tabs: &[Tab]) -> f32 {
-    let gaps = tabs.len().saturating_sub(1) as f32 * parts::TAB_GAP;
-    tabs.iter().map(|t| t.w).sum::<f32>() + gaps
+    let all: f32 = tabs.iter().map(|t| t.w + tab_gap(t)).sum();
+    all - tabs.last().map_or(0.0, tab_gap)
 }
 
 /// What the sentence of the headline is made of. `None` is unknown.
@@ -2195,6 +2222,8 @@ pub(crate) fn span_text(secs: u64) -> String {
 
 // --- Banners ---
 
+/// A row of tabs and the space to the next one.
+const TABS_STEP: f32 = 48.0;
 const BANNER_H: f32 = 32.0;
 const BANNER_STEP: f32 = 38.0;
 
@@ -2298,8 +2327,9 @@ fn draw_banners(g: &mut Gfx, ui: &mut Ui, r: Rect, all: &[(u32, String)], t: &Th
             }
             end -= 12.0;
         }
-        let at = rect(row.x + 34.0, row.y, end - row.x - 34.0, row.h);
-        g.text(text, at, font(13, 400), t.text, Align::Left);
+        // Two lines keep clear of the edges.
+        let at = rect(row.x + 34.0, row.y + 2.0, end - row.x - 34.0, row.h - 4.0);
+        parts::lines(g, text, at, font(13, 400), t.text);
         ui.add(Widget::new(BANNER + kind, Role::Text, at, text.clone()));
         ui.add(Widget {
             action: id,
@@ -2319,6 +2349,25 @@ impl Layout {
             self.strip = rect(g.x, g.y, WIDE, g.h);
             g.x += WIDE;
             g.w = (g.w - WIDE).max(0.0);
+        }
+        self
+    }
+
+    /// Everything below the tabs `y` further down.
+    fn below_tabs(mut self, y: f32) -> Layout {
+        for r in [
+            &mut self.headline,
+            &mut self.graph,
+            &mut self.time_labels,
+            &mut self.details,
+            &mut self.time_controls,
+            &mut self.overview,
+            &mut self.game,
+            &mut self.search,
+            &mut self.list,
+            &mut self.strip,
+        ] {
+            r.y += y;
         }
         self
     }
@@ -3103,7 +3152,7 @@ pub(crate) mod tests {
             sys.v[i] = Some(v);
         }
         let all = TABS.iter();
-        let all = all.map(|&(m, name)| Tab::new(&mut g, m, name, &sys, true));
+        let all = all.map(|&(m, name)| Tab::new(&mut g, m, name, &sys, 6.0));
         let tabs: Vec<Tab> = all.collect();
         assert!(row_width(&tabs) <= 640.0 - 68.0 - 2.0 * MARGIN);
     }

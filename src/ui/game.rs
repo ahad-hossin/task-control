@@ -201,13 +201,6 @@ pub fn draw(m: &Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         (parts::NAME, t.text),
         t,
     );
-    g.text(
-        &card.name,
-        rect(x, r.y + 7.0, w, 20.0),
-        parts::NAME,
-        t.text,
-        Align::Left,
-    );
     // Why there is no number is worth a part of the words. The time is there as a whole or not at all,
     // and so are the stutters after it.
     let mut fits = |text: &str| g.text_width(text, LABEL).ceil() <= w;
@@ -217,8 +210,15 @@ pub fn draw(m: &Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         (_, true) => &card.note,
         _ => "",
     };
-    let at = rect(x, r.y + 27.0, w, 16.0);
-    g.text(note, at, LABEL, t.text_secondary, Align::Left);
+    // Two lines of words leave the name a little less.
+    let (name, words) = match g.text_width(note, LABEL).ceil() <= w {
+        true => ((7.0, 20.0), (27.0, 16.0)),
+        false => ((2.0, 20.0), (18.0, 32.0)),
+    };
+    let line = |(y, h): (f32, f32)| rect(x, r.y + y, w, h);
+    let ink = t.text_secondary;
+    g.text(&card.name, line(name), parts::NAME, t.text, Align::Left);
+    parts::lines(g, note, line(words), LABEL, ink);
     ui.add(Widget {
         action: OPEN,
         value: card.said.clone(),

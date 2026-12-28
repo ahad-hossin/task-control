@@ -174,6 +174,19 @@ pub(super) fn strip(notice: &Notice) -> Option<Strip> {
 /// The highest ID of an alert that was told outside the page.
 const TOLD: &str = "alerts_told";
 
+/// The title of `a` as a tray notification can show it: a long name of an app gives way, and what
+/// happened stays.
+fn short_title(a: &Alert) -> String {
+    let title = |a: &Alert| clean(&a.title(), NAME_MAX);
+    let mut a = a.clone();
+    let (mut out, mut name) = (title(&a), a.name.clone());
+    while out.encode_utf16().count() > super::BALLOON.0 && name.pop().is_some() {
+        a.name = format!("{}\u{2026}", name.trim_end());
+        out = title(&a);
+    }
+    out
+}
+
 /// Tells the worst of the alerts that are new since the last time. Runs on the writer thread.
 pub(super) fn tell_new(shared: &Shared, db: &mut Db) -> rusqlite::Result<()> {
     let told = db.get_setting(TOLD)?;
@@ -191,8 +204,9 @@ pub(super) fn tell_new(shared: &Shared, db: &mut Db) -> rusqlite::Result<()> {
         shared.notify(Notice::Alert(Box::new(crate::recorder::NewAlert {
             id: a.id,
             cause: a.cause,
-            title: clean(&a.title(), NAME_MAX),
-            text: clean(&a.why(), NAME_MAX),
+            title: short_title(a),
+            // The tray notification takes as much of it as Windows shows.
+            text: clean(&a.why(), 1000),
             app: a.app,
             act: a.acts().first().copied(),
             more: new.len() as u32 - 1,
@@ -1144,20 +1158,20 @@ impl Notifications {
         let title = e.title();
         let room = rect(r.x, r.y, (end - r.x - kind_w).max(40.0), r.h);
         let look = (font(14, weight), t.text);
-        let x = match e.app() {
+        match e.app() {
             Some(app) => {
                 let path = e.path().unwrap_or_default();
-                parts::app(g, ui, room, (app, path, &title), look, t)
+                parts::app(g, ui, room, (app, path, ""), look, t);
             }
             None => {
                 let at = rect(room.x, parts::snap(g, mid - 8.0), 16.0, 16.0);
                 g.icon(icon, at, t.text);
-                let w = g.text_width(&title, look.0).ceil() + 1.0;
-                let at = rect(room.x + INDENT, room.y, w.min(room.w - INDENT), room.h);
-                g.text(&title, at, look.0, look.1, Align::Left);
-                at.x + at.w
             }
         };
+        let w = g.text_width(&title, look.0).ceil() + 1.0;
+        let at = rect(room.x + INDENT, room.y, w.min(room.w - INDENT), room.h);
+        parts::lines(g, &title, at, look.0, look.1);
+        let x = at.x + at.w;
         if kind_w > 0.0 {
             let at = rect(x + 8.0, r.y, kind_w - 8.0, r.h);
             g.text(kind, at, SMALL, t.text_secondary, Align::Left);

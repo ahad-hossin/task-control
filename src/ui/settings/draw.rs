@@ -158,13 +158,20 @@ impl Settings {
         const H: f32 = 52.0;
         let sys = lock(&self.shared.live).ring.back().map(|r| r.sys.clone());
         let hidden = self.setting("tabs_hidden");
-        let w = (r.w - 3.0 * GAP) / 4.0;
+        let widest = TAB_NAMES.iter().fold(0.0f32, |w, (_, name)| {
+            w.max(g.text_width(lang::get(name), font(12, 400)).ceil())
+        });
+        let width = |n: usize| (r.w - (n - 1) as f32 * GAP) / n as f32;
+        // Four beside each other, or as many as have room for the longest name.
+        let n = [4, 3].into_iter().find(|n| widest <= width(*n) - 32.0);
+        let n = n.unwrap_or(2);
+        let w = width(n);
         // In the order of the tabs. Each is known by its measure, not by its place.
         for (i, (measure, _)) in monitor::TABS.into_iter().enumerate() {
             let (key, name) = TAB_NAMES[measure as usize];
             let name = lang::get(name);
             let id = Row::Tabs.id(MORE + measure as u32);
-            let (col, line) = ((i % 4) as f32, (i / 4) as f32);
+            let (col, line) = ((i % n) as f32, (i / n) as f32);
             let at = rect(r.x + col * (w + GAP), r.y + line * (H + GAP), w, H);
             let on = !hidden.split(',').any(|h| h == key);
             let part = ui.eased(id, f32::from(u8::from(on))).clamp(0.0, 1.0);
@@ -207,7 +214,8 @@ impl Settings {
                 )
             });
         }
-        let y = r.y + 2.0 * H + GAP + 8.0;
+        let rows = monitor::TABS.len().div_ceil(n) as f32;
+        let y = r.y + rows * (H + GAP);
         self.draw_words(g, ui, Row::Tabs, (r.x, y, r.w), t)
     }
 
@@ -502,7 +510,7 @@ impl Settings {
         ui.widgets[from..].reverse();
         let head = (left - 8.0 - x - INDENT).max(0.0);
         let head = rect(x + INDENT, band.y, head, band.h);
-        g.text(&title, head, NAME, t.text, Align::Left);
+        parts::lines(g, &title, head, NAME, t.text);
         if !matches!(control, Control::Switch { .. }) {
             ui.add(Widget::new(row.id(TITLE), Role::Text, head, title));
         }

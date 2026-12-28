@@ -177,7 +177,9 @@ impl Notifications {
             ));
         }
         y += h + 12.0;
-        let wide = ((r.w / CELL.0) as usize).clamp(1, 5);
+        let names = WATCHED.map(|w| g.text_width(lang::get(w.1), SMALL).ceil() + 31.0);
+        let least = names.into_iter().fold(CELL.0, f32::max);
+        let wide = ((r.w / least) as usize).clamp(1, 5);
         let cell = r.w / wide as f32;
         if let Some(ui) = ui.as_deref_mut() {
             for (i, (icon, name)) in WATCHED.iter().enumerate() {

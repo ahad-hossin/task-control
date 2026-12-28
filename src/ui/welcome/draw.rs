@@ -20,6 +20,9 @@ const SIZE: (f32, f32) = (560.0, 532.0);
 const PAD: f32 = 28.0;
 const TITLE: Font = font(22, 600);
 const NOTE: Font = font(13, 500);
+const CARD_NAME: Font = font(16, 600);
+/// Room for the mark of a card where it has a line of its own.
+const TAG_LINE: f32 = 26.0;
 
 // What is only read.
 const STEP_OF: u32 = TEXTS;
@@ -365,18 +368,19 @@ impl Welcome {
         const HIGH: f32 = 142.0;
         let mut y = r.y;
         if self.installed {
-            let card = rect(r.x, y, r.w, 64.0);
-            g.rrect(card, 12.0, Some(t.card), edge(t));
-            g.icon("check", rect(r.x + 16.0, y + 22.0, 20.0, 20.0), t.accent);
             let (x, w) = (r.x + 16.0 + INDENT, r.w - 32.0 - INDENT);
             let (name, text) = (
                 t!("Task Control is installed"),
                 t!("To remove it, open Installed apps in the Settings of Windows."),
             );
+            let below = below_name(g, text, w);
+            let card = rect(r.x, y, r.w, 44.0 + below);
+            g.rrect(card, 12.0, Some(t.card), edge(t));
+            g.icon("check", rect(r.x + 16.0, y + 22.0, 20.0, 20.0), t.accent);
             let at = rect(x, y + 12.0, w, 20.0);
             g.text(name, at, NAME, t.text, Align::Left);
-            let at = rect(x, y + 32.0, w, 20.0);
-            g.text(text, at, SMALL, t.text_secondary, Align::Left);
+            let at = rect(x, y + 32.0, w, below);
+            parts::lines(g, text, at, SMALL, t.text_secondary);
             let said = format!("{name}. {text}");
             ui.add(Widget::new(INSTALL, Role::Text, card, said));
             y += card.h + 14.0;
@@ -405,12 +409,17 @@ impl Welcome {
                     !install,
                 ),
             ];
+            // "Recommended" stands beside the name, or on a line of its own where it is too long.
+            let name_w = g.text_width(cards[0].1, CARD_NAME).ceil();
+            let tag_w = parts::mark_width(g, t!("Recommended"));
+            let below = name_w + tag_w + 10.0 > w - 56.0;
+            let high = HIGH + if below { TAG_LINE } else { 0.0 };
             for (i, (id, name, lines, on)) in cards.into_iter().enumerate() {
-                let at = rect(r.x + i as f32 * (w + GAP), y, w, HIGH);
+                let at = rect(r.x + i as f32 * (w + GAP), y, w, high);
                 let good = id == INSTALL;
-                self.draw_card(g, ui, at, (id, name, &lines), (on, good), t);
+                self.draw_card(g, ui, at, (id, name, &lines), (on, good, below), t);
             }
-            y += HIGH + 14.0;
+            y += high + 14.0;
         }
 
         let can = self.want.install && !self.taken();
@@ -481,7 +490,7 @@ impl Welcome {
         ui: &mut Ui,
         r: Rect,
         (id, name, lines): (u32, &str, &[&str]),
-        (on, good): (bool, bool),
+        (on, good, below): (bool, bool, bool),
         t: &Theme,
     ) {
         g.rrect(r, 12.0, Some(t.card), edge(t));
@@ -492,19 +501,22 @@ impl Welcome {
         let line = faded(t.text, 0.16 * (1.0 - part));
         g.rrect(r, 12.0, None, Some((line, 1.0)));
         g.rrect(r, 12.0, None, Some((faded(t.accent, part), 2.0)));
-        let mut x = r.x + 16.0;
+        let x = r.x + 16.0;
         let at = rect(x, r.y + 14.0, r.w - 56.0, 22.0);
-        g.text(name, at, font(16, 600), t.text, Align::Left);
+        g.text(name, at, CARD_NAME, t.text, Align::Left);
         let mark = rect(r.x + r.w - 32.0, r.y + 16.0, 18.0, 18.0);
         draw_tick(g, mark, part, t);
         if good {
-            x += g.text_width(name, font(16, 600)).ceil() + 10.0;
-            parts::mark(g, (x, at.y + 11.0), t!("Recommended"), t);
+            let place = match below {
+                true => (x, at.y + 11.0 + TAG_LINE),
+                false => (x + g.text_width(name, CARD_NAME).ceil() + 10.0, at.y + 11.0),
+            };
+            parts::mark(g, place, t!("Recommended"), t);
         }
-        let mut y = r.y + 46.0;
+        let mut y = r.y + 46.0 + if below { TAG_LINE } else { 0.0 };
         for line in lines {
             let at = rect(r.x + 16.0, y, r.w - 32.0, 20.0);
-            g.text(line, at, TEXT, t.text_secondary, Align::Left);
+            parts::lines(g, line, at, TEXT, t.text_secondary);
             y += 27.0;
         }
         let mut value = lines.join(". ");
@@ -838,7 +850,15 @@ fn say(
     y + h
 }
 
-/// A row with a switch and a line about it.
+/// Height of what is said below a name, on one line or more.
+fn below_name(g: &mut Gfx, text: &str, w: f32) -> f32 {
+    match g.text_width(text, SMALL).ceil() <= w {
+        true => 20.0,
+        false => g.paragraph(text, (0.0, 0.0), w, SMALL, None) + 2.0,
+    }
+}
+
+/// A row with a switch and what is said about it.
 fn draw_switch(
     g: &mut Gfx,
     ui: &mut Ui,
@@ -851,11 +871,12 @@ fn draw_switch(
     g.icon(icon, rect(r.x, r.y + 10.0, 20.0, 20.0), ink);
     let (x, w) = (r.x + INDENT, r.w - INDENT - 56.0);
     g.text(name, rect(x, r.y, w, 20.0), NAME, ink, Align::Left);
-    let below = rect(x, r.y + 20.0, w, 20.0);
-    g.text(text, below, SMALL, t.text_secondary, Align::Left);
-    kit::switch(g, ui, id, rect(r.x, r.y, r.w, 40.0), name, on, can, t);
+    let below = rect(x, r.y + 20.0, w, below_name(g, text, w));
+    parts::lines(g, text, below, SMALL, t.text_secondary);
+    let high = 20.0 + below.h;
+    kit::switch(g, ui, id, rect(r.x, r.y, r.w, high), name, on, can, t);
     if let Some(w) = ui.widgets.last_mut() {
         w.value = text.into();
     }
-    r.y + 40.0
+    r.y + high
 }
