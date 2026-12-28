@@ -177,6 +177,7 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Diagnostics::Debug::{SetErrorMode, SEM_NOGPFAULTERRORBOX};
     use windows::Win32::System::Memory::GetProcessWorkingSetSizeEx;
 
     #[test]
@@ -222,6 +223,8 @@ mod tests {
             return;
         };
         crate::app::log_crashes(dir.as_ref());
+        // It ends in a crash, of which Windows would keep a dump on drive C each time.
+        unsafe { SetErrorMode(SEM_NOGPFAULTERRORBOX) };
         limit(200 * MB);
         keep(true);
         assert!(!SPARE.load(Acquire).is_null());
