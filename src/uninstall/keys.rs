@@ -2,7 +2,6 @@
 //! else's link would lead anywhere. So every step of a path is opened by itself, from the key
 //! above it, and what was opened stays open until the work on it is done.
 
-use std::collections::HashSet;
 use std::fmt::Write;
 
 use windows::core::{Error, Owned, PCWSTR, PWSTR};
@@ -13,8 +12,8 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::Registry::{
     RegCreateKeyExW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW,
     RegQueryValueExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ,
-    KEY_SET_VALUE, KEY_WOW64_64KEY, REG_CREATED_NEW_KEY, REG_LINK, REG_OPTION_NON_VOLATILE,
-    REG_OPTION_OPEN_LINK, REG_SAM_FLAGS, REG_VALUE_TYPE,
+    KEY_SET_VALUE, KEY_WOW64_64KEY, REG_CREATED_NEW_KEY, REG_LINK, REG_OPTION_OPEN_LINK,
+    REG_SAM_FLAGS, REG_VALUE_TYPE,
 };
 
 use super::{Hive, What};
@@ -294,44 +293,44 @@ pub(super) fn delete_value(hive: &Hive, path: &str, name: &str) -> Done {
 const HEAD: &str = "Windows Registry Editor Version 5.00";
 const NOTE: &str = "; Removed by Task Control with ";
 
-/// What `reg.exe import` reads, with the name of the app in the first comment. Keys, values and
-/// services that are gone are left out.
-pub(super) fn save(app: &str, all: &[What]) -> Done<String> {
+/// What `reg.exe import` reads, with the name of the app in the first comment. `parts`: of `part`.
+pub(super) fn file(app: &str, parts: &[String]) -> Done<String> {
+    if parts.iter().map(String::len).sum::<usize>() > MOST * 4 {
+        return Err("It is too large to be saved first".into());
+    }
     let app: String = app.chars().filter(|c| !c.is_control()).collect();
-    let mut out = format!("{HEAD}\r\n\r\n{NOTE}{app}\r\n");
-    let mut done = HashSet::new();
-    for what in all.iter().filter(|w| done.insert(*w)) {
-        match what {
-            What::Key(hive, path) => {
-                if let Some(node) = read(hive, path)? {
-                    write_node(&mut out, hive, &node);
-                }
+    Ok(format!("{HEAD}\r\n\r\n{NOTE}{app}\r\n{}", parts.concat()))
+}
+
+/// A key, value or service as it is now, for a file. Empty if it is gone.
+pub(super) fn part(what: &What) -> Done<String> {
+    let mut out = String::new();
+    match what {
+        What::Key(hive, path) => {
+            if let Some(node) = read(hive, path)? {
+                write_node(&mut out, hive, &node);
             }
-            What::Value(hive, path, name) => {
-                if !is_name(name) {
-                    return Err(ODD.into());
-                }
-                if let Some((kind, data)) = read_value(hive, path, name)? {
-                    write_head(&mut out, hive, path);
-                    write_value(&mut out, name, kind, &data);
-                }
-            }
-            What::Service(id) => {
-                let path = service_key(id)?;
-                if let Some(node) = read(&Hive::Machine, &path)? {
-                    write_node(&mut out, &Hive::Machine, &node);
-                }
-            }
-            What::Folder(_) | What::File(_) => {}
         }
-        if out.len() > MOST * 4 {
-            return Err("It is too large to be saved first".into());
+        What::Value(hive, path, name) => {
+            if !is_name(name) {
+                return Err(ODD.into());
+            }
+            if let Some((kind, data)) = read_value(hive, path, name)? {
+                write_head(&mut out, hive, path);
+                write_value(&mut out, name, kind, &data);
+            }
         }
+        What::Service(id) => {
+            if let Some(node) = read(&Hive::Machine, &service_key(id)?)? {
+                write_node(&mut out, &Hive::Machine, &node);
+            }
+        }
+        What::Folder(_) | What::File(_) => {}
     }
     Ok(out)
 }
 
-/// The app that `save` was given.
+/// The app that `file` was given.
 pub(super) fn saved_app(text: &str) -> Option<&str> {
     let text = text.strip_prefix(HEAD)?.trim_start();
     text.strip_prefix(NOTE)?.lines().next()
@@ -344,10 +343,20 @@ pub(super) fn service_key(id: &str) -> Done<String> {
     Ok(format!(r"{}\{id}", MACHINE[1]))
 }
 
+/// Set on a service that is deleted as soon as nobody has it open any more, or with the restart.
+const DELETED: &str = "DeleteFlag";
+pub(super) const RESTART: &str = "Windows removes it with the next restart";
+
+/// Whether the key is that of a service which only waits for its end.
+pub(super) fn is_deleted(hive: &Hive, path: &str) -> Done<bool> {
+    let mark = read_value(hive, path, DELETED)?;
+    Ok(mark.is_some_and(|(_, data)| data.iter().any(|&b| b != 0)))
+}
+
 /// Keys and their values, in the order of the file.
 type Saved = Vec<(Hive, String, Vec<(String, u32, Vec<u8>)>)>;
 
-/// Reads what `save` wrote, and nothing else.
+/// Reads what `file` wrote, and nothing else.
 fn parse(text: &str) -> Done<Saved> {
     const BAD: &str = "The saved entries are damaged";
     let text = text.strip_prefix(HEAD).ok_or(BAD)?;
@@ -398,11 +407,18 @@ fn unquote(line: &str) -> Option<(String, &str)> {
     None
 }
 
-/// Puts back what `save` wrote. Not with `reg.exe`: that would follow a link which somebody made in
+/// Puts back what `file` wrote. Not with `reg.exe`: that would follow a link which somebody made in
 /// the meantime, with our rights, and it changes texts that have no end.
 pub(super) fn restore(text: &str) -> Done {
     // All of it is understood before anything is written.
-    for (hive, path, values) in parse(text)? {
+    let all = parse(text)?;
+    for (hive, path, _) in &all {
+        // What is written to such a one goes with it.
+        if *hive == Hive::Machine && below(path, MACHINE[1]).is_some() && is_deleted(hive, path)? {
+            return Err("A service in it is not gone yet. Restart the PC first".into());
+        }
+    }
+    for (hive, path, values) in all {
         let key = make(&hive, &path)?;
         for (name, kind, mut data) in values {
             let name = wide(name);
@@ -438,16 +454,22 @@ fn make(hive: &Hive, path: &str) -> Done<Key> {
         }
         _ => make(hive, above)?,
     };
+    create(*above, name, rights)
+}
+
+/// Makes a key that is not there. If a link of that name came in the meantime, it is opened itself:
+/// else Windows would make what it leads to, with our rights, and call it a new key.
+fn create(above: HKEY, name: &str, rights: REG_SAM_FLAGS) -> Done<Key> {
     let name = wide(name);
     let (mut key, mut how) = (HKEY::default(), Default::default());
     // SAFETY: `name` ends with NUL, and the handle is closed once.
     let key = unsafe {
         RegCreateKeyExW(
-            *above,
+            above,
             PCWSTR(name.as_ptr()),
             None,
             None,
-            REG_OPTION_NON_VOLATILE,
+            REG_OPTION_OPEN_LINK,
             rights | KEY_WOW64_64KEY,
             None,
             &mut key,
@@ -457,7 +479,6 @@ fn make(hive: &Hive, path: &str) -> Done<Key> {
         .map_err(plain)?;
         Owned::new(key)
     };
-    // One that came between the two calls can be a link.
     if how != REG_CREATED_NEW_KEY {
         return Err(LINK.into());
     }
@@ -593,6 +614,42 @@ pub(super) mod tests {
                 .ok()
                 .unwrap();
         }
+    }
+
+    fn save(app: &str, all: &[What]) -> Done<String> {
+        file(app, &all.iter().map(part).collect::<Done<Vec<_>>>()?)
+    }
+
+    /// Windows makes the target of a link that leads nowhere, and says that the key is new.
+    #[test]
+    fn no_key_is_made_through_a_link_that_leads_nowhere() {
+        let lab = Lab::new("dangling");
+        let target = format!(r"{}\target", lab.top);
+        lab.link("link", &lab.kernel(&target)).unwrap();
+        let above = open(&lab.hive, &lab.top, KEY_READ).unwrap().unwrap();
+        assert!(create(*above, "link", KEY_READ | KEY_SET_VALUE).is_err());
+        assert!(!reg::exists(Root::User, &target).unwrap());
+        assert!(make(&lab.hive, &format!(r"{}\link", lab.top)).is_err());
+        assert!(!reg::exists(Root::User, &target).unwrap());
+        // A usual one is made, to stay.
+        let key = create(*above, "new", KEY_READ | KEY_SET_VALUE).unwrap();
+        assert!(!is_link(*key) && reg::exists(Root::User, &format!(r"{}\new", lab.top)).unwrap());
+    }
+
+    #[test]
+    fn a_service_that_waits_for_its_end() {
+        let lab = Lab::new("deleted");
+        assert_eq!(is_deleted(&lab.hive, &lab.top), Ok(false));
+        reg::set_number(Root::User, &lab.top, "DeleteFlag", 0).unwrap();
+        assert_eq!(is_deleted(&lab.hive, &lab.top), Ok(false));
+        reg::set_number(Root::User, &lab.top, "DeleteFlag", 1).unwrap();
+        assert_eq!(is_deleted(&lab.hive, &lab.top), Ok(true));
+        assert_eq!(
+            is_deleted(&lab.hive, &format!(r"{}\none", lab.top)),
+            Ok(false)
+        );
+        let dhcp = service_key("Dhcp").unwrap();
+        assert_eq!(is_deleted(&Hive::Machine, &dhcp), Ok(false));
     }
 
     /// PF 5: what a link in a key leads to is never touched.
@@ -797,7 +854,7 @@ pub(super) mod tests {
         set(&key, "Mine", 1, &[b'v', 0, 0, 0]);
         set(&key, "Other", 1, &[b'o', 0, 0, 0]);
         let value = |name: &str| What::Value(lab.hive.clone(), key.clone(), name.into());
-        let text = save("x", &[value("mine"), value("gone"), value("mine")]).unwrap();
+        let text = save("x", &[value("mine"), value("gone")]).unwrap();
         assert_eq!(text.matches("hex(1):76,00,00,00").count(), 1);
         assert!(!text.contains("Other") && !text.contains("gone"));
         assert_eq!(

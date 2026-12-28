@@ -10,10 +10,9 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::guard::{Place, World};
+use super::guard::{is_gone, Place, World};
 use super::{list, App, Class, Find, Hive, Notes, Origin, What};
 use crate::facts::{self, Sign};
-use crate::open;
 use crate::reg::{self, Root};
 use crate::system::{services, startup};
 use crate::uninstall::run::Desk;
@@ -368,12 +367,6 @@ fn within(path: &Path, folder: &Path) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
 }
 
-/// Certainly not there: any other trouble may be a file that is.
-fn gone(path: &Path) -> bool {
-    let look = path.to_str().map(open::look);
-    matches!(look, Some(Err(e)) if e.kind() == ErrorKind::NotFound)
-}
-
 /// What is in a folder, without links, junctions and placeholders of the cloud. `None`: it could
 /// not be read; a folder that is not there is empty.
 fn listed(folder: &Path) -> Option<Vec<(String, PathBuf, fs::Metadata)>> {
@@ -591,7 +584,7 @@ impl Search<'_> {
     fn started(&mut self) {
         let why = format!("Started a program of {} that is gone", self.app.name);
         for (what, program) in &self.traces.starts {
-            if self.pc.starts.iter().any(|(now, _)| now == what) && gone(program) {
+            if self.pc.starts.iter().any(|(now, _)| now == what) && is_gone(program) {
                 self.add(what.clone(), Class::Sure, why.clone());
             }
         }

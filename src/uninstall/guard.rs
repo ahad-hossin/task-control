@@ -729,6 +729,10 @@ impl World {
         if service.run != Run::Stopped {
             return Err("It is still running");
         }
+        let key = keys::service_key(id).map_err(|_| NOT_SAFE)?;
+        if keys::is_deleted(&Hive::Machine, &key).map_err(|_| NOT_SAFE)? {
+            return Err(keys::RESTART);
+        }
         let command = self.service_command(id).map_err(|_| NOT_SAFE)?;
         self.command_ours(&command.ok_or(NOT_SAFE)?)
     }

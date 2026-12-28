@@ -5,7 +5,7 @@
 //! and for all that an entry of that user names.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{Read, Write};
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
@@ -28,14 +28,14 @@ use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess, CRE
 use windows::Win32::UI::Shell::{
     FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl,
     IShellItem, SHCreateItemFromParsingName, SHQueryRecycleBinW, FOFX_EARLYFAILURE,
-    FOFX_NOCOPYHOOKS, FOFX_RECYCLEONDELETE, FOF_NO_UI, FOF_WANTNUKEWARNING, SHQUERYRBINFO,
-    TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    FOFX_NOCOPYHOOKS, FOFX_RECYCLEONDELETE, FOF_NO_CONNECTED_ELEMENTS, FOF_NO_UI,
+    FOF_WANTNUKEWARNING, SHQUERYRBINFO, TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowThreadProcessId,
 };
 
-use super::guard::World;
+use super::guard::{is_gone, World};
 use super::keys;
 use super::run::{self, hex, own_args, start_helper, Desk, FORGET, RECYCLE};
 use super::{App, Hive, Outcome, What};
@@ -118,16 +118,14 @@ impl Job<'_> {
         }
         all.sort_by_key(|w| rank(w));
 
-        let entries: Vec<What> = all
-            .iter()
-            .filter(|w| rank(w) != 1)
-            .map(|&w| w.clone())
-            .collect();
-        let saved = keys::save(&self.app.name, &entries).and_then(|text| {
-            let any = text.contains("\r\n[");
-            any.then(|| (self.save)(&text)).transpose()
+        let entries: Vec<&What> = all.iter().filter(|w| rank(w) != 1).copied().collect();
+        let parts: Done<Vec<String>> = entries.iter().map(|w| keys::part(w)).collect();
+        let saved = parts.and_then(|parts| {
+            if parts.iter().any(|p| !p.is_empty()) {
+                out.backup = Some((self.save)(&keys::file(&self.app.name, &parts)?)?);
+            }
+            Ok(parts)
         });
-        let saved = saved.map(|file| out.backup = file);
 
         let of = all.len() as u32;
         let (mut world, mut read) = ((self.look)(), Instant::now());
@@ -141,13 +139,15 @@ impl Job<'_> {
             }
             let done = match what {
                 What::Folder(path) | What::File(path) => self.file(what, path, &world, &mut out),
-                _ if saved.is_err() => saved.clone(),
                 _ if is_entry(what) && self.app.folder.as_deref().is_some_and(is_there) => {
                     Err("The folder of the app is still there.".into())
                 }
-                _ => self
-                    .entry(what, &world)
-                    .map(|gone| out.entries += u32::from(gone)),
+                _ => saved.clone().and_then(|parts| {
+                    let part = entries.iter().position(|w| *w == what).map(|i| &parts[i]);
+                    let gone = self.entry(what, part.map_or("", |p| p), &world)?;
+                    out.entries += u32::from(gone);
+                    Ok(())
+                }),
             };
             if let Err(why) = done {
                 out.kept.push((what.clone(), why));
@@ -192,8 +192,8 @@ impl Job<'_> {
         })
     }
 
-    /// True: it was there and is gone.
-    fn entry(&self, what: &What, world: &World) -> Done<bool> {
+    /// True: it was there and is gone. `saved`: how it was when it was saved.
+    fn entry(&self, what: &What, saved: &str, world: &World) -> Done<bool> {
         let there = || -> Done<bool> {
             Ok(match what {
                 What::Key(hive, key) => keys::read(hive, key)?.is_some(),
@@ -209,8 +209,17 @@ impl Job<'_> {
             return Ok(false);
         }
         world.may_remove(what)?;
+        if keys::part(what)? != saved {
+            return Err("It changed while the rest was removed, so its backup is old.".into());
+        }
         match what {
-            What::Service(id) => return services::delete(id).map(|()| true),
+            What::Service(id) => {
+                services::delete(id)?;
+                // Somebody has it open still.
+                if there()? {
+                    return Err(format!("{}.", keys::RESTART));
+                }
+            }
             What::Key(Hive::Machine, key) => keys::delete(&Hive::Machine, key)?,
             What::Value(Hive::Machine, key, name) => {
                 keys::delete_value(&Hive::Machine, key, name)?;
@@ -236,9 +245,9 @@ impl Job<'_> {
     }
 }
 
-/// Also if Windows does not say: then it is not known to be gone.
+/// Also if Windows does not say, or its drive is away: then it is not known to be gone.
 fn is_there(path: &Path) -> bool {
-    !fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    !is_gone(path)
 }
 
 /// Bytes in a file or folder, through no link. False: not all was counted.
@@ -298,7 +307,9 @@ fn save_in(dir: &Path, text: &str) -> Done<String> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let now = now.map_or(0, |d| d.as_secs());
     let name = (1..1000).map(|n| format!("{now} {n}.reg"));
-    let name = name.into_iter().find(|n| !is_there(&dir.join(n)));
+    let name = name
+        .into_iter()
+        .find(|n| dir.join(n).try_exists().is_ok_and(|there| !there));
     let name = name.ok_or("The registry entries could not be saved.")?;
     write_new(&dir.join(&name), text)?;
     Ok(name)
@@ -565,6 +576,8 @@ fn move_to_bin(path: &Path) -> i32 {
                 CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
             work.SetOperationFlags(
                 FOF_NO_UI
+                    // Not the folder `x_files` of a page `x.htm`: nobody looked at that.
+                    | FOF_NO_CONNECTED_ELEMENTS
                     | FOF_WANTNUKEWARNING
                     | FOFX_RECYCLEONDELETE
                     | FOFX_EARLYFAILURE
@@ -1034,6 +1047,48 @@ pub(super) mod tests {
             reg::text(Root::User, &key, "v").unwrap().as_deref(),
             Some("x")
         );
+    }
+
+    /// What others write between the backup and the end is in no backup, and so it stays.
+    #[test]
+    fn what_changes_after_the_backup_stays() {
+        let lab = Lab::new("changes", Origin::User);
+        let key = lab.keys.top.clone();
+        let what = [What::Key(lab.keys.hive.clone(), key.clone())];
+        let run = |change: &dyn Fn()| {
+            let bin = |path: &Path, _| lab.move_to_bin(path);
+            lab.run_with(&what, &|_| {}, &bin, &mut |done, _| {
+                if done == 0 {
+                    change();
+                }
+                true
+            })
+        };
+        reg::set_text(Root::User, &key, "v", "old").unwrap();
+        let out = run(&|| reg::set_text(Root::User, &key, "v", "new").unwrap());
+        assert_eq!((out.entries, out.kept.len()), (0, 1), "{out:?}");
+        assert!(out.kept[0].1.contains("changed"));
+        let now = reg::text(Root::User, &key, "v").unwrap();
+        assert_eq!(now.as_deref(), Some("new"));
+        // Not there when all was saved, and back again.
+        keys::delete(&lab.keys.hive, &key).unwrap();
+        let out = run(&|| {
+            reg::create(Root::User, &key, false).unwrap();
+        });
+        assert_eq!((out.entries, out.kept.len()), (0, 1), "{out:?}");
+        assert!(out.backup.is_none() && reg::exists(Root::User, &key).unwrap());
+        // And without a change it goes.
+        assert_eq!(run(&|| {}).entries, 1);
+    }
+
+    #[test]
+    fn a_file_on_a_drive_that_is_away_is_not_gone() {
+        let dir = Dir::new("away");
+        assert!(is_there(&dir.0) && !is_there(&dir.0.join("none")));
+        let free = ('D'..='Z').rev().map(|c| PathBuf::from(format!(r"{c}:\")));
+        if let Some(root) = free.into_iter().find(|r| !r.exists()) {
+            assert!(is_there(&root.join("Foo")), "{root:?}");
+        }
     }
 
     #[test]
