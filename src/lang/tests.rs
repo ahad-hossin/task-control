@@ -151,8 +151,8 @@ fn unmarked(s: &str) -> Option<String> {
 
 const FILES: [(&str, Lang); 2] = [("de", Lang::German), ("es", Lang::Spanish)];
 
-/// Every text has to be there. Until all are translated a missing one is only counted.
-const COMPLETE: bool = false;
+/// Every text has to be there.
+const COMPLETE: bool = true;
 
 /// About as long as most values are: a name, a number with its unit.
 const VALUE: usize = 20;
