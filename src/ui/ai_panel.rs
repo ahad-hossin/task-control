@@ -13,8 +13,9 @@ use std::sync::Arc;
 
 use crate::ai::clients::{self, Entry};
 use crate::ai::mcp::KEY_VARIABLE;
+use crate::ai::view::{self, ON};
 use crate::ai::wire::Status;
-use crate::ai::{view, Client, ClientState};
+use crate::ai::{Client, ClientState};
 use crate::apps::clean;
 use crate::recorder::{lock, Reply, Shared, WriterMsg};
 use crate::setup;
@@ -35,9 +36,6 @@ pub const READY: bool = true;
 pub fn open(shared: &Arc<Shared>) -> Option<Box<dyn Screen>> {
     Some(Box::new(AiPanel::new(shared)))
 }
-
-/// The setting that lets an AI look at all. On when it is "1".
-const ON: &str = "ai_on";
 
 const OWNER: u8 = 13;
 const IDS: u32 = 0xD000_0000;
@@ -60,6 +58,7 @@ const SETUP: u32 = IDS + 0x10F;
 const COPY: u32 = IDS + 0x110;
 const CLOSE: u32 = IDS + 0x111;
 const AFTER: u32 = IDS + 0x112;
+const TROUBLE: u32 = IDS + 0x113;
 /// Plus the place in `KINDS`.
 const ADD: u32 = IDS + 0x120;
 const LOG: u32 = IDS + 0x1000;
@@ -560,6 +559,10 @@ impl Screen for AiPanel {
             g.text(name, words, NAME, t.text, Align::Left);
             kit::switch(g, ui, id, band, name, is, true, t);
             y += 36.0;
+            let trouble = lock(&self.shared.ai_access).trouble();
+            if let (SWITCH, true, Some(text)) = (id, on, trouble) {
+                y = Self::say(g, ui, TROUBLE, (at(y), NAME, false), text, t) + 8.0;
+            }
         }
         if on {
             let text = "How each program was started. That can hold passwords.";

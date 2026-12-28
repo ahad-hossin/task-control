@@ -2,6 +2,7 @@ use windows::core::HSTRING;
 use windows::Data::Json::JsonObject;
 
 use super::*;
+use crate::ai::Access;
 use crate::ui::gallery::{self, desk, frame, DEFAULT, SMALLEST};
 use crate::ui::notifications::tests::DECIDED;
 use crate::ui::notifications::{self};
@@ -104,6 +105,24 @@ fn what_is_given_is_said_before_the_switch() {
     assert!(stored("ai_on") && is_on(&p.shared));
     press(&mut p, "Show it command lines");
     assert!(stored(view::COMMANDS));
+}
+
+#[test]
+fn what_keeps_an_ai_out_is_said() {
+    let trouble = [
+        (Access::Taken, "another program uses the name"),
+        (Access::OtherUser, "another account"),
+        (Access::Failed, "Windows refused it"),
+    ];
+    for (access, text) in trouble {
+        let mut p = panel(true);
+        assert!(!says(&mut p, text));
+        *lock(&p.shared.ai_access) = access;
+        assert!(says(&mut p, text));
+        // Switched off, there is nothing that does not work.
+        lock(&p.shared.settings).insert(ON.into(), "0".into());
+        assert!(!says(&mut p, text));
+    }
 }
 
 #[test]
@@ -241,6 +260,9 @@ fn ai_panel_visual() {
     ];
     answer(&mut p, all, (0..12).map(asked).collect());
     shot("on", p, DEFAULT, 100);
+    let p = panel(true);
+    *lock(&p.shared.ai_access) = Access::Taken;
+    shot("taken", p, SMALLEST, 150);
     for (i, (kind, name)) in KINDS.iter().enumerate() {
         let mut p = panel(true);
         answer(&mut p, Vec::new(), Vec::new());

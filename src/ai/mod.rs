@@ -14,6 +14,7 @@ mod tests;
 pub mod view;
 pub mod wire;
 
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -21,8 +22,9 @@ use std::time::Duration;
 use crate::recorder::{join_within, lock, Shared};
 
 /// How it stands with AI access.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Access {
+    #[default]
     Off,
     /// For a moment only.
     Starting,
@@ -66,16 +68,16 @@ struct Running {
     thread: JoinHandle<()>,
 }
 
-/// The server thread, if there is one, and how it is doing.
 struct Switch {
-    state: Mutex<(Option<Running>, Access)>,
+    /// The server thread, if there is one. Held while `Shared::ai_access` is set.
+    running: Mutex<Option<Running>>,
     name: &'static str,
     /// The rights of the pipe, or why there can be none.
     rights: fn() -> Result<String, Access>,
 }
 
 static SWITCH: Switch = Switch {
-    state: Mutex::new((None, Access::Off)),
+    running: Mutex::new(None),
     name: pipe::NAME,
     rights: || {
         if !crate::setup::session_is_ours() {
@@ -95,26 +97,27 @@ pub fn stop() {
     SWITCH.stop(END);
 }
 
-pub fn access() -> Access {
-    lock(&SWITCH.state).1
+fn tell(shared: &Shared, access: Access) {
+    if std::mem::replace(&mut *lock(&shared.ai_access), access) != access {
+        shared.flags_gen.fetch_add(1, Relaxed);
+    }
 }
 
 impl Switch {
     fn follow(&'static self, shared: &Arc<Shared>) {
         let on = lock(&shared.settings).get(view::ON).map(String::as_str) == Some("1");
-        let mut state = lock(&self.state);
-        if on == state.0.is_some() {
+        let mut running = lock(&self.running);
+        if on == running.is_some() {
             return;
         }
         if !on {
             // It ends by itself: a question that is being answered must not hold up the window.
-            if let Some(running) = state.0.take() {
+            if let Some(running) = running.take() {
                 running.stop.set();
             }
-            state.1 = Access::Off;
-            return;
+            return tell(shared, Access::Off);
         }
-        let started = pipe::Stop::new().and_then(|stop| {
+        *running = pipe::Stop::new().and_then(|stop| {
             let (shared, until) = (shared.clone(), stop.clone());
             let thread = std::thread::Builder::new()
                 .name("ai".into())
@@ -122,19 +125,19 @@ impl Switch {
                 .ok()?;
             Some(Running { stop, thread })
         });
-        state.1 = match started {
-            Some(_) => Access::Starting,
-            None => Access::Failed,
-        };
-        state.0 = started;
+        let started = running.is_some();
+        tell(
+            shared,
+            if started {
+                Access::Starting
+            } else {
+                Access::Failed
+            },
+        );
     }
 
     fn stop(&self, at_most: Duration) -> bool {
-        let running = {
-            let mut state = lock(&self.state);
-            state.1 = Access::Off;
-            state.0.take()
-        };
+        let running = lock(&self.running).take();
         running.is_none_or(|r| {
             r.stop.set();
             join_within(r.thread, at_most)
@@ -143,13 +146,10 @@ impl Switch {
 
     fn serve(&self, shared: &Arc<Shared>, stop: &Arc<pipe::Stop>) {
         let tell = |access| {
-            let mut state = lock(&self.state);
-            // Not over the state of the thread that came after this one.
-            if state.0.as_ref().is_some_and(|r| Arc::ptr_eq(&r.stop, stop)) && state.1 != access {
-                state.1 = access;
-                shared
-                    .flags_gen
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let running = lock(&self.running);
+            // Not over what the thread that came after this one has said.
+            if running.as_ref().is_some_and(|r| Arc::ptr_eq(&r.stop, stop)) {
+                tell(shared, access);
             }
         };
         let rights = match (self.rights)() {

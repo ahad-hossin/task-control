@@ -20,6 +20,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
+use crate::ai;
 use crate::apps::{self, Registry};
 use crate::block;
 use crate::control;
@@ -157,6 +158,8 @@ pub struct Shared {
     /// Flags of the AI that wait for the user, and a number that goes up whenever a flag changes.
     pub flags_waiting: AtomicU32,
     pub flags_gen: AtomicU32,
+    /// How AI access is doing. Set by `ai::follow` and its thread, which then raise `flags_gen`.
+    pub ai_access: Mutex<ai::Access>,
     pub cpu_temp: Mutex<sensors::pawnio::State>,
     /// All of the table `meta` once the file is open, kept current by `WriterMsg::Setting`.
     /// `WM_SETTINGS` is posted after each change. What the database keeps there for itself is as
@@ -202,6 +205,7 @@ impl Shared {
             events_gen: AtomicU32::new(0),
             flags_waiting: AtomicU32::new(0),
             flags_gen: AtomicU32::new(0),
+            ai_access: Mutex::default(),
             cpu_temp: Mutex::default(),
             settings: Mutex::default(),
             paused: AtomicBool::new(false),

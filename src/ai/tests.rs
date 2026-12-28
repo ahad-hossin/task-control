@@ -91,6 +91,17 @@ impl Rig {
         (key, id)
     }
 
+    fn until(&self, access: Access) {
+        let began = Instant::now();
+        while *lock(&self.shared.ai_access) != access {
+            assert!(
+                began.elapsed() < Duration::from_secs(20),
+                "never {access:?}"
+            );
+            sleep(MS(5));
+        }
+    }
+
     fn app(&self) -> u32 {
         let own = std::env::current_exe().unwrap();
         let mut apps = lock(&self.shared.apps);
@@ -385,7 +396,7 @@ fn without_a_history_nobody_gets_an_answer() {
 
 fn switch(rights: fn() -> Result<String, Access>) -> &'static Switch {
     Box::leak(Box::new(Switch {
-        state: Mutex::new((None, Access::Off)),
+        running: Mutex::new(None),
         name: Box::leak(new_name().into_boxed_str()),
         rights,
     }))
@@ -393,19 +404,6 @@ fn switch(rights: fn() -> Result<String, Access>) -> &'static Switch {
 
 fn own() -> &'static Switch {
     switch(|| Ok(test_rights()))
-}
-
-impl Switch {
-    fn until(&self, access: Access) {
-        let began = Instant::now();
-        while lock(&self.state).1 != access {
-            assert!(
-                began.elapsed() < Duration::from_secs(20),
-                "never {access:?}"
-            );
-            sleep(MS(5));
-        }
-    }
 }
 
 fn send(name: &str, bytes: &[u8]) -> Result<Vec<u8>, pipe::Absent> {
@@ -434,7 +432,7 @@ fn off_means_no_pipe_and_no_thread() {
     let nobody = encode(&[9; 16], &Ask::Overview).unwrap();
     rig.set(ON, "0");
     s.follow(&rig.shared);
-    assert_eq!(lock(&s.state).1, Access::Off);
+    assert_eq!(*lock(&rig.shared.ai_access), Access::Off);
     assert_eq!(Arc::strong_count(&rig.shared), holders);
     assert!(free());
 
@@ -446,7 +444,7 @@ fn off_means_no_pipe_and_no_thread() {
             s.follow(&rig.shared);
             s.follow(&rig.shared);
         }
-        s.until(Access::On);
+        rig.until(Access::On);
         assert_eq!(status(s.name, &nobody), Some(Status::NoKey));
         let began = Instant::now();
         assert!(s.stop(END));
@@ -458,13 +456,16 @@ fn off_means_no_pipe_and_no_thread() {
 
     // Somebody else has the name.
     let other = pipe::Server::open(s.name, &test_rights()).unwrap();
+    let gen = rig.shared.flags_gen.load(Relaxed);
     s.follow(&rig.shared);
-    s.until(Access::Taken);
-    assert!(Access::Taken.trouble().is_some());
+    rig.until(Access::Taken);
+    // The panel looks again when this has changed.
+    assert_ne!(rig.shared.flags_gen.load(Relaxed), gen);
     drop(other);
-    s.until(Access::On);
+    rig.until(Access::On);
     rig.set(ON, "0");
     s.follow(&rig.shared);
+    assert_eq!(*lock(&rig.shared.ai_access), Access::Off);
     ended();
     assert!(free());
 }
@@ -475,7 +476,7 @@ fn not_available_for_another_user() {
     let rig = Rig::new("other-user");
     let s = switch(|| Err(Access::OtherUser));
     s.follow(&rig.shared);
-    s.until(Access::OtherUser);
+    rig.until(Access::OtherUser);
     assert!(Access::OtherUser
         .trouble()
         .unwrap()
@@ -599,7 +600,7 @@ fn the_whole_way() {
     let app = rig.app();
     let s = own();
     s.follow(&rig.shared);
-    s.until(Access::On);
+    rig.until(Access::On);
     let (key, id) = rig.client(None);
     let mut ai = Translator::new(s.name, &key);
 
@@ -651,7 +652,7 @@ fn the_whole_way() {
     ai.fails("overview", "{}", "Task Control is not running");
     rig.set(ON, "1");
     s.follow(&rig.shared);
-    s.until(Access::On);
+    rig.until(Access::On);
     ai.works("overview", "{}", "running_apps");
     decide::refuse(&rig.shared, id);
     ai.fails("overview", "{}", "does not allow this AI");
@@ -687,7 +688,7 @@ fn admin_the_real_switch() {
     // The name is that of the tests. A build machine may have nobody signed in.
     let s = switch(|| pipe::rights().ok_or(Access::Failed));
     s.follow(&rig.shared);
-    s.until(Access::On);
+    rig.until(Access::On);
     if !pipe::tests::from_network() {
         let code = run_child_unelevated("ai::tests::child", &format!("real|{}", s.name));
         assert_eq!(code, 0);
@@ -750,7 +751,7 @@ fn measure_full_speed() {
     sleep(Duration::from_secs(5));
     line("off", began, 5.0);
     s.follow(&rig.shared);
-    s.until(Access::On);
+    rig.until(Access::On);
     let began = cpu();
     sleep(Duration::from_secs(5));
     line("on, nobody asks", began, 5.0);
