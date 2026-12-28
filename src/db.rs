@@ -32,7 +32,7 @@ use crate::ui::graph::Pt;
 
 const FILE: &str = "history.db";
 const APP_ID: i64 = 0x5443_4C31;
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 /// Tables and indexes that version 1 made and each later one added. A file of ours must have those of its version.
 const OBJECTS: [&[&str]; VERSION as usize] = [
     &[
@@ -50,6 +50,7 @@ const OBJECTS: [&[&str]; VERSION as usize] = [
         "space",
     ],
     &["s1_dev", "m1_dev", "m5_dev"],
+    &["ai_client", "ai_log", "flag", "flag_state", "flag_key"],
 ];
 /// System columns of version 1, and those that version 2 added. `SYS_COLS` is what there is now.
 const COLS_1: [&str; 23] = [
@@ -323,6 +324,24 @@ fn migrate(conn: &Connection, from: i64) -> Result<()> {
             "CREATE TABLE s1_dev(t INTEGER PRIMARY KEY, apps BLOB NOT NULL);
              CREATE TABLE m1_dev(t INTEGER PRIMARY KEY, apps BLOB NOT NULL);
              CREATE TABLE m5_dev(t INTEGER PRIMARY KEY, apps BLOB NOT NULL);",
+        )?;
+    }
+    if from < 4 {
+        // See `ai`. A client ID is never used again: its flags stay when it is removed.
+        // flag.kind and about are `ai::About`; state, level, suggest and verb are `ai` enums.
+        tx.execute_batch(
+            "CREATE TABLE ai_client(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+                 key BLOB NOT NULL UNIQUE, state INTEGER NOT NULL, path TEXT, signer TEXT, sha256 BLOB,
+                 made INTEGER NOT NULL, last INTEGER);
+             CREATE TABLE ai_log(id INTEGER PRIMARY KEY, t INTEGER NOT NULL, client INTEGER NOT NULL,
+                 ask INTEGER NOT NULL, about TEXT NOT NULL, bytes INTEGER NOT NULL, status INTEGER NOT NULL);
+             CREATE TABLE flag(id INTEGER PRIMARY KEY, client INTEGER NOT NULL, made INTEGER NOT NULL,
+                 kind INTEGER NOT NULL, key TEXT NOT NULL, about TEXT NOT NULL, app INTEGER,
+                 subject TEXT NOT NULL, path TEXT, sha256 BLOB, level INTEGER NOT NULL, reason TEXT NOT NULL,
+                 evidence TEXT NOT NULL, suggest INTEGER NOT NULL, state INTEGER NOT NULL, decided INTEGER,
+                 verb INTEGER);
+             CREATE INDEX flag_state ON flag(state);
+             CREATE INDEX flag_key ON flag(kind,key);",
         )?;
     }
     tx.execute_batch(&format!("PRAGMA user_version={VERSION}"))?;
@@ -2625,6 +2644,27 @@ mod tests {
             let row = db.moment(level, END - 600).unwrap().unwrap().0;
             assert_eq!(uses(&row, 3), None, "{level:?}");
         }
+    }
+
+    #[test]
+    fn a_version_3_file_gets_the_ai_tables_and_a_copy() {
+        let tmp = Temp::new("version-3");
+        let (db, _) = tmp.open();
+        db.set_setting("theme", "dark").unwrap();
+        db.conn
+            .execute_batch(
+                "DROP TABLE ai_client; DROP TABLE ai_log; DROP TABLE flag; PRAGMA user_version=3",
+            )
+            .unwrap();
+        db.close_clean();
+
+        let (db, outcome) = tmp.open();
+        assert_eq!(outcome, OpenOutcome::Opened);
+        assert_eq!(version_of(&tmp.file()), VERSION);
+        assert_eq!(version_of(&backup_path(&tmp.file(), 3, "bak")), 3);
+        assert_eq!(db.get_setting("theme").unwrap().as_deref(), Some("dark"));
+        let new = Temp::new("version-3-new");
+        assert_eq!(objects(&db), objects(&new.open().0));
     }
 
     #[test]
