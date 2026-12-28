@@ -2354,6 +2354,26 @@ mod tests {
 
             // A game, now and an hour before.
             let shared = pc(r"D:\Games\Harbor Nights\harbor.exe", &[100]);
+            let drive = lock(&shared.apps).intern(r"D:\nowhere\Cloud Drive.exe");
+            *lock(&shared.play) = Some(crate::frames::Play {
+                app: 1,
+                key: ProcKey { pid: 100, start: 1 },
+                since: Instant::now(),
+                left: None,
+                sum: Default::default(),
+                stutters: crate::hitch::Summary {
+                    secs: 24 * 60,
+                    count: 12,
+                    longest_ms: 180,
+                    blame: Some(crate::hitch::Blame {
+                        what: crate::hitch::What::Disk(drive),
+                        hits: 9,
+                        of: 12,
+                        calm: 400,
+                    }),
+                    ..Default::default()
+                },
+            });
             let sec = crate::frames::Sec {
                 app: 1,
                 frames: 143,
@@ -2374,7 +2394,11 @@ mod tests {
                 draw(&mut d, t, 100, Some(&format!("{name}-game-{state}")));
                 if state == "now" {
                     draw(&mut d, t, 150, Some(&format!("{name}-game-150")));
+                    // As narrow as the panel of the smallest window.
+                    let small = format!("{name}-game-small");
+                    draw_wide(&mut d, t, 100, 400.0, Some(&small));
                 }
+                *lock(&shared.play) = None;
             }
 
             crate::frames::known::answer(&shared, 1, Some(crate::frames::known::Why::Windows));

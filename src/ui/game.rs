@@ -33,6 +33,15 @@ const LABELS: [&str; 3] = ["Now", "Average", "Slowest 1%"];
 /// Below the name while the game runs and is not in front, so that nothing is measured.
 const BEHIND: &str = "In the background";
 
+/// After either of them: "12 stutters". Nothing without any.
+fn stutters(n: u32) -> String {
+    match n {
+        0 => String::new(),
+        1 => ", 1 stutter".into(),
+        n => format!(", {n} stutters"),
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 struct Card {
     app: u32,
@@ -40,6 +49,8 @@ struct Card {
     path: String,
     /// Below the name: since when its frames are measured, or why they are not.
     note: String,
+    /// How often it stuttered, which follows if there is room.
+    more: String,
     /// As in `LABELS`. `None` when there can be none.
     numbers: Option<[String; 3]>,
     /// For the screen reader.
@@ -72,24 +83,26 @@ fn read(shared: &Shared) -> Option<Card> {
         (meta.name.clone(), meta.path.clone())
     };
     let since = play.map_or(String::new(), |p| playing(p.since.elapsed()));
+    let mut more = play.map_or(String::new(), |p| stutters(p.stutters.count));
     let (note, numbers, said) = match &live {
         Live::Now(sec) => {
             let [now, _] = now(sec);
             let [all, slow] = play.map_or([DASH.into(), DASH.into()], |p| mean(&p.sum));
-            let said = format!("Now {now}, average {all}, slowest 1% {slow}. {since}");
+            let said = format!("Now {now}, average {all}, slowest 1% {slow}. {since}{more}");
             (since, Some([now, all, slow]), said)
         }
         Live::Waiting(_) => {
-            let said = format!("{WAITING} {since}");
+            let said = format!("{WAITING} {since}{more}");
             (since, Some([DASH; 3].map(String::from)), said)
         }
         Live::Off => {
             let [all, slow] = mean(&play?.sum);
-            let said = format!("{BEHIND}. Average {all}, slowest 1% {slow}.");
+            let said = format!("{BEHIND}{more}. Average {all}, slowest 1% {slow}.");
             (BEHIND.into(), Some([DASH.into(), all, slow]), said)
         }
         _ => {
             let why = trouble(&live)?;
+            more.clear();
             (why.clone(), None, why)
         }
     };
@@ -98,6 +111,7 @@ fn read(shared: &Shared) -> Option<Card> {
         name,
         path,
         note,
+        more,
         numbers,
         said,
     })
@@ -180,11 +194,17 @@ pub fn draw(m: &Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         t.text,
         Align::Left,
     );
-    // Why there is no number is worth a part of the words. The time is there as a whole or not at all.
-    if card.numbers.is_none() || g.text_width(&card.note, LABEL).ceil() <= w {
-        let at = rect(x, r.y + 27.0, w, 16.0);
-        g.text(&card.note, at, LABEL, t.text_secondary, Align::Left);
-    }
+    // Why there is no number is worth a part of the words. The time is there as a whole or not at all,
+    // and so are the stutters after it.
+    let mut fits = |text: &str| g.text_width(text, LABEL).ceil() <= w;
+    let whole = format!("{}{}", card.note, card.more);
+    let note = match (fits(&whole), card.numbers.is_none() || fits(&card.note)) {
+        (true, _) => &whole,
+        (_, true) => &card.note,
+        _ => "",
+    };
+    let at = rect(x, r.y + 27.0, w, 16.0);
+    g.text(note, at, LABEL, t.text_secondary, Align::Left);
     ui.add(Widget {
         action: OPEN,
         value: card.said.clone(),
@@ -233,6 +253,11 @@ pub(crate) mod tests {
             us: 1_000_000,
             slow_us: 12_500,
         });
+    }
+
+    fn stuttered(shared: &Shared, count: u32) {
+        let mut play = lock(&shared.play);
+        play.as_mut().unwrap().stutters.count = count;
     }
 
     fn gpu(shared: &Arc<Shared>) -> Monitor {
@@ -299,8 +324,19 @@ pub(crate) mod tests {
         }
         assert_eq!(m.view.range, LIVE);
 
-        // The user looks at us and not at the game: the figures of the play stay until it is closed.
+        // How often it stuttered follows the time.
+        for (n, words) in [(1, "24 min, 1 stutter"), (12, "24 min, 12 stutters")] {
+            stuttered(&shared, n);
+            assert!(super::tick(&mut m));
+            assert!(said(&mut m).unwrap().ends_with(words));
+        }
         *lock(&shared.frames) = Live::Off;
+        assert!(super::tick(&mut m));
+        let want = "In the background, 12 stutters. Average 138 FPS, slowest 1% 92 FPS.";
+        assert_eq!(said(&mut m).as_deref(), Some(want));
+        stuttered(&shared, 0);
+
+        // The user looks at us and not at the game: the figures of the play stay until it is closed.
         assert!(super::tick(&mut m));
         let text = said(&mut m).unwrap();
         assert_eq!(
@@ -378,6 +414,9 @@ pub(crate) mod tests {
             let shared = desk(true);
             play(&shared, GAME, 24);
             let mut m = gpu(&shared);
+            shot(&format!("smooth-{theme}"), &mut m, SMALLEST, 100, &t);
+            stuttered(&shared, 12);
+            super::tick(&mut m);
             shot(&format!("now-{theme}"), &mut m, DEFAULT, 100, &t);
             shot(&format!("now-{theme}-150"), &mut m, DEFAULT, 150, &t);
             shot(&format!("small-{theme}"), &mut m, SMALLEST, 100, &t);
@@ -391,6 +430,7 @@ pub(crate) mod tests {
             let name = format!("game-hot-{theme}");
             frame_with(&name, Page::Monitor, &mut m, None, DEFAULT, 100, &t, front);
             play(&shared, LONG, 204);
+            stuttered(&shared, 112);
             super::tick(&mut m);
             shot(&format!("long-{theme}"), &mut m, SMALLEST, 100, &t);
             let why = "Task Control has to run as administrator for this.";

@@ -31,6 +31,7 @@ use crate::recorder::{Reply, Shared};
 
 pub(crate) use news::{on_events, space, stutter};
 pub(crate) use store::adopt;
+pub(crate) use text::beside;
 pub(crate) use watch::{limits, Now, Watch};
 
 const DAY: i64 = 86_400;

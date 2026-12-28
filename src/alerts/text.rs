@@ -4,7 +4,7 @@
 use super::{Act, Alert, Cause, DAY};
 use crate::ai::FlagState;
 use crate::apps::runs_others;
-use crate::hitch::What;
+use crate::hitch::{Summary, What};
 use crate::ui::fmt;
 
 /// The text of the fact "Runs" for a program that nobody sees. It cannot be opened again by hand.
@@ -64,6 +64,19 @@ pub(super) fn busy(what: What, app: &str) -> String {
 /// The same in the middle of a sentence, but for the name of an app.
 fn inside(busy: &str) -> String {
     busy[..1].to_lowercase() + &busy[1..]
+}
+
+/// What was found out about the stutters of a play, for the details of the game.
+pub(crate) fn beside(play: &Summary, name: impl Fn(u32) -> Option<String>) -> Option<String> {
+    let Some(blame) = play.blame else {
+        let what = play.lasting?;
+        return Some(format!("{} nearly the whole time.", busy(what, "")));
+    };
+    let busy = match blame.what.app() {
+        Some(app) => busy(blame.what, &name(app)?),
+        None => inside(&busy(blame.what, "")),
+    };
+    Some(format!("{} of them came while {busy}.", blame.hits))
 }
 
 /// "14 minutes", "2 hours".

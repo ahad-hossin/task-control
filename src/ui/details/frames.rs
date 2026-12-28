@@ -6,12 +6,14 @@
 use std::time::{Duration, Instant};
 
 use super::{Part, Seen, CARD_IDS, CARD_ID_STEP, DASH, OWNER};
+use crate::alerts;
 use crate::apps::{self, AppKind};
 use crate::frames::{self, known, Live, Play, Pt, Sec, Sum};
 use crate::model::A_GPU;
 use crate::recorder::{lock, Reply};
 use crate::ui::apps::unix_now;
 use crate::ui::gfx::Rect;
+use crate::ui::monitor::span_text;
 use crate::ui::screens::Cmd;
 use crate::ui::{fmt, graph};
 
@@ -29,6 +31,8 @@ pub(super) struct Card {
     live: Live,
     /// It is played, also while the user is elsewhere: here, for example.
     play: Option<Play>,
+    /// What was found out about its stutters.
+    beside: Option<String>,
     /// The user's word on it.
     marked: Option<bool>,
     /// Who else knows it as a game, and whether that was asked.
@@ -128,6 +132,10 @@ impl super::Card for Card {
         if matches!((&self.live, &live), (Live::Now(_), Live::Off)) {
             self.next = Some(Instant::now() + EVERY);
         }
+        if play != self.play {
+            let name = |app| Some(lock(&d.shared.apps).meta(app)?.name.clone());
+            self.beside = play.and_then(|p| alerts::beside(&p.stutters, name));
+        }
         (self.live, self.play, self.marked) = (live, play, marked);
         (self.why, self.draws) = (why, draws);
 
@@ -179,6 +187,20 @@ impl super::Card for Card {
                 _ if game => out.push(note("Measured from the next time this is in front.")),
                 _ => {}
             },
+        }
+        let stutters = self.play.map(|p| p.stutters);
+        if let Some(play) = stutters.filter(|p| p.count > 0 && game) {
+            let mut text = format!(
+                "{} stutter{} in {}, the longest {} ms.",
+                play.count,
+                if play.count == 1 { "" } else { "s" },
+                span_text(play.secs.max(60).into()),
+                play.longest_ms
+            );
+            if let Some(beside) = &self.beside {
+                text = format!("{text} {beside}");
+            }
+            out.push(Part::Words(text, false));
         }
         if let (Some(first), Some(last), true) =
             (self.past.first(), self.past.last(), self.past.len() > 1)
@@ -261,6 +283,7 @@ mod tests {
     use super::*;
     use crate::apps::AppMeta;
     use crate::control::State;
+    use crate::hitch::{Blame, Summary, What};
     use crate::model::{Entry, ProcKey};
     use crate::recorder::Shared;
     use crate::ui::details::Card as _;
@@ -411,6 +434,67 @@ mod tests {
         *lock(&p.shared.play) = None;
         assert!(p.live(Live::Off));
         assert_eq!(p.said(), (vec![], None));
+    }
+
+    #[test]
+    fn stutters_are_said_with_what_was_found() {
+        let mut p = Panel::new();
+        let drive = {
+            let mut apps = lock(&p.shared.apps);
+            apps.intern(PATH);
+            apps.intern(r"D:\nowhere\Cloud Drive.exe")
+        };
+        let blame = Some(Blame {
+            what: What::Disk(drive),
+            hits: 9,
+            of: 12,
+            calm: 400,
+        });
+        for (count, blame, lasting, want) in [
+            (0, None, Some(What::Vram), None),
+            (1, None, None, Some("1 stutter in 24 min, the longest 180 ms.")),
+            (
+                12,
+                blame,
+                None,
+                Some(
+                    "12 stutters in 24 min, the longest 180 ms. 9 of them came while Cloud Drive \
+                     used the disk.",
+                ),
+            ),
+            (
+                12,
+                None,
+                Some(What::Vram),
+                Some(
+                    "12 stutters in 24 min, the longest 180 ms. The graphics memory was full nearly \
+                     the whole time.",
+                ),
+            ),
+        ] {
+            let stutters = Summary {
+                secs: 24 * 60 + 5,
+                count,
+                longest_ms: 180,
+                worst: None,
+                blame,
+                lasting,
+            };
+            *lock(&p.shared.play) = Some(Play {
+                app: 1,
+                key: ProcKey { pid: 100, start: 1 },
+                since: Instant::now(),
+                left: None,
+                sum: Sum::default(),
+                stutters,
+            });
+            // While it is played, and while the user is here.
+            for live in [Live::Now(sec(1)), Live::Off] {
+                p.live(live);
+                let said = p.said().0.into_iter().find(|s| s.contains("stutter"));
+                assert_eq!(said.as_deref(), want);
+            }
+        }
     }
 
     #[test]

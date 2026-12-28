@@ -1352,6 +1352,38 @@ fn what_lasted_nearly_the_whole_time_is_told_if_nothing_else_fits() {
 }
 
 #[test]
+fn the_details_say_what_was_found() {
+    let say = |blame, lasting| {
+        let play = Summary {
+            lasting,
+            ..play(14, blame)
+        };
+        text::beside(&play, |app| (app == 2).then(|| "Tool".into()))
+    };
+    for (blame, lasting, want) in [
+        (
+            blame(What::Disk(2)),
+            None,
+            Some("9 of them came while Tool used the disk."),
+        ),
+        (
+            blame(What::Vram),
+            None,
+            Some("9 of them came while the graphics memory was full."),
+        ),
+        (
+            None,
+            Some(What::Vram),
+            Some("The graphics memory was full nearly the whole time."),
+        ),
+        (blame(What::Cpu(3)), None, None),
+        (None, None, None),
+    ] {
+        assert_eq!(say(blame, lasting).as_deref(), want);
+    }
+}
+
+#[test]
 fn a_game_is_quiet_for_a_week_after_an_ok_unless_there_is_a_name() {
     let mut file = File::new("alerts-stutter-week");
     let db = file.0.conn();
