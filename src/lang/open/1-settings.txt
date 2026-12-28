@@ -1,2 +1,0 @@
-src/ui/welcome/draw.rs
-src/ui/welcome/work.rs
