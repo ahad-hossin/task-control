@@ -1128,6 +1128,12 @@ fn take_rules(dir: &Path) -> rusqlite::Result<()> {
     if !control::rules_of_ours_alone(&conn)?.is_empty() {
         return Err(rusqlite::Error::StatementChangedRows(0));
     }
+    // What an automatic rule has changed: it too would be carried out with our rights. A file from
+    // before version 6 has no such table.
+    let held = "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='held'";
+    if conn.query_row(held, [], |r| r.get::<_, i64>(0))? > 0 {
+        conn.execute("DELETE FROM held", [])?;
+    }
     // The whole file is checked at the next start, whatever it says of itself.
     conn.execute("UPDATE meta SET value=0 WHERE key='clean'", [])?;
     Ok(())

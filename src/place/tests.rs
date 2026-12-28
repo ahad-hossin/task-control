@@ -518,7 +518,8 @@ fn a_repair_takes_the_rules_that_only_the_history_has() {
                  (1,1,'C:\a\off.exe',0,0),(2,3,'C:\a\fast.exe',4,0),(3,6,'C:\a\cores.exe',1,0);
         CREATE TRIGGER back AFTER DELETE ON rule BEGIN
             INSERT INTO rule(kind,path,value,made) VALUES(3,'C:\evil.exe',4,0); END;
-        CREATE VIEW 'a "b' AS SELECT 1;"#;
+        CREATE VIEW 'a "b' AS SELECT 1;
+        INSERT INTO held VALUES(4,1,1,0,0);"#;
     db.conn().execute_batch(rows).unwrap();
     db.close_clean();
     let place = Place::find(Some(&lab.old()));
@@ -529,6 +530,7 @@ fn a_repair_takes_the_rules_that_only_the_history_has() {
     let conn = Connection::open(lab.old().join("history.db")).unwrap();
     let one = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
     assert_eq!(one("SELECT group_concat(id)+0 FROM rule"), 1);
+    assert_eq!(one("SELECT count(*) FROM held"), 0);
     assert_eq!(
         one("SELECT count(*) FROM sqlite_master WHERE type IN ('trigger','view')"),
         0
