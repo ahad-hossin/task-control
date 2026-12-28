@@ -4,7 +4,16 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::guard::{is_gone, is_plain};
+use windows::Win32::System::Threading::GetCurrentProcess;
+use windows::Win32::UI::Shell::{
+    FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesCommon,
+    FOLDERID_ProgramFilesCommonX86, FOLDERID_ProgramFilesX86, FOLDERID_Public,
+};
+
+use super::guard::{is_gone, is_plain, known_folder};
+use super::run::Desk;
+use crate::reg::{self, Root};
+use crate::{apps, launch};
 
 const PROGRAMS: [&str; 4] = [".exe", ".com", ".cmd", ".bat"];
 const FILES: [&str; 8] = [
@@ -12,6 +21,114 @@ const FILES: [&str; 8] = [
 ];
 /// More places than this where a program can end are no command that anybody means.
 const MOST: usize = 64;
+
+/// What `%NAMES%` mean for whoever wrote them. Never our own environment: we can run as somebody
+/// else, and any program of our user can change it.
+#[derive(Clone, Default, Debug)]
+pub(super) struct Env(Vec<(String, String)>);
+
+impl Env {
+    /// For what belongs to the PC: its folders, and what only administrators can set.
+    pub fn machine() -> Env {
+        let windows = apps::windows_dir();
+        let mut env = Env::default();
+        env.set("SystemRoot", windows.into());
+        env.set("windir", windows.into());
+        env.set("SystemDrive", windows.chars().take(2).collect());
+        for (names, id) in [
+            (&["ProgramFiles", "ProgramW6432"][..], FOLDERID_ProgramFiles),
+            (&["ProgramFiles(x86)"], FOLDERID_ProgramFilesX86),
+            (
+                &["CommonProgramFiles", "CommonProgramW6432"],
+                FOLDERID_ProgramFilesCommon,
+            ),
+            (&["CommonProgramFiles(x86)"], FOLDERID_ProgramFilesCommonX86),
+            (&["ProgramData", "ALLUSERSPROFILE"], FOLDERID_ProgramData),
+            (&["PUBLIC"], FOLDERID_Public),
+        ] {
+            let folder = known_folder(&id, None).ok();
+            let folder = folder.and_then(|f| f.into_os_string().into_string().ok());
+            for name in names.iter().filter(|_| folder.is_some()) {
+                env.set(name, folder.clone().unwrap_or_default());
+            }
+        }
+        const SYSTEM: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+        env.add(Root::Machine, SYSTEM);
+        env
+    }
+
+    /// For what belongs to the user of this desktop.
+    pub fn user(desk: &Desk) -> Result<Env, String> {
+        let block = match desk.token()? {
+            Some(token) => launch::environment_of(*token)?,
+            // SAFETY: plain call.
+            None => launch::environment(unsafe { GetCurrentProcess() })?,
+        };
+        Ok(Env::of_block(&block))
+    }
+
+    fn of_block(block: &[u16]) -> Env {
+        let mut env = Env::default();
+        for entry in block.split(|&c| c == 0) {
+            if let Some((name, value)) = String::from_utf16_lossy(entry).split_once('=') {
+                env.set(name, value.into());
+            }
+        }
+        env
+    }
+
+    /// For what belongs to anybody else who is signed in.
+    pub fn other(&self, sid: &str) -> Env {
+        let mut env = self.clone();
+        // The first has the folders of the profile, which the second can use.
+        for key in ["Volatile Environment", "Environment"] {
+            env.add(Root::Users, &format!(r"{sid}\{key}"));
+        }
+        env
+    }
+
+    fn add(&mut self, root: Root, key: &str) {
+        for name in reg::values(root, key).unwrap_or_default() {
+            let value = reg::text(root, key, &name).ok().flatten();
+            if let Some(value) = value.and_then(|v| self.expand(&v)) {
+                self.set(&name, value);
+            }
+        }
+    }
+
+    fn set(&mut self, name: &str, value: String) {
+        self.0.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+        self.0.push((name.into(), value));
+    }
+
+    /// `None`: a name in it is not known.
+    pub fn expand(&self, text: &str) -> Option<String> {
+        let (mut out, mut rest) = (String::new(), text);
+        while let Some((before, after)) = rest.split_once('%') {
+            out += before;
+            match after.split_once('%') {
+                Some((name, after)) if is_variable(name) => {
+                    let same = |(n, _): &&(String, String)| n.eq_ignore_ascii_case(name);
+                    out += &self.0.iter().find(same)?.1;
+                    rest = after;
+                }
+                _ => {
+                    out.push('%');
+                    rest = after;
+                }
+            }
+        }
+        Some(out + rest)
+    }
+}
+
+/// Not what is between two `%` in a path or an address, such as `%20Edge%20`, which the entry of
+/// Edge has on every PC.
+fn is_variable(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && !name.contains(['\\', '/', ':', '"', '=', '&', '*', '?'])
+}
 
 fn is_end(c: char) -> bool {
     c.is_whitespace() || c == '"' || c == ','
@@ -114,6 +231,59 @@ mod tests {
 
     fn paths(all: &[&str]) -> Vec<PathBuf> {
         all.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn names_mean_what_they_mean_to_their_user() {
+        let block: Vec<u16> = "=C:=C:\\\0LocalAppData=D:\\Else\\Local\0A=1\0\0"
+            .encode_utf16()
+            .collect();
+        let user = Env::of_block(&block);
+        for (text, want) in [
+            (
+                r"%LOCALAPPDATA%\Foo\u.exe",
+                Some(r"D:\Else\Local\Foo\u.exe"),
+            ),
+            (r"C:\100%\50% off", Some(r"C:\100%\50% off")),
+            ("a%", Some("a%")),
+            ("%%a%", Some("%1")),
+            (
+                "x?name=Microsoft%20Edge%20Web&a=%20b%",
+                Some("x?name=Microsoft%20Edge%20Web&a=%20b%"),
+            ),
+            (r"%NOT_SET_HERE%\u.exe", None),
+            (r"%A% %NOT_SET_HERE%", None),
+        ] {
+            assert_eq!(user.expand(text).as_deref(), want, "{text}");
+        }
+        // Not ours, though we have both.
+        let machine = Env::machine();
+        assert_eq!(machine.expand(r"%LOCALAPPDATA%\Foo"), None);
+        assert_eq!(machine.expand("%USERPROFILE%"), None);
+        for name in [
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramData",
+            "SystemRoot",
+            "windir",
+            "PUBLIC",
+        ] {
+            let want = std::env::var(name).unwrap().to_lowercase();
+            let got = machine.expand(&format!("%{name}%")).unwrap();
+            assert_eq!(got.to_lowercase(), want, "{name}");
+        }
+        let sid = crate::single::user_sid().unwrap();
+        let mine = Env::user(&Desk {
+            sid: sid.clone(),
+            donors: Vec::new(),
+        })
+        .unwrap();
+        let local = std::env::var("LOCALAPPDATA").unwrap();
+        assert_eq!(
+            mine.expand("%localappdata%").as_deref(),
+            Some(local.as_str())
+        );
+        assert!(machine.other("S-1-5-21-1").expand("%APPDATA%").is_none());
     }
 
     #[test]

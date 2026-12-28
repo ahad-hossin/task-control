@@ -533,7 +533,19 @@ pub(crate) unsafe fn create_with(
 }
 
 /// The environment the user of `process` gets at sign-in: entries ending in NUL, then one more.
-fn environment(process: HANDLE) -> Result<Vec<u16>, String> {
+pub(crate) fn environment(process: HANDLE) -> Result<Vec<u16>, String> {
+    let mut token = HANDLE::default();
+    // SAFETY: the handle is closed by `Owned`.
+    let token = unsafe {
+        OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token)
+            .map_err(|_| "Windows did not give the user's settings")?;
+        Owned::new(token)
+    };
+    environment_of(*token)
+}
+
+/// The same for the user of a token.
+pub(crate) fn environment_of(token: HANDLE) -> Result<Vec<u16>, String> {
     type Create = unsafe extern "system" fn(*mut *mut c_void, HANDLE, BOOL) -> BOOL;
     type Destroy = unsafe extern "system" fn(*const c_void) -> BOOL;
     let failed = || "Windows did not give the user's settings".to_string();
@@ -546,12 +558,8 @@ fn environment(process: HANDLE) -> Result<Vec<u16>, String> {
         let destroy = GetProcAddress(dll, s!("DestroyEnvironmentBlock")).ok_or_else(failed)?;
         let create: Create = std::mem::transmute(create);
         let destroy: Destroy = std::mem::transmute(destroy);
-        let mut token = HANDLE::default();
-        OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token)
-            .map_err(|_| failed())?;
-        let token = Owned::new(token);
         let mut block = null_mut();
-        if !create(&mut block, *token, false.into()).as_bool() {
+        if !create(&mut block, token, false.into()).as_bool() {
             return Err(failed());
         }
         let from = block as *const u16;

@@ -26,6 +26,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, SW_SHOWNORMAL};
 
+use super::command::Env;
 use super::guard::{packages, uninstaller_gone};
 use super::{keys, remove, App, Hive, How, Origin};
 use crate::apps;
@@ -532,7 +533,11 @@ fn is_listed(desk: &Desk, app: &App) -> Result<bool, String> {
 
 /// Whether the app is gone, whatever its uninstaller said.
 pub fn verdict(desk: &Desk, app: &App, ended: Ended) -> Result<Verdict, String> {
-    let there = is_listed(desk, app)? && !uninstaller_gone(&app.how);
+    let env = match app.origin {
+        Origin::User => Env::user(desk)?,
+        _ => Env::machine(),
+    };
+    let there = is_listed(desk, app)? && !uninstaller_gone(&app.how, &env);
     let folder = app.folder.as_deref();
     let waits = folder.is_some_and(|f| leftovers::waits(f).unwrap_or(false));
     Ok(judge(&app.name, there, waits, ended))

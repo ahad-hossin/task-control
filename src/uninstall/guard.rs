@@ -24,7 +24,7 @@ use windows::Win32::UI::Shell::{
     FOLDERID_StartMenu, FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY,
 };
 
-use super::command::{all_gone_or, folders, programs};
+use super::command::{all_gone_or, folders, programs, Env};
 use super::keys::{self, below};
 use super::run::Desk;
 use super::{App, Hive, How, Origin, What, ENTRIES, ENTRIES_32};
@@ -32,7 +32,6 @@ use crate::reg::{self, Root};
 use crate::sample::nt::Snapshot;
 use crate::single::{lower, real_path, same_path};
 use crate::system::services::{self, Care, Run};
-use crate::system::startup;
 use crate::{apps, control, place, setup};
 
 const UNREAD: &str = "Not everything on this PC could be read";
@@ -118,6 +117,9 @@ pub struct World {
     pub(super) maker: Vec<String>,
     /// Of a removed Store app that no other package of it needs.
     pub(super) family: Option<String>,
+    /// What `%NAMES%` mean in entries of the machine and of the desktop user.
+    pub(super) env: Env,
+    pub(super) user_env: Env,
 }
 
 type Yes = Result<(), &'static str>;
@@ -320,11 +322,13 @@ pub(super) fn is_gone(path: &Path) -> bool {
             .is_some_and(|(above, m)| above.parent().is_none() || m.file_attributes() & 0x400 == 0)
 }
 
-/// Whether the uninstaller of an app is surely gone.
-pub(super) fn uninstaller_gone(how: &How) -> bool {
+/// Whether the uninstaller of an app is surely gone. `env`: of the owner of the entry.
+pub(super) fn uninstaller_gone(how: &How, env: &Env) -> bool {
     match how {
         How::Missing => true,
-        How::Command(command) => all_gone_or(&startup::expand(command), &|_| false),
+        How::Command(command) => env
+            .expand(command)
+            .is_some_and(|c| all_gone_or(&c, &|_| false)),
         _ => false,
     }
 }
@@ -332,7 +336,13 @@ pub(super) fn uninstaller_gone(how: &How) -> bool {
 impl World {
     /// Reads this PC. `app`: the one that goes, which alone does not protect its own folder.
     pub fn read(desk: &Desk, app: &App) -> World {
-        let mut w = World::of(app, &desk.sid);
+        let machine = Env::machine();
+        let (user, failed) = match Env::user(desk) {
+            Ok(env) => (env, None),
+            Err(why) => (Env::default(), Some(why)),
+        };
+        let mut w = World::of(app, &desk.sid, machine, user);
+        w.unread.extend(failed);
         type Read = fn(&mut World, &Desk, &App) -> Done;
         let parts: [(&str, Read); 6] = [
             ("Folders of the user", World::read_folders),
@@ -363,10 +373,12 @@ impl World {
         w
     }
 
-    fn of(app: &App, sid: &str) -> World {
+    fn of(app: &App, sid: &str, env: Env, user_env: Env) -> World {
         let maker = makers(&app.publisher);
+        let machine = matches!(app.origin, Origin::Machine | Origin::Machine32);
+        let theirs = if machine { &env } else { &user_env };
         let uninstaller = match &app.how {
-            How::Command(command) => programs(&startup::expand(command)),
+            How::Command(command) => programs(&theirs.expand(command).unwrap_or_default()),
             _ => Vec::new(),
         };
         World {
@@ -376,11 +388,13 @@ impl World {
             }),
             msi: matches!(app.how, How::Msi(_)),
             sid: sid.into(),
-            machine: matches!(app.origin, Origin::Machine | Origin::Machine32),
+            machine,
             folder: app.folder.clone(),
             entry: app.entry(sid),
             product: product(&app.name),
             maker,
+            env,
+            user_env,
             ..World::default()
         }
     }
@@ -602,7 +616,7 @@ impl World {
                     return Err(NOT_SAFE);
                 }
                 let value = keys::read_value(hive, key, name).map_err(|_| NOT_SAFE)?;
-                self.starts_ours(value.ok_or(GONE)?)
+                self.starts_ours(hive, value.ok_or(GONE)?)
             }
             What::Service(id) => self.may_remove_service(id),
         }
@@ -628,7 +642,7 @@ impl World {
             return if self.msi { Err(WINDOWS) } else { Ok(()) };
         }
         let value = keys::read_value(hive, key, "").map_err(|_| NOT_SAFE)?;
-        self.starts_ours(value.ok_or(NOT_SAFE)?)
+        self.starts_ours(hive, value.ok_or(NOT_SAFE)?)
     }
 
     fn may_change(&self, hive: &Hive) -> Yes {
@@ -641,7 +655,7 @@ impl World {
     }
 
     /// The program in this value is gone, or in the folder of the app.
-    fn starts_ours(&self, (kind, data): (u32, Vec<u8>)) -> Yes {
+    fn starts_ours(&self, hive: &Hive, (kind, data): (u32, Vec<u8>)) -> Yes {
         let units: Vec<u16> = data
             .as_chunks()
             .0
@@ -653,7 +667,11 @@ impl World {
         if !matches!(kind, 1 | 2) {
             return Err(NOT_SAFE);
         }
-        self.command_ours(&startup::expand(text))
+        let env = match hive {
+            Hive::Machine => &self.env,
+            Hive::User(_) => &self.user_env,
+        };
+        self.command_ours(&env.expand(text).ok_or(NOT_SAFE)?)
     }
 
     /// Every program that the command can mean is gone or in the folder of the app.
@@ -688,7 +706,7 @@ impl World {
         if service.run != Run::Stopped {
             return Err("It is still running");
         }
-        let command = service_command(id).map_err(|_| NOT_SAFE)?;
+        let command = self.service_command(id).map_err(|_| NOT_SAFE)?;
         self.command_ours(&command.ok_or(NOT_SAFE)?)
     }
 
@@ -717,16 +735,7 @@ impl World {
     fn read_folders(&mut self, desk: &Desk, _: &App) -> Done {
         use Place::*;
         let token = desk.token()?;
-        let folder = |id: &GUID| -> Done<PathBuf> {
-            // SAFETY: Windows allocates the text; it is freed once.
-            unsafe {
-                let text = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, token.as_deref().copied())
-                    .map_err(|e| e.message())?;
-                let path = String::from_utf16(text.as_wide());
-                CoTaskMemFree(Some(text.0 as _));
-                Ok(path.map_err(|e| e.to_string())?.into())
-            }
-        };
+        let folder = |id: &GUID| known_folder(id, token.as_deref().copied());
         let local = folder(&FOLDERID_LocalAppData)?;
         let all = [
             (ProgramFiles, folder(&FOLDERID_ProgramFiles)?),
@@ -772,6 +781,21 @@ impl World {
         Ok(())
     }
 
+    /// In a text of the machine, or an error that says which.
+    fn expand(&self, text: &str) -> Done<String> {
+        self.env.expand(text).ok_or_else(|| unknown(text))
+    }
+
+    /// How a service starts, as it is in the registry: the list of services has it cleaned and cut,
+    /// for showing.
+    fn service_command(&self, id: &str) -> Done<Option<String>> {
+        let key = format!(r"SYSTEM\CurrentControlSet\Services\{id}");
+        let command = reg::text(Root::Machine, &key, "ImagePath");
+        let command = command.map_err(|e| format!("{id}: {}", e.message()))?;
+        let full = |c: String| Ok(services::full(self.expand(c.trim())?.as_str()));
+        command.map(full).transpose()
+    }
+
     /// Nothing in the profile of anybody else.
     fn read_users(&mut self, desk: &Desk, _: &App) -> Done {
         const LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
@@ -782,11 +806,15 @@ impl World {
             }
             let key = format!(r"{LIST}\{sid}");
             let path = reg::text(Root::Machine, &key, "ProfileImagePath").map_err(failed)?;
-            self.yours.extend(path.map(|p| startup::expand(&p).into()));
+            if let Some(path) = path {
+                self.yours.push(self.expand(&path)?.into());
+            }
         }
         for name in ["Public", "Default"] {
             let path = reg::text(Root::Machine, LIST, name).map_err(failed)?;
-            self.yours.extend(path.map(|p| startup::expand(&p).into()));
+            if let Some(path) = path {
+                self.yours.push(self.expand(&path)?.into());
+            }
         }
         Ok(())
     }
@@ -827,6 +855,11 @@ impl World {
             }
         }
         for (root, sid, list) in lists {
+            let env = match &sid {
+                None => self.env.clone(),
+                Some(sid) if sid.eq_ignore_ascii_case(&self.sid) => self.user_env.clone(),
+                Some(sid) => self.env.other(sid),
+            };
             for name in reg::subkeys(root, &list).map_err(failed)? {
                 let key = format!(r"{list}\{name}");
                 let own = self
@@ -853,8 +886,11 @@ impl World {
                     "ModifyPath",
                     "Inno Setup: App Path",
                 ] {
-                    let text = text(value).map(|t| startup::expand(&t)).unwrap_or_default();
-                    self.others.extend(folders(&text));
+                    let text = text(value).unwrap_or_default();
+                    match env.expand(&text) {
+                        Some(text) => self.others.extend(folders(&text)),
+                        None => self.unread.push(unknown(&text)),
+                    }
                 }
                 let Some(name) = text("DisplayName").filter(|n| !n.trim().is_empty()) else {
                     continue;
@@ -913,7 +949,7 @@ impl World {
             self.busy.extend(image_of(p.key.pid));
         }
         for s in services::list().map_err(failed)? {
-            let command = service_command(&s.id).map_err(failed)?.unwrap_or_default();
+            let command = self.service_command(&s.id)?.unwrap_or_default();
             let files = programs(&command);
             // One of the app itself that stands still goes with it.
             let own = |f: &PathBuf| self.proven && all_inside(&files, f);
@@ -929,9 +965,9 @@ impl World {
                 continue;
             }
             // The DLL of one that runs in a shared process.
-            let dll = services::service_dll(&s.id, &s.id);
-            self.busy
-                .extend(dll.map(|d| PathBuf::from(services::full(&d))));
+            if let Some(dll) = services::service_dll(&s.id, &s.id) {
+                self.busy.push(services::full(&self.expand(&dll)?).into());
+            }
         }
         self.busy.retain(|p| p.is_absolute());
         Ok(())
@@ -943,7 +979,12 @@ impl World {
     /// Places below `base`, with nothing else on the PC.
     pub(super) fn test(base: &Path, app: &App) -> World {
         use Place::*;
-        let mut w = World::of(app, &crate::single::user_sid().unwrap());
+        let mut w = World::of(
+            app,
+            &crate::single::user_sid().unwrap(),
+            Env::default(),
+            Env::default(),
+        );
         for (place, name) in [
             (ProgramFiles, "PF"),
             (ProgramFiles32, "PF32"),
@@ -986,6 +1027,17 @@ impl World {
 
 type Done<T = ()> = Result<T, String>;
 
+/// A folder of Windows, or of the user of `token`.
+pub(super) fn known_folder(id: &GUID, token: Option<HANDLE>) -> Done<PathBuf> {
+    // SAFETY: Windows allocates the text; it is freed once.
+    unsafe {
+        let text = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, token).map_err(|e| e.message())?;
+        let path = String::from_utf16(text.as_wide());
+        CoTaskMemFree(Some(text.0 as _));
+        Ok(path.map_err(|e| e.to_string())?.into())
+    }
+}
+
 fn names_below(path: &Path, root: &Path) -> Vec<String> {
     let parts = path.components().skip(root.components().count());
     parts
@@ -1010,12 +1062,8 @@ fn all_inside(files: &[PathBuf], folder: &Path) -> bool {
     !files.is_empty() && files.iter().all(|f| inside(f, folder))
 }
 
-/// How a service starts, as it is in the registry: the list of services has it cleaned and cut, for
-/// showing.
-fn service_command(id: &str) -> windows::core::Result<Option<String>> {
-    let key = format!(r"SYSTEM\CurrentControlSet\Services\{id}");
-    let command = reg::text(Root::Machine, &key, "ImagePath")?;
-    Ok(command.map(|c| services::full(c.trim())))
+fn unknown(text: &str) -> String {
+    format!("A name in {text} is not known")
 }
 
 /// `Name_1.2.3.4_x64__hash` belongs to `Name_hash`.
@@ -1333,7 +1381,7 @@ pub(super) mod tests {
     fn what_an_entry_says_about_its_folder() {
         let folder = PathBuf::from(r"C:\Program Files\Foo");
         let mut a = app(Origin::Machine, "Foo", Some(folder));
-        let world = |a: &App| World::of(a, "S-1-1");
+        let world = |a: &App| World::of(a, "S-1-1", Env::default(), Env::default());
         assert!(!world(&a).proven && !world(&a).msi);
         a.icon = Some(r"C:\Program Files\Foobar\a.exe".into());
         assert!(!world(&a).proven);
@@ -1382,10 +1430,16 @@ pub(super) mod tests {
         }
         assert!(!is_gone(Path::new(r"\\pc\share\x.exe")) && !is_gone(Path::new("x.exe")));
         let how = |p: &Path| How::Command(format!("\"{}\" /x", p.display()));
-        assert!(!uninstaller_gone(&how(&file)));
-        assert!(uninstaller_gone(&how(&dir.0.join("not.exe"))));
-        assert!(!uninstaller_gone(&How::Command("something".into())));
-        assert!(!uninstaller_gone(&How::Msi("{1}".into())));
+        assert!(!uninstaller_gone(&how(&file), &Env::default()));
+        assert!(uninstaller_gone(
+            &how(&dir.0.join("not.exe")),
+            &Env::default()
+        ));
+        assert!(!uninstaller_gone(
+            &How::Command("something".into()),
+            &Env::default()
+        ));
+        assert!(!uninstaller_gone(&How::Msi("{1}".into()), &Env::default()));
     }
 
     #[test]
@@ -1419,7 +1473,10 @@ pub(super) mod tests {
         }
         let command = format!("{} -k", live.display());
         assert_eq!(w.command_ours(&command), Err(OTHER), "it is there");
-        assert!(!uninstaller_gone(&How::Command(command.clone())));
+        assert!(!uninstaller_gone(
+            &How::Command(command.clone()),
+            &Env::default()
+        ));
         fs::remove_file(&live).unwrap();
         assert_eq!(w.command_ours(&command), YES);
         w.windows.push(dir.0.join("PF"));
@@ -1510,18 +1567,30 @@ pub(super) mod tests {
             (1, data.collect::<Vec<u8>>())
         };
         let command = |p: &Path| value(&format!("\"{}\" -tray", p.display()));
-        assert_eq!(w.starts_ours(command(&there)), YES);
-        assert_eq!(w.starts_ours(command(&other)), Err(OTHER));
-        assert_eq!(w.starts_ours(command(&dir.0.join(r"PF\Bar\not.exe"))), YES);
+        assert_eq!(w.starts_ours(&Hive::Machine, command(&there)), YES);
+        assert_eq!(w.starts_ours(&Hive::Machine, command(&other)), Err(OTHER));
         assert_eq!(
-            w.starts_ours(command(&dir.0.join(r"Windows\not.exe"))),
+            w.starts_ours(&Hive::Machine, command(&dir.0.join(r"PF\Bar\not.exe"))),
+            YES
+        );
+        assert_eq!(
+            w.starts_ours(&Hive::Machine, command(&dir.0.join(r"Windows\not.exe"))),
             Err(WINDOWS)
         );
-        assert_eq!(w.starts_ours(value("foo.exe")), Err(NOT_SAFE));
-        assert_eq!(w.starts_ours((3, vec![1, 2])), Err(NOT_SAFE));
+        assert_eq!(
+            w.starts_ours(&Hive::Machine, value("foo.exe")),
+            Err(NOT_SAFE)
+        );
+        assert_eq!(
+            w.starts_ours(&Hive::Machine, (3, vec![1, 2])),
+            Err(NOT_SAFE)
+        );
+        // By the names of its owner, and not said to be gone if one is not known.
+        let mine = "%MINE%\\not.exe";
+        assert_eq!(w.starts_ours(&Hive::Machine, value(mine)), Err(NOT_SAFE));
         // Something else is in that folder too.
         w.add_other("Part", "Other", Some(dir.0.join(r"PF\Foo\part")));
-        assert_eq!(w.starts_ours(command(&there)), Err(OTHER));
+        assert_eq!(w.starts_ours(&Hive::Machine, command(&there)), Err(OTHER));
 
         let user = Hive::User(w.sid.clone());
         for key in [

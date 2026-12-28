@@ -10,11 +10,12 @@ use std::sync::PoisonError;
 use windows::core::HSTRING;
 use windows::ApplicationModel::{Package, PackageSignatureKind};
 
+use super::command::Env;
 use super::{App, How, Origin, ENTRIES, ENTRIES_32};
 use crate::apps::clean;
 use crate::recorder::Shared;
 use crate::reg::{self, Root};
-use crate::system::startup::{expand, file_of, is_awake};
+use crate::system::startup::{file_of, is_awake};
 use crate::uninstall::run::Desk;
 use crate::{open, single};
 
@@ -50,21 +51,28 @@ struct Raw {
 
 /// Those with an uninstall entry of the PC or of the desktop user.
 pub fn registry(desk: &Desk) -> Result<Vec<App>, String> {
-    let user = format!(r"{}\{ENTRIES}", desk.sid);
+    let list = format!(r"{}\{ENTRIES}", desk.sid);
     let places = [
         (Origin::Machine, Root::Machine, ENTRIES),
         (Origin::Machine32, Root::Machine, ENTRIES_32),
-        (Origin::User, Root::Users, user.as_str()),
+        (Origin::User, Root::Users, list.as_str()),
     ];
+    // Without it a name in an entry stays as it is, and nothing is said to be gone.
+    let user = Env::user(desk).unwrap_or_default();
+    let machine = Env::machine();
     let mut apps = Vec::new();
     let mut seen = HashSet::new();
     for (origin, root, base) in places {
         let keys = reg::subkeys(root, base).map_err(|e| e.message())?;
+        let env = match origin {
+            Origin::User => &user,
+            _ => &machine,
+        };
         for key in keys.into_iter().take(MOST) {
             let raw = read(root, &format!(r"{base}\{key}"));
             // The same app often has an entry in two places.
             let twice = (raw.name.clone(), raw.version.clone(), raw.uninstall.clone());
-            if let Some(app) = app(origin, &key, raw) {
+            if let Some(app) = app(origin, &key, raw, env) {
                 if seen.insert(twice) {
                     apps.push(app);
                 }
@@ -107,7 +115,7 @@ fn read(root: Root, key: &str) -> Raw {
 }
 
 /// `None`: an entry that is not shown.
-fn app(origin: Origin, key: &str, raw: Raw) -> Option<App> {
+fn app(origin: Origin, key: &str, raw: Raw, env: &Env) -> Option<App> {
     let name = clean(&raw.name, NAME);
     let release = raw.release.to_ascii_lowercase();
     let patch = key.len() > 2
@@ -133,10 +141,10 @@ fn app(origin: Origin, key: &str, raw: Raw) -> Option<App> {
     } else if raw.msi && is_guid(key) {
         How::Msi(key.into())
     } else {
-        how(command)
+        how(command, env)
     };
-    let icon = icon_file(&raw.icon);
-    let folder = folder_of(&raw.location, icon.as_deref(), command);
+    let icon = icon_file(&raw.icon, env);
+    let folder = folder_of(&raw.location, icon.as_deref(), command, env);
     Some(App {
         id: super::id(origin, key),
         origin,
@@ -152,23 +160,26 @@ fn app(origin: Origin, key: &str, raw: Raw) -> Option<App> {
     })
 }
 
-fn how(command: &str) -> How {
+fn how(command: &str, env: &Env) -> How {
     if command.is_empty() {
         return How::Refused(NO_COMMAND);
     }
     if command.encode_utf16().count() > COMMAND || command.contains('\0') {
         return How::Refused(TOO_LONG);
     }
-    let full = expand(command);
+    let Some(full) = env.expand(command) else {
+        return How::Command(command.into()); // only its user knows what it means
+    };
     let start = full.trim_start_matches([' ', '"']);
     if start.starts_with(r"\\") || start.starts_with("//") {
         return How::Refused(NETWORK);
     }
-    // "Gone" is only said of what could be looked for: not on a drive that is away or asleep, and
-    // not where a variable is left that only its user knows.
-    let drive = start.get(..3).filter(|d| d.ends_with(r":\"));
+    // "Gone" is only said of what could be looked for: not on a drive that is away or asleep.
+    let drive = start
+        .get(..3)
+        .filter(|d| d.ends_with(r":\") || d.ends_with(":/"));
     let away = drive.is_some_and(|d| !is_awake(Path::new(d)));
-    if away || start.contains('%') || file_of(command).is_some() {
+    if away || file_of(&full).is_some() {
         How::Command(command.into())
     } else {
         How::Missing
@@ -207,27 +218,28 @@ fn there(path: &Path, folder: bool) -> bool {
 }
 
 /// The path in a value, without quotes and with its variables put in.
-fn path_in(value: &str) -> PathBuf {
-    PathBuf::from(expand(value.trim().trim_matches('"').trim()))
+fn path_in(value: &str, env: &Env) -> PathBuf {
+    let value = value.trim().trim_matches('"').trim();
+    env.expand(value).unwrap_or_default().into()
 }
 
 /// `DisplayIcon` is a file, often with `,number` behind it.
-fn icon_file(value: &str) -> Option<PathBuf> {
+fn icon_file(value: &str, env: &Env) -> Option<PathBuf> {
     let value = match value.rsplit_once(',') {
         Some((file, n)) if n.trim().parse::<i32>().is_ok() => file,
         _ => value,
     };
-    Some(path_in(value)).filter(|p| there(p, false))
+    Some(path_in(value, env)).filter(|p| there(p, false))
 }
 
 /// The first that is there of: what the entry names, where its icon's program is, where its
 /// uninstaller is.
-fn folder_of(location: &str, icon: Option<&Path>, command: &str) -> Option<PathBuf> {
-    let named = Some(path_in(location)).filter(|p| usual(p));
+fn folder_of(location: &str, icon: Option<&Path>, command: &str, env: &Env) -> Option<PathBuf> {
+    let named = Some(path_in(location, env)).filter(|p| usual(p));
     let of_icon = icon
         .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
         .and_then(Path::parent);
-    let uninstaller = file_of(command);
+    let uninstaller = env.expand(command).and_then(|c| file_of(&c));
     let of_uninstaller = uninstaller.as_deref().and_then(Path::parent);
     let others = [of_icon, of_uninstaller];
     let others = others
@@ -377,6 +389,23 @@ mod tests {
         }
     }
 
+    // As an entry of the machine has it.
+    fn app(origin: Origin, key: &str, raw: Raw) -> Option<App> {
+        super::app(origin, key, raw, &Env::machine())
+    }
+
+    fn how(command: &str) -> How {
+        super::how(command, &Env::machine())
+    }
+
+    fn icon_file(value: &str) -> Option<PathBuf> {
+        super::icon_file(value, &Env::machine())
+    }
+
+    fn folder_of(location: &str, icon: Option<&Path>, command: &str) -> Option<PathBuf> {
+        super::folder_of(location, icon, command, &Env::machine())
+    }
+
     fn of(r: Raw) -> Option<App> {
         app(Origin::Machine, "Key", r)
     }
@@ -444,7 +473,12 @@ mod tests {
             assert_eq!(how(net), How::Refused(NETWORK), "{net}");
         }
         // Not to be looked for, so not said to be gone.
-        for unsure in [r"%NOT_SET_HERE%\u.exe", r"?:\u.exe"] {
+        for unsure in [
+            r"%NOT_SET_HERE%\u.exe",
+            r"%LOCALAPPDATA%\u.exe", // of whom, in an entry of the machine?
+            r"?:\u.exe",
+            "?:/u.exe",
+        ] {
             assert_eq!(how(unsure), How::Command(unsure.into()), "{unsure}");
         }
         assert_eq!(how(&"x".repeat(COMMAND + 1)), How::Refused(TOO_LONG));
