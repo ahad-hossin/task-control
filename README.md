@@ -12,6 +12,8 @@
 <p align="center">
   <a href="https://github.com/ahad-hossin/task-control/releases/latest"><b>Download</b></a>
   &nbsp;&middot;&nbsp;
+  <a href="https://ahad-hossin.github.io/task-control/">Try it in your browser</a>
+  &nbsp;&middot;&nbsp;
   <a href="https://github.com/ahad-hossin/task-control/releases">What is new</a>
   &nbsp;&middot;&nbsp;
   <a href="#what-it-does">What it does</a>
