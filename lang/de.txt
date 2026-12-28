@@ -4045,770 +4045,770 @@ en: Apps, last 31 days
 de: Apps, letzte 31 Tage
 
 en: {n} other app
-de:
+de: {n} andere App
 
 en: {n} other apps
-de:
+de: {n} andere Apps
 
 [src/ui/details.rs]
 
 en: Reading
-de:
+de: Lesen
 
 en: {now} on {device}
-de:
+de: {now} auf {device}
 
 en: CPU priority: {prio}
-de:
+de: CPU-Priorität: {prio}
 
 en: CPU cores: {cores}
-de:
+de: CPU-Kerne: {cores}
 
 en: Unknown user
-de:
+de: Unbekannter Benutzer
 
 en: {from} to {to}
-de:
+de: {from} bis {to}
 
 en: Not the same for all of its processes
-de:
+de: Nicht bei allen Prozessen gleich
 
 en: All {n}
-de:
+de: Alle {n}
 
 en: {count} of {n}: {cores}
-de:
+de: {count} von {n}: {cores}
 
 en: Download
-de:
+de: Download
 
 en: Upload
-de:
+de: Upload
 
 en: In use now
-de:
+de: Jetzt verwendet
 
 en: Verified
-de:
+de: Geprüft
 
 en: Signature not valid
-de:
+de: Signatur ungültig
 
 en: Core {i}
-de:
+de: Kern {i}
 
 en: What this is
-de:
+de: Was das ist
 
 en: Windows packs memory that has not been used for a while, so that more fits in. This is that memory, not a program.
-de:
+de: Windows komprimiert Speicher, der eine Weile nicht benutzt wurde, damit mehr hineinpasst. Das ist dieser Speicher, kein Programm.
 
 en: Uses now
-de:
+de: Belegt jetzt
 
 en: Windows writes many files a little later, from its own memory. That disk use counts here and not for the app that saved the file.
-de:
+de: Windows schreibt viele Dateien etwas später aus seinem eigenen Speicher. Diese Datenträgernutzung zählt hier und nicht für die App, die die Datei gespeichert hat.
 
 en: Windows names no file for this, so nothing more is known about it.
-de:
+de: Windows nennt dafür keine Datei, daher ist nichts weiter darüber bekannt.
 
 en: File
-de:
+de: Datei
 
 en: Rules you have set
-de:
+de: Von Ihnen festgelegte Regeln
 
 en: Turn on again: {name}
-de:
+de: Wieder einschalten: {name}
 
 en: Turn on again
-de:
+de: Wieder einschalten
 
 en: Remove rule: {name}
-de:
+de: Regel entfernen: {name}
 
 en: Not in force: another program has removed it from Windows.
-de:
+de: Nicht wirksam: Ein anderes Programm hat sie aus Windows entfernt.
 
 en: Waits until efficiency mode is off.
-de:
+de: Wartet, bis der Effizienzmodus aus ist.
 
 en: Waits while the automatic rule acts.
-de:
+de: Wartet, solange die automatische Regel wirkt.
 
 en: It runs slower and saves power. A program that it starts may keep a low priority.
-de:
+de: Läuft langsamer und spart Strom. Ein Programm, das sie startet, behält vielleicht eine niedrige Priorität.
 
 en: Taken over from {from}. Removing it here removes it there too.
-de:
+de: Von {from} übernommen. Wenn Sie es hier entfernen, wird es auch dort entfernt.
 
 en: The file cannot be read now. It may have been moved or deleted.
-de:
+de: Die Datei kann gerade nicht gelesen werden. Vielleicht wurde sie verschoben oder gelöscht.
 
 en: Not named. The app package is signed.
-de:
+de: Nicht benannt. Das App-Paket ist signiert.
 
 en: Publisher
-de:
+de: Herausgeber
 
 en: Country
-de:
+de: Land
 
 en: Says it is from
-de:
+de: Nennt als Herkunft
 
 en: Description
-de:
+de: Beschreibung
 
 en: Product
-de:
+de: Produkt
 
 en: Copyright
-de:
+de: Copyright
 
 en: File name
-de:
+de: Dateiname
 
 en: Version
-de:
+de: Version
 
 en: Created
-de:
+de: Erstellt
 
 en: Modified
-de:
+de: Geändert
 
 en: First seen
-de:
+de: Zuerst gesehen
 
 en: Reading the rest…
-de:
+de: Rest wird gelesen…
 
 en: More could not be read now.
-de:
+de: Mehr konnte gerade nicht gelesen werden.
 
 en: Open folder
-de:
+de: Ordner öffnen
 
 en: The folder was not opened: {why}
-de:
+de: Der Ordner wurde nicht geöffnet: {why}
 
 en: SHA-256 hash
-de:
+de: SHA-256-Hash
 
 en: Reading…
-de:
+de: Lesen…
 
 en: Show fewer
-de:
+de: Weniger anzeigen
 
 en: Show fewer: processes
-de:
+de: Weniger anzeigen: Prozesse
 
 en: Show all
-de:
+de: Alle anzeigen
 
 en: Show all: processes
-de:
+de: Alle anzeigen: Prozesse
 
 en: {n} process
-de:
+de: {n} Prozess
 
 en: Runs as
-de:
+de: Läuft als
 
 en: CPU cores
-de:
+de: CPU-Kerne
 
 en: They could not be read now.
-de:
+de: Konnten gerade nicht gelesen werden.
 
 en: They cannot be chosen on a PC with more than 64 logical processors.
-de:
+de: Auf einem PC mit mehr als 64 logischen Prozessoren können sie nicht gewählt werden.
 
 en: Choose at least one core.
-de:
+de: Wählen Sie mindestens einen Kern.
 
 en: Choose the logical processors it may use. What it starts gets the same.
-de:
+de: Wählen Sie die logischen Prozessoren, die sie verwenden darf. Was sie startet, bekommt dieselben.
 
 en: Also each time it starts
-de:
+de: Auch bei jedem Start
 
 en: Apply
-de:
+de: Übernehmen
 
 en: Apply: CPU cores
-de:
+de: Übernehmen: CPU-Kerne
 
 en: Choose all
-de:
+de: Alle wählen
 
 en: Choose all cores
-de:
+de: Alle Kerne wählen
 
 en: Cancel: CPU cores
-de:
+de: Abbrechen: CPU-Kerne
 
 en: Change
-de:
+de: Ändern
 
 en: Change CPU cores
-de:
+de: CPU-Kerne ändern
 
 en: {cores}. Set at each start.
-de:
+de: {cores}. Wird bei jedem Start festgelegt.
 
 en: Task Control is not ready. Try again.
-de:
+de: Task Control ist nicht bereit. Versuchen Sie es erneut.
 
 en: Has used
-de:
+de: Hat genutzt
 
 en: No use of the network, microphone, camera or location seen so far.
-de:
+de: Bisher keine Nutzung von Netzwerk, Mikrofon, Kamera oder Standort gesehen.
 
 en: Unblock
-de:
+de: Entsperren
 
 en: Block
-de:
+de: Sperren
 
 en: More
-de:
+de: Mehr
 
 en: Running
-de:
+de: Wird ausgeführt
 
 en: Unblock network
-de:
+de: Netzwerk entsperren
 
 en: More actions
-de:
+de: Weitere Aktionen
 
 en: Show in Alerts: {text}
-de:
+de: In "Meldungen" anzeigen: {text}
 
 en: {why}. It cannot be ended, disabled or blocked.
-de:
+de: {why}. Kann nicht beendet, deaktiviert oder gesperrt werden.
 
 en: {why}. It cannot be disabled or blocked.
-de:
+de: {why}. Kann nicht deaktiviert oder gesperrt werden.
 
 en: Some of its processes kept theirs. {why}.
-de:
+de: Einige Prozesse haben ihre behalten. {why}.
 
 en: They were not changed. {why}.
-de:
+de: Sie wurden nicht geändert. {why}.
 
 en: Windows gave no answer
-de:
+de: Windows hat nicht geantwortet
 
 en: Task Control is not ready
-de:
+de: Task Control ist nicht bereit
 
 [src/ui/details/auto.rs]
 
 en: not known
-de:
+de: nicht bekannt
 
 en: {time}, when it used {amount}
-de:
+de: {time}, als {amount} genutzt wurden
 
 en: Over the limit since {since}
-de:
+de: Seit {since} über dem Grenzwert
 
 en: Acting since {since}
-de:
+de: Wirkt seit {since}
 
 en: Rests while recording is paused
-de:
+de: Ruht, solange die Aufzeichnung angehalten ist
 
 en: Waits until the app runs
-de:
+de: Wartet, bis die App läuft
 
 en: Watching, now {now}
-de:
+de: Überwacht, jetzt {now}
 
 en: Events of this app
-de:
+de: Ereignisse dieser App
 
 en: Everything is as before once it has been under {under} {time} or more.
-de:
+de: Alles ist wie vorher, sobald der Wert {time} oder länger unter {under} war.
 
 en: You get a notification. Nothing about the app is changed.
-de:
+de: Sie erhalten eine Benachrichtigung. An der App wird nichts geändert.
 
 en: Efficiency mode is on for this app already, so this changes nothing until you turn it off.
-de:
+de: Für diese App ist der Effizienzmodus schon eingeschaltet, daher ändert dies nichts, bis Sie ihn ausschalten.
 
 en: Other apps go first when the processor is busy.
-de:
+de: Andere Apps kommen zuerst, wenn der Prozessor ausgelastet ist.
 
 en: It runs slower and saves power.
-de:
+de: Läuft langsamer und spart Strom.
 
 en: Another program that it starts meanwhile may keep a low priority.
-de:
+de: Ein anderes Programm, das sie inzwischen startet, behält vielleicht eine niedrige Priorität.
 
 en: Remove the automatic rule
-de:
+de: Automatische Regel entfernen
 
 en: New rule
-de:
+de: Neue Regel
 
 en: Automatic rule
-de:
+de: Automatische Regel
 
 en(rule): When
-de:
+de: Wenn
 
 en: What is watched
-de:
+de: Was überwacht wird
 
 en(rule): is
-de:
+de: ist
 
 en: Limit
-de:
+de: Grenzwert
 
 en: For how long
-de:
+de: Wie lange
 
 en(rule): then
-de:
+de: dann
 
 en: What happens
-de:
+de: Was passiert
 
 en: Set rule
-de:
+de: Regel festlegen
 
 en: Cancel the new rule
-de:
+de: Neue Regel abbrechen
 
 en: The rule was not changed. {why}.
-de:
+de: Die Regel wurde nicht geändert. {why}.
 
 [src/ui/details/frames.rs]
 
 en: Waiting for the next frames.
-de:
+de: Warten auf die nächsten Bilder.
 
 en: {fps} FPS
-de:
+de: {fps} FPS
 
 en: This game does not tell its frame rate.
-de:
+de: Dieses Spiel gibt seine Bildrate nicht an.
 
 en: The frame rate cannot be read. {why}
-de:
+de: Die Bildrate kann nicht gelesen werden. {why}
 
 en: {day}, {from} to {to}
-de:
+de: {day}, {from} bis {to}
 
 en: Frame rate
-de:
+de: Bildrate
 
 en: Slowest 1%
-de:
+de: Langsamstes 1 %
 
 en: Now
-de:
+de: Jetzt
 
 en: Average
-de:
+de: Durchschnitt
 
 en: Measured from the next time this is in front.
-de:
+de: Wird gemessen, sobald dies das nächste Mal im Vordergrund ist.
 
 en: {n} stutter in {time}, the longest {ms} ms.
-de:
+de: {n} Ruckler in {time}, der längste {ms} ms.
 
 en: {n} stutters in {time}, the longest {ms} ms.
-de:
+de: {n} Ruckler in {time}, der längste {ms} ms.
 
 en: Frame rate from {time}: {all}, slowest 1% {slow}
-de:
+de: Bildrate ab {time}: {all}, langsamstes 1 % {slow}
 
 en: {time}, up to {most} FPS. Generated frames count too.
-de:
+de: {time}, bis zu {most} FPS. Erzeugte Bilder zählen mit.
 
 en: This is a game
-de:
+de: Das ist ein Spiel
 
 [src/ui/details/freeze.rs]
 
 en: What is it waiting for?
-de:
+de: Worauf wartet es?
 
 en: Give it a moment. If it does not come back, End closes it.
-de:
+de: Geben Sie ihm einen Moment. Wenn es nicht zurückkommt, schließt "Beenden" es.
 
 en: Two parts wait for each other. It will not recover by itself.
-de:
+de: Zwei Teile warten aufeinander. Es erholt sich nicht von selbst.
 
 en: End closes it. Work that is not saved there is lost.
-de:
+de: "Beenden" schließt es. Nicht gespeicherte Arbeit darin geht verloren.
 
 en: {name} waits for another part of itself
-de:
+de: {name} wartet auf einen anderen Teil von sich selbst
 
 en: {name} waits for {other}
-de:
+de: {name} wartet auf {other}
 
 en: It sent a message to a window there and waits for the reply.
-de:
+de: Hat eine Nachricht an ein Fenster dort gesendet und wartet auf die Antwort.
 
 en: The other has something locked that it needs.
-de:
+de: Das andere hat etwas gesperrt, das es braucht.
 
 en: It asked for something there and waits for the reply.
-de:
+de: Hat dort etwas angefragt und wartet auf die Antwort.
 
 en: It goes on when the other program has ended.
-de:
+de: Geht weiter, wenn das andere Programm beendet ist.
 
 en: It goes on when the other has finished.
-de:
+de: Geht weiter, wenn das andere fertig ist.
 
 en: It waits for the network.
-de:
+de: Wartet auf das Netzwerk.
 
 en: It waits for a file on another computer.
-de:
+de: Wartet auf eine Datei auf einem anderen Computer.
 
 en: {name} is working and not waiting for another program.
-de:
+de: {name} arbeitet und wartet nicht auf ein anderes Programm.
 
 en: Windows cannot tell what it waits for.
-de:
+de: Windows kann nicht sagen, worauf es wartet.
 
 en: That is common. Give it a moment. If it does not come back, End closes it.
-de:
+de: Das ist häufig. Geben Sie ihm einen Moment. Wenn es nicht zurückkommt, schließt "Beenden" es.
 
 en: It responds again.
-de:
+de: Reagiert wieder.
 
 en: It has ended.
-de:
+de: Wurde beendet.
 
 en: Not responding
-de:
+de: Keine Rückmeldung
 
 en: Ask again
-de:
+de: Erneut fragen
 
 en: Details of {name}
-de:
+de: Details zu {name}
 
 en: Windows gives no answer.
-de:
+de: Windows gibt keine Antwort.
 
 en: Asking Windows…
-de:
+de: Windows wird gefragt…
 
 [src/ui/details/links.rs]
 
 en: this PC
-de:
+de: dieser PC
 
 en: your network
-de:
+de: Ihr Netzwerk
 
 en: internet
-de:
+de: Internet
 
 en: {what}, {n} times
-de:
+de: {what}, {n}-mal
 
 en: Waits for messages
-de:
+de: Wartet auf Nachrichten
 
 en: port {port} (UDP)
-de:
+de: Port {port} (UDP)
 
 en: Waits to be contacted
-de:
+de: Wartet auf Verbindungen
 
 en: port {port}
-de:
+de: Port {port}
 
 en: web, {near}
-de:
+de: Web, {near}
 
 en: {near}, port {port}
-de:
+de: {near}, Port {port}
 
 en: {what}, connecting
-de:
+de: {what}, wird verbunden
 
 en: {what}, closing
-de:
+de: {what}, wird geschlossen
 
 en: Connections
-de:
+de: Verbindungen
 
 en: Looking…
-de:
+de: Suchen…
 
 en: No connections.
-de:
+de: Keine Verbindungen.
 
 en: No connection now
-de:
+de: Derzeit keine Verbindung
 
 en: {n} connection
-de:
+de: {n} Verbindung
 
 en: {n} connections
-de:
+de: {n} Verbindungen
 
 en: Hide
-de:
+de: Ausblenden
 
 en: Hide: connections
-de:
+de: Ausblenden: Verbindungen
 
 en: Show
-de:
+de: Anzeigen
 
 en: Show: connections
-de:
+de: Anzeigen: Verbindungen
 
 en: Show fewer: connections
-de:
+de: Weniger anzeigen: Verbindungen
 
 en: Show all {rows}
-de:
+de: Alle {rows} anzeigen
 
 en: Show all {rows}: connections
-de:
+de: Alle {rows} anzeigen: Verbindungen
 
 en: UDP has no fixed other side.
-de:
+de: UDP hat keine feste Gegenseite.
 
 en: A port is a number for one service at an address. Only addresses are shown: no names are looked up and nothing is kept.
-de:
+de: Ein Port ist eine Nummer für einen Dienst unter einer Adresse. Nur Adressen werden angezeigt: Es werden keine Namen nachgeschlagen, und nichts wird gespeichert.
 
 [src/ui/details/totals.rs]
 
 en: Time running
-de:
+de: Laufzeit
 
 en: CPU time
-de:
+de: CPU-Zeit
 
 en: Received
-de:
+de: Empfangen
 
 en: Sent
-de:
+de: Gesendet
 
 en: Since {time}.
-de:
+de: Seit {time}.
 
 en: Energy
-de:
+de: Energie
 
 en: The energy cost about {price}.
-de:
+de: Die Energie hat etwa {price} gekostet.
 
 en: In total
-de:
+de: Insgesamt
 
 [src/ui/event_panel.rs]
 
 en: Show on graph
-de:
+de: Im Diagramm anzeigen
 
 en: What this means
-de:
+de: Was das bedeutet
 
 en: App
-de:
+de: App
 
 en: This event was deleted.
-de:
+de: Dieses Ereignis wurde gelöscht.
 
 en: This event cannot be read now
-de:
+de: Dieses Ereignis kann gerade nicht gelesen werden
 
 en: Reading the event…
-de:
+de: Ereignis wird gelesen…
 
 en: Event
-de:
+de: Ereignis
 
 en: {n} times
-de:
+de: {n}-mal
 
 en: An unknown app
-de:
+de: Eine unbekannte App
 
 en: {name} ran for the first time.
-de:
+de: {name} wurde zum ersten Mal ausgeführt.
 
 en: {name} was updated.
-de:
+de: {name} wurde aktualisiert.
 
 en: {name} used the camera.
-de:
+de: {name} hat die Kamera verwendet.
 
 en: {name} used the microphone.
-de:
+de: {name} hat das Mikrofon verwendet.
 
 en: {name} asked for the location of this PC.
-de:
+de: {name} hat den Standort dieses PCs abgefragt.
 
 en: This starts with Windows from now on
-de:
+de: Startet ab jetzt mit Windows
 
 en: What starts with Windows was changed
-de:
+de: Was mit Windows startet, wurde geändert
 
 en: A service was added
-de:
+de: Ein Dienst wurde hinzugefügt
 
 en: A service was removed
-de:
+de: Ein Dienst wurde entfernt
 
 en: A driver was added
-de:
+de: Ein Treiber wurde hinzugefügt
 
 en: A driver was removed
-de:
+de: Ein Treiber wurde entfernt
 
 en: The hosts file of Windows was changed.
-de:
+de: Die Hosts-Datei von Windows wurde geändert.
 
 en: A browser extension was added
-de:
+de: Eine Browser-Erweiterung wurde hinzugefügt
 
 en: A browser extension asks for more permissions
-de:
+de: Eine Browser-Erweiterung will mehr Berechtigungen
 
 en: A part of this PC got too hot
-de:
+de: Ein Teil dieses PCs wurde zu heiß
 
 en: A part of this PC is cool enough again
-de:
+de: Ein Teil dieses PCs ist wieder kühl genug
 
 en: The PC was almost fully busy.
-de:
+de: Der PC war fast vollständig ausgelastet.
 
 en: The PC was almost fully busy, most of all with {name}.
-de:
+de: Der PC war fast vollständig ausgelastet, vor allem durch {name}.
 
 en: {name} ended because of an error.
-de:
+de: {name} wurde wegen eines Fehlers beendet.
 
 en: {name} did not react any more and was closed.
-de:
+de: {name} hat nicht mehr reagiert und wurde geschlossen.
 
 en: The PC went to sleep.
-de:
+de: Der PC ging in den Energiesparmodus.
 
 en: The PC woke up.
-de:
+de: Der PC ist aus dem Energiesparmodus aufgewacht.
 
 en: Windows ended without shutting down.
-de:
+de: Windows wurde ohne Herunterfahren beendet.
 
 en: A drive reports a problem
-de:
+de: Ein Laufwerk meldet ein Problem
 
 en: An app was uninstalled
-de:
+de: Eine App wurde deinstalliert
 
 en: A rule of yours acted
-de:
+de: Eine Ihrer Regeln hat gehandelt
 
 en: The PC was checked for stutter
-de:
+de: Der PC wurde auf Ruckler geprüft
 
 [src/ui/events.rs]
 
 en: New and updated apps
-de:
+de: Neue und aktualisierte Apps
 
 en: Camera, microphone, location
-de:
+de: Kamera, Mikrofon, Standort
 
 en: Startup and services
-de:
+de: Autostart und Dienste
 
 en: Browser extensions
-de:
+de: Browser-Erweiterungen
 
 en: Slowdowns
-de:
+de: Verlangsamungen
 
 en: Crashes and restarts
-de:
+de: Abstürze und Neustarts
 
 en: Temperature and disks
-de:
+de: Temperatur und Datenträger
 
 en: Unread only
-de:
+de: Nur ungelesene
 
 en: Mark all as read
-de:
+de: Alle als gelesen markieren
 
 en: Every event is read
-de:
+de: Alle Ereignisse sind gelesen
 
 en: Clear all…
-de:
+de: Alle löschen…
 
 en: There are no events
-de:
+de: Keine Ereignisse vorhanden
 
 en: Clear all events?
-de:
+de: Alle Ereignisse löschen?
 
 en: Every event is deleted, read or not, also those that a filter hides now. This cannot be undone.\nThe graphs and the history of your apps stay.
-de:
+de: Alle Ereignisse werden gelöscht, gelesen oder nicht, auch die, die ein Filter gerade ausblendet. Dies kann nicht rückgängig gemacht werden.\nDie Diagramme und der Verlauf Ihrer Apps bleiben.
 
 en: Clear all
-de:
+de: Alle löschen
 
 en: Search events
-de:
+de: Ereignisse suchen
 
 en: Filter: {group}
-de:
+de: Filter: {group}
 
 en: Unread
-de:
+de: Ungelesen
 
 en: Events cannot be read now
-de:
+de: Ereignisse können gerade nicht gelesen werden
 
 en: The history file cannot be used. This page tries again by itself.
-de:
+de: Die Verlaufsdatei kann nicht verwendet werden. Diese Seite versucht es automatisch erneut.
 
 en: Reading events…
-de:
+de: Ereignisse werden gelesen…
 
 en: No events yet
-de:
+de: Noch keine Ereignisse
 
 en: New apps, use of the camera, crashes and other changes are listed here.
-de:
+de: Neue Apps, Nutzung der Kamera, Abstürze und andere Änderungen werden hier aufgelistet.
 
 en: No event matches
-de:
+de: Kein passendes Ereignis
 
 en: Show all events
-de:
+de: Alle Ereignisse anzeigen
 
 en: This PC
-de:
+de: Dieser PC
 
 en: unread
-de:
+de: ungelesen
 
 [src/ui/fmt.rs]
 
@@ -4857,453 +4857,453 @@ de: {day}. {month}
 [src/ui/game.rs]
 
 en: In the background
-de:
+de: Im Hintergrund
 
 en: , {n} stutter
-de:
+de: , {n} Ruckler
 
 en: , {n} stutters
-de:
+de: , {n} Ruckler
 
 en: Just started
-de:
+de: Gerade gestartet
 
 en: Playing for {time}
-de:
+de: Wird seit {time} gespielt
 
 en: Now {now}, average {all}, slowest 1% {slow}. {since}{more}
-de:
+de: Jetzt {now}, Durchschnitt {all}, langsamstes 1 % {slow}. {since}{more}
 
 en: {behind}{more}. Average {all}, slowest 1% {slow}.
-de:
+de: {behind}{more}. Durchschnitt {all}, langsamstes 1 % {slow}.
 
 en: {name}, open details
-de:
+de: {name}, Details öffnen
 
 [src/ui/installed.rs]
 
 en: Recent
-de:
+de: Zuletzt
 
 en: Installed
-de:
+de: Installiert
 
 en: Uninstalling {app}
-de:
+de: {app} wird deinstalliert
 
 en: This did not work. Try again.
-de:
+de: Das hat nicht funktioniert. Versuchen Sie es erneut.
 
 en: The registry entries of {app} are back.
-de:
+de: Die Registrierungseinträge von {app} sind zurück.
 
 [src/ui/installed/flow.rs]
 
 en: Look for leftovers
-de:
+de: Nach Resten suchen
 
 en: You choose
-de:
+de: Sie wählen aus
 
 en: Back to the list
-de:
+de: Zurück zur Liste
 
 en: Stop after this one
-de:
+de: Nach diesem anhalten
 
 en: Stop waiting
-de:
+de: Nicht mehr warten
 
 en: Getting ready
-de:
+de: Vorbereitung
 
 en: Task Control notes what belongs to {app}, to find it again later.
-de:
+de: Task Control merkt sich, was zu {app} gehört, um es später wiederzufinden.
 
 en: Windows is removing {app}
-de:
+de: Windows entfernt {app}
 
 en: This takes a moment.
-de:
+de: Das dauert einen Moment.
 
 en: Its window is open next to this one.
-de:
+de: Das Fenster dazu ist neben diesem geöffnet.
 
 en: Its window has been open for {n} min.
-de:
+de: Das Fenster dazu ist seit {n} Min. geöffnet.
 
 en: Follow the steps of the uninstaller
-de:
+de: Folgen Sie den Schritten des Deinstallationsprogramms
 
 en: If Windows asks for permission, that is part of it. This page goes on by itself when it is through.
-de:
+de: Wenn Windows nach Erlaubnis fragt, gehört das dazu. Diese Seite macht von selbst weiter, wenn es durch ist.
 
 en: Use it only if that window has closed and nothing happens here. Task Control then checks whether the app is gone.
-de:
+de: Verwenden Sie dies nur, wenn das Fenster geschlossen ist und hier nichts passiert. Task Control prüft dann, ob die App weg ist.
 
 en: Try again
-de:
+de: Erneut versuchen
 
 en: Remove without uninstaller
-de:
+de: Ohne Deinstallationsprogramm entfernen
 
 en: Without the uninstaller, Task Control looks for its files and settings and shows them to you. Nothing is removed before you have said yes.
-de:
+de: Ohne das Deinstallationsprogramm sucht Task Control nach ihren Dateien und Einstellungen und zeigt sie Ihnen. Nichts wird entfernt, bevor Sie Ja gesagt haben.
 
 en: {app} is still installed
-de:
+de: {app} ist noch installiert
 
 en: This did not work
-de:
+de: Das hat nicht funktioniert
 
 en: Looking for what {app} left behind
-de:
+de: Suche nach dem, was {app} hinterlassen hat
 
 en: Files, settings and shortcuts, in the places where apps keep them. This only looks. Then you see what was found, and choose.
-de:
+de: Dateien, Einstellungen und Verknüpfungen, an den Orten, wo Apps sie ablegen. Dabei wird nur gesucht. Dann sehen Sie, was gefunden wurde, und wählen aus.
 
 en: Files go to the Recycle Bin. Registry entries were saved before.
-de:
+de: Dateien kommen in den Papierkorb. Registrierungseinträge wurden vorher gesichert.
 
 en: Removing what {app} left
-de:
+de: Was {app} hinterlassen hat, wird entfernt
 
 en: Try the rest again
-de:
+de: Rest erneut versuchen
 
 en: Put registry entries back
-de:
+de: Registrierungseinträge zurücksetzen
 
 en: {n} thing is still there
-de:
+de: {n} Element ist noch da
 
 en: {n} things are still there
-de:
+de: {n} Elemente sind noch da
 
 en: Restart the PC to finish. What goes with the restart is not listed here.
-de:
+de: Starten Sie den PC neu, um abzuschließen. Was beim Neustart verschwindet, ist hier nicht aufgeführt.
 
 en: Not everything was searched: {places}.
-de:
+de: Nicht alles wurde durchsucht: {places}.
 
 en: Nothing of {app} was found
-de:
+de: Von {app} wurde nichts gefunden
 
 en: {app} is gone and left nothing behind
-de:
+de: {app} ist weg und hat nichts zurückgelassen
 
 en: There is nothing more to do.
-de:
+de: Es gibt nichts mehr zu tun.
 
 en: {app}: {things} found
-de:
+de: {app}: {things} gefunden
 
 en: {app} is gone. It left {things}.
-de:
+de: {app} ist weg. Zurückgeblieben: {things}.
 
 en: They do no harm if they stay. What you remove can be brought back: files from the Recycle Bin, registry entries from here.
-de:
+de: Sie schaden nicht, wenn sie bleiben. Was Sie entfernen, lässt sich zurückholen: Dateien aus dem Papierkorb, Registrierungseinträge von hier.
 
 en: Show in Explorer
-de:
+de: Im Explorer anzeigen
 
 en: Step {n} of {of}: {step}, done
-de:
+de: Schritt {n} von {of}: {step}, erledigt
 
 en: Step {n} of {of}: {step}, now
-de:
+de: Schritt {n} von {of}: {step}, jetzt
 
 en: Remove {n}
-de:
+de: {n} entfernen
 
 en: Leave everything
-de:
+de: Alles lassen
 
 en: Nothing is ticked
-de:
+de: Nichts ist ausgewählt
 
 en: {n} of {of} ticked
-de:
+de: {n} von {of} ausgewählt
 
 en: {n} of {of} ticked, {size}
-de:
+de: {n} von {of} ausgewählt, {size}
 
 en: {done} of {of}
-de:
+de: {done} von {of}
 
 en: {done} of {of} removed
-de:
+de: {done} von {of} entfernt
 
 en: Surely its own
-de:
+de: Sicher von ihr
 
 en: They were in its folder or have exactly its name.
-de:
+de: Sie lagen in ihrem Ordner oder heißen genau wie sie.
 
 en: Maybe not its own
-de:
+de: Vielleicht nicht von ihr
 
 en: The name is only similar. Look at each one before you tick it.
-de:
+de: Der Name ist nur ähnlich. Sehen Sie sich jedes an, bevor Sie es auswählen.
 
 en: {things}, not ticked
-de:
+de: {things}, nicht ausgewählt
 
 en: {things}, {n} ticked.
-de:
+de: {things}, {n} ausgewählt.
 
 en: Tick all: {name}
-de:
+de: Alle auswählen: {name}
 
 en: Ticked
-de:
+de: Ausgewählt
 
 en: Not ticked
-de:
+de: Nicht ausgewählt
 
 en: Remove {what}
-de:
+de: {what} entfernen
 
 [src/ui/installed/list.rs]
 
 en: Files are in the Recycle Bin
-de:
+de: Dateien sind im Papierkorb
 
 en: Its settings in the registry are then as they were before you removed them. This does not install the app again.
-de:
+de: Ihre Einstellungen in der Registrierung sind dann wie vor dem Entfernen. Die App wird dadurch nicht wieder installiert.
 
 en: Put the registry entries of {app} back?
-de:
+de: Registrierungseinträge von {app} zurücksetzen?
 
 en: Put back
-de:
+de: Zurücksetzen
 
 en: Windows removes it together with its settings and what it saved on this PC. That does not go to the Recycle Bin.
-de:
+de: Windows entfernt sie zusammen mit ihren Einstellungen und dem, was sie auf diesem PC gespeichert hat. Das kommt nicht in den Papierkorb.
 
 en: Save your work in it first. When it is ended, what is not saved is lost.
-de:
+de: Speichern Sie vorher Ihre Arbeit darin. Wenn sie beendet wird, geht alles Nichtgespeicherte verloren.
 
 en: Running now: {apps}.
-de:
+de: Läuft gerade: {apps}.
 
 en: {app} is running
-de:
+de: {app} wird ausgeführt
 
 en: Uninstall anyway
-de:
+de: Trotzdem deinstallieren
 
 en: End and uninstall
-de:
+de: Beenden und deinstallieren
 
 en: Uninstall {app}?
-de:
+de: {app} deinstallieren?
 
 en: this did not work
-de:
+de: das hat nicht funktioniert
 
 en: {app} could not be ended: {why}.
-de:
+de: {app} konnte nicht beendet werden: {why}.
 
 en: Close it yourself, or choose "{button}".
-de:
+de: Schließen Sie die App selbst oder wählen Sie "{button}".
 
 en: Removed earlier
-de:
+de: Früher entfernt
 
 en: Read again
-de:
+de: Erneut lesen
 
 en: Search {n} app
-de:
+de: {n} App durchsuchen
 
 en: Search {n} apps
-de:
+de: {n} Apps durchsuchen
 
 en: Search installed apps
-de:
+de: Installierte Apps durchsuchen
 
 en: Click an app to uninstall it or to see more about it.
-de:
+de: Klicken Sie auf eine App, um sie zu deinstallieren oder mehr darüber zu sehen.
 
 en: Apps from the Store could not be read. Press F5 to try again.
-de:
+de: Apps aus dem Store konnten nicht gelesen werden. Drücken Sie F5, um es erneut zu versuchen.
 
 en: Nothing matches “{query}”
-de:
+de: Nichts passt zu „{query}“
 
 en: Reading installed apps…
-de:
+de: Installierte Apps werden gelesen…
 
 en: Installed apps cannot be read now
-de:
+de: Installierte Apps können gerade nicht gelesen werden
 
 en: Windows lists no installed apps
-de:
+de: Windows listet keine installierten Apps auf
 
 en: Sort by {column}, {order}
-de:
+de: Sortieren nach {column}, {order}
 
 en: Uninstaller gone
-de:
+de: Deinstallationsprogramm weg
 
 en: It cannot be uninstalled here.
-de:
+de: Kann hier nicht deinstalliert werden.
 
 en: Its uninstaller is gone, so Windows cannot remove it.
-de:
+de: Ihr Deinstallationsprogramm ist weg, daher kann Windows sie nicht entfernen.
 
 en: Looks for its files and settings and shows them to you. Nothing is removed before you have seen it and said yes.
-de:
+de: Sucht nach ihren Dateien und Einstellungen und zeigt sie Ihnen. Nichts wird entfernt, bevor Sie es gesehen und Ja gesagt haben.
 
 en: Asks first. Then you see what is left of it, and decide what goes.
-de:
+de: Fragt zuerst. Dann sehen Sie, was davon übrig ist, und entscheiden, was weg soll.
 
 en: Opens its own uninstaller; Windows may ask for permission. Then you see what it left behind, and decide what goes.
-de:
+de: Öffnet ihr eigenes Deinstallationsprogramm; Windows fragt vielleicht nach Erlaubnis. Dann sehen Sie, was sie hinterlassen hat, und entscheiden, was weg soll.
 
 en: Show folder
-de:
+de: Ordner anzeigen
 
 en: Folder
-de:
+de: Ordner
 
 [src/ui/installed/words.rs]
 
 en: Name
-de:
+de: Name
 
 en(date): Installed
-de:
+de: Installiert
 
 en: Last used
-de:
+de: Zuletzt verwendet
 
 en: Size
-de:
+de: Größe
 
 en: A to Z
-de:
+de: A bis Z
 
 en: Z to A
-de:
+de: Z bis A
 
 en: newest first
-de:
+de: neueste zuerst
 
 en: oldest first
-de:
+de: älteste zuerst
 
 en: longest ago first
-de:
+de: am längsten her zuerst
 
 en: latest first
-de:
+de: zuletzt verwendete zuerst
 
 en: largest first
-de:
+de: größte zuerst
 
 en: smallest first
-de:
+de: kleinste zuerst
 
 en: {n} day ago
-de:
+de: vor {n} Tag
 
 en: {n} days ago
-de:
+de: vor {n} Tagen
 
 en: {n} month ago
-de:
+de: vor {n} Monat
 
 en: {n} months ago
-de:
+de: vor {n} Monaten
 
 en: {n} year ago
-de:
+de: vor {n} Jahr
 
 en: {n} years ago
-de:
+de: vor {n} Jahren
 
 en: {month} {year}
-de:
+de: {month} {year}
 
 en: Not seen
-de:
+de: Nicht gesehen
 
 en: Not seen running since Task Control watches
-de:
+de: Nicht in Betrieb gesehen, seit Task Control beobachtet
 
 en: size not known
-de:
+de: Größe unbekannt
 
 en: more than {size}
-de:
+de: mehr als {size}
 
 en: {n} thing
-de:
+de: {n} Element
 
 en: {n} things
-de:
+de: {n} Elemente
 
 en: Start menu
-de:
+de: Startmenü
 
 en: Registry, {key}
-de:
+de: Registrierung, {key}
 
 en: (Default)
-de:
+de: (Standard)
 
 en: Value {name}
-de:
+de: Wert {name}
 
 en: Registry, {key}, {name}
-de:
+de: Registrierung, {key}, {name}
 
 en: Service {name}
-de:
+de: Dienst {name}
 
 en: {names} and {more} more
-de:
+de: {names} und {more} weitere
 
 en: One of them may belong to another app: {names}.
-de:
+de: Eines davon gehört vielleicht zu einer anderen App: {names}.
 
 en: {n} of them may belong to another app: {names}.
-de:
+de: {n} davon gehören vielleicht zu einer anderen App: {names}.
 
 en: {n} file or folder goes to the Recycle Bin ({size}).
-de:
+de: {n} Datei oder Ordner kommt in den Papierkorb ({size}).
 
 en: {n} files and folders go to the Recycle Bin ({size}).
-de:
+de: {n} Dateien und Ordner kommen in den Papierkorb ({size}).
 
 en: {n} registry entry is saved first and then removed. You can put it back.
-de:
+de: {n} Registrierungseintrag wird zuerst gesichert und dann entfernt. Sie können ihn zurücksetzen.
 
 en: {n} registry entries are saved first and then removed. You can put them back.
-de:
+de: {n} Registrierungseinträge werden zuerst gesichert und dann entfernt. Sie können sie zurücksetzen.
 
 en: Remove {n} thing of {app}?
-de:
+de: {n} Element von {app} entfernen?
 
 en: Remove {n} things of {app}?
-de:
+de: {n} Elemente von {app} entfernen?
 
 en: Nothing was removed
-de:
+de: Nichts wurde entfernt
 
 en: Removed {n} thing
-de:
+de: {n} Element entfernt
 
 en: Removed {n} things
-de:
+de: {n} Elemente entfernt
 
 en: Files are in the Recycle Bin. To bring one back, choose Restore there.
-de:
+de: Dateien sind im Papierkorb. Um eine zurückzuholen, wählen Sie dort "Wiederherstellen".
 
 en: The registry entries were saved. You can put them back here, or later under "{button}" above the list.
-de:
+de: Die Registrierungseinträge wurden gesichert. Sie können sie hier oder später unter "{button}" über der Liste zurücksetzen.
 
 [src/ui/keys.rs]
 
@@ -5388,289 +5388,289 @@ de: Auf manchen Tastaturen entstehen mit Strg+Alt und einem Buchstaben Zeichen. 
 [src/ui/list.rs]
 
 en: Hide Windows programs
-de:
+de: Windows-Programme ausblenden
 
 en: Windows, {n} program
-de:
+de: Windows, {n} Programm
 
 en: Windows, {n} programs
-de:
+de: Windows, {n} Programme
 
 en: Net
-de:
+de: Netz
 
 en: Processes
-de:
+de: Prozesse
 
 en: Power
-de:
+de: Strom
 
 en: App type
-de:
+de: App-Typ
 
 en: Apps
-de:
+de: Apps
 
 en: Background processes
-de:
+de: Hintergrundprozesse
 
 en: Reading history
-de:
+de: Verlauf wird gelesen
 
 en: Its file cannot be used now. This tries again by itself.
-de:
+de: Die Datei kann gerade nicht verwendet werden. Es wird automatisch erneut versucht.
 
 en: The history cannot be read
-de:
+de: Der Verlauf kann nicht gelesen werden
 
 en: The PC may have been off, or recording was paused.
-de:
+de: Der PC war vielleicht aus, oder die Aufzeichnung war angehalten.
 
 en: No apps were recorded at this time
-de:
+de: Zu dieser Zeit wurden keine Apps aufgezeichnet
 
 en: Columns
-de:
+de: Spalten
 
 en: Sort by: {name}
-de:
+de: Sortieren nach: {name}
 
 en: Paused
-de:
+de: Angehalten
 
 en: Search name, publisher or PID
-de:
+de: Name, Herausgeber oder PID suchen
 
 en: The list is paused
-de:
+de: Die Liste ist angehalten
 
 en: Hold Ctrl to pause the list
-de:
+de: Strg halten, um die Liste anzuhalten
 
 en: Priority
-de:
+de: Priorität
 
 en: Show all {n} processes
-de:
+de: Alle {n} Prozesse anzeigen
 
 en: Hide {n} quiet app
-de:
+de: {n} ruhige App ausblenden
 
 en: Hide {n} quiet apps
-de:
+de: {n} ruhige Apps ausblenden
 
 en: Show {n} quiet app
-de:
+de: {n} ruhige App anzeigen
 
 en: Show {n} quiet apps
-de:
+de: {n} ruhige Apps anzeigen
 
 en: unknown
-de:
+de: unbekannt
 
 en: Low priority
-de:
+de: Niedrige Priorität
 
 en: Below normal priority
-de:
+de: Priorität niedriger als normal
 
 en: Normal priority
-de:
+de: Normale Priorität
 
 en: Above normal priority
-de:
+de: Priorität höher als normal
 
 en: High priority
-de:
+de: Hohe Priorität
 
 en: Partly suspended
-de:
+de: Teilweise angehalten
 
 en: Suspended
-de:
+de: Angehalten
 
 en: No network
-de:
+de: Kein Netzwerk
 
 en: Rule removed
-de:
+de: Regel entfernt
 
 en: uses the microphone
-de:
+de: verwendet das Mikrofon
 
 en: used the microphone
-de:
+de: hat das Mikrofon verwendet
 
 en: uses the camera
-de:
+de: verwendet die Kamera
 
 en: used the camera
-de:
+de: hat die Kamera verwendet
 
 en: uses your location
-de:
+de: verwendet Ihren Standort
 
 en: used your location
-de:
+de: hat Ihren Standort verwendet
 
 en: {out}, {what} now
-de:
+de: {out}, {what} jetzt
 
 en: {out}, {what} in the last hour
-de:
+de: {out}, {what} in der letzten Stunde
 
 en: , part of Windows
-de:
+de: , Teil von Windows
 
 en: {out}, {n} process
-de:
+de: {out}, {n} Prozess
 
 en: {out}, {n} processes
-de:
+de: {out}, {n} Prozesse
 
 en: , not running now
-de:
+de: , wird derzeit nicht ausgeführt
 
 [src/ui/list/own.rs]
 
 en: No app used this disk in this time
-de:
+de: Keine App hat diesen Datenträger in dieser Zeit verwendet
 
 en: No app used this graphics card in this time
-de:
+de: Keine App hat diese Grafikkarte in dieser Zeit verwendet
 
 en: This is tried again every minute.
-de:
+de: Es wird jede Minute erneut versucht.
 
 en: Which app used this disk is not known for this time
-de:
+de: Welche App diesen Datenträger verwendet hat, ist für diese Zeit nicht bekannt
 
 en: Which app uses this disk is not known now
-de:
+de: Welche App diesen Datenträger verwendet, ist gerade nicht bekannt
 
 en: Windows has not said it yet. This is tried again by itself.
-de:
+de: Windows hat es noch nicht gemeldet. Es wird automatisch erneut versucht.
 
 en: Which app used this graphics card is not known for this time
-de:
+de: Welche App diese Grafikkarte verwendet hat, ist für diese Zeit nicht bekannt
 
 en: Which app uses this graphics card is not known now
-de:
+de: Welche App diese Grafikkarte verwendet, ist gerade nicht bekannt
 
 en: Too much disk activity to tell the apps apart
-de:
+de: Zu viel Datenträgeraktivität, um die Apps zu unterscheiden
 
 en: this device
-de:
+de: dieses Gerät
 
 en: Apps that used {name}
-de:
+de: Apps, die {name} verwendet haben
 
 en: Apps that use {name}
-de:
+de: Apps, die {name} verwenden
 
 en: at {time}
-de:
+de: um {time}
 
 en: now or in the last 5 minutes
-de:
+de: jetzt oder in den letzten 5 Minuten
 
 en: in all of the time shown
-de:
+de: in der gesamten angezeigten Zeit
 
 en: on average in the time shown
-de:
+de: im Durchschnitt der angezeigten Zeit
 
 en: {more}, {part}% not assigned
-de:
+de: {more}, {part} % nicht zugeordnet
 
 en: Show all disks
-de:
+de: Alle Datenträger anzeigen
 
 en: Show all GPUs
-de:
+de: Alle GPUs anzeigen
 
 [src/ui/list/table.rs]
 
 en: Status
-de:
+de: Status
 
 en: Read
-de:
+de: Lesen
 
 en: Write
-de:
+de: Schreiben
 
 en: GPU mem
-de:
+de: GPU-Speicher
 
 en: Threads
-de:
+de: Threads
 
 en: Handles
-de:
+de: Handles
 
 en: User
-de:
+de: Benutzer
 
 en: Admin
-de:
+de: Admin
 
 en: Since
-de:
+de: Seit
 
 en: Path
-de:
+de: Pfad
 
 en: Disk read
-de:
+de: Datenträger lesen
 
 en: Disk write
-de:
+de: Datenträger schreiben
 
 en: Graphics memory
-de:
+de: Grafikspeicher
 
 en: Process ID (PID)
-de:
+de: Prozess-ID (PID)
 
 en: Administrator rights
-de:
+de: Administratorrechte
 
 en: Running since
-de:
+de: Läuft seit
 
 en: Ended
-de:
+de: Beendet
 
 en: Efficiency
-de:
+de: Effizienz
 
 [src/ui/list/table/draw.rs]
 
 en: Administrator
-de:
+de: Administrator
 
 en: Yes
-de:
+de: Ja
 
 en: Dec 28 88:88
-de:
+de: 28. Dez 88:88
 
 en: Realtime
-de:
+de: Echtzeit
 
 en: No
-de:
+de: Nein
 
 en: Choose the columns
-de:
+de: Spalten wählen
 
 en: Fit {column}
-de:
+de: {column} anpassen
 
 en: Standard columns
-de:
+de: Standardspalten
 
 en: Count what an app started as part of it
 de:
