@@ -562,7 +562,7 @@ mod tests {
 
     #[test]
     fn the_ids_of_the_card_are_its_own() {
-        assert!(PICKS + 4 * STEP < OF + CARD_ID_STEP && OF > CARD_IDS);
+        const { assert!(PICKS + 4 * STEP < OF + CARD_ID_STEP && OF > CARD_IDS) };
         for rule in KINDS.map(|of| Auto {
             of,
             limit: limits(of)[1],
