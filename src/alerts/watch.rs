@@ -29,6 +29,7 @@ const HANGS: i64 = 15;
 /// Seconds it must react again until that is over.
 const REACTS: i64 = 3;
 const HOUR: i64 = 3600;
+const LATE: i64 = 600;
 /// Limits where the user has set none, in 0.1 °C: processor, graphics card, disk. Makers let their
 /// parts reach nearly this and slow them down there.
 const LIMITS: [(&str, u64); 3] = [
@@ -459,7 +460,8 @@ impl Watch {
         if !due || waits || !shared.recording.load(Relaxed) {
             return;
         }
-        let to = (from + DAY).min(t);
+        // The newest rows of 5 minutes are not made yet.
+        let to = (from + DAY).min(t - LATE);
         self.asked = Some(to);
         let hourly = self.rules.ready;
         if hourly {

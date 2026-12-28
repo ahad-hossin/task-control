@@ -826,6 +826,63 @@ fn unsafe_is_remembered_for_the_file() {
     let last = all(db, NOW).remove(0).id;
     store::decide(db, last, FlagState::Kept, Some(Act::Normal), NOW).unwrap();
     assert!(put_one(db, &of(None), NOW).unwrap().is_some());
+
+    // One that was found while it ran has the file that the history knows.
+    db.execute(
+        "INSERT INTO app(id,path,first_seen,sha256) VALUES(5,'C:\\r.exe',1,?1)",
+        [[9u8; 32]],
+    )
+    .unwrap();
+    let mut runs = found(Cause::Unsafe, r"C:\r.exe", NOW);
+    (runs.app, runs.path) = (Some(5), Some(r"C:\r.exe".into()));
+    let id = put_one(db, &runs, NOW).unwrap().unwrap();
+    store::decide(db, id, FlagState::Kept, Some(Act::Normal), NOW).unwrap();
+    assert_eq!(put_one(db, &runs, NOW).unwrap(), None);
+    db.execute("UPDATE app SET sha256=zeroblob(32) WHERE id=5", [])
+        .unwrap();
+    assert!(put_one(db, &runs, NOW).unwrap().is_some());
+}
+
+#[test]
+fn an_unsigned_file_that_starts_with_windows_is_told_once_it_was_read() {
+    let (shared, dir, thread) = test_writer("alerts-startup");
+    let path = dir.join("tc starts.exe");
+    std::fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+    let ev = |path: &str| Event {
+        kind: Kind::StartupAdded,
+        who: Who::Nobody,
+        key: format!("RunUser\\{path}"),
+        subject: "Starts".into(),
+        detail: format!("Command: \"{path}\" /tray\nPlace: Registry"),
+        ..crash_of("x")
+    };
+    // One of Windows itself, which is signed, one that is not there, and the new one.
+    record(
+        &shared,
+        ev(&format!(
+            r"{}\System32\where.exe",
+            crate::apps::windows_dir()
+        )),
+    );
+    record(&shared, ev(r"C:\nowhere\at all.exe"));
+    record(&shared, ev(path.to_str().unwrap()));
+    let begun = Instant::now();
+    let told = loop {
+        let told = on_db(&shared, |db| list(db).unwrap()).unwrap();
+        if !told.is_empty() || begun.elapsed().as_secs() > 60 {
+            break told;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(told.len(), 1, "{told:?}");
+    let a = &told[0];
+    assert_eq!((a.cause, a.path.as_deref()), (Cause::Unsafe, path.to_str()));
+    assert!(a.app.is_some() && a.event.is_some());
+    assert_eq!(a.acts(), [Act::Disable, Act::End, Act::Normal]);
+    assert!(a.why().starts_with("It starts together with Windows"));
+    shared.writer.get().unwrap().send(WriterMsg::Stop).unwrap();
+    thread.join().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

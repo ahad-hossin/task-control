@@ -134,6 +134,14 @@ struct Known {
 /// The ID, if it is a new alert.
 pub(super) fn put_one(db: &Connection, f: &Found, now: i64) -> Result<Option<i64>> {
     let cause = f.cause as i64;
+    let mut f = f.clone();
+    if let (Cause::Unsafe, None, Some(app)) = (f.cause, f.sha256, f.app) {
+        // As the history knows the file, or "Keep" could not be remembered.
+        let sql = "SELECT sha256 FROM app WHERE id=?1";
+        let known = db.query_row(sql, [app], |r| r.get(0)).optional()?;
+        f.sha256 = known.flatten();
+    }
+    let f = &f;
     if f.n > 0 && f.cause.remembered() && normal(db, f)? {
         return Ok(None);
     }
