@@ -591,8 +591,8 @@ fn a_session_that_cannot_start_is_said() {
 // ----- What was recorded -----
 
 /// Minutes with frames of app 7 at `ts`, each with `fps`, beside a program that is no game.
-fn recorded(dir: &str, ts: &[(i64, u64)]) -> crate::db::Db {
-    let (db, _) = crate::db::open(&test_dir(dir)).unwrap();
+fn recorded(dir: &std::path::Path, ts: &[(i64, u64)]) -> crate::db::Db {
+    let (db, _) = crate::db::open(dir).unwrap();
     let mut db = db.unwrap();
     let rows: Vec<Row> = ts
         .iter()
@@ -640,7 +640,8 @@ fn the_last_hour_of_play() {
     });
     let after = (100..160).map(|i| (t0 + 86_400 + i * 60, 0));
     let all: Vec<_> = first.chain(second).chain(after).collect();
-    let mut db = recorded("frames-history", &all);
+    let dir = test_dir("frames-history");
+    let mut db = recorded(&dir, &all);
     let now = t0 + 86_400 + 160 * 60;
     let pts = history(db.conn(), 7, now).unwrap();
     assert_eq!(pts.len(), 60);
@@ -656,6 +657,8 @@ fn the_last_hour_of_play() {
     assert_eq!((pts.len(), pts[0].fps), (40, 30.0));
     assert!(history(db.conn(), 3, now).unwrap().is_empty());
     assert!(history(db.conn(), 99, now).unwrap().is_empty());
+    db.close_clean();
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// An app that was never played is looked for in every row there may be.
@@ -663,7 +666,8 @@ fn the_last_hour_of_play() {
 #[ignore = "speed measurement; run in a release build"]
 fn bench_history_without_play() {
     let t0 = 1_800_000_000;
-    let (db, _) = crate::db::open(&test_dir("frames-bench")).unwrap();
+    let dir = test_dir("frames-bench");
+    let (db, _) = crate::db::open(&dir).unwrap();
     let mut db = db.unwrap();
     let mut entries = Vec::new();
     for id in 1..150 {
@@ -689,6 +693,8 @@ fn bench_history_without_play() {
     let begin = Instant::now();
     assert!(history(db.conn(), 7, i64::MAX).unwrap().is_empty());
     println!("{:?}", begin.elapsed());
+    db.close_clean();
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 // ----- With administrator rights: cargo test --lib admin_ -- --ignored --test-threads=1 -----

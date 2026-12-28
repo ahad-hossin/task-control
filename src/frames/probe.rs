@@ -264,6 +264,7 @@ mod tests {
         let dir = crate::recorder::test_dir("frames-save");
         assert!(save(&dir, "x").is_err());
         assert!(!dir.join(FILE).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
