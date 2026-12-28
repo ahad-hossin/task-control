@@ -42,7 +42,7 @@ Admin Lock, battery monitoring.
 - **CPU cores for an app:** limit an app to chosen logical processors, optionally kept each time it starts.
 - **Memory dump:** save a process's memory to a file. The file may hold passwords, so the program warns first.
 
-The app makes no network requests unless the user turns on updates (section 19).
+The app makes no network requests unless the user lets it look for updates; the setup asks (section 19).
 
 ## 3. Structure
 
@@ -438,11 +438,13 @@ fields without rewriting old history.
 
 ## 19. Updates
 
-Updates are not available until the first release: the program carries no key and no address yet, so it
-never asks the network. Making the keys and the public place for releases comes before it.
+Until the first release is published, GitHub answers 404, and the program says "No new version is published."
 
-**What is asked.** Updates are off until the user turns them on, and only the installed copy takes them. It
-looks once a day; only "no connection" is tried again after an hour. A new version is stored and named in one
+**What is asked.** Updates are off until the user turns them on, and only the installed copy takes them. The
+first setup recommends them together with the installation; nothing is asked before its last step, and
+skipping it leaves them off. It looks once a day; only "no connection" is tried again after an hour. "Check
+now", in Settings and in About, looks once, also while updates are off, and leaves them off. While a new
+version is offered, Settings has a dot in the rail. A new version is stored and named in one
 tray message. Nothing is downloaded before the user asks for it. A release is two fixed files in the releases of
 a public GitHub repository that holds only the finished program: `update.txt` and `taskcontrol.exe`. GitHub
 sees the internet address of the PC, and nothing else: no version and no ID.

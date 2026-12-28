@@ -13,10 +13,10 @@ version to the next has not been tried yet.
 - Estimate electricity use and cost per app
 - Replace Windows Task Manager, if you choose to
 
-It makes no network requests unless you turn on updates. History stays on your PC.
+It makes no network requests unless you let it look for updates; the setup asks. History stays on your PC.
 
-Updates are off until you turn them on in Settings. Only a version signed with one of the two keys of this
-project is installed.
+You can also look once with "Check now", in Settings or in About, which leaves the daily look off. Only a
+version signed with one of the two keys of this project is installed.
 
 ## Targets
 
