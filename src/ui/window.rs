@@ -2468,11 +2468,13 @@ fn title_glyph(g: &mut Gfx, id: u32, mid: (f32, f32), zoomed: bool, scale: f32, 
     }
 }
 
-/// 2 px outline around the focused widget, kept inside the window. In a menu row it goes inside.
-fn focus_ring(g: &mut Gfx, w: &Widget, win: (f32, f32), t: &Theme) {
+/// 2 px outline around the focused widget, kept inside the window. In a row of a menu or a list
+/// it goes inside, or it would lie on the rows beside it.
+pub(super) fn focus_ring(g: &mut Gfx, w: &Widget, win: (f32, f32), t: &Theme) {
     let row = w.role == Role::MenuItem;
     let out = match w.role {
         Role::MenuItem => -3.0,
+        Role::ListItem => -1.0,
         // Its corners are not round, so the outline keeps away from them.
         Role::Switch => 4.0,
         _ => 2.0,
@@ -2483,6 +2485,8 @@ fn focus_ring(g: &mut Gfx, w: &Widget, win: (f32, f32), t: &Theme) {
     let r = rect(x0, y0, x1 - x0, y1 - y0);
     let radius = if row {
         4.0
+    } else if w.role == Role::ListItem {
+        6.0
     } else if r.h <= 40.0 && w.role != Role::Switch {
         r.h / 2.0
     } else {

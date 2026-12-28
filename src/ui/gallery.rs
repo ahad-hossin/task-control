@@ -253,6 +253,8 @@ pub struct Front {
     pub hot: Option<u32>,
     pub menu: Option<Menu>,
     pub dialog: Option<Dialog>,
+    /// What the keyboard is on.
+    pub focus: Option<u32>,
 }
 
 /// A screen, and a panel beside it, in a window as `window.rs` draws it.
@@ -370,6 +372,10 @@ pub fn frame_with(
         if let Some(menu) = ui.menu.take() {
             menu.draw(&mut g, &mut ui, (w, h), t);
             ui.menu = Some(menu);
+        }
+        let focus = ui.widgets.iter().find(|w| Some(w.id) == front.focus);
+        if let Some(at) = focus {
+            crate::ui::window::focus_ring(&mut g, at, (w, h), t);
         }
         if let Some(dialog) = &front.dialog {
             dialog.draw(&mut g, &mut ui, (w, h), false, t);

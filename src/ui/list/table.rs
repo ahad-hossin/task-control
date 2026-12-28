@@ -474,7 +474,7 @@ pub struct State {
     /// A column whose head has just got the focus is scrolled into view.
     reveal: Option<Col>,
     /// The menu of columns is wanted, for this column and at this place.
-    menu: Option<(Option<Col>, Rect)>,
+    menu: Option<(Option<Col>, Option<Rect>)>,
     menu_col: Option<Col>,
     /// This column gets the width of what is in it.
     fit: Option<Col>,
@@ -1075,7 +1075,7 @@ pub(super) fn on_event(m: &mut Monitor, ev: &Event) -> Option<bool> {
             Some(true)
         }
         Event::Action(COLUMNS) => {
-            m.list.table.menu = Some((None, Rect::default()));
+            m.list.table.menu = Some((None, None));
             Some(true)
         }
         Event::Action(STANDARD) => {
@@ -1113,7 +1113,13 @@ pub(super) fn on_event(m: &mut Monitor, ev: &Event) -> Option<bool> {
         Event::Context { id, x, y } => {
             let at = rect(x, y, 0.0, 0.0);
             if let Some(col) = col_at(HEAD, id).or(col_at(GRIP, id)) {
-                m.list.table.menu = Some((Some(col), at));
+                m.list.table.menu = Some((Some(col), Some(at)));
+                return Some(true);
+            }
+            // Beside the names of the columns too, as in every list of Windows.
+            let head = m.list.table.head;
+            if id == 0 && inside(head, x, y) {
+                m.list.table.menu = Some((None, Some(at)));
                 return Some(true);
             }
             let app = app_of(id)?;
