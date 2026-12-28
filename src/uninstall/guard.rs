@@ -105,6 +105,7 @@ pub struct World {
     pub(super) others: Vec<PathBuf>,
     /// Files of running programs and of services.
     pub(super) busy: Vec<PathBuf>,
+    pub(super) named: Vec<Named>,
     /// Makers of the other apps, folded.
     pub(super) makers: Vec<String>,
     /// The app that goes: what its entry says.
@@ -118,6 +119,7 @@ pub struct World {
     /// The folder of the desktop user, `C:\Users\name`.
     pub(super) profile: Option<PathBuf>,
     pub(super) product: String,
+    pub(super) own: Named,
     pub(super) maker: Vec<String>,
     /// Of a removed Store app that no other package of it needs.
     pub(super) family: Option<String>,
@@ -143,6 +145,60 @@ fn product(name: &str) -> String {
     let mut words = name.split_whitespace();
     let first = words.next().unwrap_or_default().to_string();
     fold(&words.take_while(version).fold(first, |a, b| a + b))
+}
+
+/// How another app, or the one that goes, can be called on disk and in the registry.
+#[derive(Clone, Default, Debug)]
+pub(super) struct Named {
+    makers: Vec<String>,
+    /// The words of its name before a version or a bracket, folded.
+    words: Vec<String>,
+    /// The same without the maker's words at the start: "Chrome" of "Google Chrome".
+    short: Vec<String>,
+    /// With the maker, for `Google\Chrome`, and without.
+    full: Vec<String>,
+    bare: Vec<String>,
+}
+
+impl Named {
+    pub fn new(name: &str, publisher: &str) -> Named {
+        let plain = name.split('(').next().unwrap_or_default();
+        let plain = if fold(plain).is_empty() { name } else { plain };
+        let all: Vec<&str> = plain
+            .split_whitespace()
+            .filter(|w| !fold(w).is_empty())
+            .collect();
+        let version = |word: &str| {
+            let word = word.trim_start_matches(['v', 'V']);
+            word.is_empty() || word.starts_with(|c: char| c.is_ascii_digit())
+        };
+        let end = all.iter().skip(1).position(|w| version(w));
+        let end = end.map_or(all.len(), |at| at + 1);
+        let all: Vec<String> = all.into_iter().map(fold).collect();
+        let maker: Vec<String> = publisher.split_whitespace().map(fold).collect();
+        // Not all of it: a maker can have an app of its own name.
+        let start = all[..end].iter().take(end.saturating_sub(1));
+        let start = start.take_while(|w| maker.contains(w)).count();
+        let mut named = Named {
+            makers: makers(publisher),
+            words: all[..end].to_vec(),
+            short: all[start..end].to_vec(),
+            full: vec![fold(name), product(name), all.concat(), all[..end].concat()],
+            bare: vec![all[start..].concat(), all[start..end].concat()],
+        };
+        for list in [&mut named.full, &mut named.bare] {
+            list.retain(|n| !n.is_empty());
+        }
+        named
+    }
+
+    /// `other` is this app too: beside it for another user, in another version, or in another
+    /// edition ("Mozilla Firefox ESR"). They share their data, whatever that is called.
+    pub fn is_also(&self, other: &Named) -> bool {
+        let makers = self.makers.iter().any(|m| other.makers.contains(m));
+        !self.words.is_empty()
+            && (self.words == other.words || makers && other.short.starts_with(&self.short))
+    }
 }
 
 /// The names under which a maker may have folders and keys, folded: all of it without its legal
@@ -399,6 +455,7 @@ impl World {
             folder: app.folder.clone(),
             entry: app.entry(sid),
             product: product(&app.name),
+            own: Named::new(&app.name, &app.publisher),
             maker,
             env,
             user_env,
@@ -523,15 +580,35 @@ impl World {
         self.names_allow(&names, own, &empty)
     }
 
+    /// Whether the app is installed another time, for example in another version.
+    pub(super) fn is_twice(&self) -> bool {
+        self.named.iter().any(|other| self.own.is_also(other))
+    }
+
+    /// Whether the last of these names is that of another app, alone or behind its maker's.
+    fn is_of_others(&self, names: &[String]) -> bool {
+        let Some(last) = names.last().map(|n| fold(n)) else {
+            return false;
+        };
+        let above = names.len().checked_sub(2).map(|i| fold(&names[i]));
+        let joined = above.as_ref().map(|a| format!("{a}{last}"));
+        // The rules for a maker's folder are others.
+        let maker = above.is_none() && self.maker.contains(&last);
+        let ours = above.is_some_and(|a| self.maker.contains(&a));
+        self.named.iter().any(|o| {
+            // "Reader" in the folder of our maker is not the reader of another one.
+            let foreign = ours && !o.makers.iter().any(|m| self.maker.contains(m));
+            (o.full.contains(&last) && !maker)
+                || joined.as_ref().is_some_and(|j| o.full.contains(j))
+                || (o.bare.contains(&last) && !foreign && !maker)
+        })
+    }
+
     /// The rules about names, for folders and keys. `names`: those below the place.
     fn names_allow(&self, names: &[String], own: bool, empty: &dyn Fn() -> bool) -> Yes {
         let last = fold(names.last().ok_or(SHARED)?);
-        if !own
-            && self
-                .names
-                .iter()
-                .any(|n| product(n) == last || fold(n) == last)
-        {
+        // What an app has beside its own folder is shared with every other one of that name.
+        if !own && (self.is_twice() || (1..=names.len()).any(|n| self.is_of_others(&names[..n]))) {
             return Err(OTHER);
         }
         if names.len() == 1 {
@@ -586,10 +663,7 @@ impl World {
         let empty = || inside.is_empty();
         self.names_allow(&names, false, &empty)?;
         // A maker's key, whoever that is, with a key of another app.
-        let other = |n: &String| {
-            let n = fold(n);
-            self.names.iter().any(|o| product(o) == n || fold(o) == n)
-        };
+        let other = |n: &String| self.is_of_others(&[&names[..], &[n.clone()]].concat());
         if inside.iter().any(other) {
             return Err(OTHER);
         }
@@ -920,12 +994,16 @@ impl World {
                 let Some(name) = text("DisplayName")?.filter(|n| !n.trim().is_empty()) else {
                     continue;
                 };
-                self.names.push(name);
-                self.makers
-                    .extend(makers(&text("Publisher")?.unwrap_or_default()));
+                self.add_name(name, &text("Publisher")?.unwrap_or_default());
             }
         }
         Ok(())
+    }
+
+    fn add_name(&mut self, name: String, publisher: &str) {
+        self.named.push(Named::new(&name, publisher));
+        self.makers.extend(makers(publisher));
+        self.names.push(name);
     }
 
     fn read_packages(&mut self, desk: &Desk, app: &App) -> Done {
@@ -965,8 +1043,10 @@ impl World {
                 // Without it the name for programs: `Maker.App`.
                 let name = name.ok().filter(|n| !n.is_empty());
                 let id = id.Name().map_err(failed)?.to_string_lossy();
-                self.names
-                    .push(name.unwrap_or_else(|| id.rsplit('.').next().unwrap_or_default().into()));
+                let name = name.unwrap_or_else(|| id.rsplit('.').next().unwrap_or_default().into());
+                let maker = package.PublisherDisplayName().unwrap_or_default();
+                self.named.push(Named::new(&name, &maker.to_string_lossy()));
+                self.names.push(name);
             }
         }
         Ok(())
@@ -1052,8 +1132,7 @@ impl World {
 
     /// Another app that is installed.
     pub(super) fn add_other(&mut self, name: &str, publisher: &str, folder: Option<PathBuf>) {
-        self.names.push(name.into());
-        self.makers.extend(makers(publisher));
+        self.add_name(name.into(), publisher);
         self.others.extend(folder);
     }
 }
@@ -1512,6 +1591,122 @@ pub(super) mod tests {
         assert_eq!(w.may_offer(&maker), YES);
         w.add_other("Something", "ACME GmbH", None);
         assert_eq!(w.may_offer(&maker), Err(OTHER));
+    }
+
+    /// Data that two installed apps share is not offered when one of them goes.
+    #[test]
+    fn the_same_app_twice() {
+        let dir = Dir::new("twice");
+        let of = |name: &str, publisher: &str, others: &[(&str, &str)]| {
+            let mut a = app(Origin::Machine, name, None);
+            a.publisher = publisher.into();
+            let mut w = World::test(&dir.0, &a);
+            for (name, publisher) in others {
+                w.add_other(name, publisher, None);
+            }
+            w
+        };
+        let chrome = ("Google Chrome", "Google LLC");
+        let firefox = ("Mozilla Firefox (x64 en-US)", "Mozilla");
+        for (gone, others, path, want) in [
+            // For one user and for all.
+            (chrome, &[chrome][..], r"Local\Google\Chrome", Err(OTHER)),
+            (chrome, &[chrome], r"Local\Chrome", Err(OTHER)),
+            (
+                chrome,
+                &[chrome],
+                r"Local\CrashDumps\chrome.exe.1.dmp",
+                Err(OTHER),
+            ),
+            (chrome, &[], r"Local\Google\Chrome", YES),
+            // Another app of the maker goes.
+            (
+                ("Google Drive", "Google LLC"),
+                &[chrome],
+                r"Local\Google\Chrome",
+                Err(OTHER),
+            ),
+            (
+                ("Google Drive", "Google LLC"),
+                &[chrome],
+                r"Local\Chrome",
+                Err(OTHER),
+            ),
+            (
+                ("Google Drive", "Google LLC"),
+                &[chrome],
+                r"Local\Google\Drive",
+                YES,
+            ),
+            (
+                ("Mozilla Thunderbird", "Mozilla"),
+                &[firefox],
+                r"Roaming\Mozilla\Firefox",
+                Err(OTHER),
+            ),
+            (
+                ("Mozilla Thunderbird", "Mozilla"),
+                &[firefox],
+                r"Roaming\Mozilla\Firefox\Profiles",
+                Err(OTHER),
+            ),
+            // Versions and editions.
+            (
+                ("Autodesk AutoCAD 2024", "Autodesk, Inc."),
+                &[("Autodesk AutoCAD 2025", "Autodesk")],
+                r"Roaming\Autodesk\AutoCAD",
+                Err(OTHER),
+            ),
+            (
+                firefox,
+                &[("Mozilla Firefox ESR (x64 de)", "Mozilla")],
+                r"Roaming\Mozilla\Firefox",
+                Err(OTHER),
+            ),
+            // Another maker's app of a similar kind says nothing about ours.
+            (
+                ("Foxit Reader", "Foxit"),
+                &[("Adobe Reader", "Adobe Inc.")],
+                r"Roaming\Foxit\Reader",
+                YES,
+            ),
+            (
+                ("Foxit Reader", "Foxit"),
+                &[("Adobe Reader", "Adobe Inc.")],
+                r"Roaming\Reader",
+                Err(OTHER),
+            ),
+            (
+                ("Foxit Reader", "Foxit"),
+                &[("Adobe Reader", "Adobe Inc.")],
+                r"Roaming\Foxit Reader",
+                YES,
+            ),
+        ] {
+            let path = if path.ends_with(".dmp") {
+                dir.file(path)
+            } else {
+                dir.folder(path)
+            };
+            let w = of(gone.0, gone.1, others);
+            assert_eq!(w.may_offer(&path), want, "{gone:?} {path:?}");
+        }
+        // The same for keys.
+        let lab = Lab::new("Twice");
+        let name = lab.top.rsplit_once('\\').unwrap().1;
+        let both = format!("TaskControlTest {}", name.replace(' ', "x"));
+        let mut mine = app(Origin::User, &both, None);
+        mine.publisher = "TaskControlTest".into();
+        let key = format!(r"Software\TaskControlTest\{}", name.replace(' ', "x"));
+        reg::create(Root::User, &key, false).unwrap();
+        let mut w = World::test(&dir.0, &mine);
+        let alone = w.may_offer_key(&lab.hive, &key);
+        w.add_other(&both, "TaskControlTest", None);
+        let twice = w.may_offer_key(&lab.hive, &key);
+        w.own = Named::new("Else", "TaskControlTest");
+        let other = w.may_offer_key(&lab.hive, &key);
+        keys::delete(&lab.hive, &key).unwrap();
+        assert_eq!((alone, twice, other), (YES, Err(OTHER), Err(OTHER)));
     }
 
     #[test]

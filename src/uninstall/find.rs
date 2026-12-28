@@ -10,7 +10,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::guard::{is_gone, Place, World};
+use super::guard::{is_gone, Named, Place, World};
 use super::{list, App, Class, Find, Hive, Notes, Origin, What};
 use crate::facts::{self, Sign};
 use crate::reg::{self, Root};
@@ -543,14 +543,30 @@ fn search_with(
         s.package(world);
     } else {
         s.installed(world);
-        s.folders(world);
-        s.keys();
-        s.dumps(world);
+        if s.is_twice(world) {
+            s.miss(format!(
+                "what another installation of {} uses too",
+                app.name
+            ));
+        } else {
+            s.folders(world);
+            s.keys();
+            s.dumps(world);
+        }
     }
     s.finish(may)
 }
 
 impl Search<'_> {
+    /// The app is still there in another version or for another user: then nothing that is found by
+    /// its name is only the one's that goes.
+    fn is_twice(&self, world: &World) -> bool {
+        let own = Named::new(&self.app.name, &self.app.publisher);
+        let others = self.pc.apps.iter().filter(|a| a.id != self.app.id);
+        let mut others = others.map(|a| Named::new(&a.name, &a.publisher));
+        world.is_twice() || others.any(|other| own.is_also(&other))
+    }
+
     /// Whether another installed app is there, or in it, or around it.
     fn shared(&self, folder: &Path) -> bool {
         let others = self.pc.apps.iter().filter(|a| a.id != self.app.id);
@@ -1231,15 +1247,12 @@ mod tests {
         );
     }
 
-    /// Another app of the same name, such as another version beside it.
+    /// Another version beside it: only its own folder.
     #[test]
-    fn a_shared_name_is_never_sure() {
+    fn nothing_shared_is_offered() {
         let mut t = Tree::new("shared");
-        let a = app("Foobar 2", "Acme", None);
-        let a = App {
-            name: "Foobar 2.0".into(),
-            ..a
-        };
+        let folder = t.dir(r"pf\Foobar 2");
+        let a = app("Foobar 2.0", "Acme", Some(folder));
         let other = app("Foobar 3.0", "Acme", None);
         t.dir(r"roaming\Foobar");
         t.dir(r"local\Acme\Foobar");
@@ -1247,11 +1260,12 @@ mod tests {
         let pc = t.pc(vec![other], Vec::new());
         assert_eq!(
             t.finds(&note_with(&a, &pc), &pc),
-            want(&[
-                (r"roaming\Foobar", false),
-                (r"local\Acme\Foobar", false),
-                ("SOFTWARE\\Foobar", false),
-            ])
+            want(&[(r"pf\Foobar 2", false)])
+        );
+        let (_, notes) = search_with(&note_with(&a, &pc), &t.world, &pc, &|_| true);
+        assert_eq!(
+            notes.not_searched,
+            ["what another installation of Foobar 2.0 uses too"]
         );
     }
 
