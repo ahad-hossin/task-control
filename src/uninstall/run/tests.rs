@@ -285,6 +285,24 @@ fn packages_of_a_user_can_be_asked_for() {
     assert_eq!(is_listed(&Desk::read().unwrap(), &app), Ok(false));
 }
 
+/// Only reads.
+#[test]
+fn the_entries_of_this_pc_are_what_they_were() {
+    let desk = Desk::read().unwrap();
+    for app in list::registry(&desk).unwrap() {
+        let (now, then) = (listed(&desk, &app), listed(&desk, &app));
+        let now = now.unwrap_or_else(|e| panic!("{e}"));
+        assert!(!now.entry.is_empty() && now.is_still(&then.unwrap()));
+        assert!(!now.is_still(&Listed {
+            entry: "x".into(),
+            ..now.clone()
+        }));
+        assert!(now.gone || app.how != How::Missing);
+    }
+    let none = app(Origin::Machine, "No such app", None);
+    assert_eq!(listed(&desk, &none), Ok(Listed::default()));
+}
+
 // ----- Only on GitHub -----
 
 #[test]
@@ -414,10 +432,20 @@ fn admin_an_uninstaller_that_leaves_its_entry() {
         panic!("{found:?}");
     };
     assert!(why.contains("code 5") && !cancelled);
+    let command = |c: &str| reg::set_text(Root::User, &entry.1, "UninstallString", c).unwrap();
+    let How::Command(uninstaller) = &entry.0.how else {
+        unreachable!()
+    };
+    command(uninstaller);
+    let before = listed(&desk, &entry.0).unwrap();
+    assert!(!before.is_left());
     // Its uninstaller is gone: then the entry is only a leftover.
     std::fs::remove_file(dir.0.join("app/uninstall.exe")).unwrap();
     let found = verdict(&desk, &entry.0, ended).unwrap();
     assert!(matches!(found, Verdict::Gone { .. }));
+    let left = listed(&desk, &entry.0).unwrap();
+    assert!(left.is_left() && before.is_still(&left));
+    assert!(!left.is_still(&before), "it is installed again");
 
     // One of the machine asks. Nobody may answer here, so the helper stops before the question.
     let dir = Dir::new("asks");

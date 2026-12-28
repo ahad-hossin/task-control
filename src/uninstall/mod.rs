@@ -26,7 +26,7 @@ use crate::ui::{fmt, WM_QUERY_DONE};
 
 use find::Traces;
 use guard::World;
-use run::{Desk, Ended, Verdict};
+use run::{Desk, Ended, Listed, Verdict};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Origin {
@@ -191,6 +191,8 @@ pub(crate) struct Ctl {
     /// shortcut: one that nobody waits for stays here until the program ends. Watch it further if
     /// people miss removing such an app without its uninstaller.
     running: Mutex<Vec<String>>,
+    /// What the list of apps had of the app when it was last seen to be gone, or to have stayed.
+    left: Mutex<Option<Listed>>,
     forced: AtomicBool,
     /// When the app was gone, so that both writes of its event are one.
     gone: AtomicI64,
@@ -203,6 +205,7 @@ trait Hands: Send + 'static {
     fn note(&self, app: &App, world: &World) -> Traces;
     fn uninstall(&self, desk: &Desk, app: &App, stop: &AtomicBool) -> Result<Ended, String>;
     fn verdict(&self, desk: &Desk, app: &App, ended: Ended) -> Result<Verdict, String>;
+    fn listed(&self, desk: &Desk, app: &App) -> Result<Listed, String>;
     fn search(&self, traces: &Traces, world: &World) -> (Vec<Find>, Notes);
     /// Paths that Windows removes or moves at the next restart.
     fn pending(&self) -> Vec<PathBuf>;
@@ -211,6 +214,7 @@ trait Hands: Send + 'static {
         desk: &Desk,
         app: &App,
         ticked: &[What],
+        again: &dyn Fn() -> Result<(), String>,
         progress: &mut dyn FnMut(u32, u32) -> bool,
     ) -> Outcome;
 }
@@ -238,6 +242,10 @@ impl Hands for Real {
         run::verdict(desk, app, ended)
     }
 
+    fn listed(&self, desk: &Desk, app: &App) -> Result<Listed, String> {
+        run::listed(desk, app)
+    }
+
     fn search(&self, traces: &Traces, world: &World) -> (Vec<Find>, Notes) {
         find::search(traces, world)
     }
@@ -255,9 +263,10 @@ impl Hands for Real {
         desk: &Desk,
         app: &App,
         ticked: &[What],
+        again: &dyn Fn() -> Result<(), String>,
         progress: &mut dyn FnMut(u32, u32) -> bool,
     ) -> Outcome {
-        remove::remove(desk, app, ticked, progress)
+        remove::remove(desk, app, ticked, again, progress)
     }
 }
 
@@ -300,6 +309,9 @@ fn begin_with(s: &Arc<Shared>, app: App, forced: bool, hands: impl Hands) -> Res
         ctl.no_force.store(false, SeqCst);
         ctl.forced.store(forced, SeqCst);
         ctl.gone.store(0, SeqCst);
+        if !failed {
+            *lock(&ctl.left) = None;
+        }
         number = ctl.flow.fetch_add(1, SeqCst) + 1;
         *flow = Some(Flow {
             app: app.clone(),
@@ -344,6 +356,17 @@ fn set(s: &Shared, number: u64, step: Step) {
     s.post(WM_QUERY_DONE);
 }
 
+fn keep(s: &Shared, number: u64, left: Option<Listed>) {
+    let _flow = lock(&s.uninstall); // no other begins meanwhile
+    if s.uninstall_ctl.flow.load(SeqCst) == number {
+        *lock(&s.uninstall_ctl.left) = left;
+    }
+}
+
+fn installed_again(app: &App) -> String {
+    format!("{} is installed again.", app.name)
+}
+
 /// False once the flow was dropped or the program ends.
 fn wanted(s: &Shared, number: u64) -> bool {
     s.uninstall_ctl.flow.load(SeqCst) == number && !s.wait_stop(Duration::ZERO)
@@ -358,6 +381,15 @@ fn uninstall_flow(
 ) -> Result<(), String> {
     let ctl = &s.uninstall_ctl;
     let desk = hands.desk()?;
+    let mut left = Listed::default();
+    if forced {
+        // The user saw the app before this, in the list or when its uninstaller had failed.
+        left = hands.listed(&desk, app)?;
+        let before = lock(&ctl.left).clone();
+        if !before.map_or(left.is_left(), |b| b.is_still(&left)) {
+            return Err(installed_again(app));
+        }
+    }
     let traces = hands.note(app, &hands.world(&desk, app));
     if !wanted(s, number) {
         return Ok(());
@@ -381,6 +413,7 @@ fn uninstall_flow(
                 }
                 let runs = lock(&ctl.running).contains(&app.id);
                 ctl.no_force.store(cancelled || runs, SeqCst);
+                keep(s, number, hands.listed(&desk, app).ok());
                 set(s, number, Step::StillInstalled(why));
                 return Ok(());
             }
@@ -391,7 +424,12 @@ fn uninstall_flow(
         if wanted(s, number) {
             ctl.gone.store(t, SeqCst);
         }
+        left = hands.listed(&desk, app)?;
+        if !left.is_left() {
+            return Err(installed_again(app));
+        }
     }
+    keep(s, number, Some(left));
     if !wanted(s, number) {
         return Ok(());
     }
@@ -481,10 +519,29 @@ fn remove_with(s: &Arc<Shared>, mut ticked: Vec<What>, hands: impl Hands) {
     s.post(WM_QUERY_DONE);
     spawn(s, number, move |s| {
         let desk = hands.desk()?;
-        let outcome = hands.remove(&desk, &app, &ticked, &mut |done, of| {
+        let ctl = &s.uninstall_ctl;
+        let again = || {
+            let now = hands.listed(&desk, &app).map_err(|why| {
+                let name = &app.name;
+                format!("It could not be checked whether {name} is installed again. {why}")
+            })?;
+            let mut left = lock(&ctl.left);
+            if !left.as_ref().is_some_and(|l| l.is_still(&now)) {
+                return Err(installed_again(&app));
+            }
+            if now.entry.is_empty() {
+                *left = Some(now);
+            }
+            Ok(())
+        };
+        again()?;
+        let outcome = hands.remove(&desk, &app, &ticked, &again, &mut |done, of| {
             set(s, number, Step::Removing { done, of });
-            !s.uninstall_ctl.stop.load(SeqCst) && wanted(s, number)
+            !ctl.stop.load(SeqCst) && wanted(s, number)
         });
+        if entry_went(&app, &ticked, &outcome) {
+            *lock(&ctl.left) = Some(Listed::default());
+        }
         after(s, &app, &ticked, &outcome);
         set(s, number, Step::Done(outcome));
         Ok(())
@@ -496,17 +553,19 @@ fn after(s: &Arc<Shared>, app: &App, ticked: &[What], outcome: &Outcome) {
     let ctl = &s.uninstall_ctl;
     if ctl.gone.load(SeqCst) != 0 {
         record(s, app, ctl.gone.load(SeqCst), Some(outcome), 0);
-    } else if ctl.forced.load(SeqCst) {
+    } else if ctl.forced.load(SeqCst) && entry_went(app, ticked, outcome) {
         // The app is gone when its own entry is.
-        let entry = ticked.iter().find(|w| match w {
-            What::Key(_, k) => app.entry("").is_some_and(|e| e.1 == *k),
-            _ => false,
-        });
-        if entry.is_some_and(|e| !outcome.kept.iter().any(|k| k.0 == *e)) {
-            ctl.gone.store(unix_now(), SeqCst);
-            record(s, app, ctl.gone.load(SeqCst), Some(outcome), 1);
-        }
+        ctl.gone.store(unix_now(), SeqCst);
+        record(s, app, ctl.gone.load(SeqCst), Some(outcome), 1);
     }
+}
+
+fn entry_went(app: &App, ticked: &[What], outcome: &Outcome) -> bool {
+    let entry = ticked.iter().find(|w| match w {
+        What::Key(_, k) => app.entry("").is_some_and(|e| e.1 == *k),
+        _ => false,
+    });
+    entry.is_some_and(|e| !outcome.kept.iter().any(|k| k.0 == *e))
 }
 
 fn record(s: &Arc<Shared>, app: &App, t: i64, outcome: Option<&Outcome>, n: u32) {
@@ -575,6 +634,7 @@ mod tests {
         verdict: Verdict,
         /// The uninstaller goes on until somebody stops waiting.
         hangs: bool,
+        listed: Arc<Mutex<Result<Listed, String>>>,
         removed: Arc<Mutex<Vec<What>>>,
     }
 
@@ -582,6 +642,7 @@ mod tests {
         Fake {
             verdict,
             hangs: false,
+            listed: Arc::new(Mutex::new(Ok(Listed::default()))),
             removed: Default::default(),
         }
     }
@@ -635,6 +696,10 @@ mod tests {
             Ok(self.verdict.clone())
         }
 
+        fn listed(&self, _: &Desk, _: &App) -> Result<Listed, String> {
+            lock(&self.listed).clone()
+        }
+
         fn search(&self, _: &Traces, _: &World) -> (Vec<Find>, Notes) {
             let finds = [r"C:\a\Foo", r"C:\a\Later", r"C:\a\Kept"].map(folder);
             (finds.into(), Notes::default())
@@ -649,6 +714,7 @@ mod tests {
             _: &Desk,
             _: &App,
             ticked: &[What],
+            _: &dyn Fn() -> Result<(), String>,
             progress: &mut dyn FnMut(u32, u32) -> bool,
         ) -> Outcome {
             progress(0, ticked.len() as u32);
@@ -709,6 +775,111 @@ mod tests {
             rows.map(Result::unwrap).collect()
         })
         .unwrap()
+    }
+
+    /// Uninstalled, or with only its entry left, and then installed again while the page was open.
+    #[test]
+    fn an_app_that_is_installed_again_is_left_alone() {
+        const AGAIN: &str = "Foo is installed again.";
+        let (s, dir, thread) = test_writer("uninstall-again");
+        let has = |entry: &str, gone| {
+            let entry = entry.into();
+            Ok(Listed { entry, gone })
+        };
+        let none = || Ok(Listed::default());
+        let finds = |how, forced, hands: &Fake| {
+            begin_with(&s, app(how), forced, hands.clone()).unwrap();
+            let end = wait(&s, |s| {
+                matches!(
+                    s,
+                    Step::Finds(..) | Step::Failed(_) | Step::StillInstalled(_)
+                )
+            });
+            match end {
+                Step::Finds(all, _) => Ok(all.into_iter().map(|f| f.what).collect::<Vec<_>>()),
+                Step::Failed(why) => Err(why),
+                _ => Ok(Vec::new()),
+            }
+        };
+        // How many went, or why none was tried.
+        let remove = |what: &[What], hands: &Fake| {
+            let before = lock(&hands.removed).len();
+            remove_with(&s, what.to_vec(), hands.clone());
+            match wait(&s, |s| matches!(s, Step::Done(_) | Step::Failed(_))) {
+                Step::Failed(why) => {
+                    assert_eq!(lock(&hands.removed).len(), before);
+                    Err(why)
+                }
+                _ => Ok(lock(&hands.removed).len() - before),
+            }
+        };
+        let x = || How::Command("x".into());
+
+        // (at the end of the uninstaller, when Remove is pressed, what that does)
+        let unknown = "It could not be checked whether Foo is installed again. No.";
+        for (first, then, want) in [
+            (none(), none(), Ok(2)),
+            (none(), has("e", false), Err(AGAIN)),
+            (none(), has("e", true), Err(AGAIN)),
+            (none(), Err("No.".into()), Err(unknown)),
+            // The entry stayed.
+            (has("e", true), has("e", true), Ok(2)),
+            (has("e", true), none(), Ok(2)),
+            (has("e", true), has("e", false), Err(AGAIN)),
+            (has("e", true), has("e2", true), Err(AGAIN)),
+        ] {
+            let hands = fake(gone());
+            *lock(&hands.listed) = first;
+            let found = finds(x(), false, &hands).unwrap();
+            *lock(&hands.listed) = then;
+            assert_eq!(remove(&found, &hands), want.map_err(String::from));
+            close(&s);
+        }
+        // Again there before anything was looked for, or not to be told.
+        let hands = fake(gone());
+        *lock(&hands.listed) = has("e", false);
+        assert_eq!(finds(x(), false, &hands), Err(AGAIN.into()));
+        *lock(&hands.listed) = Err("No.".into());
+        assert_eq!(finds(x(), false, &hands), Err("No.".into()));
+
+        // "Try the rest again".
+        let hands = fake(gone());
+        let found = finds(x(), false, &hands).unwrap();
+        assert_eq!(remove(&found, &hands), Ok(2));
+        *lock(&hands.listed) = has("e", false);
+        assert_eq!(remove(&found, &hands), Err(AGAIN.into()));
+
+        // Without its uninstaller, which was gone in the list and is there by now.
+        let hands = fake(gone());
+        *lock(&hands.listed) = has("e", false);
+        assert_eq!(finds(How::Missing, true, &hands), Err(AGAIN.into()));
+        // Once the entry went, the same one is a new one.
+        *lock(&hands.listed) = has("e", true);
+        let found = finds(How::Missing, true, &hands).unwrap();
+        assert_eq!(remove(&found, &hands), Ok(3));
+        assert_eq!(remove(&found, &hands), Err(AGAIN.into()));
+
+        // Its uninstaller is there and failed.
+        for (then, last, want) in [
+            (has("e", false), has("e", false), Ok(3)),
+            (has("e", false), has("e", true), Ok(3)),
+            (has("e", false), has("e2", false), Err(AGAIN)),
+            (has("e2", false), none(), Err(AGAIN)),
+        ] {
+            let hands = fake(still(false));
+            *lock(&hands.listed) = has("e", false);
+            assert_eq!(finds(x(), false, &hands), Ok(Vec::new()));
+            *lock(&hands.listed) = then;
+            let found = finds(x(), true, &hands);
+            *lock(&hands.listed) = last;
+            let end = found.and_then(|f| remove(&f, &hands));
+            assert_eq!(end, want.map_err(String::from));
+            close(&s);
+        }
+
+        s.writer.get().unwrap().send(WriterMsg::Stop).unwrap();
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

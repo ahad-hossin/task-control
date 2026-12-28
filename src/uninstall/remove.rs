@@ -56,18 +56,21 @@ pub struct Backup {
     pub time: i64,
 }
 
-/// Removes `ticked`, each after another look at whether it may go. `progress` gets how many are
-/// through and of how many; false stops before the next one.
+/// Removes `ticked`, each after another look at whether it may go. `again` fails once the app is
+/// installed again: then nothing more goes. `progress` gets how many are through and of how many;
+/// false stops before the next one.
 pub fn remove(
     desk: &Desk,
     app: &App,
     ticked: &[What],
+    again: &dyn Fn() -> Result<(), String>,
     progress: &mut dyn FnMut(u32, u32) -> bool,
 ) -> Outcome {
     let job = Job {
         desk,
         app,
         look: &|| World::read(desk, app),
+        again,
         save: &|text| save_in(&backup_folder()?, text),
         bin: &|path, ours| to_bin(desk, path, ours),
     };
@@ -87,6 +90,7 @@ struct Job<'a> {
     desk: &'a Desk,
     app: &'a App,
     look: &'a dyn Fn() -> World,
+    again: &'a dyn Fn() -> Done,
     /// Saves registry entries and returns the name of the file.
     save: &'a dyn Fn(&str) -> Done<String>,
     /// Moves a path to the Recycle Bin, with our own rights or those of the user.
@@ -129,6 +133,7 @@ impl Job<'_> {
 
         let of = all.len() as u32;
         let (mut world, mut read) = ((self.look)(), Instant::now());
+        let mut again = Ok(());
         for (i, what) in all.into_iter().enumerate() {
             if !progress(i as u32, of) {
                 out.kept.push((what.clone(), STOPPED.into()));
@@ -136,6 +141,11 @@ impl Job<'_> {
             }
             if read.elapsed() > FRESH {
                 (world, read) = ((self.look)(), Instant::now());
+            }
+            again = again.and_then(|()| (self.again)());
+            if let Err(why) = &again {
+                out.kept.push((what.clone(), why.clone()));
+                continue;
             }
             let done = match what {
                 What::Folder(path) | What::File(path) => self.file(what, path, &world, &mut out),
@@ -987,6 +997,7 @@ pub(super) mod tests {
                 desk: &self.desk,
                 app: &self.app,
                 look: &look,
+                again: &|| Ok(()),
                 save: &|text| save_in(&self.at("bin"), text),
                 bin,
             };
@@ -1100,6 +1111,7 @@ pub(super) mod tests {
             desk: &lab.desk,
             app: &lab.app,
             look: &look,
+            again: &|| Ok(()),
             save: &|_| Err("The disk is full.".into()),
             bin: &|path, _| lab.move_to_bin(path),
         };
@@ -1112,6 +1124,36 @@ pub(super) mod tests {
         let out = lab.run(&[key], &|_| {});
         assert_eq!((out.entries, out.kept.len()), (0, 1));
         assert!(reg::exists(Root::User, &lab.keys.top).unwrap());
+    }
+
+    #[test]
+    fn nothing_more_goes_once_the_app_is_there_again() {
+        let lab = Lab::new("again", Origin::User);
+        let what =
+            ["a", "b", "c"].map(|n| What::Folder(lab.dir.folder(&format!(r"Local\Foo\{n}"))));
+        let asked = std::cell::Cell::new(0);
+        let job = Job {
+            desk: &lab.desk,
+            app: &lab.app,
+            look: &|| World::test(&lab.dir.0, &lab.app),
+            // It is there at the second look only: that is enough.
+            again: &|| {
+                asked.set(asked.get() + 1);
+                let there = asked.get() == 2;
+                if there {
+                    Err("Foo is installed again.".into())
+                } else {
+                    Ok(())
+                }
+            },
+            save: &|text| save_in(&lab.at("bin"), text),
+            bin: &|path, _| lab.move_to_bin(path),
+        };
+        let out = job.run(&what, &mut |_, _| true);
+        assert_eq!(out.files, 1);
+        let kept = |i: usize| (what[i].clone(), "Foo is installed again.".to_string());
+        assert_eq!(out.kept, [kept(1), kept(2)]);
+        assert!(lab.at(r"Local\Foo\c").exists() && !lab.at(r"Local\Foo\a").exists());
     }
 
     #[test]

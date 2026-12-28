@@ -132,17 +132,8 @@ fn app(origin: Origin, key: &str, raw: Raw, env: &Env) -> Option<App> {
     {
         return None;
     }
-    let command = match raw.uninstall.trim() {
-        "" => raw.quiet.trim(),
-        c => c,
-    };
-    let how = if raw.no_remove {
-        How::Refused(NO_REMOVE)
-    } else if raw.msi && is_guid(key) {
-        How::Msi(key.into())
-    } else {
-        how(command, env)
-    };
+    let command = raw.command();
+    let how = how_of(key, &raw, env);
     let icon = icon_file(&raw.icon, env);
     let folder = folder_of(&raw.location, icon.as_deref(), command, env);
     let named = folder
@@ -162,6 +153,31 @@ fn app(origin: Origin, key: &str, raw: Raw, env: &Env) -> Option<App> {
         named,
         how,
     })
+}
+
+impl Raw {
+    fn command(&self) -> &str {
+        match self.uninstall.trim() {
+            "" => self.quiet.trim(),
+            c => c,
+        }
+    }
+}
+
+/// How the app of an entry would go now. `key`: the whole of it, below `root`.
+pub(super) fn how_now(root: Root, key: &str, env: &Env) -> How {
+    let name = key.rsplit('\\').next().unwrap_or_default();
+    how_of(name, &read(root, key), env)
+}
+
+fn how_of(key: &str, raw: &Raw, env: &Env) -> How {
+    if raw.no_remove {
+        How::Refused(NO_REMOVE)
+    } else if raw.msi && is_guid(key) {
+        How::Msi(key.into())
+    } else {
+        how(raw.command(), env)
+    }
 }
 
 fn how(command: &str, env: &Env) -> How {

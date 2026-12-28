@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, SW_SHOWN
 
 use super::command::Env;
 use super::guard::{packages, uninstaller_gone};
-use super::{keys, remove, App, Hive, How, Origin};
+use super::{keys, list, remove, App, Hive, How, Origin, What};
 use crate::apps;
 use crate::launch::{self, Found};
 use crate::model::ProcKey;
@@ -531,12 +531,60 @@ fn is_listed(desk: &Desk, app: &App) -> Result<bool, String> {
     find().map_err(|e| e.message())
 }
 
+/// What the list of apps has of an app at one time, to tell later whether it was installed again.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Listed {
+    /// All of its entry. Empty: it is not in the list.
+    pub(super) entry: String,
+    /// The uninstaller that the entry names is surely gone.
+    pub(super) gone: bool,
+}
+
+impl Listed {
+    /// Nothing is installed: at most the entry stayed.
+    pub fn is_left(&self) -> bool {
+        self.entry.is_empty() || self.gone
+    }
+
+    /// Nothing was installed between this and `now`. An installation with the very same entry shows
+    /// only by an uninstaller that is there again.
+    pub fn is_still(&self, now: &Listed) -> bool {
+        now.entry.is_empty() || now.entry == self.entry && (now.gone || !self.gone)
+    }
+}
+
+pub fn listed(desk: &Desk, app: &App) -> Result<Listed, String> {
+    let Some((hive, key)) = app.entry(&desk.sid) else {
+        let there = is_listed(desk, app)?;
+        return Ok(Listed {
+            entry: there.then(|| app.id.clone()).unwrap_or_default(),
+            gone: false,
+        });
+    };
+    let entry = keys::part(&What::Key(hive.clone(), key.clone()))?;
+    if entry.is_empty() {
+        return Ok(Listed::default());
+    }
+    let (root, key) = match hive {
+        Hive::Machine => (Root::Machine, key),
+        Hive::User(sid) => (Root::Users, format!(r"{sid}\{key}")),
+    };
+    let env = env_of(desk, app)?;
+    let gone = uninstaller_gone(&list::how_now(root, &key, &env), &env);
+    Ok(Listed { entry, gone })
+}
+
+/// What names in the entry of the app mean.
+fn env_of(desk: &Desk, app: &App) -> Result<Env, String> {
+    match app.origin {
+        Origin::User => Env::user(desk),
+        _ => Ok(Env::machine()),
+    }
+}
+
 /// Whether the app is gone, whatever its uninstaller said.
 pub fn verdict(desk: &Desk, app: &App, ended: Ended) -> Result<Verdict, String> {
-    let env = match app.origin {
-        Origin::User => Env::user(desk)?,
-        _ => Env::machine(),
-    };
+    let env = env_of(desk, app)?;
     let there = is_listed(desk, app)? && !uninstaller_gone(&app.how, &env);
     let folder = app.folder.as_deref();
     let waits = folder.is_some_and(|f| leftovers::waits(f).unwrap_or(false));
