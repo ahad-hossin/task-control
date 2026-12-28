@@ -11,9 +11,9 @@ use crate::ui::dialog::Look;
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::kit::{self, edge, faded, font, lit, mix, rect};
 use crate::ui::parts::{self, INDENT, NAME, SMALL, TEXT as BODY};
-use crate::ui::theme::{self, Color, Mode, Theme};
+use crate::ui::theme::{Color, Theme};
 use crate::ui::widgets::{rule, Role, Ui, Widget};
-use crate::ui::{fmt, graph, keys, monitor, power, strip, window};
+use crate::ui::{choices, fmt, graph, keys, monitor, power, strip};
 
 /// Half of the knob on a scale, which stays inside it.
 const KNOB: f32 = 9.0;
@@ -76,7 +76,7 @@ impl Settings {
             let at = rect(r.x, y, r.w, 0.0);
             let end = match row {
                 Row::Theme => self.draw_themes(g, ui, at, t),
-                Row::Accent => self.draw_accents(g, ui, at, t),
+                Row::Accent => choices::accents(g, ui, row.id(MORE), at, t),
                 Row::Tabs => self.draw_tabs(g, ui, at, t),
                 Row::Limits => self.draw_limits(g, ui, at, t),
                 Row::Shortcuts => self.draw_shortcuts(g, ui, at, t),
@@ -126,98 +126,8 @@ impl Settings {
     // --- Look ---
 
     fn draw_themes(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
-        const GAP: f32 = 12.0;
-        let chosen = window::chosen(t).0;
-        let w = ((r.w - 2.0 * GAP) / 3.0).floor();
-        let h = (w * 0.66).round();
-        let of = |mode| {
-            theme::resolve(
-                mode,
-                window::chosen(&theme::resolve(mode, theme::Accent::Teal)).1,
-            )
-        };
-        let (light, dark) = (of(Mode::Light), of(Mode::Dark));
-        for (i, (_, name, mode)) in window::MODES.iter().enumerate() {
-            let id = Row::Theme.id(MORE + i as u32);
-            let at = rect(r.x + i as f32 * (w + GAP), r.y + 3.0, w, h);
-            let heat = ui.heat(id).min(1.0);
-            match mode {
-                Mode::Light => preview(g, at, &light, heat),
-                Mode::Dark => preview(g, at, &dark, heat),
-                Mode::System => {
-                    // By day and by night.
-                    let half = (w / 2.0).round();
-                    for (x, w, theme) in [(at.x, half, &light), (at.x + half, w - half, &dark)] {
-                        g.push_clip(rect(x, at.y, w, at.h));
-                        preview(g, at, theme, heat);
-                        g.pop_clip();
-                    }
-                }
-            }
-            let on = *mode == chosen;
-            let line = match on {
-                true => (t.accent, 2.0),
-                false => (faded(t.text, 0.16 + 0.3 * heat), 1.0),
-            };
-            let out = if on { 3.0 } else { 0.0 };
-            let ring = rect(at.x - out, at.y - out, w + 2.0 * out, h + 2.0 * out);
-            g.rrect(ring, 8.0 + out, None, Some(line));
-            let name = if *mode == Mode::System {
-                "Like Windows"
-            } else {
-                name
-            };
-            let ink = if on { t.text } else { t.text_secondary };
-            let label = rect(at.x, at.y + h + 7.0, w, 20.0);
-            let weight = if on { 600 } else { 400 };
-            g.text(name, label, font(13, weight), ink, Align::Center);
-            let all = rect(at.x, at.y, w, h + 28.0);
-            ui.add(Widget {
-                action: window::THEME + i as u32,
-                selected: on,
-                ..Widget::new(id, Role::Radio, all, format!("Theme: {name}"))
-            });
-        }
-        self.draw_words(g, ui, Row::Theme, (r.x, r.y + h + 34.0, r.w), t)
-    }
-
-    fn draw_accents(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
-        let chosen = window::chosen(t).1;
-        let shade = if t.dark { Mode::Dark } else { Mode::Light };
-        let w = r.w / window::ACCENTS.len() as f32;
-        for (i, (_, name, accent)) in window::ACCENTS.iter().enumerate() {
-            let id = Row::Accent.id(MORE + i as u32);
-            let all = rect(r.x + i as f32 * w, r.y, w, 62.0);
-            let of = theme::resolve(shade, *accent);
-            let on = *accent == chosen;
-            // The dot of the chosen one keeps its distance from the ring.
-            let pick = ui.eased(id, f32::from(u8::from(on)));
-            let size = 30.0 + 3.0 * ui.heat(id).min(1.0) - 4.0 * pick;
-            let mid = (all.x + w / 2.0, all.y + 20.0);
-            let dot = rect(mid.0 - size / 2.0, mid.1 - size / 2.0, size, size);
-            g.rrect(dot, size / 2.0, Some(of.accent), edge(t));
-            if pick > 0.0 {
-                let ring = rect(mid.0 - 18.0, mid.1 - 18.0, 36.0, 36.0);
-                g.rrect(ring, 18.0, None, Some((faded(of.accent, pick), 2.0)));
-                let tick = rect(mid.0 - 8.0, mid.1 - 8.0, 16.0, 16.0);
-                g.icon("check", tick, faded(of.on_accent, pick));
-            }
-            let ink = if on { t.text } else { t.text_secondary };
-            let label = rect(all.x, all.y + 42.0, w, 18.0);
-            g.text(
-                name,
-                label,
-                font(12, if on { 600 } else { 400 }),
-                ink,
-                Align::Center,
-            );
-            ui.add(Widget {
-                action: window::ACCENT + i as u32,
-                selected: on,
-                ..Widget::new(id, Role::Radio, all, format!("Accent color: {name}"))
-            });
-        }
-        r.y + 64.0
+        let y = choices::themes(g, ui, Row::Theme.id(MORE), r, t);
+        self.draw_words(g, ui, Row::Theme, (r.x, y, r.w), t)
     }
 
     /// The tabs as Monitor has them, with what they say now.
@@ -453,59 +363,7 @@ impl Settings {
 
     /// What the price means, with what this PC has used where that is known.
     pub(super) fn example(&self) -> (String, String) {
-        let Some(price) = self.price() else {
-            return (
-                "What does this PC cost?".into(),
-                "Enter the price of one kWh, and you see it here.".into(),
-            );
-        };
-        // 100 W for an hour, in 0.1 J.
-        const USUAL: u64 = 100 * 3600 * 10;
-        let (dj, first) = match self.hour {
-            Some((dj, secs)) => {
-                let hour = (dj as f64 * 3600.0 / f64::from(secs)) as u64;
-                let what = match secs {
-                    3000.. => "At this price the last hour cost about",
-                    _ => "At this price an hour like now costs about",
-                };
-                (hour, what)
-            }
-            None => (USUAL, "A PC that takes 100 W costs about"),
-        };
-        let hour = match self.hour {
-            Some(_) => price.of(dj),
-            None => format!("{} an hour", price.of(dj)),
-        };
-        let month = price.of(dj * 8 * 30);
-        (
-            format!("{first} {hour}."),
-            format!("On for 8 hours a day, that is about {month} a month."),
-        )
-    }
-
-    fn draw_example(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
-        let (first, second) = self.example();
-        let (x, w) = (r.x + 14.0 + INDENT, r.w - 28.0 - INDENT);
-        let h1 = g.paragraph(&first, (0.0, 0.0), w, NAME, None);
-        let h2 = g.paragraph(&second, (0.0, 0.0), w, SMALL, None);
-        let card = rect(r.x, r.y, r.w, h1 + h2 + 30.0);
-        g.rrect(card, 12.0, Some(t.card), edge(t));
-        g.icon("bolt", rect(r.x + 14.0, r.y + 13.0, 20.0, 20.0), t.accent);
-        g.paragraph(&first, (x, r.y + 13.0), w, NAME, Some(t.text));
-        g.paragraph(
-            &second,
-            (x, r.y + 17.0 + h1),
-            w,
-            SMALL,
-            Some(t.text_secondary),
-        );
-        ui.add(Widget::new(
-            EXAMPLE,
-            Role::Text,
-            card,
-            format!("{first} {second}"),
-        ));
-        card.y + card.h
+        choices::example(self.price().as_ref(), self.hour)
     }
 
     // --- Shortcuts ---
@@ -634,7 +492,10 @@ impl Settings {
         let mut y = self.draw_words(g, ui, row, (x, y, w), t);
         match row {
             Row::History => y = self.draw_place(g, ui, rect(x, y, w, 0.0), t),
-            Row::Price => y = self.draw_example(g, ui, rect(at.x, y + 10.0, at.w, 0.0), t),
+            Row::Price => {
+                let at = rect(at.x, y + 10.0, at.w, 0.0);
+                y = choices::draw_example(g, ui, EXAMPLE, at, self.example(), t);
+            }
             _ => {}
         }
         y + 6.0
@@ -701,101 +562,19 @@ impl Settings {
         g.text(f.unit, at, SMALL, t.text_secondary, Align::Left);
         let w = 68.0;
         let r = rect(end - unit - w, y, w, 28.0);
-        let id = f.row.id(f.part);
-        let line = if ui.hot == Some(id) {
-            t.text
-        } else {
-            t.text_secondary
-        };
-        g.rrect(r, 6.0, Some(t.search), Some((line, 1.0)));
-        let inner = rect(r.x + 10.0, r.y, r.w - 18.0, r.h);
         // What counts while it is empty.
         let hint = match f.key {
             "currency" if !self.sign.is_empty() => &self.sign,
             _ => f.hint,
         };
-        let shown = match &self.edit {
+        let id = f.row.id(f.part);
+        match &self.edit {
             Some((mine, text)) if mine.key == f.key => {
-                text.draw(g, inner, hint, true, t);
-                text.text.clone()
+                choices::field(g, ui, id, r, (f.name, hint), text, true, t)
             }
-            _ => {
-                let text = self.box_for(f);
-                // Without a caret, a long text shows its beginning.
-                let ink = if text.text.is_empty() {
-                    t.text_secondary
-                } else {
-                    t.text
-                };
-                let words = if text.text.is_empty() {
-                    hint
-                } else {
-                    &text.text
-                };
-                g.text(words, inner, BODY, ink, Align::Left);
-                text.text
-            }
-        };
-        ui.add(Widget {
-            value: shown,
-            ..Widget::new(id, Role::Edit, r, f.name)
-        });
+            _ => choices::field(g, ui, id, r, (f.name, hint), &self.box_for(f), false, t),
+        }
         r.x
-    }
-}
-
-/// A small window in the colors of a theme. Under the pointer its graph gets lively.
-pub(super) fn preview(g: &mut Gfx, r: Rect, t: &Theme, heat: f32) {
-    let at = |x: f32, y: f32, w: f32, h: f32| rect(r.x + x * r.w, r.y + y * r.h, w * r.w, h * r.h);
-    g.rrect(r, 8.0, Some(t.bg_top), None);
-    g.rrect(at(0.05, 0.08, 0.1, 0.84), 4.0, Some(t.nav), None);
-    for (i, y) in [0.15, 0.28, 0.41].into_iter().enumerate() {
-        let ink = if i == 0 { t.accent } else { faded(t.text, 0.3) };
-        g.rrect(at(0.08, y, 0.04, 0.06), 2.0, Some(ink), None);
-    }
-    g.rrect(
-        at(0.21, 0.12, 0.26, 0.08),
-        2.0,
-        Some(faded(t.text, 0.85)),
-        None,
-    );
-    g.rrect(
-        at(0.52, 0.13, 0.16, 0.05),
-        2.0,
-        Some(faded(t.text, 0.3)),
-        None,
-    );
-    const LINE: [f32; 9] = [0.2, 0.35, 0.28, 0.62, 0.5, 0.78, 0.55, 0.68, 0.5];
-    let (left, low, wide, high) = (0.21, 0.6, 0.72, 0.3);
-    let point = |(i, v): (usize, f32)| {
-        // Every other point goes up, the rest down.
-        let v = v + heat * if i % 2 == 0 { -0.12 } else { 0.16 };
-        let x = left + wide * i as f32 / (LINE.len() - 1) as f32;
-        (r.x + x * r.w, r.y + (low - v * high) * r.h)
-    };
-    let line: Vec<(f32, f32)> = LINE.into_iter().enumerate().map(point).collect();
-    let mut under = line.clone();
-    under.extend([
-        (r.x + (left + wide) * r.w, r.y + low * r.h),
-        (r.x + left * r.w, r.y + low * r.h),
-    ]);
-    g.gradient_fill(&under, faded(t.accent, 0.35), faded(t.accent, 0.05));
-    g.polyline(&line, t.accent, 1.5);
-    for (y, w) in [(0.7, 0.34), (0.81, 0.18)] {
-        g.rrect(at(0.21, y, 0.05, 0.06), 2.0, Some(faded(t.text, 0.4)), None);
-        g.rrect(
-            at(0.29, y + 0.01, 0.22, 0.04),
-            1.5,
-            Some(faded(t.text, 0.55)),
-            None,
-        );
-        g.rrect(
-            at(0.57, y + 0.01, 0.36, 0.04),
-            1.5,
-            Some(faded(t.text, 0.12)),
-            None,
-        );
-        g.rrect(at(0.57, y + 0.01, w * 0.8, 0.04), 1.5, Some(t.accent), None);
     }
 }
 
