@@ -136,8 +136,6 @@ const PANEL_BAR: u32 = PANEL_TITLE + 2;
 const RETRY_TIMER: usize = 1;
 /// Draws what the last move of the mouse has changed: see `Window::hold`.
 const FRAME_TIMER: usize = 2;
-/// Moves of the mouse alone draw no more often than this. A mouse can send 1000 a second.
-const FRAME: Duration = Duration::from_micros(8_333);
 /// A saved position that arrives later than this after opening is kept for the next time.
 const LATE: Duration = Duration::from_millis(500);
 /// How long the taskbar has to say whether it hides itself.
@@ -384,8 +382,9 @@ pub struct Window {
     drawn: Option<Instant>,
     /// `FRAME_TIMER` runs.
     held: bool,
-    /// The last frame had the per-core graphs.
-    per_core: bool,
+    /// Moves of the mouse draw no more often than this, a little less than the time between two
+    /// refreshes of the screen. A mouse can send 1000 a second.
+    apart: Duration,
     opened: Instant,
     /// Position after opening. It is saved on closing only when it changed.
     placed: Option<Place>,
@@ -463,7 +462,7 @@ impl Window {
             tries: 0,
             drawn: None,
             held: false,
-            per_core: false,
+            apart: refresh(HWND::default()),
             opened: Instant::now(),
             placed: None,
             icons: Vec::new(),
@@ -598,6 +597,7 @@ impl Window {
             return;
         }
         self.looked = Some(Instant::now());
+        self.apart = refresh(self.hwnd);
         // SAFETY: plain call.
         let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
         let calm = !self.shared.steady.overloaded();
@@ -1306,7 +1306,7 @@ impl Window {
     /// For a change by a move of the mouse alone: true when it is too early for another frame.
     /// Then one comes with the next move that is late enough, or, after the last one, by timer.
     fn hold(&mut self) -> bool {
-        let early = self.drawn.is_some_and(|t| t.elapsed() < FRAME);
+        let early = self.drawn.is_some_and(|t| t.elapsed() < self.apart);
         if early && !self.held {
             // SAFETY: plain call. It fires once: see WM_TIMER.
             self.held = unsafe { SetTimer(Some(self.hwnd), FRAME_TIMER, 10, None) } != 0;
@@ -1366,10 +1366,7 @@ impl Window {
             }
         } else {
             self.lost = 0;
-            // After the per-core graphs the renderer holds 15 MB more until it is dropped.
-            let per_core = self.shared.want_cores.load(Relaxed);
-            self.gfx = (per_core || !self.per_core).then_some(gfx);
-            self.per_core = per_core;
+            self.gfx = Some(gfx);
             self.ui.icons.load(&self.shared);
             // The next frame of a movement; none, and no timer, when all is at rest.
             if motion::moving() {
@@ -1416,7 +1413,7 @@ impl Window {
         }
         self.draw_strip(g, beside(r, panel), &t);
         // The panel is part of the picture under the top layer, which stays beside it.
-        g.keep(self.top_layer(beside(r, panel)), r);
+        g.keep(self.top_layer(beside(r, panel)).is_some());
         self.on_top = first..first;
         self.draw_top(g, beside(r, panel), &t);
         self.draw_leaving(g, size, slide, aside, &t);
@@ -1728,8 +1725,7 @@ impl Window {
     /// let it go, which it does for a new size or scale.
     fn frame_over(&mut self, g: &mut Gfx, size: (f32, f32)) -> bool {
         let r = beside(content(size), self.panel_rect(size));
-        let over = self.top_layer(r);
-        if !over.is_some_and(|over| g.begin_over(over)) {
+        if self.top_layer(r).is_none() || !g.begin_over() {
             return false;
         }
         let t = self.theme.clone();
@@ -1992,8 +1988,15 @@ impl Window {
                 None
             }
             WM_SIZE => {
-                if wp.0 != SIZE_MINIMIZED as usize {
+                if wp.0 == SIZE_MINIMIZED as usize {
+                    if let Some(gfx) = &mut self.gfx {
+                        gfx.rest();
+                    }
+                } else {
                     self.dirty = true;
+                    if let Some(gfx) = &mut self.gfx {
+                        gfx.forget();
+                    }
                     if self.ui.menu.is_some() {
                         self.dismiss();
                     }
@@ -2037,6 +2040,9 @@ impl Window {
                 self.count_notifications();
                 self.send_all(&Event::Tick);
                 self.dirty |= self.badges != Page::ALL.map(|p| self.badge(p));
+                if let Some(gfx) = &mut self.gfx {
+                    gfx.tick();
+                }
                 DONE
             }
             WM_SETTINGS => {
@@ -2219,6 +2225,21 @@ fn animations_allowed() -> bool {
             && on.as_bool()
             && GetSystemMetrics(SM_REMOTESESSION) == 0
     }
+}
+
+/// Nine tenths of the time between two refreshes of the screen: a mouse is not in step with it, and
+/// with all of the time every other refresh would get no frame.
+fn refresh(hwnd: HWND) -> Duration {
+    // SAFETY: plain GDI calls; the DC is given back.
+    let rate = unsafe {
+        let hdc = GetDC(Some(hwnd).filter(|h| !h.is_invalid()));
+        let rate = GetDeviceCaps(Some(hdc), VREFRESH);
+        ReleaseDC(Some(hwnd).filter(|h| !h.is_invalid()), hdc);
+        rate
+    };
+    // 0 and 1 stand for "as the hardware does it". From 108 on it makes 120 frames a second.
+    let rate = if rate > 1 { rate.clamp(30, 108) } else { 60 };
+    Duration::from_secs(1) * 9 / 10 / rate as u32
 }
 
 /// Waits for the screen's next refresh, or for the second one when drawing took more than half
@@ -2866,6 +2887,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let _ = ValidateRect(Some(hwnd), None);
             let mut again = true;
             if let Ok(mut win) = state.try_borrow_mut() {
+                if !win.dirty && !win.moved {
+                    // Windows asks: what was there may be gone.
+                    win.dirty = true;
+                    if let Some(gfx) = &mut win.gfx {
+                        gfx.forget();
+                    }
+                }
                 win.paint();
                 win.obey();
                 again = win.dirty || win.moved;
@@ -2943,8 +2971,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
     let (handled, redraw) = match state.try_borrow_mut() {
         Ok(mut win) => {
-            // Clicks, keys, the wheel and a drag never wait.
-            let calm = msg == WM_MOUSEMOVE && win.drag.is_none() && !win.dirty;
+            // Clicks, keys and the wheel never wait.
+            let calm = msg == WM_MOUSEMOVE && !win.dirty;
             let handled = win.handle(msg, wp, lp);
             win.obey();
             let redraw = win.dirty || win.moved;
@@ -2965,6 +2993,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 }
 
 #[cfg(test)]
+mod light;
+
+#[cfg(test)]
 pub(super) mod layers;
 #[cfg(test)]
 mod pressure;
@@ -2973,8 +3004,6 @@ mod pressure;
 mod tests {
     use std::path::Path;
     use std::sync::mpsc::{channel, Receiver};
-    use windows::Win32::Foundation::FILETIME;
-    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
     use windows::Win32::UI::HiDpi::{
         SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -3646,13 +3675,12 @@ mod tests {
             }
             let widgets = self.win.ui.widgets.clone();
             self.win.frosted = None;
+            self.full.forget();
             self.win.frame(&mut self.full, self.size, false);
             assert!(!self.full.end());
             assert!(widgets == self.win.ui.widgets, "{what}: other widgets");
             let (a, b) = (self.used.drawn(), self.full.drawn());
-            // The blurred picture is rounded from another corner.
-            let step = u8::from(self.win.clear);
-            if a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > step) {
+            if a != b {
                 let bad = a.iter().zip(b).filter(|(a, b)| a != b);
                 let most = bad.clone().map(|(a, b)| a.abs_diff(*b)).max();
                 let first = a.iter().zip(b).position(|(a, b)| a != b).unwrap() / 4;
@@ -4056,8 +4084,9 @@ mod tests {
     #[test]
     #[ignore = "writes pictures to the temp folder"]
     fn glass_visual() {
-        for (mode, m) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
-            let (scale, size) = (1.0, (853.0, 760.0));
+        let modes = [(Mode::Dark, "dark"), (Mode::Light, "light")];
+        for ((mode, m), scale) in modes.into_iter().flat_map(|m| [(m, 1.0), (m, 1.5)]) {
+            let size = (853.0, 760.0);
             let shared = Shared::new(None);
             lock(&shared.live)
                 .ring
@@ -4081,7 +4110,7 @@ mod tests {
                     assert!(!g.end());
                 }
                 g.lay_over(&desktop);
-                g.save_bmp(&out_dir().join(format!("glass-{m}-{what}.bmp")));
+                g.save_bmp(&out_dir().join(format!("glass-{m}-{:.0}-{what}.bmp", scale * 100.0)));
             };
             save(&mut win, "rest");
             win.mouse_move(450.0, 260.0);
@@ -4251,103 +4280,6 @@ mod tests {
                 assert!(w <= room, "{name} is {w} wide at {zoom}%, there is {room}");
             }
         }
-    }
-
-    /// What motion and glass cost. Run it with `--release` for numbers that count.
-    #[test]
-    #[ignore = "opens windows and takes 25 s"]
-    fn motion_cost() {
-        let hwnd = open_monitor();
-        pump();
-        let median = |mut ms: Vec<f64>| {
-            ms.sort_by(f64::total_cmp);
-            (ms[ms.len() / 2], ms[ms.len() - 1])
-        };
-        for (name, how) in [("default", SW_SHOWNOACTIVATE), ("maximized", SW_MAXIMIZE)] {
-            // SAFETY: plain call to a window of this thread.
-            let _ = unsafe { ShowWindow(hwnd, how) };
-            pump();
-            std::thread::sleep(Duration::from_millis(300));
-            pump();
-            let m = memory();
-            let (all, set) = (mb(m.private), mb(m.private_ws));
-            let rc = state(hwnd).unwrap();
-            let size = rc.borrow().size;
-            println!("{name} {size:?}: {all:.2} MB private bytes, {set:.2} MB private working set");
-            if how == SW_SHOWNOACTIVATE {
-                // At rest, with the recorder's tick.
-                let before = cpu_ms();
-                for _ in 0..20 {
-                    send(hwnd, WM_TICK, 0, 0);
-                    pump();
-                    std::thread::sleep(Duration::from_secs(1));
-                }
-                println!("  20 s at rest: {:.0} ms of CPU", cpu_ms() - before);
-            }
-            let mut win = rc.borrow_mut();
-            motion::set_on(true);
-            let zoomed = win.zoomed();
-            let mut g = win.gfx.take().expect("painted");
-            let mut frames = |win: &mut Window, n: usize, set: &dyn Fn(&mut Window, usize)| {
-                let mut ms = Vec::new();
-                for i in 0..n {
-                    set(win, i);
-                    let start = Instant::now();
-                    win.draw(&mut g, size, zoomed);
-                    assert!(!g.end());
-                    ms.push(start.elapsed().as_secs_f64() * 1000.0);
-                    std::thread::sleep(Duration::from_millis(8));
-                }
-                ms
-            };
-            let (x, y) = (size.0 / 2.0, 260.0);
-            let ms = frames(&mut win, 60, &|w, i| w.mouse_move(x + i as f32, y));
-            println!(
-                "  pointer over the graph: {:.2} ms median, {:.2} most",
-                median(ms.clone()).0,
-                median(ms).1
-            );
-            win.mouse_leave();
-            win.open_panel(Panel::App(1));
-            let ms = frames(&mut win, 40, &|w, _| w.dirty = true);
-            println!(
-                "  panel slides in: first {:.2} ms, then {:.2} median, {:.2} most",
-                ms[0],
-                median(ms[1..].into()).0,
-                median(ms[1..].into()).1
-            );
-            let m = memory();
-            println!(
-                "  with the panel: {:.2} MB private bytes, {:.2} MB private working set",
-                mb(m.private),
-                mb(m.private_ws)
-            );
-            win.gfx = Some(g);
-            win.close_panel(true);
-            win.dirty = true;
-            drop(win);
-            pump();
-        }
-        Window::close(hwnd);
-        pump();
-        let m = memory();
-        println!(
-            "closed: {:.2} MB private bytes, {:.2} MB private working set",
-            mb(m.private),
-            mb(m.private_ws)
-        );
-    }
-
-    /// CPU time of this process so far.
-    fn cpu_ms() -> f64 {
-        let mut t = [FILETIME::default(); 4];
-        let [a, b, k, u] = &mut t;
-        // SAFETY: the four times outlive the call.
-        unsafe { GetProcessTimes(GetCurrentProcess(), a, b, k, u) }.expect("times");
-        let ms = |f: &FILETIME| {
-            (u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime)) as f64 / 10_000.0
-        };
-        ms(k) + ms(u)
     }
 
     /// Plan test 5.
