@@ -8585,6 +8585,9 @@ es: Configuración, hay una versión nueva lista
 en: {n} new
 es: Novedades: {n}
 
+en: Source code
+es: Código fuente
+
 en: Icons
 es: Iconos
 

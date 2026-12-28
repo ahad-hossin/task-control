@@ -3,7 +3,7 @@
 **Goal:** Task Control tells what changed on the PC and what slowed it down (phase 3), and shows temperatures, watts and
 electricity cost, live and in history (phase 4).
 
-Spec: [design](../specs/2026-12-26-task-control-design.md) sections 4, 5, 7, 9, 13, 17. UI: [notes](../../ui-notes.md).
+Spec: [design](../specs/2026-12-26-task-control-design.md) sections 4, 5, 7, 9, 13, 17.
 Rules: section 0 of the [phase 1 plan](2026-12-26-phase-1-recorder-and-monitor.md), with the test names (`admin_`, `pc_`) and
 owner numbers of the [phase 2 plan](2026-12-26-phase-2-apps.md). Milestones "Phase 3: Events" and "Phase 4: Temp and Power".
 **[Q1] to [Q14]** mark facts about Windows or a driver that are not proven yet: section 7.

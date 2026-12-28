@@ -2327,7 +2327,9 @@ fn draw_about(
     t: &Theme,
 ) {
     // Credits and licences stay as their owners word them.
-    const LINES: [(&str, bool); 11] = [
+    const LINES: [(&str, bool); 13] = [
+        (n!("Source code"), true),
+        ("github.com/ahad-hossin/task-control, GPL-3.0", false), // lang: no
         (n!("Icons"), true),
         ("Solar by 480 Design, CC BY 4.0, recolored", false), // lang: no
         ("https://creativecommons.org/licenses/by/4.0/", false),
@@ -2343,7 +2345,7 @@ fn draw_about(
     g.dim();
     let cw = 400.0f32.min(w - 16.0);
     let news_h = news.as_ref().map_or(0.0, |n| n.height(g, cw - 48.0));
-    let ch = (458.0 + news_h).min(h - 16.0);
+    let ch = (514.0 + news_h).min(h - 16.0);
     let card = rect(((w - cw) / 2.0).round(), ((h - ch) / 2.0).round(), cw, ch);
     ui.begin_modal(card);
     popup(g, card, 12.0, t);

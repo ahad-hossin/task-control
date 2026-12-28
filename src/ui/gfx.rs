@@ -1522,7 +1522,7 @@ impl Gfx {
             layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP).ok()?;
             let near = DWRITE_PARAGRAPH_ALIGNMENT_NEAR;
             layout.SetParagraphAlignment(near).ok()?;
-            // As the descriptions in the panels of `docs/ui-notes.md`.
+            // As the descriptions in the panels.
             let line = (f32::from(font.size) * 1.4).round();
             let base = (line * 0.75).round();
             let even = DWRITE_LINE_SPACING_METHOD_UNIFORM;

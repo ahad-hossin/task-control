@@ -8585,6 +8585,9 @@ de: Einstellungen, eine neue Version ist bereit
 en: {n} new
 de: {n} neu
 
+en: Source code
+de: Quellcode
+
 en: Icons
 de: Symbole
 

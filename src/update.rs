@@ -69,7 +69,7 @@ pub const KEYS: &[Key] = &[
 
 /// Where the versions are. Set before the release, and never changed after it: old copies always ask
 /// here.
-pub const BASE: &str = "https://github.com/ahad-hossin/task-control-releases/releases/";
+pub const BASE: &str = "https://github.com/ahad-hossin/task-control/releases/";
 
 /// `update.txt` is never longer.
 pub const MAX_NEWS: u64 = 8 * 1024;

@@ -1,7 +1,6 @@
 # Task Control: design
 
 Status: design approved in chat on 2026-12-26, then extended after research. All eight advanced features in section 18 were approved the same day.
-UI measurements: [ui-notes.md](../../ui-notes.md).
 
 ## 1. Goal
 
@@ -173,7 +172,7 @@ SQLite in WAL mode. The writer commits every 10 seconds, so a crash loses at mos
 
 ## 7. Screens
 
-Sizes, fonts and colors follow `ui-notes.md`. The arrangement below is the one approved on 2026-12-28. The
+The arrangement below is the one approved on 2026-12-28. The
 name, logo, icons and default accent are our own.
 
 **Window.** A rail at the left, 68 wide, holds Monitor, Apps, System and Events, with Run (once it exists) and
