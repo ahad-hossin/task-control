@@ -894,6 +894,11 @@ impl Window {
                     self.ui.open_menu(menu);
                 }
             }
+            Cmd::RowMenu { app, owner, anchor } => {
+                if let Some(menu) = self.flow.row_menu(app, owner, anchor) {
+                    self.ui.open_menu(menu);
+                }
+            }
             Cmd::ProcMenu {
                 app,
                 key,

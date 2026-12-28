@@ -5,8 +5,9 @@
 
 use std::cmp::Reverse;
 
+use crate::apps::Registry;
 use crate::dump::{self, Status};
-use crate::model::{self, Measure, ProcKey};
+use crate::model::{self, Measure, ProcKey, ProcNow};
 use crate::recorder::{lock, Shared};
 use crate::ui::actions::Verb;
 use crate::ui::fmt;
@@ -54,41 +55,47 @@ impl Procs {
     /// has changed.
     pub fn update(&mut self, shared: &Shared, app: u32, hold: bool) -> bool {
         let mut now = lock(&shared.live).proc_now.clone();
-        let old = std::mem::take(&mut self.lines);
+        let old = self.lines.clone();
         if hold && !old.is_empty() {
-            self.lines = old.clone();
-            for line in &mut self.lines {
-                let found = now.iter().find(|p| p.key == line.key);
-                line.ended = found.is_none();
-                if let Some(p) = found {
-                    (line.cpu, line.mem_kb) = (p.cpu, p.mem_kb);
-                }
-            }
+            self.keep_places(shared, &now);
         } else {
             // What uses much comes first. In coarse steps, or the lines would never rest.
             now.sort_by_key(|p| (Reverse((p.cpu / 100, p.mem_kb >> 14)), p.key.pid));
             let apps = lock(&shared.apps);
-            let line = |l: model::TreeLine| {
-                let p = &now[l.at];
-                Proc {
-                    key: p.key,
-                    app: p.app,
-                    name: apps.meta(p.app).map_or(String::new(), |m| m.name.clone()),
-                    depth: l.depth,
-                    own: l.own,
-                    cpu: p.cpu,
-                    mem_kb: p.mem_kb,
-                    suspended: false,
-                    ended: false,
-                }
-            };
+            let line = |l: model::TreeLine| Proc::new(&apps, &now[l.at], l.depth, l.own);
             self.lines = model::tree(&now, app).into_iter().map(line).collect();
         }
+        self.finish(shared) || self.lines != old
+    }
+
+    /// Shows these processes, each with how far it is indented.
+    pub fn show(&mut self, shared: &Shared, all: &[(ProcNow, u8)]) {
+        {
+            let apps = lock(&shared.apps);
+            let line = |(p, depth): &(ProcNow, u8)| Proc::new(&apps, p, *depth, true);
+            self.lines = all.iter().map(line).collect();
+        }
+        self.finish(shared);
+    }
+
+    /// Takes the values of `now` while every line stays where it is.
+    pub fn keep_places(&mut self, shared: &Shared, now: &[ProcNow]) {
+        for line in &mut self.lines {
+            let found = now.iter().find(|p| p.key == line.key);
+            line.ended = found.is_none();
+            if let Some(p) = found {
+                (line.cpu, line.mem_kb) = (p.cpu, p.mem_kb);
+            }
+        }
+        self.finish(shared);
+    }
+
+    /// True when there is something new about a memory dump.
+    fn finish(&mut self, shared: &Shared) -> bool {
         self.mark(shared);
         let mine = |s: &Status| self.lines.iter().any(|p| p.own && p.key.pid == s.pid);
         let new = dump::now().filter(mine);
-        let saved = std::mem::replace(&mut self.dump, new) != self.dump;
-        saved || self.lines != old
+        std::mem::replace(&mut self.dump, new) != self.dump
     }
 
     /// Takes which of them are suspended.
@@ -122,6 +129,28 @@ impl Procs {
 }
 
 impl Proc {
+    fn new(apps: &Registry, p: &ProcNow, depth: u8, own: bool) -> Proc {
+        Proc {
+            key: p.key,
+            app: p.app,
+            name: apps.meta(p.app).map_or(String::new(), |m| m.name.clone()),
+            depth,
+            own,
+            cpu: p.cpu,
+            mem_kb: p.mem_kb,
+            suspended: false,
+            ended: false,
+        }
+    }
+
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
+    pub fn suspended(&self) -> bool {
+        self.suspended
+    }
+
     /// What a click on the line does, or its menu key.
     pub fn open(&self, owner: u32, anchor: Rect) -> Option<Cmd> {
         match (self.ended, self.own) {

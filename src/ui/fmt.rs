@@ -48,6 +48,19 @@ pub fn bytes(v: u64) -> String {
     }
 }
 
+/// With a comma for each thousand: 128926 gives `128,926`.
+pub fn count(v: u64) -> String {
+    let digits = v.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Bytes per second.
 pub fn rate(v: u64) -> String {
     format!("{}/s", bytes(v))
@@ -277,6 +290,12 @@ mod tests {
         assert_eq!(pct(1200), "12.0%");
         assert_eq!(pct(9994), "99.9%");
         assert_eq!(pct(9995), "100%");
+    }
+
+    #[test]
+    fn counts_have_commas() {
+        let all = [0, 999, 1000, 128_926, 1_234_567].map(count);
+        assert_eq!(all, ["0", "999", "1,000", "128,926", "1,234,567"]);
     }
 
     #[test]

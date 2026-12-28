@@ -180,6 +180,7 @@ pub fn desk(busy: bool) -> Arc<Shared> {
                 app: i as u32 + 1,
                 cpu: if a.8 == 1 { a.3 } else { a.3 * part / 100 } as u16,
                 mem_kb: a.4 * 1024 / if a.8 == 1 { 1 } else { 100 / part },
+                more: None,
             });
         }
     }

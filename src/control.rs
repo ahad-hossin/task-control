@@ -42,10 +42,11 @@ use crate::db::{self, Db};
 use crate::dump;
 use crate::facts::{self, Sign};
 use crate::launch::{self, Rights};
-use crate::model::{self, Entry, ProcKey, A_NET_RX, A_NET_TX};
+use crate::model::{self, Entry, ProcKey, ProcNow, A_NET_RX, A_NET_TX};
 use crate::place;
 use crate::recorder::{lock, Notice, Reply, Shared};
 use crate::sample::nt::{ProcRaw, Snapshot};
+pub use target::glance;
 use target::{Frozen, No, Target};
 
 /// How long the processes of one round get to end.
@@ -346,6 +347,12 @@ pub enum Job {
         app: u32,
         root: ProcKey,
     },
+    /// These processes, which can be of several apps: a row in the table, named after `app`.
+    /// Protected ones are left alone, as with `KillTree`.
+    KillRow {
+        app: u32,
+        procs: Vec<ProcKey>,
+    },
     SuspendOne(u32, ProcKey),
     ResumeOne(u32, ProcKey),
     /// `Report::note` is the command line. Protected processes are answered too: it only reads.
@@ -410,7 +417,10 @@ type Stored = (Vec<Rule>, Vec<(u32, i64)>);
 /// history file or for a file on a network drive.
 pub fn ask(shared: &Shared, owner: u8, job: Job) -> Option<u64> {
     let id = Shared::new_id(owner);
-    let urgent = matches!(job, Job::Kill { .. } | Job::KillTree { .. });
+    let urgent = matches!(
+        job,
+        Job::Kill { .. } | Job::KillTree { .. } | Job::KillRow { .. }
+    );
     let ender = shared.ender.get().filter(|_| urgent);
     let control = ender.or(shared.control.get())?;
     control.send(Job::Asked(id, Box::new(job))).ok()?;
@@ -460,6 +470,19 @@ pub struct ProcLook {
     pub elevated: Option<bool>,
 }
 
+/// What `glance` finds out about a process.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Glance {
+    /// Windows runs it slowly to save power, if its priority is low too.
+    pub slow: Option<bool>,
+    /// The rest was asked for.
+    pub all: bool,
+    pub user: String,
+    pub admin: Option<bool>,
+    /// The command line.
+    pub line: String,
+}
+
 /// Starts the control thread. It ends on `Job::Stop`. When it ends, and when the whole program
 /// ends in any way, everything that is suspended runs again.
 pub fn spawn(shared: Arc<Shared>, jobs: Receiver<Job>, block: block::Api) -> JoinHandle<()> {
@@ -487,6 +510,7 @@ pub fn spawn_ender(shared: Arc<Shared>, jobs: Receiver<Job>) -> std::io::Result<
             let report = match *job {
                 Job::Kill { app, only } => worker.kill(app, only),
                 Job::KillTree { app, root } => worker.kill_tree(app, root),
+                Job::KillRow { app, procs } => worker.kill_row(app, procs),
                 _ => continue,
             };
             worker.answer(id, Reply::Action(report));
@@ -968,6 +992,7 @@ impl Worker {
         let report = match job {
             Job::Kill { app, only } => self.kill(app, only),
             Job::KillTree { app, root } => self.kill_tree(app, root),
+            Job::KillRow { app, procs } => self.kill_row(app, procs),
             // The program begins again after it, and they would run.
             Job::Suspend(app) | Job::SuspendOne(app, _) if place::shown().is_some() => {
                 Report::failed(app, dump::MOVING)
@@ -1147,14 +1172,38 @@ impl Worker {
             }
         };
         let procs = lock(&self.shared.live).proc_now.clone();
-        let mut held = vec![first];
-        let mut tried = HashSet::from([root]);
+        let below = model::below(&procs, root);
+        let tried = below.iter().copied().chain([root]).collect();
+        let below = below.into_iter().skip(1);
+        self.kill_all(r, vec![first], below, &procs, tried)
+    }
+
+    fn kill_row(&self, app: u32, keys: Vec<ProcKey>) -> Report {
+        let r = Report {
+            app,
+            ..Report::default()
+        };
+        let procs = lock(&self.shared.live).proc_now.clone();
+        // What runs already and is not in the row stays, also when one of the row has started it.
+        let tried = procs.iter().map(|p| p.key).collect();
+        self.kill_all(r, Vec::new(), keys, &procs, tried)
+    }
+
+    /// Ends `held` and `keys`, which are among `procs`, and what they start meanwhile. None of
+    /// `tried` counts as that.
+    fn kill_all(
+        &self,
+        mut r: Report,
+        mut held: Vec<Target>,
+        keys: impl IntoIterator<Item = ProcKey>,
+        procs: &[ProcNow],
+        mut tried: HashSet<ProcKey>,
+    ) -> Report {
         let mut spared = HashSet::new();
-        for key in model::below(&procs, root).into_iter().skip(1) {
+        for key in keys {
             let Some(p) = procs.iter().find(|p| p.key == key) else {
                 continue;
             };
-            tried.insert(key);
             if spared.contains(&p.parent) {
                 spared.insert(key.pid);
                 r.failed.push((key.pid, BELOW_GUARDED.into()));
@@ -2080,7 +2129,7 @@ mod target {
 
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 
-    use super::{file_like, guard_of, same, windows_dir, AppMeta, Guard, Prio, ProcKey};
+    use super::{file_like, guard_of, same, windows_dir, AppMeta, Glance, Guard, Prio, ProcKey};
 
     windows::core::link!("ntdll.dll" "system" fn NtCreateProcessStateChange(change: *mut HANDLE,
         access: u32, attributes: *const c_void, process: HANDLE, reserved: u64) -> NTSTATUS);
@@ -2193,6 +2242,40 @@ mod target {
         let t = Target::opened(key.pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
         let native = path(*t.h, PROCESS_NAME_NATIVE).filter(|_| t.key == key)?;
         dos_path(&native)
+    }
+
+    /// The same. `None` when it has ended or cannot be opened. With `all` also what takes longer.
+    pub fn glance(key: ProcKey, all: bool) -> Option<Glance> {
+        let t = Target::opened(key.pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+        if t.key != key {
+            return None;
+        }
+        let mut state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ..Default::default()
+        };
+        // SAFETY: the pointer is to a local of the size that is passed.
+        let read = unsafe {
+            GetProcessInformation(
+                *t.h,
+                ProcessPowerThrottling,
+                (&raw mut state).cast(),
+                size_of_val(&state) as u32,
+            )
+        };
+        let slow = state.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0;
+        let mut out = Glance {
+            slow: read.is_ok().then_some(slow),
+            all,
+            ..Glance::default()
+        };
+        if all {
+            out.user = t.user().unwrap_or_default();
+            out.admin = t.elevated();
+            let line = crate::sample::nt::command_line(*t.h).unwrap_or_default();
+            out.line = crate::apps::clean(&line, 1000);
+        }
+        Some(out)
     }
 
     /// Only reads, so protected processes are answered too, and no handle leaves here.
@@ -3527,6 +3610,7 @@ mod tests {
                 app,
                 cpu: 0,
                 mem_kb: 0,
+                more: None,
             });
         }
     }
@@ -3552,6 +3636,28 @@ mod tests {
         assert_eq!((r.done, r.failed), (3, vec![]));
         assert!(tree.iter().all(|&k| gone(k)));
         assert!(p.lives(other) && p.runs(other));
+    }
+
+    #[test]
+    fn a_row_is_ended_and_nothing_else() {
+        let mut p = Program::new("row-end");
+        let other = p.start();
+        let tree = tree_of(&mut p);
+        let mut w = worker(&Fake::default());
+        let a = see(&w.shared, &p.path, &[]);
+        let all: Vec<_> = tree.iter().chain([&other]).map(|&k| (k, a)).collect();
+        see_tree(&w.shared, &all);
+        // The last one has a row of its own, though one of this row has started it. The other
+        // one is named with the start of a process that had its ID before.
+        let old = ProcKey { start: 1, ..other };
+        let procs = vec![tree[0], tree[1], old];
+        let r = do_job(&mut w, Job::KillRow { app: a, procs });
+        assert_eq!((r.done, r.failed), (2, vec![]));
+        assert!(gone(tree[0]) && gone(tree[1]));
+        assert!(p.runs(tree[2]) && p.runs(other));
+        let procs = vec![tree[2]];
+        assert_eq!(do_job(&mut w, Job::KillRow { app: a, procs }).done, 1);
+        assert!(gone(tree[2]));
     }
 
     #[test]

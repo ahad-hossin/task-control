@@ -842,7 +842,7 @@ fn hues(scale: &Scale, fixed_range: bool, accent: Color, red: Color) -> Vec<(f32
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Instant;
 
     use super::*;
@@ -1358,7 +1358,7 @@ mod tests {
     }
 
     /// Contrast of two colors, from 1 to 21.
-    fn contrast(a: Color, b: Color) -> f64 {
+    pub(crate) fn contrast(a: Color, b: Color) -> f64 {
         let light = |c: Color| {
             let of = |shift: u32, part: f64| {
                 let v = f64::from(c.0 >> shift & 0xFF) / 255.0;
