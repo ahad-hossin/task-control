@@ -2,6 +2,7 @@
 //! with "End", and that details are paused.
 
 use crate::apps::COMPRESSED;
+use crate::lang;
 use crate::model::Measure;
 use crate::recorder::{lock, Shared};
 use crate::steady::Cause;
@@ -15,7 +16,7 @@ use crate::ui::theme::Theme;
 use crate::ui::timebar::{app_text, app_value};
 use crate::ui::widgets::{Role, Ui, Widget};
 
-const TEXT: &str = "Your PC is overloaded. Details are paused.";
+const TEXT: &str = n!("Your PC is overloaded. Details are paused.");
 const H: f32 = 60.0;
 /// Height of the strip with the space below it.
 pub const STEP: f32 = 68.0;
@@ -63,20 +64,20 @@ impl State {
         let left = row.x + 16.0;
         let mut end = row.x + row.w - 16.0;
         if self.0.as_ref().is_some_and(|c| c.end) {
-            let w = kit::button_width(g, "End");
+            let w = kit::button_width(g, t!("End"));
             end -= w;
             let at = rect(end, row.y + 15.0, w, 30.0);
-            kit::button(g, ui, END, at, "End", Look::Main, true, t);
+            kit::button(g, ui, END, at, t!("End"), Look::Main, true, t);
             let name = self.0.as_ref().map_or("", |c| &c.name);
             if let Some(widget) = ui.widgets.last_mut() {
-                widget.name = format!("End: {name}");
+                widget.name = tf!("End: {name}", name = name);
             }
             end -= 12.0;
         }
         let line = |y: f32, h: f32| rect(left, row.y + y, (end - left).max(0.0), h);
         let (who, does) = match &self.0 {
             Some(c) => (c.name.as_str(), c.does.as_str()),
-            None => ("The cause is not known yet", ""),
+            None => (t!("The cause is not known yet"), ""),
         };
         let (at, big) = (line(9.0, 22.0), font(15, 600));
         let w = g.text_width(who, big).ceil() + 1.0;
@@ -89,8 +90,14 @@ impl State {
         g.text(does, room, font(13, 400), t.text, Align::Left);
         ui.add(Widget::new(NAME, Role::Text, at, format!("{who} {does}")));
         let at = line(32.0, 18.0);
-        g.text(TEXT, at, font(12, 400), t.text_secondary, Align::Left);
-        ui.add(Widget::new(LINE, Role::Text, at, TEXT));
+        g.text(
+            lang::get(TEXT),
+            at,
+            font(12, 400),
+            t.text_secondary,
+            Align::Left,
+        );
+        ui.add(Widget::new(LINE, Role::Text, at, lang::get(TEXT)));
         STEP
     }
 }
@@ -125,9 +132,9 @@ fn find(shared: &Shared, cause: Cause, last: Option<u32>, held: bool) -> Option<
     let (app, v) = kept.unwrap_or(top);
     let text = app_text(measure, v);
     let does = match cause {
-        Cause::Cpu => format!("uses {text} of the processor"),
-        Cause::Memory => format!("uses {text} of memory"),
-        Cause::Disk => format!("reads and writes {text}"),
+        Cause::Cpu => tf!("uses {text} of the processor", text = text),
+        Cause::Memory => tf!("uses {text} of memory", text = text),
+        Cause::Disk => tf!("reads and writes {text}", text = text),
     };
     let name = lock(&shared.apps).meta(app).map(|m| m.name.clone())?;
     Some(Culprit {

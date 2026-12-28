@@ -12,6 +12,7 @@ use std::sync::Arc;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_RETURN};
 
 use crate::apps::windows_dir;
+use crate::lang;
 use crate::launch::{self, Found, Rights};
 use crate::recorder::{lock, Reply, Shared};
 use crate::ui::actions::Verb;
@@ -37,11 +38,13 @@ const WARNING: u32 = IDS + 0x12;
 const NOTE: u32 = IDS + 0x13;
 const STUCK: u32 = IDS + 0x14;
 
-const HINT: &str = "Type the name of a program, such as notepad, or its full path.";
-const NOT_FOUND: &str = "No program has this name or path. Documents and web addresses cannot be \
-                         opened here.";
-const WRITABLE: &str = "Other programs could have changed this file, and they would get these \
-                        rights too. Run it only if you trust it.";
+const HINT: &str = n!("Type the name of a program, such as notepad, or its full path.");
+const NOT_FOUND: &str =
+    n!("No program has this name or path. Documents and web addresses cannot be opened here.");
+const WRITABLE: &str = n!(
+    "Other programs could have changed this file, and they would get these rights too. Run it \
+     only if you trust it."
+);
 
 type Answer = Result<Found, String>;
 type Start = fn(&Found, bool, &[u32]) -> Result<(u32, Rights), String>;
@@ -136,7 +139,7 @@ impl Run {
             // It starts, or says why not, once it is known.
             self.eager = self.looking.is_some();
             if !self.eager {
-                self.note = Some(NOT_FOUND.into());
+                self.note = Some(lang::get(NOT_FOUND).into());
             }
             return;
         };
@@ -183,47 +186,47 @@ impl Screen for Run {
             h
         };
 
-        let browse_w = kit::button_width(g, "Browse");
+        let browse_w = kit::button_width(g, t!("Browse"));
         let at = rect(x, y, w - browse_w - 8.0, 32.0);
-        let words = ("magnifier", "Program", "Program to run");
+        let words = ("magnifier", t!("Program"), t!("Program to run"));
         parts::field(g, ui, COMMAND, at, &self.text, words, CLEAR, t);
         if let Some(clear) = ui.widgets.last_mut().filter(|w| w.id == CLEAR) {
-            clear.name = "Clear".into();
+            clear.name = t!("Clear", "verb").into();
         }
         let at = rect(x + w - browse_w, y + 2.0, browse_w, 28.0);
         let free = self.browsing.is_none();
-        kit::button(g, ui, BROWSE, at, "Browse", Look::Plain, free, t);
+        kit::button(g, ui, BROWSE, at, t!("Browse"), Look::Plain, free, t);
         y += 32.0 + 12.0;
 
         // The room for the usual path is always there, so that nothing jumps while typing.
         let top = y;
         if let Some(found) = self.found() {
             let line = rect(x, y, w, 18.0);
-            g.text("Will start", line, SMALL, t.text_secondary, Align::Left);
+            g.text(t!("Will start"), line, SMALL, t.text_secondary, Align::Left);
             y += 20.0;
             y += g.paragraph(&found.path, (x, y), w, TEXT, Some(t.text));
-            let mut said = format!("Will start: {}", found.path);
+            let mut said = tf!("Will start: {path}", path = found.path);
             let with = arguments(found);
             if !with.is_empty() {
-                let with = format!("With {with}");
+                let with = tf!("With {with}", with = with);
                 y += g.paragraph(&with, (x, y + 2.0), w, SMALL, Some(t.text_secondary)) + 2.0;
                 said = format!("{said}. {with}");
             }
             let at = rect(x, top, w, y - top);
             ui.add(Widget::new(TARGET, Role::Text, at, said));
         } else {
-            y += say(g, ui, TARGET, y, HINT, t.text_secondary);
+            y += say(g, ui, TARGET, y, lang::get(HINT), t.text_secondary);
         }
         y = y.max(top + 40.0) + 16.0;
 
         g.icon("shield", rect(x, y + 8.0, 20.0, 20.0), t.text);
         let row = rect(x, y, w, 36.0);
-        let name = "Run as administrator";
+        let name = t!("Run as administrator");
         let label = rect(x + 28.0, y, w - 76.0, 36.0);
         g.text(name, label, NAME, t.text, Align::Left);
         kit::switch(g, ui, ADMIN, row, name, self.admin, true, t);
         y += 36.0;
-        let about = "It can then change everything on this PC.";
+        let about = t!("It can then change everything on this PC.");
         let h = g.paragraph(
             about,
             (x + 28.0, y),
@@ -236,21 +239,27 @@ impl Screen for Run {
         y += h + 16.0;
 
         if self.admin && self.found().is_some_and(|f| f.writable) {
-            let h = g.paragraph(WRITABLE, (0.0, 0.0), w - 56.0, SMALL, None);
+            let h = g.paragraph(lang::get(WRITABLE), (0.0, 0.0), w - 56.0, SMALL, None);
             let card = rect(x, y, w, h + 24.0);
             g.rrect(card, 8.0, Some(t.unsigned), edge(t));
             let icon = rect(x + 12.0, y + 11.0, 20.0, 20.0);
             g.icon("danger_triangle", icon, t.on_unsigned);
             let at = (x + 44.0, y + 12.0);
-            g.paragraph(WRITABLE, at, w - 56.0, SMALL, Some(t.on_unsigned));
-            ui.add(Widget::new(WARNING, Role::Text, card, WRITABLE));
+            g.paragraph(
+                lang::get(WRITABLE),
+                at,
+                w - 56.0,
+                SMALL,
+                Some(t.on_unsigned),
+            );
+            ui.add(Widget::new(WARNING, Role::Text, card, lang::get(WRITABLE)));
             y += card.h + 16.0;
         }
 
-        let run_w = kit::button_width(g, "Run").max(88.0);
+        let run_w = kit::button_width(g, t!("Run")).max(88.0);
         let ready = self.found().is_some() && self.starting.is_none();
         let at = rect(x, y, run_w, 32.0);
-        kit::button(g, ui, RUN, at, "Run", Look::Main, ready, t);
+        kit::button(g, ui, RUN, at, t!("Run"), Look::Main, ready, t);
         y += 32.0;
         if let Some(note) = &self.note {
             y += 12.0 + say(g, ui, NOTE, y + 12.0, note, t.text);
@@ -258,11 +267,11 @@ impl Screen for Run {
 
         y += 40.0;
         let head = rect(x, y, w, 20.0);
-        kit::heading(g, ui, STUCK, head, "Taskbar or desktop stuck?", t);
+        kit::heading(g, ui, STUCK, head, t!("Taskbar or desktop stuck?"), t);
         y += 24.0;
-        let text = "Explorer shows both. A restart usually brings them back.";
+        let text = t!("Explorer shows both. A restart usually brings them back.");
         y += say(g, ui, STUCK + 1, y, text, t.text_secondary) + 12.0;
-        let text = "Restart Explorer";
+        let text = t!("Restart Explorer");
         let at = rect(x, y, kit::button_width(g, text), 28.0);
         kit::button(g, ui, RESTART, at, text, Look::Plain, true, t);
         self.height = y + 28.0 + 24.0 - r.y;
@@ -312,7 +321,9 @@ impl Screen for Run {
 
     fn on_reply(&mut self, id: u64, _: Reply) -> bool {
         if let Some((_, command, rx)) = self.looking.take_if(|l| l.0 == id) {
-            let found = rx.try_recv().unwrap_or_else(|_| Err(NOT_FOUND.into()));
+            let found = rx
+                .try_recv()
+                .unwrap_or_else(|_| Err(lang::get(NOT_FOUND).into()));
             self.known = Some((command, found));
             if self.known.as_ref().is_some_and(|k| k.0 != self.text.text) {
                 self.look(); // the text has gone on
@@ -339,10 +350,13 @@ impl Screen for Run {
             match rx.try_recv() {
                 Ok(Ok(Rights::User | Rights::Admin)) => self.commands.push(Cmd::Close),
                 Ok(Ok(Rights::Reduced(account))) => {
-                    self.note = Some(format!("Started with reduced rights of {account}."));
+                    self.note = Some(tf!(
+                        "Started with reduced rights of {account}.",
+                        account = account
+                    ));
                 }
-                Ok(Err(why)) => self.note = Some(format!("It was not started. {why}")),
-                Err(_) => self.note = Some("It is not known whether it was started.".into()),
+                Ok(Err(why)) => self.note = Some(tf!("It was not started. {why}", why = why)),
+                Err(_) => self.note = Some(t!("It is not known whether it was started.").into()),
             }
             return true;
         }
@@ -356,7 +370,7 @@ impl Screen for Run {
     fn title(&self) -> Title {
         Title {
             icon: TitleIcon::Icon("play"),
-            text: "Run a program".into(),
+            text: t!("Run a program").into(),
         }
     }
 
