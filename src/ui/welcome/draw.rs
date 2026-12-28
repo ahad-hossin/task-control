@@ -373,7 +373,7 @@ impl Welcome {
                 t!("Task Control is installed"),
                 t!("To remove it, open Installed apps in the Settings of Windows."),
             );
-            let below = below_name(g, text, w);
+            let below = parts::lines_h(g, text, w, SMALL, 20.0);
             let card = rect(r.x, y, r.w, 44.0 + below);
             g.rrect(card, 12.0, Some(t.card), edge(t));
             g.icon("check", rect(r.x + 16.0, y + 22.0, 20.0, 20.0), t.accent);
@@ -850,14 +850,6 @@ fn say(
     y + h
 }
 
-/// Height of what is said below a name, on one line or more.
-fn below_name(g: &mut Gfx, text: &str, w: f32) -> f32 {
-    match g.text_width(text, SMALL).ceil() <= w {
-        true => 20.0,
-        false => g.paragraph(text, (0.0, 0.0), w, SMALL, None) + 2.0,
-    }
-}
-
 /// A row with a switch and what is said about it.
 fn draw_switch(
     g: &mut Gfx,
@@ -871,7 +863,7 @@ fn draw_switch(
     g.icon(icon, rect(r.x, r.y + 10.0, 20.0, 20.0), ink);
     let (x, w) = (r.x + INDENT, r.w - INDENT - 56.0);
     g.text(name, rect(x, r.y, w, 20.0), NAME, ink, Align::Left);
-    let below = rect(x, r.y + 20.0, w, below_name(g, text, w));
+    let below = rect(x, r.y + 20.0, w, parts::lines_h(g, text, w, SMALL, 20.0));
     parts::lines(g, text, below, SMALL, t.text_secondary);
     let high = 20.0 + below.h;
     kit::switch(g, ui, id, rect(r.x, r.y, r.w, high), name, on, can, t);

@@ -102,6 +102,15 @@ pub fn lines(g: &mut Gfx, text: &str, r: Rect, f: Font, ink: Color) {
     g.text(text, r, sized(size.unwrap_or(f.size)), ink, Align::Left);
 }
 
+/// The height that `lines` needs for `text`: `one` for one line, else that of all.
+pub fn lines_h(g: &mut Gfx, text: &str, w: f32, f: Font, one: f32) -> f32 {
+    let least = font(f.size.saturating_sub(1).max(f.size.min(12)), f.weight);
+    match g.text_width(text, least).ceil() <= w {
+        true => one,
+        false => g.paragraph(text, (0.0, 0.0), w, f, None).max(one),
+    }
+}
+
 /// A field to type into, with an icon at its left and, once there is text, a button `clear` at
 /// its right.
 #[allow(clippy::too_many_arguments)]

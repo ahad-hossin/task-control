@@ -117,9 +117,17 @@ pub fn accents(g: &mut Gfx, ui: &mut Ui, id: u32, r: Rect, t: &Theme) -> f32 {
     let chosen = window::chosen(t).1;
     let shade = if t.dark { Mode::Dark } else { Mode::Light };
     let w = r.w / window::ACCENTS.len() as f32;
+    // A name of two words that is too long stands in two lines.
+    let words = window::ACCENTS.map(|(_, name, _)| {
+        let name = lang::get(name);
+        let long = g.text_width(name, font(12, 600)).ceil() > w;
+        name.split_once(' ').filter(|_| long).unwrap_or((name, ""))
+    });
+    let two = words.iter().any(|w| !w.1.is_empty());
+    let more = if two { 15.0 } else { 0.0 };
     for (i, (_, name, accent)) in window::ACCENTS.iter().enumerate() {
         let id = id + i as u32;
-        let all = rect(r.x + i as f32 * w, r.y, w, 62.0);
+        let all = rect(r.x + i as f32 * w, r.y, w, 62.0 + more);
         let of = theme::resolve(shade, *accent);
         let on = *accent == chosen;
         // The dot of the chosen one keeps its distance from the ring.
@@ -136,14 +144,13 @@ pub fn accents(g: &mut Gfx, ui: &mut Ui, id: u32, r: Rect, t: &Theme) -> f32 {
         }
         let name = lang::get(name);
         let ink = if on { t.text } else { t.text_secondary };
+        let look = font(12, if on { 600 } else { 400 });
         let label = rect(all.x, all.y + 42.0, w, 18.0);
-        g.text(
-            name,
-            label,
-            font(12, if on { 600 } else { 400 }),
-            ink,
-            Align::Center,
-        );
+        g.text(words[i].0, label, look, ink, Align::Center);
+        if !words[i].1.is_empty() {
+            let label = rect(all.x, label.y + 15.0, w, 18.0);
+            g.text(words[i].1, label, look, ink, Align::Center);
+        }
         ui.add(Widget {
             action: window::ACCENT + i as u32,
             selected: on,
@@ -155,7 +162,7 @@ pub fn accents(g: &mut Gfx, ui: &mut Ui, id: u32, r: Rect, t: &Theme) -> f32 {
             )
         });
     }
-    r.y + 64.0
+    r.y + 64.0 + more
 }
 
 /// A small window in the colors of a theme. Under the pointer its graph gets lively.
@@ -329,30 +336,50 @@ pub fn draw_spans(
 ) -> f32 {
     let chosen = SPANS.iter().position(|s| s.0 == unit).unwrap_or(0);
     let names = SPANS.map(|(_, name)| (lang::get(name), lang::get(name)));
-    segments(g, ui, first, (names, chosen, 66.0), end, t)
+    segments(g, ui, first, (names, chosen, 66.0, f32::MAX), end, t)
 }
 
-/// Choices side by side, each `w` wide or more, with the right end at `end`. Each is what it shows and
-/// what it is called, with the IDs from `first` on. Returns where they begin.
+/// Choices side by side, each `w` wide or more, with the right end at `end`. All are as wide as the
+/// widest, unless they would take more than `most` together. Each is what it shows and what it is
+/// called, with the IDs from `first` on. Returns where they begin.
 pub fn segments<const N: usize>(
     g: &mut Gfx,
     ui: &mut Ui,
     first: u32,
-    (names, chosen, w): ([(&str, &str); N], usize, f32),
+    (names, chosen, w, most): ([(&str, &str); N], usize, f32, f32),
     (end, y): (f32, f32),
     t: &Theme,
 ) -> f32 {
-    let w = names.iter().fold(w, |w, (text, _)| {
-        w.max(g.text_width(text, font(13, 500)).ceil() + 17.0)
-    });
-    let all = rect(end - N as f32 * w, y, N as f32 * w, 28.0);
+    let n = N as f32;
+    let needs = names.map(|(text, _)| g.text_width(text, font(13, 500)).ceil() + 17.0);
+    let widest = needs.into_iter().fold(w, f32::max);
+    let widths = match widest * n <= most {
+        true => [widest; N],
+        false => {
+            let free = (most - needs.iter().sum::<f32>()) / n;
+            needs.map(|need| need + free)
+        }
+    };
+    let total: f32 = widths.iter().sum();
+    let all = rect(end - total, y, total, 28.0);
     g.rrect(all, 14.0, Some(t.period_button), edge(t));
+    let left = |i: usize| all.x + widths[..i].iter().sum::<f32>();
+    // On its way the mark is between two of them, and as wide as between them.
     let at = ui.eased(first + N as u32 + 1, chosen as f32);
-    let mark = rect(all.x + 2.0 + at * w, y + 2.0, w - 4.0, 24.0);
+    let from = (at.max(0.0) as usize).min(N - 1);
+    let (to, part) = ((from + 1).min(N - 1), at - from as f32);
+    let between = |a: f32, b: f32| a + (b - a) * part;
+    let mark = rect(
+        between(left(from), left(to)) + 2.0,
+        y + 2.0,
+        between(widths[from], widths[to]) - 4.0,
+        24.0,
+    );
     g.rrect(mark, 12.0, Some(t.accent), None);
     for (i, (text, name)) in names.into_iter().enumerate() {
         let id = first + i as u32;
-        let at = rect(all.x + i as f32 * w, y, w, 28.0);
+        let w = widths[i];
+        let at = rect(left(i), y, w, 28.0);
         let on = i == chosen;
         if let Some(fill) = lit(ui, id, t).filter(|_| !on) {
             let at = rect(at.x + 2.0, y + 2.0, w - 4.0, 24.0);

@@ -145,7 +145,7 @@ impl Settings {
             g,
             ui,
             Row::Language.id(MORE),
-            (all, self.language(), w),
+            (all, self.language(), w, 4.0 * w),
             (r.x + 4.0 * w, r.y),
             t,
         );
@@ -370,7 +370,7 @@ impl Settings {
             g,
             ui,
             Row::TempUnit.id(MORE),
-            (all, chosen, 52.0),
+            (all, chosen, 52.0, f32::MAX),
             (end, y),
             t,
         )

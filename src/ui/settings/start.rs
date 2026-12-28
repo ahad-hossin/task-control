@@ -6,7 +6,7 @@ use super::{
     TEXT, TOPIC,
 };
 use crate::ui::dialog::Look;
-use crate::ui::gfx::{Align, Gfx, Rect};
+use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::kit::{self, edge, faded, font, lit, rect};
 use crate::ui::parts::{self, INDENT, NAME, SMALL};
 use crate::ui::theme::Theme;
@@ -17,6 +17,7 @@ const GAP: f32 = 8.0;
 const TILE_H: f32 = 116.0;
 /// Of a result and of "Your AI".
 const LINE_H: f32 = 52.0;
+const TOPIC_NAME: Font = font(15, 600);
 
 impl Settings {
     /// Returns how high it is.
@@ -50,7 +51,8 @@ impl Settings {
             let (text, alarm) = self.summary(topic, t);
             let room = w - 28.0 - if alarm { 20.0 } else { 0.0 };
             let text_h = g.paragraph(&text, (0.0, 0.0), room, font(12, 400), None);
-            high = high.max(73.0 + text_h + 9.0);
+            let name_h = parts::lines_h(g, topic.name(), w - 28.0, TOPIC_NAME, 20.0);
+            high = high.max(53.0 + name_h + text_h + 9.0);
         }
         for (i, topic) in Topic::ALL.into_iter().enumerate() {
             let (col, line) = ((i % 2) as f32, (i / 2) as f32);
@@ -85,9 +87,10 @@ impl Settings {
             g.icon("alt_arrow_right", rect(x, r.y + 21.0, 16.0, 16.0), ink);
         }
         let (x, w) = (r.x + 14.0, r.w - 28.0);
-        let at = rect(x, r.y + 52.0, w, 20.0);
-        parts::lines(g, topic.name(), at, font(15, 600), t.text);
-        let mut at = (x, r.y + 73.0);
+        let name_h = parts::lines_h(g, topic.name(), w, TOPIC_NAME, 20.0);
+        let at = rect(x, r.y + 52.0, w, name_h);
+        parts::lines(g, topic.name(), at, TOPIC_NAME, t.text);
+        let mut at = (x, r.y + 53.0 + name_h);
         let mut room = w;
         if alarm {
             g.icon("danger_triangle", rect(x, at.1 + 1.0, 14.0, 14.0), t.text);
@@ -209,10 +212,11 @@ impl Settings {
                 false => g.text_width(label, SMALL).ceil() + 1.0,
             };
             let room = w - INDENT - button - 12.0;
-            let high = g.paragraph(&why, (0.0, 0.0), room, small, None);
-            lines.push((row, title, why, label, ready, button, room, high));
+            let head = parts::lines_h(g, title, room, NAME, 20.0);
+            let high = head + g.paragraph(&why, (0.0, 0.0), room, small, None);
+            lines.push((row, title, why, label, ready, button, room, (head, high)));
         }
-        let all: f32 = lines.iter().map(|l| l.7 + 32.0).sum();
+        let all: f32 = lines.iter().map(|l| l.7 .1 + 12.0).sum();
         let card = rect(r.x, r.y, r.w, 40.0 + all + 2.0);
         // One card at a time stands out.
         let update = self.offer().is_some_and(|o| o.card);
@@ -245,18 +249,18 @@ impl Settings {
         self.places.push((STEPS_CLOSE, at));
         let mut y = r.y + 40.0;
         for (n, line) in lines.into_iter().enumerate() {
-            let (row, title, why, label, ready, button, room, high) = line;
+            let (row, title, why, label, ready, button, room, (head, high)) = line;
             let icon = self.words(row, t).0;
             g.icon(icon, rect(x, y + 1.0, 20.0, 20.0), t.text);
-            let at = rect(x + INDENT, y, room, 20.0);
-            g.text(title, at, NAME, t.text, Align::Left);
+            let at = rect(x + INDENT, y, room, head);
+            parts::lines(g, title, at, NAME, t.text);
             let ink = Some(t.text_secondary);
-            g.paragraph(&why, (at.x, y + 20.0), room, small, ink);
-            let words = rect(at.x, y, room, 20.0 + high);
+            g.paragraph(&why, (at.x, y + head), room, small, ink);
+            let words = rect(at.x, y, room, high);
             let id = STEP + row as u32;
             let said = format!("{title}. {why}");
             ui.add(Widget::new(id, Role::Text, words, said));
-            let at = rect(x + w - button, y + (20.0 + high - 28.0) / 2.0, button, 28.0);
+            let at = rect(x + w - button, y + (high - 28.0) / 2.0, button, 28.0);
             let id = STEP_DO + row as u32;
             if ready {
                 // One after the other, and an update before them.
@@ -275,7 +279,7 @@ impl Settings {
                 g.text(label, at, SMALL, t.text_secondary, Align::Left);
                 ui.add(Widget::new(id, Role::Text, at, label));
             }
-            y += high + 32.0;
+            y += high + 12.0;
         }
         card.y + card.h + 12.0
     }

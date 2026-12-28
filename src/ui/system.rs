@@ -1476,7 +1476,7 @@ impl System {
                 end = at.x - 12.0;
             }
             Control::Button(text, enabled) => {
-                let w = wide;
+                let w = wide.max(kit::button_width(g, text));
                 let at = rect(end - w, r.y + (ROW_H - 28.0) / 2.0, w, 28.0);
                 // Seen on the row under the mouse or with the focus; always there to be used. To
                 // end what holds a file is why somebody is on that tab.

@@ -2035,7 +2035,9 @@ impl Window {
                 let ink = self.ui.heat(id).min(1.0);
                 (400, kit::mix(t.text_secondary, t.text, ink))
             };
-            g.text(name, label, font(11, weight), ink, Align::Center);
+            let fits = g.text_width(name, font(11, weight)).ceil() <= RAIL_W - 2.0;
+            let look = font(if fits { 11 } else { 10 }, weight);
+            g.text(name, label, look, ink, Align::Center);
             let badge = page.map_or(0, |p| self.badges[p as usize]);
             if badge > 0 {
                 let text = match badge {
