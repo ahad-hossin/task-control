@@ -48,6 +48,7 @@ pub mod welcome;
 pub mod widgets;
 pub mod window;
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::sync::atomic::Ordering::Relaxed;
@@ -887,7 +888,8 @@ fn notice_text(notice: &Notice) -> (&str, String) {
                         "One more waits in Alerts.",
                         "{n} more wait in Alerts."
                     ); // lang: max 255
-                    format!("{} {more}", new.text)
+                    let rest = BALLOON.1.saturating_sub(more.encode_utf16().count() + 1);
+                    format!("{} {more}", within(&new.text, rest))
                 }
             };
             return (&new.title, text);
@@ -918,6 +920,41 @@ fn settle(list: &mut Vec<Notice>) {
             list.push(notice);
         }
     }
+}
+
+/// What Windows shows of the title and the text of a tray notification, in UTF-16.
+const BALLOON: (usize, usize) = (63, 255);
+
+/// `text`, or as much of it as `max` UTF-16 units hold: up to the end of a sentence, or else of a word.
+fn within(text: &str, max: usize) -> Cow<'_, str> {
+    if text.encode_utf16().count() <= max {
+        return text.into();
+    }
+    let mut units = 0;
+    let fits = text.char_indices().find(|(_, c)| {
+        units += c.len_utf16();
+        units > max
+    });
+    let head = &text[..fits.map_or(text.len(), |(at, _)| at)];
+    // "z. B." is no end of a sentence. One right at the start would leave too little.
+    let ends = text.match_indices([' ', '\n']).map(|(at, _)| at);
+    let mut ends = ends.take_while(|at| *at <= head.len()).collect::<Vec<_>>();
+    let sentence = |at: &&usize| {
+        let word = text[..**at].rsplit(' ').next().unwrap_or_default();
+        word.ends_with(['.', '!', '?']) && word.chars().count() > 3 && **at * 3 > head.len()
+    };
+    if let Some(at) = ends.iter().rev().find(sentence) {
+        return text[..*at].into();
+    }
+    // The sign that something is missing needs a place too.
+    ends.retain(|at| text[..*at].encode_utf16().count() < max);
+    let at = ends.last().copied();
+    let at = at.unwrap_or_else(|| head.char_indices().last().map_or(0, |(at, _)| at));
+    format!(
+        "{}\u{2026}",
+        text[..at].trim_end_matches([',', ';', ':', ' '])
+    )
+    .into()
 }
 
 /// Copies what fits and leaves at least one zero at the end. `buf` must be all zero.
@@ -1384,6 +1421,30 @@ mod tests {
         let mut list = vec![low.clone(), off.clone(), ok, low.clone(), off.clone()];
         settle(&mut list);
         assert_eq!(list, [off, low]);
+    }
+
+    #[test]
+    fn a_long_notification_ends_with_a_sentence_or_a_word() {
+        assert_eq!(within("One. Two.", 9), "One. Two.");
+        assert_eq!(within("First one. And another", 15), "First one.");
+        assert_eq!(within("First one. And another", 10), "First one.");
+        assert_eq!(
+            within("Das sind z. B. viele Apps", 16),
+            "Das sind z. B.\u{2026}"
+        );
+        assert_eq!(within("Some words, no end", 13), "Some words\u{2026}");
+        assert_eq!(within("Abcdefgh", 5), "Abcd\u{2026}");
+        assert_eq!(
+            within("\u{1F600}\u{1F600}\u{1F600}", 5),
+            "\u{1F600}\u{2026}"
+        );
+        let mut all = every_notice();
+        if let Some(Notice::Alert(a)) = all.last_mut() {
+            a.text = "What was not saved there may be lost. ".repeat(9);
+        }
+        let (_, text) = notice_text(all.last().unwrap());
+        assert!(text.encode_utf16().count() <= BALLOON.1, "{text}");
+        assert!(text.ends_with("lost. 2 more wait in Alerts."), "{text}");
     }
 
     #[test]
