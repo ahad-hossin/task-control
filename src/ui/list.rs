@@ -1008,6 +1008,7 @@ impl State {
     /// Quiet apps are left out unless they are searched for, but never all apps. The programs of
     /// Windows are one line at the end, or at the top while they lead.
     fn relist(&mut self) {
+        self.table.status_due = true;
         let mut lines = take(&mut self.lines);
         lines.clear();
         let (below, open) = (self.quiet_below, self.open);
@@ -1547,6 +1548,7 @@ pub fn on_reply(m: &mut Monitor, id: u64, reply: Reply) -> bool {
         return true;
     }
     let new = m.list.table.take_facts();
+    m.list.table.status_due |= new;
     // Rows can be ordered by it.
     m.list.changed |= new && m.list.table.sorts_facts();
     new

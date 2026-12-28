@@ -24,17 +24,21 @@ use super::*;
 const TWIST: f32 = 18.0;
 /// Between the edge of a cell and its text.
 const PAD: f32 = 8.0;
-/// How far a process is indented for each one above it, up to so many.
-const DEEP: f32 = 12.0;
-const DEEPEST: u8 = 4;
+/// How far a process is indented for the first ones above it, and for each further one. A name
+/// far below has to be read too.
+fn indent(depth: u8) -> f32 {
+    f32::from(depth.min(2)) * 10.0 + f32::from(depth.clamp(2, 6) - 2) * 3.0
+}
+
 /// Height of the bar below a table that is wider than the window.
 const SIDE_H: f32 = 12.0;
 const APP: Font = font(13, 500);
 const TOTAL: Font = font(13, 600);
 const HEAD_NAME: Font = font(12, 400);
-/// Wider than this the name gives room to the other columns, to each up to `SPREAD`.
-const NAME_WIDE: f32 = 340.0;
-const SPREAD: f32 = 64.0;
+/// The name beside columns that the user has chosen: they are scrolled, so it need not be cut.
+const NAME_BESIDE: f32 = 220.0;
+/// Width of the mark of what is selected.
+const MARK: f32 = 3.0;
 const DASH: &str = "\u{2013}";
 
 pub fn arrange(m: &mut Monitor, g: &mut Gfx, r: Rect) -> Rect {
@@ -65,9 +69,11 @@ pub fn arrange(m: &mut Monitor, g: &mut Gfx, r: Rect) -> Rect {
         .map(|(c, w)| (c, w.unwrap_or_else(|| standard_width(g, c, sys))))
         .collect();
     let own = t.cols.widths.get(&Name).copied();
-    let least = own.unwrap_or(NAME_MIN);
     let sum = |all: &[(Col, f32)]| all.iter().map(|c| c.1).sum::<f32>();
+    let mut free = NAME_BESIDE.min(r.w * 0.4);
     if t.cols.standard() {
+        free = NAME_MIN;
+        let least = own.unwrap_or(NAME_MIN);
         for col in LEAVE {
             if least + sum(&all) <= r.w {
                 break;
@@ -75,20 +81,33 @@ pub fn arrange(m: &mut Monitor, g: &mut Gfx, r: Rect) -> Rect {
             all.retain(|c| c.0 != col);
         }
     }
-    // Where there is much room the values do not go far away from the names.
-    let free = r.w - sum(&all) - NAME_WIDE;
-    if own.is_none() && free > 0.0 && !all.is_empty() {
-        let each = (free / all.len() as f32).floor().min(SPREAD);
-        for (col, w) in &mut all {
-            if !t.cols.widths.contains_key(col) {
-                *w += each;
+    // Most of the time few have a status. The name gets the room that is not needed for it.
+    if std::mem::take(&mut t.status_due) {
+        let texts = s.lines.iter().filter_map(|line| match *line {
+            Line::Row(i) => {
+                let row = &s.rows[i];
+                Some(t.row_text(Status, row, t.rows.get(&row.app)?))
             }
+            Line::Proc(i, _) => {
+                let p = s.procs.lines.get(i)?;
+                Some(t.line_text(Status, p, t.at(p.key)))
+            }
+            _ => None,
+        });
+        let texts: HashSet<String> = texts.collect();
+        let most = texts.iter().map(|text| g.text_width(text, SMALL));
+        t.status_w = (most.fold(0.0, f32::max) + 2.0 * PAD).ceil() + 1.0;
+    }
+    if !t.cols.widths.contains_key(&Status) {
+        let least = head_width(g, Status, sys);
+        for c in all.iter_mut().filter(|c| c.0 == Status) {
+            c.1 = t.status_w.clamp(least, c.1.max(least) + 40.0);
         }
     }
     let sum = sum(&all);
     // The name stands still, but it leaves room for something to be scrolled.
     let most = (r.w - 120.0).max(80.0);
-    t.name_w = own.unwrap_or((r.w - sum).max(NAME_MIN));
+    t.name_w = own.unwrap_or((r.w - sum).max(free));
     if !all.is_empty() {
         t.name_w = t.name_w.min(most);
     }
@@ -269,12 +288,7 @@ impl State {
             Status => {
                 let hung = self.windows.get(&p.key.pid).is_some_and(|w| w.hung);
                 let slow = self.is_slow(p).then_some("Efficiency");
-                // Its row says it for the app at the top.
-                let other = self.places[i].top != p.app;
-                let unsigned = other && self.apps.get(&p.app).is_some_and(|a| a.1);
-                let all = (hung.then_some("Not responding").into_iter())
-                    .chain(slow)
-                    .chain(unsigned.then_some("Unsigned"));
+                let all = hung.then_some("Not responding").into_iter().chain(slow);
                 all.collect::<Vec<_>>().join(", ")
             }
             Prio => p.more.map_or("", |m| prio_text(m.prio)).into(),
@@ -405,8 +419,7 @@ impl List {
                             .map_or(DASH.into(), |v| value_of(col, v)),
                         false => t.proc_text(col, at),
                     };
-                    let deep = f32::from(depth.min(DEEPEST) + 1) * DEEP;
-                    (text, TWIST + INDENT + deep, SMALL)
+                    (text, TWIST + INDENT + indent(depth), SMALL)
                 }
                 _ => continue,
             };
@@ -675,6 +688,11 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
         }
         let mid = y + ROW_H / 2.0;
         let name_end = left - PAD;
+        // Where there is no status, a long name goes on into its column.
+        let spill = match tb.places_x.first() {
+            Some(&(Status, _, w)) if tb.side == 0.0 => name_end + w,
+            _ => name_end,
+        };
         let ground = |g: &mut Gfx, ui: &Ui, id: u32, chosen: bool| {
             let part = match chosen {
                 true => 0.1,
@@ -683,6 +701,11 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
             if part > 0.0 {
                 let at = rect(all.x - parts::BLEED, y, all.w + parts::BLEED + 5.0, ROW_H);
                 g.rrect(at, 6.0, Some(faded(t.text, part)), edge(t));
+            }
+            if chosen {
+                // The same mark as before its name above, beside the buttons.
+                let at = rect(all.x - parts::BLEED, y + 5.0, MARK, ROW_H - 10.0);
+                g.rrect(at, MARK / 2.0, Some(t.accent), None);
             }
         };
         match line {
@@ -711,8 +734,9 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
                     .as_ref()
                     .map_or(0.0, |n| g.text_width(n, SMALL).ceil() + 6.0);
                 let x = r.x + TWIST;
-                let mut end = name_end;
                 let uses = activity_icons(&row.activity, now);
+                let quiet = uses.is_empty() && !ended && tb.row_text(Status, row, group).is_empty();
+                let mut end = if quiet { spill } else { name_end };
                 let icons = activity_width(&uses);
                 let need = INDENT + g.text_width(&row.name, APP).ceil() + 1.0 + number_w;
                 let marks = marks_width(g, &words) + if words.is_empty() { 0.0 } else { 8.0 };
@@ -822,9 +846,10 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
                 let chosen = tb.picked == Some(p.key);
                 ground(g, ui, id, chosen);
                 let at = tb.at(p.key);
-                let x = r.x + TWIST + INDENT + f32::from(depth.min(DEEPEST)) * DEEP;
-                let unsigned = tb.apps.get(&p.app).is_some_and(|a| a.1);
-                let word = (unsigned && !status && s.open != Some(p.app)).then_some("Unsigned");
+                let quiet = tb.line_text(Status, p, at).is_empty();
+                let name_end = if quiet { spill } else { name_end };
+                let x = r.x + TWIST + INDENT + indent(depth);
+                let word = (!status && tb.unsigned.contains(&p.key)).then_some("Unsigned");
                 let mut words: Vec<&str> = Vec::new();
                 if !status {
                     words.extend(p.suspended().then_some("Suspended"));
@@ -969,18 +994,18 @@ pub fn draw_rows(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) 
 
 impl State {
     /// `proc_text` for a line, which can be of a process that has ended.
-    fn line_text(&self, col: Col, p: &procs::Proc, at: Option<usize>) -> String {
+    pub(super) fn line_text(&self, col: Col, p: &procs::Proc, at: Option<usize>) -> String {
         match (col, at.filter(|_| !p.ended())) {
             (Status, None) => "Ended".into(),
             (Pid, None) => p.key.pid.to_string(),
             (_, None) => String::new(),
             (Status, Some(i)) => {
-                let more = self.proc_text(Status, i);
-                match (p.suspended(), more.is_empty()) {
-                    (true, true) => "Suspended".into(),
-                    (true, false) => format!("Suspended, {more}"),
-                    _ => more,
-                }
+                let all = [
+                    p.suspended().then(|| "Suspended".to_string()),
+                    Some(self.proc_text(Status, i)).filter(|s| !s.is_empty()),
+                    (self.unsigned.contains(&p.key)).then(|| "Unsigned".to_string()),
+                ];
+                all.into_iter().flatten().collect::<Vec<_>>().join(", ")
             }
             (_, Some(i)) => self.proc_text(col, i),
         }
@@ -1012,9 +1037,6 @@ pub fn draw_line(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, t: &Theme) -> Option
     let widths = names.map(|n| kit::button_width(g, n));
     let buttons = widths.iter().sum::<f32>() + 3.0 * 6.0;
     if m.view.pinned.is_none() {
-        tip = m
-            .list
-            .draw_buttons(g, ui, &m.shared, (end - buttons, r.y + 6.0), &widths, t);
         end -= buttons + 12.0;
     }
     if past {
@@ -1044,7 +1066,12 @@ pub fn draw_line(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, t: &Theme) -> Option
     let big = font(14, 500);
     let first_w = g.text_width(&first, big).ceil() + 1.0;
     let arrow = 20.0;
-    const GRAPH: f32 = 88.0;
+    const GRAPH: f32 = 60.0;
+    /// For the name of what is selected.
+    const WHO: f32 = 96.0;
+    if m.view.pinned.is_none() {
+        end -= WHO;
+    }
     let rest = end - r.x - first_w - arrow;
     let wide = |g: &mut Gfx, more: &[String]| match more.is_empty() {
         true => 0.0,
@@ -1117,55 +1144,40 @@ pub fn draw_line(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, t: &Theme) -> Option
         ..Widget::new(HEADLINE, Role::Button, all, said)
     });
     set_expanded(ui, !folded);
+    if m.view.pinned.is_none() {
+        let from = all.x + all.w + 12.0;
+        let at = (from, r.x + r.w - buttons, r.y + 6.0);
+        tip = m.list.draw_buttons(g, ui, &m.shared, at, &widths, t);
+    }
     tip
 }
 
 impl List {
-    /// The buttons for the selected line, if there is one.
+    /// The name of the selected line and the buttons for it, which are gray without one. The name
+    /// has the room from `from`.
     fn draw_buttons(
         &mut self,
         g: &mut Gfx,
         ui: &mut Ui,
         shared: &Shared,
-        (x, y): (f32, f32),
+        (from, x, y): (f32, f32, f32),
         widths: &[f32; 4],
         t: &Theme,
     ) -> Option<(String, Rect)> {
-        let tb = &self.table;
-        let app = self.selected.filter(|_| tb.live)?;
-        let ended = || Some("It has ended".to_string());
-        let (name, why, paused, note) = if let Some(key) = tb.picked {
-            let p = self.procs.lines.iter().find(|p| p.key == key)?;
-            let pause = match p.suspended() {
-                true => Verb::ResumeOne(key),
-                false => Verb::SuspendOne(key),
-            };
-            let can = |verb| match p.ended() {
-                true => ended(),
-                false => why_not(shared, p.app, verb),
-            };
-            let prio = Some("A priority is for all processes of an app".to_string());
-            let why = [can(Verb::KillOne(key)), can(pause), prio, None];
-            let name = format!("{}, ID {}", p.name, key.pid);
-            (name, why, p.suspended(), None)
-        } else {
-            let row = self.rows.iter().find(|r| r.app == app)?;
-            let group = tb.rows.get(&app);
-            let pause = match row.state.paused {
-                true => Verb::Resume,
-                false => Verb::Suspend,
-            };
-            let set = Verb::Priority(Some(Prio::Normal));
-            let end = match group {
-                Some(_) => why_not(shared, app, Verb::EndRow),
-                None => ended(),
-            };
-            let prio = why_not(shared, app, set).filter(|_| row.state.prio.is_none());
-            let why = [end, why_not(shared, app, pause), prio, None];
-            let others = group.is_some_and(|g| g.others > 0);
-            let note = others.then(|| format!("Only {}, not what it started", row.name));
-            (row.name.clone(), why, row.state.paused, note)
+        let on = self.about(shared);
+        let nothing = Some("Select a row first".to_string());
+        let none = [nothing.clone(), nothing.clone(), nothing.clone(), nothing];
+        let (name, why, paused, note) = match &on {
+            Some((name, why, paused, note)) => (name.as_str(), why.clone(), *paused, note),
+            None => ("", none, false, &None),
         };
+        if !name.is_empty() {
+            let w = (g.text_width(name, APP).ceil() + 1.0).min(x - 10.0 - from - 9.0);
+            let left = x - 10.0 - w;
+            let mark = rect(left - 9.0, y + 6.0, MARK, 16.0);
+            g.rrect(mark, MARK / 2.0, Some(t.accent), None);
+            g.text(name, rect(left, y, w, 28.0), APP, t.text, Align::Left);
+        }
         let names = [
             "End",
             if paused { "Resume" } else { "Suspend" },
@@ -1178,12 +1190,12 @@ impl List {
         for (i, (text, why)) in names.into_iter().zip(why).enumerate() {
             let at = rect(x, y, widths[i], 28.0);
             kit::button(g, ui, ids[i], at, text, Look::Plain, why.is_none(), t);
-            let note = note
-                .clone()
-                .filter(|_| [SUSPEND, PRIORITY].contains(&ids[i]));
+            let note = (note.clone()).filter(|_| [SUSPEND, PRIORITY].contains(&ids[i]));
             let say = why.or(note);
             if let Some(widget) = ui.widgets.last_mut() {
-                widget.name = format!("{text}: {name}");
+                if !name.is_empty() {
+                    widget.name = format!("{text}: {name}");
+                }
                 widget.value = say.clone().unwrap_or_default();
                 if ids[i] == PRIORITY {
                     widget.expanded = Some(false);
@@ -1196,5 +1208,48 @@ impl List {
             x += widths[i] + 6.0;
         }
         tip
+    }
+
+    /// What the buttons are for: its name, why each cannot be used, whether it is suspended, and
+    /// what to say about those that are for the app alone.
+    #[allow(clippy::type_complexity)]
+    fn about(
+        &self,
+        shared: &Shared,
+    ) -> Option<(String, [Option<String>; 4], bool, Option<String>)> {
+        let tb = &self.table;
+        let app = self.selected.filter(|_| tb.live)?;
+        let ended = || Some("It has ended".to_string());
+        if let Some(key) = tb.picked {
+            let p = self.procs.lines.iter().find(|p| p.key == key)?;
+            let pause = match p.suspended() {
+                true => Verb::ResumeOne(key),
+                false => Verb::SuspendOne(key),
+            };
+            let can = |verb| match p.ended() {
+                true => ended(),
+                false => why_not(shared, p.app, verb),
+            };
+            let prio = Some("A priority is for all processes of an app".to_string());
+            let why = [can(Verb::KillOne(key)), can(pause), prio, None];
+            let name = format!("{}, ID {}", p.name, key.pid);
+            return Some((name, why, p.suspended(), None));
+        }
+        let row = self.rows.iter().find(|r| r.app == app)?;
+        let group = tb.rows.get(&app);
+        let pause = match row.state.paused {
+            true => Verb::Resume,
+            false => Verb::Suspend,
+        };
+        let set = Verb::Priority(Some(Prio::Normal));
+        let end = match group {
+            Some(_) => why_not(shared, app, Verb::EndRow),
+            None => ended(),
+        };
+        let prio = why_not(shared, app, set).filter(|_| row.state.prio.is_none());
+        let why = [end, why_not(shared, app, pause), prio, None];
+        let others = group.is_some_and(|g| g.others > 0);
+        let note = others.then(|| format!("Only {}, not what it started", row.name));
+        Some((row.name.clone(), why, row.state.paused, note))
     }
 }
