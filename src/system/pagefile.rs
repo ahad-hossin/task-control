@@ -26,6 +26,7 @@ use windows::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemor
 use crate::apps::{clean, windows_dir};
 use crate::reg::{self, Root::Machine};
 use crate::system::disks::{control, open, u32_at, DRIVE_FIXED};
+use crate::ui::fmt;
 
 const KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
 const DUMPS: &str = r"SYSTEM\CurrentControlSet\Control\CrashControl";
@@ -123,7 +124,8 @@ impl Set {
                         Size::Windows => (0, 0),
                         Size::Own { min, max } => (min, max),
                     };
-                    format!(r"{}:\pagefile.sys {min} {max}", drive.to_ascii_lowercase())
+                    let drive = drive.to_ascii_lowercase();
+                    format!(r"{drive}:\pagefile.sys {min} {max}") // lang: no
                 })
                 .collect(),
             Set::Other(_) => return None,
@@ -134,14 +136,24 @@ impl Set {
     /// In words, a line for each page file.
     pub fn words(&self) -> Vec<String> {
         match self {
-            Set::Automatic => vec!["Windows decides".into()],
-            Set::Own(all) if all.is_empty() => vec!["No page file".into()],
+            Set::Automatic => vec![t!("Windows decides").into()],
+            Set::Own(all) if all.is_empty() => vec![t!("No page file").into()],
             Set::Own(all) => all
                 .iter()
                 .map(|(drive, size)| match *size {
-                    Size::Windows => format!("{drive}: Windows chooses"),
-                    Size::Own { min, max } if min == max => format!("{drive}: {} GB", gb(min)),
-                    Size::Own { min, max } => format!("{drive}: {} to {} GB", gb(min), gb(max)),
+                    Size::Windows => tf!("{drive}: Windows chooses", drive = drive),
+                    Size::Own { min, max } if min == max => {
+                        format!("{drive}: {} GB", gb(min)) // lang: no
+                    }
+                    Size::Own { min, max } => {
+                        let (min, max) = (gb(min), gb(max));
+                        tf!(
+                            "{drive}: {min} to {max} GB",
+                            drive = drive,
+                            min = min,
+                            max = max
+                        )
+                    }
                 })
                 .collect(),
             Set::Other(lines) => lines.iter().take(8).map(|l| clean(l, 128)).collect(),
@@ -176,9 +188,9 @@ fn one(line: &str) -> Option<(char, Size)> {
 /// MB as GB, with as few decimals as give the same number of MB again.
 pub fn gb(mb: u64) -> String {
     let v = mb as f64 / 1024.0;
-    let all = (0..4).map(|n| format!("{v:.n$}"));
+    let all = (0..4).map(|n| fmt::decimal(v, n));
     let same = |s: &String| from_gb(s) == Some(mb);
-    all.into_iter().find(same).unwrap_or(format!("{v:.4}"))
+    all.into_iter().find(same).unwrap_or(fmt::decimal(v, 4))
 }
 
 /// What was typed as GB, in MB.
@@ -227,7 +239,7 @@ pub struct State {
 
 /// Reads everything. A drive that sleeps may wake up and take its time.
 pub fn look() -> Result<State, String> {
-    let failed = |e: windows::core::Error| format!("Windows did not answer: {}", e.message());
+    let failed = |e: windows::core::Error| tf!("Windows did not answer: {why}", why = e.message());
     let raw = reg::list(Machine, KEY, VALUE).map_err(failed)?;
     let made = reg::texts(Machine, KEY, "ExistingPageFiles").unwrap_or_default();
     let number = |key, name| reg::number(Machine, key, name).ok().flatten();
@@ -243,7 +255,7 @@ pub fn look() -> Result<State, String> {
         memory: memory(),
         windows: drive_of(windows_dir()).unwrap_or('C'),
         reports: number(DUMPS, "CrashDumpEnabled").is_some_and(|n| n != 0) && !own_file,
-        boot: boot().ok_or("Windows did not say when it started.")?,
+        boot: boot().ok_or(t!("Windows did not say when it started."))?,
     })
 }
 
@@ -372,17 +384,22 @@ fn refusal(error: Option<i32>, system: &str, flags: u32, bus: Option<u32>) -> Op
     let bus = bus.map(|b| STORAGE_BUS_TYPE(b as i32));
     let out = [BusTypeUsb, BusTypeSd, BusTypeMmc, BusType1394];
     Some(match error {
-        Some(LOCKED) => "Locked by BitLocker. Unlock it first.".into(),
-        Some(_) => "Cannot be read now.".into(),
+        Some(LOCKED) => t!("Locked by BitLocker. Unlock it first.").into(),
+        Some(_) => t!("Cannot be read now.").into(),
         None if !system.eq_ignore_ascii_case("NTFS") => {
-            format!("Not possible: it is formatted as {system}, not NTFS.")
+            tf!(
+                "Not possible: it is formatted as {system}, not NTFS.",
+                system = system
+            )
         }
-        None if flags & FILE_READ_ONLY_VOLUME != 0 => "Not possible: it can only be read.".into(),
+        None if flags & FILE_READ_ONLY_VOLUME != 0 => {
+            t!("Not possible: it can only be read.").into()
+        }
         None if bus.is_some_and(|b| out.contains(&b)) => {
-            "Not possible: it can be unplugged.".into()
+            t!("Not possible: it can be unplugged.").into()
         }
         None if bus == Some(BusTypeFileBackedVirtual) => {
-            "Not possible: it is a file that Windows opens later.".into()
+            t!("Not possible: it is a file that Windows opens later.").into()
         }
         None => return None,
     })
@@ -416,28 +433,33 @@ impl State {
         if matches!(&self.set, Set::Own(all) if all.contains(&(letter, size))) {
             return Ok(());
         }
-        let drive = self.drive(letter).ok_or("This drive is gone.")?;
+        let drive = self.drive(letter).ok_or(t!("This drive is gone."))?;
         if let Some(why) = &drive.refused {
             return Err(why.clone());
         }
-        let room = self.room(letter).ok_or("How much is free is not known.")?;
+        let room = self
+            .room(letter)
+            .ok_or(t!("How much is free is not known."))?;
         let full = || {
-            format!(
-                "There is room for {} GB at most. 1 GB has to stay free.",
-                down(room)
+            tf!(
+                "There is room for {most} GB at most. 1 GB has to stay free.",
+                most = down(room)
             )
         };
         let Size::Own { min, max } = size else {
             return if room < LEAST { Err(full()) } else { Ok(()) };
         };
         if min < LEAST {
-            return Err(format!("The least is {} GB.", gb(LEAST)));
+            return Err(tf!("The least is {least} GB.", least = gb(LEAST)));
         }
         if max < min {
-            return Err("The second number has to be at least as large as the first.".into());
+            return Err(t!("The second number has to be at least as large as the first.").into());
         }
         if max > self.most() {
-            return Err(format!("The most on this PC is {} GB.", down(self.most())));
+            return Err(tf!(
+                "The most on this PC is {most} GB.",
+                most = down(self.most())
+            ));
         }
         if max > room {
             return Err(full());
@@ -464,26 +486,28 @@ impl State {
             return out;
         };
         if all.is_empty() {
-            out.push("Without a page file, programs can crash when the memory is full.".into());
+            out.push(t!("Without a page file, programs can crash when the memory is full.").into());
         }
         for &(letter, size) in all {
             if self.drive(letter).is_some_and(|d| d.ssd == Some(false)) {
-                out.push(format!(
-                    "{letter}: is a hard disk. It is much slower than an SSD, and so is the PC when its memory is full."
+                out.push(tf!(
+                    "{drive}: is a hard disk. It is much slower than an SSD, and so is the PC when its memory is full.",
+                    drive = letter
                 ));
             }
             // Windows starts with an eighth of the memory.
             let little = |room| room < (self.memory / 8).max(LEAST);
             if size == Size::Windows && self.room(letter).is_some_and(little) {
-                out.push(format!(
-                    "{letter}: has little free space, so the page file may stay too small."
+                out.push(tf!(
+                    "{drive}: has little free space, so the page file may stay too small.",
+                    drive = letter
                 ));
             }
         }
         if self.reports && all.iter().all(|a| a.0 != self.windows) {
-            out.push(format!(
-                "Without a page file on the Windows drive ({}:), Windows may not be able to save a report after a blue screen.",
-                self.windows
+            out.push(tf!(
+                "Without a page file on the Windows drive ({drive}:), Windows may not be able to save a report after a blue screen.",
+                drive = self.windows
             ));
         }
         out
@@ -521,7 +545,7 @@ impl State {
 fn down(mb: u64) -> String {
     match mb {
         10_240.. => gb(mb / 1024 * 1024),
-        _ => format!("{:.1}", (mb * 10 / 1024) as f64 / 10.0),
+        _ => fmt::decimal((mb * 10 / 1024) as f64 / 10.0, 1),
     }
 }
 
@@ -598,21 +622,21 @@ pub fn change(old: &[u16], new: &[u16]) -> Result<(), String> {
 fn change_in(key: &str, old: &[u16], new: &[u16]) -> Result<(), String> {
     let read = || {
         let now = reg::list(Machine, key, VALUE);
-        now.map_err(|e| format!("The setting cannot be read: {}", e.message()))
+        now.map_err(|e| tf!("The setting cannot be read: {why}", why = e.message()))
     };
     if read()? != old {
-        return Err("Something else has changed the setting in the meantime. Nothing was saved: look at it again.".into());
+        return Err(t!("Something else has changed the setting in the meantime. Nothing was saved: look at it again.").into());
     }
     reg::set_list(Machine, key, VALUE, new).map_err(|e| {
         if e.code() == ERROR_ACCESS_DENIED.to_hresult() {
-            "Windows did not allow it. Nothing was changed.".to_string()
+            t!("Windows did not allow it. Nothing was changed.").to_string()
         } else {
-            format!("Nothing was changed: {}", e.message())
+            tf!("Nothing was changed: {why}", why = e.message())
         }
     })?;
     if read()? != new {
         return Err(
-            "Windows did not keep the new setting. Another program may watch over it.".into(),
+            t!("Windows did not keep the new setting. Another program may watch over it.").into(),
         );
     }
     Ok(())

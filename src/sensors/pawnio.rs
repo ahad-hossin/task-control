@@ -93,13 +93,17 @@ impl Pawn {
         let mut pawn = Pawn {
             device: device().map_err(|e| refused(&e))?,
             turn: turn().map_err(|e| {
-                no_answer("Another program keeps Task Control from taking turns", &e)
+                no_answer(
+                    t!("Another program keeps Task Control from taking turns."),
+                    &e,
+                )
             })?,
         };
         load(*pawn.device)?;
         // Each try waits for its turn, so another program that reads right now does no harm.
         if (0..10).all(|_| pawn.cpu_temp().is_none()) {
-            let why = "The PawnIO driver works, but it gives no temperature for this processor.";
+            let why =
+                t!("The PawnIO driver works, but it gives no temperature for this processor.");
             return Err(State::NoAnswer(why.into()));
         }
         Ok(pawn)
@@ -149,14 +153,14 @@ fn refused(e: &Error) -> State {
     if is(ERROR_FILE_NOT_FOUND) || is(ERROR_PATH_NOT_FOUND) {
         State::NotInstalled
     } else if is(ERROR_ACCESS_DENIED) {
-        State::NoAnswer("Only an administrator may use the PawnIO driver.".into())
+        State::NoAnswer(t!("Only an administrator may use the PawnIO driver.").into())
     } else {
-        no_answer("The PawnIO driver cannot be opened", e)
+        no_answer(t!("The PawnIO driver cannot be opened."), e)
     }
 }
 
 fn no_answer(what: &str, e: &Error) -> State {
-    State::NoAnswer(format!("{what}. {}", e.message()))
+    State::NoAnswer(format!("{what} {}", e.message()))
 }
 
 fn turn() -> WinResult<Owned<HANDLE>> {
@@ -172,7 +176,7 @@ fn turn() -> WinResult<Owned<HANDLE>> {
 /// Gives the driver our module, and nothing but our module.
 fn load(device: HANDLE) -> Result<(), State> {
     if sha256(MODULE) != Some(MODULE_SHA256) {
-        let why = "The file that reads the temperature is damaged. Install Task Control again.";
+        let why = t!("The file that reads the temperature is damaged. Install Task Control again.");
         return Err(State::NoAnswer(why.into()));
     }
     match control(device, LOAD, MODULE, &mut []) {
@@ -180,7 +184,7 @@ fn load(device: HANDLE) -> Result<(), State> {
         // The module looks at the processor itself.
         Err(e) if e.code() == ERROR_NOT_SUPPORTED.to_hresult() => Err(State::Unsupported),
         Err(e) => Err(no_answer(
-            "The PawnIO driver refuses the module that reads the temperature",
+            t!("The PawnIO driver refuses the module that reads the temperature."),
             &e,
         )),
     }

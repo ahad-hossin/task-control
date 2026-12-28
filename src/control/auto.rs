@@ -17,6 +17,7 @@ use rusqlite::Connection;
 
 use super::*;
 use crate::events::{self, Event, Who};
+use crate::lang;
 use crate::model::{A_CPU, A_DISK_R, A_DISK_W, A_MEM};
 use crate::ui::fmt as units;
 
@@ -81,33 +82,58 @@ impl Auto {
 
     /// "over 25%", "over 4 GB".
     pub fn over(self) -> String {
-        format!("over {}", self.of.amount(self.limit.into()))
+        tf!("over {limit}", limit = self.of.amount(self.limit.into()))
     }
 
     /// "for 10 minutes".
     pub fn time(self) -> String {
         match self.minutes {
-            1 => "for 1 minute".into(),
-            n if n % 60 == 0 && n > 60 => format!("for {} hours", n / 60),
-            60 => "for 1 hour".into(),
-            n => format!("for {n} minutes"),
+            n if n >= 60 && n % 60 == 0 => tn!(n = n / 60, "for {n} hour", "for {n} hours"),
+            n => tn!(n, "for {n} minute", "for {n} minutes"),
+        }
+    }
+
+    /// The same for a whole sentence: "10 minutes".
+    fn span(self) -> String {
+        match self.minutes {
+            n if n >= 60 && n % 60 == 0 => tn!(n = n / 60, "{n} hour", "{n} hours"),
+            n => tn!(n, "{n} minute", "{n} minutes"),
         }
     }
 
     /// The whole rule in words.
     pub fn text(self) -> String {
-        let then = self.then.name();
-        let (of, over, time) = (self.of.name(), self.over(), self.time());
-        format!("When {of} is {over} {time}, {then}")
+        let limit = self.of.amount(self.limit.into());
+        let (of, time) = (self.of.name(), self.span());
+        match self.then {
+            Then::Tell => tf!(
+                "When {of} is over {limit} for {time}, tell me",
+                of = of,
+                limit = limit,
+                time = time
+            ),
+            Then::Lower => tf!(
+                "When {of} is over {limit} for {time}, lower its priority",
+                of = of,
+                limit = limit,
+                time = time
+            ),
+            Then::Efficiency => tf!(
+                "When {of} is over {limit} for {time}, use efficiency mode",
+                of = of,
+                limit = limit,
+                time = time
+            ),
+        }
     }
 }
 
 impl Then {
     pub fn name(self) -> &'static str {
         match self {
-            Then::Tell => "tell me",
-            Then::Lower => "lower its priority",
-            Then::Efficiency => "use efficiency mode",
+            Then::Tell => t!("tell me"),
+            Then::Lower => t!("lower its priority"),
+            Then::Efficiency => t!("use efficiency mode"),
         }
     }
 }
@@ -117,9 +143,9 @@ impl Of {
     pub fn name(self) -> &'static str {
         match self {
             Of::Cpu => "CPU",
-            Of::Memory => "memory",
-            Of::Disk => "disk use",
-            Of::Network => "network use",
+            Of::Memory => t!("memory"),
+            Of::Disk => t!("disk use"),
+            Of::Network => t!("network use"),
         }
     }
 
@@ -130,7 +156,7 @@ impl Of {
             Of::Memory => units::bytes(v << 20),
             Of::Disk | Of::Network => units::rate(v << 10),
         };
-        text.replace(".0", "")
+        text.replace(if lang::decimal_comma() { ",0" } else { ".0" }, "")
     }
 
     fn value(self, e: &Entry) -> u64 {
@@ -242,9 +268,10 @@ fn give(t: &Target, (prio, slow): (Prio, Option<bool>)) -> Result<(), No> {
     res
 }
 
+/// For the history.
 fn processes(n: u32) -> String {
     let many = if n == 1 { "" } else { "es" };
-    format!("{n} process{many}")
+    format!("{n} process{many}") // lang: no
 }
 
 impl Worker {
@@ -331,7 +358,7 @@ impl Worker {
             if !self.held.contains_key(&t.key()) {
                 let (class, slow) = (t.class(), t.throttle());
                 let Some(prio) = class else {
-                    let why = "It has the priority Realtime and is left alone";
+                    let why = t!("It has the priority Realtime and is left alone");
                     r.failed.push((t.pid(), why.into()));
                     continue;
                 };
@@ -466,7 +493,7 @@ impl Worker {
         if self.state(app).auto == Some(want) {
             return r;
         }
-        self.rest(app, "You changed the rule");
+        self.rest(app, "You changed the rule"); // lang: no
         let value = want.pack();
         let saved = match self.rule(app, RuleKind::Auto).map(|r| r.id) {
             Some(id) => {
@@ -496,7 +523,7 @@ impl Worker {
             ..Report::default()
         };
         let Some(rule) = self.rule(app, kind).cloned() else {
-            r.note = Some("There was nothing to turn off".into());
+            r.note = Some(t!("There was nothing to turn off").into());
             return r;
         };
         let mut all = self.would_bring_back(app, &rule);
@@ -505,7 +532,7 @@ impl Worker {
         let saved = self.forget(all.iter().map(|a| a.1).collect());
         for (app, _) in all {
             if kind == RuleKind::Auto {
-                self.rest(app, "You removed the rule");
+                self.rest(app, "You removed the rule"); // lang: no
             }
             let keys = self.held_of(app);
             self.settle(app, &keys, &mut r);
@@ -519,7 +546,7 @@ impl Worker {
     /// The app is over the limit of its rule, or under it again.
     pub(super) fn auto_act(&mut self, app: u32, on: bool, value: u64) {
         if !on {
-            return self.rest(app, "It was back under the limit");
+            return self.rest(app, "It was back under the limit"); // lang: no
         }
         let idle = !self.shared.paused.load(Relaxed) && !self.acting.contains_key(&app);
         let (Some(auto), Some(meta), true) = (self.state(app).auto, self.meta(app), idle) else {
@@ -528,12 +555,18 @@ impl Worker {
         let since = unix_now();
         let act = (Acting { since, value }, String::new());
         self.acting.insert(app, act);
-        let now = auto.of.amount(value);
+        // What `did` says is for the history, so it is English, with the reasons in it.
         let did = if auto.then == Then::Tell {
-            let (of, over, time) = (auto.of.name(), auto.over(), auto.time());
-            let text = format!("Its {of} is {over} {time}. It is {now} now.");
-            self.say(format!("{} is over your limit", meta.name), text, false);
-            "Told you".to_string()
+            let text = tf!(
+                "Its {of} is over {limit} for {time}. It is {now} now.",
+                of = auto.of.name(),
+                limit = auto.of.amount(auto.limit.into()),
+                time = auto.span(),
+                now = auto.of.amount(value)
+            ); // lang: max 255
+            let title = tf!("{app} is over your limit", app = meta.name); // lang: max 63
+            self.say(title, text, false);
+            "Told you".to_string() // lang: no
         } else {
             let mut r = Report::default();
             let guard = guard_of(&meta, true);
@@ -542,20 +575,23 @@ impl Worker {
             } else {
                 Vec::new()
             };
-            if !self.settle(app, &keys, &mut r) {
+            if !lang::english(|| self.settle(app, &keys, &mut r)) {
                 self.acting.remove(&app);
                 if !std::mem::replace(&mut self.said, true) {
-                    let text =
-                        "Task Control cannot write to its history now. Without that it could \
-                                not undo the change later, so nothing was changed.";
-                    let title = format!("The rule for {} did not act", meta.name);
+                    let text = t!(
+                        "Task Control cannot write to its history now. Without that it could not \
+                         undo the change later, so nothing was changed."
+                    ); // lang: max 255
+                    let title = tf!("The rule for {app} did not act", app = meta.name); // lang: max 63
                     self.say(title, text.into(), true);
                 }
                 return;
             }
             self.said = false;
             let why = r.failed.first().map(|f| f.1.clone());
-            match (guard.map(|g| g.to_string()).or(why), r.done) {
+            let guard = guard.map(|g| lang::english(|| g.to_string()));
+            // lang: no
+            match (guard.or(why), r.done) {
                 (Some(why), 0) => format!("Nothing. {why}"),
                 (None, 0) => "Nothing, it had a low priority already".into(),
                 (_, n) if auto.then == Then::Lower => {
@@ -564,15 +600,16 @@ impl Worker {
                 (_, n) => format!("Turned on efficiency mode for {}", processes(n)),
             }
         };
-        let rule = auto.text();
-        let detail = format!("Rule: {rule}\nMeasured: {now}\nDid: {did}");
+
+        let (rule, now) = lang::english(|| (auto.text(), auto.of.amount(value)));
+        let detail = format!("Rule: {rule}\nMeasured: {now}\nDid: {did}"); // lang: no
         self.tell(app, &meta, since, 1, detail.clone());
         if let Some(act) = self.acting.get_mut(&app) {
             act.1 = detail;
         }
     }
 
-    /// The rule stops acting, and everything it has changed is undone.
+    /// The rule stops acting, and everything it has changed is undone. `why` is for the history.
     pub(super) fn rest(&mut self, app: u32, why: &str) {
         let Some((acting, detail)) = self.acting.remove(&app) else {
             return;
@@ -583,6 +620,7 @@ impl Worker {
         let Some(meta) = self.meta(app) else {
             return;
         };
+        // lang: no
         let mut detail = format!("{detail}\nEnded: {why}");
         if self.state(app).want().changes() {
             detail += "\nUndone: Not yet, efficiency mode is on for this app";
@@ -911,6 +949,52 @@ mod tests {
         );
         assert_eq!(Of::Cpu.amount(1234), "12.3%");
         assert_eq!(Of::Memory.amount(4500), "4.4 GB");
+    }
+
+    #[test]
+    fn what_a_rule_stores_can_be_translated() {
+        use crate::lang::{stored, within, Lang};
+        // To its end: a pattern with a value in place of the words adds less.
+        let whole = |line: &str| {
+            let more = within(Lang::Long, || stored(line).chars().count()) - line.chars().count();
+            assert!(more >= line.chars().count() / 4, "{line}");
+        };
+        for of in [Of::Cpu, Of::Memory, Of::Disk, Of::Network] {
+            for then in [Then::Tell, Then::Lower, Then::Efficiency] {
+                for minutes in [1, 10, 60, 90, 120] {
+                    let limit = 2500;
+                    let auto = Auto {
+                        of,
+                        limit,
+                        minutes,
+                        then,
+                    };
+                    whole(&format!("Rule: {}", auto.text()));
+                }
+            }
+        }
+        let guards = [
+            Guard::Own,
+            Guard::Core,
+            Guard::Critical,
+            Guard::Security,
+            Guard::NoPath,
+            Guard::Refused,
+        ];
+        guards
+            .iter()
+            .for_each(|g| whole(&format!("Did: Nothing. {g}")));
+        whole(&format!("Did: Nothing. {}", No::Other));
+        whole("Did: Nothing, it had a low priority already");
+        whole("Did: Told you");
+        for n in [1, 2] {
+            whole(&format!("Did: Lowered the priority of {}", processes(n)));
+            whole(&format!(
+                "Did: Turned on efficiency mode for {}",
+                processes(n)
+            ));
+            whole(&format!("Undone: {} as before", processes(n)));
+        }
     }
 
     #[test]

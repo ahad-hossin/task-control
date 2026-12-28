@@ -82,15 +82,16 @@ impl AppMeta {
     pub fn by(&self) -> &str {
         match self.sign {
             Sign::Valid if !self.signer.is_empty() => &self.signer,
-            Sign::None | Sign::Bad => "Unsigned",
+            Sign::None | Sign::Bad => t!("Unsigned"),
             _ => &self.publisher,
         }
     }
 }
 
 /// The path of the process in which Windows keeps memory that it has packed. It is no app.
-pub const COMPRESSED: &str = "Memory Compression";
-const COMPRESSED_NAME: &str = "Windows (compressed memory)";
+pub const COMPRESSED: &str = "Memory Compression"; // lang: no
+/// A name like that of any app: it goes into the history too, so it is the same in every language.
+const COMPRESSED_NAME: &str = "Windows (compressed memory)"; // lang: no
 
 /// App IDs by path, compared without case. Lives behind a mutex in `recorder::Shared`.
 ///
@@ -293,7 +294,8 @@ fn stem_name(path: &str) -> String {
     };
     let name = clean(stem, MAX_NAME);
     if name.is_empty() {
-        "Unnamed".to_string()
+        // In the history too, as `COMPRESSED_NAME`.
+        "Unnamed".to_string() // lang: no
     } else {
         name
     }
@@ -478,7 +480,7 @@ pub(crate) fn version_texts<const N: usize>(b: &[u8], keys: [&str; N]) -> [Strin
         return none();
     };
     let table = find(b, &root, "VarFileInfo")
-        .and_then(|v| find(b, &v, "Translation"))
+        .and_then(|v| find(b, &v, "Translation")) // lang: no
         .and_then(|t| {
             let v = &b[t.val.0..t.val.1];
             Some((u16_at(v, 0)?, u16_at(v, 2)?))
@@ -740,9 +742,9 @@ pub(crate) fn under(path: &str, dir: &str) -> bool {
 
 /// What Windows signs its own programs with. `Microsoft Corporation` is also on Office and the like, and
 /// the publisher of "Hardware Compatibility" only passes on the drivers of others.
-const SIGNERS: [&str; 2] = ["Microsoft Windows", "Microsoft Windows Publisher"];
+const SIGNERS: [&str; 2] = ["Microsoft Windows", "Microsoft Windows Publisher"]; // lang: no
 /// The parts of the kernel, which have no file.
-const KERNEL: [&str; 4] = ["System", "Registry", "Secure System", COMPRESSED];
+const KERNEL: [&str; 4] = ["System", "Registry", "Secure System", COMPRESSED]; // lang: no
 /// The folders in that of Windows that its programs start from. Any other is no proof: users can write to
 /// `Temp`, `Tasks`, `tracing` and more.
 const FOLDERS: [&str; 9] = [
@@ -757,6 +759,7 @@ const FOLDERS: [&str; 9] = [
     "UUS",
 ];
 /// Folders in System32 and SysWOW64 that users can write to, or to a folder in them.
+// lang: no
 const WRITABLE: [&str; 6] = [
     "Com",
     "FxsTmp",

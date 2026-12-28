@@ -77,7 +77,7 @@ pub fn run(data: Option<&Path>) -> i32 {
         tell(
             false,
             false,
-            "Nothing was counted: Windows needs your Yes for this.",
+            t!("Nothing was counted: Windows needs your Yes for this."),
         );
         return 1;
     }
@@ -86,24 +86,26 @@ pub fn run(data: Option<&Path>) -> i32 {
     tell(
         false,
         true,
-        "Click OK, go back to your game within 15 seconds and play.\n\n\
-         A sound says that the count begins. After 20 seconds another sound says that it is over. \
-         Then come back here for the result.",
+        t!(
+            "Click OK, go back to your game within 15 seconds and play.\n\n\
+             A sound says that the count begins. After 20 seconds another sound says that it is over. \
+             Then come back here for the result."
+        ),
     );
     std::thread::sleep(LEAD);
     let text = match count(SPAN) {
         Ok(text) => text,
-        Err(why) => format!("Nothing was counted. {why}\n"),
+        Err(why) => format!("{}\n", tf!("Nothing was counted. {why}", why = why)),
     };
     let saved = save(&Place::find(data).dir, &text);
     let end = match &saved {
-        Ok(()) => format!("Also saved as {FILE} in the data folder."),
-        Err(why) => format!("It could not be saved in the data folder: {why}"),
+        Ok(()) => tf!("Also saved as {file} in the data folder.", file = FILE),
+        Err(why) => tf!("It could not be saved in the data folder: {why}", why = why),
     };
     tell(
         false,
         true,
-        &format!("{text}\nPress Ctrl+C to copy this. {end}"),
+        &format!("{text}\n{} {end}", t!("Press Ctrl+C to copy this.")),
     );
     i32::from(saved.is_err())
 }
@@ -113,9 +115,10 @@ fn beep() {
     let _ = unsafe { MessageBeep(MB_ICONINFORMATION) };
 }
 
+/// The result is for whoever looks for the mistake, so it is in English.
 fn count(span: Duration) -> Result<String, String> {
-    let frames = Trace::<Count>::start().map_err(|e| format!("Frames: {}", plain(e)))?;
-    // The frames are worth having without the drivers.
+    let frames = Trace::<Count>::start().map_err(|e| format!("Frames: {}", plain(e)))?; // lang: no
+                                                                                        // The frames are worth having without the drivers.
     let turns = Trace::<Dpc>::start();
     let begin = Instant::now();
     beep();
@@ -144,7 +147,7 @@ fn count(span: Duration) -> Result<String, String> {
         .map(|(key, n, _)| (key, n))
         .collect::<Vec<_>>();
     let head = format!(
-        "Task Control {}, frame check, {:.1} seconds, {} processors\n",
+        "Task Control {}, frame check, {:.1} seconds, {} processors\n", // lang: no
         env!("CARGO_PKG_VERSION"),
         secs,
         std::thread::available_parallelism().map_or(0, usize::from),
@@ -163,10 +166,10 @@ fn report(
 ) -> String {
     let name = |pid: u32| {
         let name = names.get(&pid).filter(|n| !n.is_empty());
-        name.cloned().unwrap_or_else(|| format!("process {pid}"))
+        name.cloned().unwrap_or_else(|| format!("process {pid}")) // lang: no
     };
     let mut out = String::new();
-    let _ = writeln!(out, "In front: {}", front.map_or("nothing".into(), name));
+    let _ = writeln!(out, "In front: {}", front.map_or("nothing".into(), name)); // lang: no
     let mut all: BTreeMap<u32, u64> = BTreeMap::new();
     for ((pid, ..), n) in seen {
         *all.entry(*pid).or_default() += n;
@@ -174,31 +177,31 @@ fn report(
     let mut all: Vec<_> = all.into_iter().collect();
     all.sort_by_key(|p| (Some(p.0) != front, std::cmp::Reverse(p.1)));
     if all.is_empty() {
-        out.push_str("No program has reported a frame.\n");
+        out.push_str("No program has reported a frame.\n"); // lang: no
     }
     for (pid, _) in all.into_iter().take(MOST) {
         let _ = writeln!(out, "\n{} ({pid})", name(pid));
         for (api, what) in [
-            (Api::Dxgi, "DirectX 10 to 12"),
-            (Api::D3d9, "DirectX 9"),
-            (Api::Kernel, "Windows"),
+            (Api::Dxgi, "DirectX 10 to 12"), // lang: no
+            (Api::D3d9, "DirectX 9"),        // lang: no
+            (Api::Kernel, "Windows"),        // lang: no
         ] {
             let mine = seen.iter().filter(|s| s.0 .0 == pid && s.0 .1 == api);
             let chains: Vec<u64> = mine.map(|s| s.1).collect();
             let n: u64 = chains.iter().sum();
             let busiest = chains.iter().max().map_or(0.0, |n| *n as f64 / secs);
             let _ = match chains.len() {
-                0 => writeln!(out, "  {what}: none"),
-                1 => writeln!(out, "  {what}: {n} frames, {busiest:.1} a second"),
+                0 => writeln!(out, "  {what}: none"), // lang: no
+                1 => writeln!(out, "  {what}: {n} frames, {busiest:.1} a second"), // lang: no
                 k => writeln!(
                     out,
-                    "  {what}: {n} frames in {k} places, at most {busiest:.1} a second"
+                    "  {what}: {n} frames in {k} places, at most {busiest:.1} a second" // lang: no
                 ),
             };
         }
     }
-    let lost = lost.map_or("not known".into(), |n| n.to_string());
-    let _ = writeln!(out, "\nLost events of frames: {lost}");
+    let lost = lost.map_or("not known".into(), |n| n.to_string()); // lang: no
+    let _ = writeln!(out, "\nLost events of frames: {lost}"); // lang: no
     out
 }
 
@@ -208,6 +211,7 @@ fn report_drivers(drivers: &Drivers) -> String {
     match drivers {
         Ok((kinds, lost)) => {
             let [threaded, interrupts, dpcs, timers] = kinds.map(|n| fmt::count(n.into()));
+            // lang: no
             let lost = lost.map_or("not known".into(), |n| n.to_string());
             let known = stutter::modules().len();
             format!(
@@ -215,14 +219,14 @@ fn report_drivers(drivers: &Drivers) -> String {
                  {threaded} threaded; lost: {lost}; {known} drivers with an address\n"
             )
         }
-        Err(why) => format!("Events of drivers: not counted. {why}\n"),
+        Err(why) => format!("Events of drivers: not counted. {why}\n"), // lang: no
     }
 }
 
 /// Only into a folder that nobody else can write to: we have administrator rights.
 fn save(dir: &Path, text: &str) -> Result<(), String> {
-    let folder = single::ours(dir).map_err(|_| "it is not there or not ours".to_string())?;
-    let dir = single::firm_path(*folder).ok_or("it cannot be named")?;
+    let folder = single::ours(dir).map_err(|_| t!("it is not there or not ours").to_string())?;
+    let dir = single::firm_path(*folder).ok_or(t!("it cannot be named"))?;
     std::fs::write(dir.join(FILE), text).map_err(|e| e.to_string())
 }
 

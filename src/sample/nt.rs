@@ -102,6 +102,7 @@ struct DiskCounters {
 const MAX_ENTRIES: usize = 100_000;
 const MAX_BUF_BYTES: usize = 256 << 20;
 
+/// Never seen so far: for whoever looks for the mistake, in English.
 fn bad(what: &str) -> Error {
     Error::new(ERROR_INVALID_DATA.to_hresult(), what)
 }
@@ -147,15 +148,15 @@ fn parse(bytes: &[u8], out: &mut Vec<ProcRaw>) -> Result<()> {
     let mut off = 0;
     let mut n = 0;
     for _ in 0..MAX_ENTRIES {
-        let p: Spi = read_at(bytes, off).ok_or_else(|| bad("process record leaves the buffer"))?;
+        let p: Spi = read_at(bytes, off).ok_or_else(|| bad("process record leaves the buffer"))?; // lang: no
         let next = p.next as usize;
         let end = if next == 0 { bytes.len() } else { off + next };
         if (next != 0 && next < size_of::<Spi>()) || end > bytes.len() {
-            return Err(bad("bad next offset"));
+            return Err(bad("bad next offset")); // lang: no
         }
         // Process ID 0 is the idle process.
         if p.pid != 0 {
-            let pid = u32::try_from(p.pid).map_err(|_| bad("process ID too large"))?;
+            let pid = u32::try_from(p.pid).map_err(|_| bad("process ID too large"))?; // lang: no
             let key = ProcKey {
                 pid,
                 start: p.create_time,
@@ -173,7 +174,7 @@ fn parse(bytes: &[u8], out: &mut Vec<ProcRaw>) -> Result<()> {
                     && len.is_multiple_of(2)
                     && name_at.checked_add(len).is_some_and(|e| e <= bytes.len());
                 if !fits {
-                    return Err(bad("image name outside the buffer"));
+                    return Err(bad("image name outside the buffer")); // lang: no
                 }
                 // SAFETY: the range lies inside `bytes` and the address is aligned for u16.
                 unsafe { std::slice::from_raw_parts(ptr as *const u16, len / 2) }
@@ -222,14 +223,14 @@ fn parse(bytes: &[u8], out: &mut Vec<ProcRaw>) -> Result<()> {
         }
         if next == 0 {
             if n < 3 {
-                return Err(bad("fewer than 3 processes"));
+                return Err(bad("fewer than 3 processes")); // lang: no
             }
             out.truncate(n);
             return Ok(());
         }
         off = end;
     }
-    Err(bad("too many process records"))
+    Err(bad("too many process records")) // lang: no
 }
 
 windows::core::link!("ntdll.dll" "system" fn NtQueryInformationProcess(process: HANDLE,
@@ -260,7 +261,7 @@ pub fn command_line(process: HANDLE) -> Result<String> {
     .ok()?;
     // SAFETY: `buf` is initialised, and u8 has no alignment.
     let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), cap) };
-    let s: UNICODE_STRING = read_at(bytes, 0).ok_or_else(|| bad("no command line"))?;
+    let s: UNICODE_STRING = read_at(bytes, 0).ok_or_else(|| bad("no command line"))?; // lang: no
     let len = usize::from(s.Length) / 2;
     if len == 0 {
         return Ok(String::new());
@@ -270,7 +271,7 @@ pub fn command_line(process: HANDLE) -> Result<String> {
     let text = at
         .checked_add(len * 2)
         .and_then(|end| bytes.get(at..end))
-        .ok_or_else(|| bad("command line outside the buffer"))?;
+        .ok_or_else(|| bad("command line outside the buffer"))?; // lang: no
     let units = text
         .chunks_exact(2)
         .map(|c| u16::from_le_bytes([c[0], c[1]]));
@@ -382,7 +383,7 @@ impl Snapshot {
     /// Parses the first `len` bytes of `buf`. On success they become the current snapshot.
     fn load(&mut self, time: i64, len: usize) -> Result<()> {
         if len > self.buf.len() * 8 {
-            return Err(bad("length larger than the buffer"));
+            return Err(bad("length larger than the buffer")); // lang: no
         }
         // SAFETY: `len` bytes of `buf` are initialised, and u8 has no alignment.
         let bytes = unsafe { std::slice::from_raw_parts(self.buf.as_ptr().cast::<u8>(), len) };

@@ -44,7 +44,7 @@ const INF_NAME: &str = "pawnio.inf";
 pub(crate) const FILES: [(&str, &[u8]); 3] =
     [("PawnIO.sys", SYS), ("PawnIO.cat", CAT), (INF_NAME, INF)];
 /// Microsoft signs with this name what passed its hardware program.
-const SIGNER: &str = "Microsoft Windows Hardware Compatibility Publisher";
+const SIGNER: &str = "Microsoft Windows Hardware Compatibility Publisher"; // lang: no
 
 const HARDWARE: &str = r"Root\PawnIO";
 /// Other set-ups let Windows count: `ROOT\PAWNIO\0000`.
@@ -56,7 +56,7 @@ const SERVICE: &str = r"SYSTEM\CurrentControlSet\Services\PawnIO";
 const OFFICIAL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO";
 
 /// 1: we set the driver up, or began to.
-pub(crate) const MARK: &str = "Driver";
+pub(crate) const MARK: &str = "Driver"; // lang: no
 /// 1: Windows had this very driver package before, so it stays.
 const KEEP: &str = "DriverPackageKeep";
 
@@ -181,9 +181,9 @@ fn look() -> Done<Found> {
     // SAFETY: plain call.
     let _ = unsafe { SetupSetNonInteractiveMode(true) };
     let failed = |e| {
-        format!(
-            "Windows does not say which drivers are installed. {}",
-            plain(&e)
+        tf!(
+            "Windows does not say which drivers are installed. {why}",
+            why = plain(&e)
         )
     };
     let number = |name| reg::number(Root::Machine, STATE_KEY, name).map_err(failed);
@@ -208,9 +208,9 @@ fn look() -> Done<Found> {
 fn forget() -> Done {
     for name in [KEEP, MARK] {
         reg::delete_value(Root::Machine, STATE_KEY, name).map_err(|e| {
-            format!(
-                "The note about the driver could not be deleted. {}",
-                plain(&e)
+            tf!(
+                "The note about the driver could not be deleted. {why}",
+                why = plain(&e)
             )
         })?;
     }
@@ -221,7 +221,7 @@ fn rights() -> Done {
     if single::is_elevated() {
         Ok(())
     } else {
-        Err("Only an administrator can install or remove a driver.".into())
+        Err(t!("Only an administrator can install or remove a driver.").into())
     }
 }
 
@@ -236,34 +236,39 @@ fn install_with(at: &dyn Fn(char) -> Done) -> Done {
         return Ok(());
     }
     if todo == ToInstall::Refuse {
-        return Err("Another program has installed PawnIO, but it does not run. Restart the PC, or install PawnIO again with that program.".into());
+        return Err(t!("Another program has installed PawnIO, but it does not run. Restart the PC, or install PawnIO again with that program.").into());
     }
     let files = Files::write()?;
     signed(&files)?;
     if todo == ToInstall::Again {
         match take_out(&files)? {
             Removal::Removed => {}
-            Removal::InUse => return Err("Another program is using the driver.".into()),
-            _ => return Err("Restart the PC, then try again.".into()),
+            Removal::InUse => return Err(t!("Another program is using the driver.").into()),
+            _ => return Err(t!("Restart the PC, then try again.").into()),
         }
     }
     let had = package(&files)?.is_some();
     at('a')?;
     if let Err(e) = note(had) {
         let _ = forget();
-        let e = plain(&e);
-        return Err(format!(
-            "The registry cannot be written, so nothing was installed. {e}"
+        return Err(tf!(
+            "The registry cannot be written, so nothing was installed. {why}",
+            why = plain(&e)
         ));
     }
     let Err(why) = steps(&files, at) else {
         return Ok(());
     };
     Err(match remove_ours(&|| take_out(&files)) {
-        Ok(Removal::Removed) => format!("{why} Nothing was installed."),
-        Ok(Removal::AfterRestart) => format!("{why} Restart the PC to remove what is left."),
-        Ok(_) => format!("{why} The driver stays, because another program uses it."),
-        Err(e) => format!("{why} Something is left of the driver. {e}"),
+        Ok(Removal::Removed) => format!("{why} {}", t!("Nothing was installed.")),
+        Ok(Removal::AfterRestart) => {
+            format!("{why} {}", t!("Restart the PC to remove what is left."))
+        }
+        Ok(_) => format!(
+            "{why} {}",
+            t!("The driver stays, because another program uses it.")
+        ),
+        Err(e) => format!("{why} {} {e}", t!("Something is left of the driver.")),
     })
 }
 
@@ -277,7 +282,7 @@ fn note(had: bool) -> WinResult<()> {
 fn steps(files: &Files, at: &dyn Fn(char) -> Done) -> Done {
     at('b')?;
 
-    register().map_err(|e| format!("Windows did not add the device. {}", plain(&e)))?;
+    register().map_err(|e| tf!("Windows did not add the device. {why}", why = plain(&e)))?;
     at('c')?;
 
     let mut restart = BOOL::default();
@@ -292,16 +297,16 @@ fn steps(files: &Files, at: &dyn Fn(char) -> Done) -> Done {
             Some(&mut restart),
         )
     }
-    .map_err(|e| format!("Windows did not install the driver. {}", plain(&e)))?;
+    .map_err(|e| tf!("Windows did not install the driver. {why}", why = plain(&e)))?;
     at('d')?;
 
     // The device starts by itself, a moment later.
     let since = Instant::now();
     while let Err(e) = pawnio::device() {
         if restart.as_bool() || since.elapsed() > Duration::from_secs(5) {
-            return Err(format!(
-                "The driver was installed but does not run. {}",
-                plain(&e)
+            return Err(tf!(
+                "The driver was installed but does not run. {why}",
+                why = plain(&e)
             ));
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -346,13 +351,13 @@ fn signed(files: &Files) -> Done {
     };
     // SAFETY: `inf` ends with NUL, and `by` has its size.
     unsafe { SetupVerifyInfFileW(PCWSTR(inf.as_ptr()), None, &mut by).ok() }.map_err(|e| {
-        format!(
-            "Windows does not accept the signature of the driver. {}",
-            plain(&e)
+        tf!(
+            "Windows does not accept the signature of the driver. {why}",
+            why = plain(&e)
         )
     })?;
     if until_nul(&by.DigitalSigner) != SIGNER {
-        return Err("The driver is not signed by Microsoft.".into());
+        return Err(t!("The driver is not signed by Microsoft.").into());
     }
     Ok(())
 }
@@ -383,7 +388,7 @@ fn take_out(files: &Files) -> Done<Removal> {
 
 /// `Removed`, `InUse` with nothing changed, or `AfterRestart`.
 fn drop_device() -> Done<Removal> {
-    let failed = |e: &Error| format!("Windows did not remove the device. {}", plain(e));
+    let failed = |e: &Error| tf!("Windows did not remove the device. {why}", why = plain(e));
     let mut restart = BOOL::default();
     let gone = each_device(|set, dev, d| {
         if !d.id.eq_ignore_ascii_case(DEVICE) {
@@ -397,7 +402,7 @@ fn drop_device() -> Done<Removal> {
                 // No such node: it is not started, only registered.
                 CR_SUCCESS | CR_NO_SUCH_DEVNODE => {}
                 CR_REMOVE_VETOED => return Ok(Removal::InUse),
-                e => return Err(Error::new(E_FAIL, format!("Error {}.", e.0))),
+                e => return Err(Error::new(E_FAIL, tf!("Error {code}.", code = e.0))),
             }
             DiUninstallDevice(HWND::default(), set, dev, 0, Some(&mut restart))?;
         }
@@ -433,10 +438,10 @@ fn package(files: &Files) -> Done<Option<String>> {
         match found {
             Ok(()) if !name.is_null() => Ok(Some(String::from_utf16_lossy(name.as_wide()))),
             Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Ok(None),
-            Ok(()) => Err("Windows does not name the driver package.".into()),
-            Err(e) => Err(format!(
-                "Windows does not say if it has the driver. {}",
-                plain(&e)
+            Ok(()) => Err(t!("Windows does not name the driver package.").into()),
+            Err(e) => Err(tf!(
+                "Windows does not say if it has the driver. {why}",
+                why = plain(&e)
             )),
         }
     }
@@ -449,8 +454,12 @@ fn drop_package(files: &Files) -> Done {
     let name = wide(name);
     // Without force: Windows refuses if any device uses it.
     // SAFETY: `name` ends with NUL.
-    unsafe { SetupUninstallOEMInfW(PCWSTR(name.as_ptr()), 0, None).ok() }
-        .map_err(|e| format!("Windows did not remove the driver package. {}", plain(&e)))
+    unsafe { SetupUninstallOEMInfW(PCWSTR(name.as_ptr()), 0, None).ok() }.map_err(|e| {
+        tf!(
+            "Windows did not remove the driver package. {why}",
+            why = plain(&e)
+        )
+    })
 }
 
 /// Some versions of Windows leave it when the package goes.
@@ -470,9 +479,9 @@ fn drop_service() -> Done {
             if e.code() != ERROR_SERVICE_DOES_NOT_EXIST.to_hresult()
                 && e.code() != ERROR_SERVICE_MARKED_FOR_DELETE.to_hresult() =>
         {
-            Err(format!(
-                "Windows did not remove the service of the driver. {}",
-                plain(&e)
+            Err(tf!(
+                "Windows did not remove the service of the driver. {why}",
+                why = plain(&e)
             ))
         }
         _ => Ok(()),
@@ -499,14 +508,15 @@ impl Files {
         let dir = data.join("driver");
         let open = |d: &Path| {
             single::private_folder(d).map_err(|why| {
-                format!(
-                    "The folder {} is not safe for a driver, because it is a link or others may write to it ({why:?}).",
-                    d.display()
+                tf!(
+                    "The folder {folder} is not safe for a driver, because it is a link or others may write to it ({why}).",
+                    folder = d.display(),
+                    why = format!("{why:?}")
                 )
             })
         };
         let data = open(data)?;
-        let folder = open(&dir).map_err(|e| format!("{e} Delete it and try again."))?;
+        let folder = open(&dir).map_err(|e| format!("{e} {}", t!("Delete it and try again.")))?;
         Files::write_to(dir, vec![folder, data])
     }
 
@@ -516,7 +526,7 @@ impl Files {
             open: Vec::new(),
             folders,
         };
-        let failed = |e| format!("The driver files could not be written. {e}");
+        let failed = |e| tf!("The driver files could not be written. {why}", why = e);
         files.delete().map_err(failed)?; // from a run that was cut off
         for (name, bytes) in FILES {
             let file = files.put(name, bytes).map_err(failed)?;
@@ -544,9 +554,9 @@ impl Files {
             .take(bytes.len() as u64 + 1)
             .read_to_end(&mut back)?;
         if back != bytes {
-            return Err(std::io::Error::other(
-                "They were changed by another program.",
-            ));
+            return Err(std::io::Error::other(t!(
+                "They were changed by another program."
+            )));
         }
         Ok(f)
     }
@@ -658,7 +668,7 @@ fn until_nul(u: &[u16]) -> String {
 fn plain(e: &Error) -> String {
     let text = e.message();
     if text.trim().is_empty() {
-        format!("Error 0x{:08X}.", e.code().0)
+        tf!("Error {code}.", code = format!("0x{:08X}", e.code().0))
     } else {
         text
     }

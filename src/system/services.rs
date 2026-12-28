@@ -37,6 +37,7 @@ use windows::Win32::System::Services::{
 };
 
 use crate::apps::{clean, under, windows_dir, MAX_NAME};
+use crate::lang;
 use crate::reg::{self, Root};
 
 /// `Service::start` if Windows does not say.
@@ -72,6 +73,17 @@ pub enum Care {
     Never(&'static str),
 }
 
+impl Care {
+    /// With the reason in the language of the user.
+    fn said(self) -> Care {
+        match self {
+            Care::Free => Care::Free,
+            Care::Warn(why) => Care::Warn(lang::get(why)),
+            Care::Never(why) => Care::Never(lang::get(why)),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Service {
     /// The same at every call. As the other program wrote it: for `start`, `stop` and for
@@ -91,23 +103,29 @@ pub struct Service {
     pub care: Care,
 }
 
-const CORE: Care = Care::Never("Windows cannot run without it");
-const SIGN_IN: Care = Care::Never("Nobody can sign in without it");
-const UPDATES: Care = Care::Never("Windows cannot check or install updates without it");
-const FIREWALL: Care = Care::Never("The firewall is off without it");
-const SAFETY: Care = Care::Never("It protects this PC from harmful programs");
-const PROTECTED: Care = Care::Never("Windows protects it from being stopped");
-const DRIVER: Care = Care::Never("Stopping a driver can crash Windows");
-const NETWORK: Care = Care::Warn("The network and the internet may stop working");
-const SHARES: Care = Care::Warn("Shared folders and printers in your network may stop working");
-const SOUND: Care = Care::Warn("There is no sound without it");
-const LOOK: Care = Care::Warn("Windows may look different or get slower");
-const UPDATING: Care = Care::Warn("Windows does not download updates while it is stopped");
-const DEVICE: Care = Care::Warn("It belongs to a device, which may stop working");
-const PART: Care = Care::Warn("It is part of Windows, and something in Windows may stop working");
-const IN_WINDOWS: Care = Care::Warn("Its file is in the Windows folder, so Windows may need it");
-const UNKNOWN: Care = Care::Warn("Windows does not say which file it runs");
-const IMPOSTOR: Care = Care::Warn("It has the name of a part of Windows but is not one");
+const CORE: Care = Care::Never(n!("Windows cannot run without it"));
+const SIGN_IN: Care = Care::Never(n!("Nobody can sign in without it"));
+const UPDATES: Care = Care::Never(n!("Windows cannot check or install updates without it"));
+const FIREWALL: Care = Care::Never(n!("The firewall is off without it"));
+const SAFETY: Care = Care::Never(n!("It protects this PC from harmful programs"));
+const PROTECTED: Care = Care::Never(n!("Windows protects it from being stopped"));
+const DRIVER: Care = Care::Never(n!("Stopping a driver can crash Windows"));
+const NETWORK: Care = Care::Warn(n!("The network and the internet may stop working"));
+const SHARES: Care = Care::Warn(n!(
+    "Shared folders and printers in your network may stop working"
+));
+const SOUND: Care = Care::Warn(n!("There is no sound without it"));
+const LOOK: Care = Care::Warn(n!("Windows may look different or get slower"));
+const UPDATING: Care = Care::Warn(n!("Windows does not download updates while it is stopped"));
+const DEVICE: Care = Care::Warn(n!("It belongs to a device, which may stop working"));
+const PART: Care = Care::Warn(n!(
+    "It is part of Windows, and something in Windows may stop working"
+));
+const IN_WINDOWS: Care = Care::Warn(n!(
+    "Its file is in the Windows folder, so Windows may need it"
+));
+const UNKNOWN: Care = Care::Warn(n!("Windows does not say which file it runs"));
+const IMPOSTOR: Care = Care::Warn(n!("It has the name of a part of Windows but is not one"));
 
 /// Services of Windows, by name and without case.
 const KNOWN: [(&str, Care); 44] = [
@@ -117,9 +135,9 @@ const KNOWN: [(&str, Care); 44] = [
     ("BrokerInfrastructure", CORE),
     ("SystemEventsBroker", CORE),
     ("CoreMessagingRegistrar", CORE),
-    ("Power", CORE),
+    ("Power", CORE), // lang: no
     ("PlugPlay", CORE),
-    ("Schedule", CORE),
+    ("Schedule", CORE), // lang: no
     ("EventLog", CORE),
     ("StateRepository", CORE),
     ("LSM", SIGN_IN),
@@ -133,42 +151,49 @@ const KNOWN: [(&str, Care); 44] = [
     ("mpssvc", FIREWALL),
     ("WinDefend", SAFETY),
     ("WdNisSvc", SAFETY),
-    ("Sense", SAFETY),
+    ("Sense", SAFETY), // lang: no
     ("SecurityHealthService", SAFETY),
     ("wscsvc", SAFETY),
-    ("Dhcp", NETWORK),
-    ("Dnscache", NETWORK),
+    ("Dhcp", NETWORK),     // lang: no
+    ("Dnscache", NETWORK), // lang: no
     ("NlaSvc", NETWORK),
     ("nsi", NETWORK),
     ("WlanSvc", NETWORK),
     ("LanmanWorkstation", SHARES),
     ("LanmanServer", SHARES),
     (
-        "Winmgmt",
-        Care::Warn("Many programs get facts about this PC from it"),
+        "Winmgmt", // lang: no
+        Care::Warn(n!("Many programs get facts about this PC from it")),
     ),
     (
-        "Appinfo",
-        Care::Warn("Programs cannot ask for administrator rights without it"),
+        "Appinfo", // lang: no
+        Care::Warn(n!(
+            "Programs cannot ask for administrator rights without it"
+        )),
     ),
     ("AudioSrv", SOUND),
     ("AudioEndpointBuilder", SOUND),
-    ("Themes", LOOK),
+    ("Themes", LOOK), // lang: no
     ("FontCache", LOOK),
     (
         "WpnService",
-        Care::Warn("No notifications arrive without it"),
+        Care::Warn(n!("No notifications arrive without it")),
     ),
     (
         "TermService",
-        Care::Warn("Remote Desktop ends, also if you are using it right now"),
+        Care::Warn(n!(
+            "Remote Desktop ends, also if you are using it right now"
+        )),
     ),
-    ("Spooler", Care::Warn("Nothing can be printed without it")),
+    (
+        "Spooler", // lang: no
+        Care::Warn(n!("Nothing can be printed without it")),
+    ),
     ("wuauserv", UPDATING),
     ("BITS", UPDATING),
     (
         "VSS",
-        Care::Warn("Backups and restore points fail without it"),
+        Care::Warn(n!("Backups and restore points fail without it")),
     ),
 ];
 
@@ -267,21 +292,28 @@ pub fn start(id: &str) -> Answer {
         let service = pick(&all, id)?;
         let name = &service.name;
         if service.driver {
-            return Err(format!("{name} is a driver. Windows starts drivers itself"));
+            return Err(tf!(
+                "{name} is a driver. Windows starts drivers itself",
+                name = name
+            ));
         }
         if service.run == Run::Running {
             return Ok(());
         }
         if service.run == Run::Stopping {
-            return Err(format!("{name} is still stopping. Try again later"));
-        }
-        if service.start == SERVICE_DISABLED.0 {
-            return Err(format!(
-                "{name} is disabled, so Windows does not start it. \
-                 You can change that in the Services window of Windows"
+            return Err(tf!(
+                "{name} is still stopping. Try again later",
+                name = name
             ));
         }
-        let failed = |e: Error| format!("{name} did not start: {}", why(&e));
+        if service.start == SERVICE_DISABLED.0 {
+            return Err(tf!(
+                "{name} is disabled, so Windows does not start it. \
+                 You can change that in the Services window of Windows",
+                name = name
+            ));
+        }
+        let failed = |e: Error| tf!("{name} did not start: {why}", name = name, why = why(&e));
         let scm = manager().map_err(failed)?;
         let h = open(*scm, id, SERVICE_START | SERVICE_QUERY_STATUS).map_err(failed)?;
         // SAFETY: `h` is a service handle.
@@ -298,12 +330,19 @@ pub fn start(id: &str) -> Answer {
         let error = now.dwWin32ExitCode;
         Err(match run_of(now.dwCurrentState) {
             Run::Running | Run::Paused => return Ok(()),
-            Run::Stopped if error == 0 => format!(
+            Run::Stopped if error == 0 => tf!(
                 "{name} started and ended by itself. \
-                 Some services do that when there is nothing to do"
+                 Some services do that when there is nothing to do",
+                name = name
             ),
-            Run::Stopped => format!("{name} started and ended with error {error}"),
-            Run::Starting | Run::Stopping => format!("{name} is still starting. Look again later"),
+            Run::Stopped => tf!(
+                "{name} started and ended with error {error}",
+                name = name,
+                error = error
+            ),
+            Run::Starting | Run::Stopping => {
+                tf!("{name} is still starting. Look again later", name = name)
+            }
         })
     })
 }
@@ -335,7 +374,10 @@ pub fn stop(id: &str, with_dependents: bool) -> Answer {
                 return Err(if stopped.is_empty() {
                     text
                 } else {
-                    format!("{text}. Already stopped: {}", stopped.join(", "))
+                    {
+                        let names = stopped.join(", ");
+                        format!("{text}. {}", tf!("Already stopped: {names}", names = names))
+                    }
                 });
             }
             stopped.push(s.name.clone());
@@ -363,34 +405,43 @@ pub(crate) fn delete(id: &str) -> Answer {
     };
     match run() {
         Ok(true) => Ok(()),
-        Ok(false) => Err("It is still running".into()),
+        Ok(false) => Err(t!("It is still running").into()),
         Err(e) => Err(why(&e)),
     }
 }
 
 fn may_stop(service: &Service, first: &[&Service], with_dependents: bool) -> Answer {
     let refused = |s: &Service| match s.care {
-        Care::Never(why) => Some(why),
-        _ if !s.can_stop && s.run != Run::Stopping => Some("It does not accept being stopped now"),
+        Care::Never(why) => Some(why), // from `list`, so it is `said` already
+        _ if !s.can_stop && s.run != Run::Stopping => {
+            Some(t!("It does not accept being stopped now"))
+        }
         _ => None,
     };
     let name = &service.name;
     if let Some(why) = refused(service) {
-        return Err(format!("{name} cannot be stopped. {why}"));
+        return Err(tf!(
+            "{name} cannot be stopped. {why}",
+            name = name,
+            why = why
+        ));
     }
     for s in first {
         if let Some(why) = refused(s) {
-            let other = &s.name;
-            return Err(format!(
-                "{name} cannot be stopped, because {other} needs it and cannot be stopped. {why}"
+            return Err(tf!(
+                "{name} cannot be stopped, because {other} needs it and cannot be stopped. {why}",
+                name = name,
+                other = s.name,
+                why = why
             ));
         }
     }
     if !first.is_empty() && !with_dependents {
         let names: Vec<_> = first.iter().map(|s| &*s.name).collect();
-        return Err(format!(
-            "These services need {name} and have to stop first: {}",
-            names.join(", ")
+        return Err(tf!(
+            "These services need {name} and have to stop first: {names}",
+            name = name,
+            names = names.join(", ")
         ));
     }
     Ok(())
@@ -398,9 +449,9 @@ fn may_stop(service: &Service, first: &[&Service], with_dependents: bool) -> Ans
 
 fn stop_one(scm: SC_HANDLE, service: &Service, end: Instant) -> Answer {
     let name = &service.name;
-    let failed = |e: Error| format!("{name} did not stop: {}", why(&e));
+    let failed = |e: Error| tf!("{name} did not stop: {why}", name = name, why = why(&e));
     if Instant::now() >= end {
-        return Err(format!("There was no time left to stop {name}"));
+        return Err(tf!("There was no time left to stop {name}", name = name));
     }
     let h = open(scm, &service.id, SERVICE_STOP | SERVICE_QUERY_STATUS).map_err(failed)?;
     let mut how = SERVICE_CONTROL_STATUS_REASON_PARAMSW {
@@ -431,7 +482,10 @@ fn stop_one(scm: SC_HANDLE, service: &Service, end: Instant) -> Answer {
     if now.dwCurrentState == SERVICE_STOPPED {
         Ok(())
     } else {
-        Err(format!("{name} is still stopping. Look again later"))
+        Err(tf!(
+            "{name} is still stopping. Look again later",
+            name = name
+        ))
     }
 }
 
@@ -467,7 +521,7 @@ impl Claim {
         let mut busy = BUSY.lock().unwrap_or_else(PoisonError::into_inner);
         if busy.iter().any(|b| b.eq_ignore_ascii_case(id)) {
             let name = clean(name, MAX_NAME);
-            return Err(format!("{name} is still being started or stopped"));
+            return Err(tf!("{name} is still being started or stopped", name = name));
         }
         busy.push(id.into());
         self.0.push(id.into());
@@ -498,42 +552,48 @@ fn act(id: &str, job: impl FnOnce(&str, &mut Claim, Instant) -> Answer + Send + 
     let thread = std::thread::Builder::new().name("service".into());
     thread
         .spawn(run)
-        .map_err(|_| "Windows has no memory left for this".to_string())?;
+        .map_err(|_| t!("Windows has no memory left for this").to_string())?;
     // A little more than the job takes for itself, so that its own answer comes through.
     let answer = answer.recv_timeout(LIMIT + Duration::from_secs(1));
     answer.unwrap_or_else(|_| {
         let name = clean(id, MAX_NAME);
-        Err(format!("{name} has not answered yet. Look again later"))
+        Err(tf!(
+            "{name} has not answered yet. Look again later",
+            name = name
+        ))
     })
 }
 
 fn pick<'a>(all: &'a [Service], id: &str) -> std::result::Result<&'a Service, String> {
     let found = all.iter().find(|s| s.id.eq_ignore_ascii_case(id));
-    found.ok_or_else(|| format!("{} is gone", clean(id, MAX_NAME)))
+    found.ok_or_else(|| tf!("{name} is gone", name = clean(id, MAX_NAME)))
 }
 
 /// In plain words, or what Windows calls it.
 fn why(e: &Error) -> String {
     let known = [
-        (ERROR_ACCESS_DENIED, "Windows does not allow it"),
-        (ERROR_SERVICE_DOES_NOT_EXIST, "It is gone"),
+        (ERROR_ACCESS_DENIED, n!("Windows does not allow it")),
+        (ERROR_SERVICE_DOES_NOT_EXIST, n!("It is gone")),
         (
             ERROR_SERVICE_DISABLED,
-            "It, or a service it needs, is disabled",
+            n!("It, or a service it needs, is disabled"),
         ),
         (
             ERROR_SERVICE_DEPENDENCY_FAIL,
-            "A service it needs did not start",
+            n!("A service it needs did not start"),
         ),
         (
             ERROR_SERVICE_LOGON_FAILED,
-            "The account it runs as cannot sign in",
+            n!("The account it runs as cannot sign in"),
         ),
-        (ERROR_SERVICE_REQUEST_TIMEOUT, "It did not answer in time"),
-        (ERROR_FILE_NOT_FOUND, "Its file is missing"),
+        (
+            ERROR_SERVICE_REQUEST_TIMEOUT,
+            n!("It did not answer in time"),
+        ),
+        (ERROR_FILE_NOT_FOUND, n!("Its file is missing")),
     ];
     let known = known.iter().find(|(k, _)| k.to_hresult() == e.code());
-    known.map_or_else(|| e.message(), |(_, text)| (*text).into())
+    known.map_or_else(|| e.message(), |(_, text)| lang::get(text).into())
 }
 
 fn manager() -> Result<Owned<SC_HANDLE>> {
@@ -590,6 +650,7 @@ fn describe(scm: SC_HANDLE, s: &ENUM_SERVICE_STATUS_PROCESSW) -> Result<Option<S
     } else {
         care(base, home(&id, base, &path))
     };
+    let care = care.said();
     Ok(Some(Service {
         name: shown(s.lpDisplayName, s.lpServiceName),
         id,
@@ -624,7 +685,7 @@ fn text(p: PWSTR) -> String {
 fn shown(name: PWSTR, id: PWSTR) -> String {
     let names = [name, id].map(|n| clean(&text(n), MAX_NAME));
     let name = names.into_iter().find(|n| !n.is_empty());
-    name.unwrap_or_else(|| "Unnamed".into())
+    name.unwrap_or_else(|| t!("Unnamed").into())
 }
 
 fn run_of(state: SERVICE_STATUS_CURRENT_STATE) -> Run {

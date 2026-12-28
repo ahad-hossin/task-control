@@ -63,7 +63,7 @@ impl Consent {
         let key = |name, root| (name, root, KeyWatch::new(root, path, true, what));
         Consent {
             shared: shared.clone(),
-            src: format!("consent {}", user()),
+            src: format!("consent {}", user()), // lang: no
             path: path.into(),
             keys: [
                 key("user", HKEY_CURRENT_USER),
@@ -263,7 +263,7 @@ impl Source for Consent {
             })
             .collect();
         Ok(match evs.iter().filter(|e| e.n > 0).count() > MANY {
-            true => few(evs, "Many apps"),
+            true => few(evs, MANY_APPS),
             false => evs,
         })
     }
@@ -306,6 +306,9 @@ impl Consent {
         }));
     }
 }
+
+/// The subject of the one event for uses of many apps at once.
+pub const MANY_APPS: &str = "Many apps"; // lang: no
 
 /// Every use noted below `path`. A key that is not there holds none.
 fn read(root: HKEY, name: &'static str, path: &str, out: &mut Vec<Use>) -> Result<()> {

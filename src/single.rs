@@ -455,9 +455,9 @@ fn repair_as(
     let folder = open_alone(dir)?;
     let owner = describe_handle(*folder.0, SE_FILE_OBJECT).map(|d| d.owner);
     if !folder.1 || !owner.is_some_and(trusted) || hold(dir).is_err() {
-        return Err(format!(
-            "{} is not a folder of Task Control.",
-            dir.display()
+        return Err(tf!(
+            "{folder} is not a folder of Task Control.",
+            folder = dir.display()
         ));
     }
     // Before anything is changed.
@@ -507,7 +507,11 @@ fn open_alone(path: &Path) -> std::result::Result<Opened, String> {
                 }
                 Err(e) => {
                     let why = setup::plain(e);
-                    return Err(format!("{} could not be opened. {why}", path.display()));
+                    return Err(tf!(
+                        "{path} could not be opened. {why}",
+                        path = path.display(),
+                        why = why
+                    ));
                 }
             }
         };
@@ -516,9 +520,9 @@ fn open_alone(path: &Path) -> std::result::Result<Opened, String> {
         let is_dir = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
         let link = info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
         if link || (!is_dir && info.nNumberOfLinks > 1) {
-            return Err(format!(
-                "{} is a link to another place. Delete it and try again.",
-                path.display()
+            return Err(tf!(
+                "{path} is a link to another place. Delete it and try again.",
+                path = path.display()
             ));
         }
         Ok((h, is_dir))
@@ -530,7 +534,13 @@ fn each(
     dir: &Path,
     job: &dyn Fn(&Opened, &Path) -> std::result::Result<(), String>,
 ) -> std::result::Result<(), String> {
-    let failed = |e| format!("{} could not be read. {e}", dir.display());
+    let failed = |e| {
+        tf!(
+            "{path} could not be read. {why}",
+            path = dir.display(),
+            why = e
+        )
+    };
     for entry in std::fs::read_dir(dir).map_err(failed)? {
         let path = entry.map_err(failed)?.path();
         let opened = open_alone(&path)?;
@@ -558,13 +568,21 @@ fn only_we_use(h: HANDLE, path: &Path) -> Repaired {
 }
 
 fn in_use(path: &Path) -> String {
-    let path = path.display();
-    format!("Another program is using {path}. Close it and try again.")
+    tf!(
+        "Another program is using {path}. Close it and try again.",
+        path = path.display()
+    )
 }
 
 /// Sets owner and rules to exactly those of `sddl`.
 fn give(h: HANDLE, sddl: &str, path: &Path) -> std::result::Result<(), String> {
-    let failed = |why| format!("The rights of {} could not be set. {why}", path.display());
+    let failed = |why| {
+        tf!(
+            "The rights of {path} could not be set. {why}",
+            path = path.display(),
+            why = why
+        )
+    };
     let sd = Sd::parse(sddl).ok_or_else(|| failed(String::new()))?;
     let what = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
     // SAFETY: both are valid for the call.

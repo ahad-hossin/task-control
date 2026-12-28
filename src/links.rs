@@ -187,7 +187,7 @@ pub fn list(pids: &[u32]) -> Result<Vec<Link>, String> {
             }
         });
         let rows = bytes.and_then(|b| parse(&b, s, &pids));
-        all.extend(rows.ok_or("Windows cannot tell its connections now.")?);
+        all.extend(rows.ok_or(t!("Windows cannot tell its connections now."))?);
     }
     Ok(group(all))
 }

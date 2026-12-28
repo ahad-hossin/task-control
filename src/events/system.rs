@@ -192,6 +192,7 @@ impl Source for Startup {
 
 fn place(source: &startup::Source) -> &'static str {
     use startup::Source::*;
+    // lang: no
     match source {
         RunUser => "Run key of this user",
         RunMachine | RunMachine32 => "Run key of the PC",
@@ -206,7 +207,8 @@ fn startup_events(ctx: &mut Ctx, user: &str, items: &[Item]) -> Vec<Event> {
     use startup::Source::{FolderUser, RunUser, Store};
     let mut evs = Vec::new();
     // Another account has items of its own, which are not new.
-    for (mine, src) in [(false, "startup".into()), (true, format!("startup {user}"))] {
+    let own = format!("startup {user}"); // lang: no
+    for (mine, src) in [(false, "startup".into()), (true, own)] {
         let mut all = Vec::new();
         let of = |i: &&Item| matches!(i.source, RunUser | FolderUser | Store) == mine;
         for item in items.iter().filter(of) {
@@ -232,6 +234,7 @@ fn startup_events(ctx: &mut Ctx, user: &str, items: &[Item]) -> Vec<Event> {
             let Some(item) = items.iter().find(same) else {
                 continue;
             };
+            // lang: no
             let detail = format!(
                 "Command: {}\nPlace: {}",
                 clean(&item.command, 500),
@@ -240,7 +243,7 @@ fn startup_events(ctx: &mut Ctx, user: &str, items: &[Item]) -> Vec<Event> {
             evs.push(event(kind, key, &item.name, detail));
         }
     }
-    grouped(evs, |_| "startup items")
+    grouped(evs, |_| "startup items") // lang: no
 }
 
 // ---- Services and drivers ----
@@ -300,7 +303,7 @@ fn service_events(ctx: &mut Ctx, list: &[Service]) -> Vec<Event> {
             (false, true) => Kind::ServiceAdded,
             (false, false) => Kind::ServiceRemoved,
         };
-        let detail = format!("Name: {}\nFile: {}", clean(id, 128), clean(path, 500));
+        let detail = format!("Name: {}\nFile: {}", clean(id, 128), clean(path, 500)); // lang: no
         event(kind, id, name, detail)
     });
     grouped(evs.collect(), |kind| match kind {
@@ -348,7 +351,7 @@ fn hosts_value(path: &Path) -> Result<Option<String>> {
     // A link can lead to the network: only where it leads is looked at.
     if meta.is_symlink() {
         return Ok(Some(format!(
-            "Hlink {}",
+            "Hlink {}", // lang: no
             std::fs::read_link(path)?.display()
         )));
     }
@@ -387,7 +390,9 @@ fn hosts_events(ctx: &mut Ctx, value: Option<String>) -> Vec<Event> {
             }
             let (was, is) = (lines(was), lines(is));
             let mut out = Vec::new();
-            for (label, from, other) in [("Added", &is, &was), ("Removed", &was, &is)] {
+            let added = ("Added", &is, &was); // lang: no
+            let removed = ("Removed", &was, &is); // lang: no
+            for (label, from, other) in [added, removed] {
                 let other: HashSet<_> = other.iter().collect();
                 let new = from.iter().filter(|l| !other.contains(l)).take(HOSTS_LINES);
                 out.extend(new.map(|l| format!("{label}: {}", clean(l, 500))));
@@ -397,7 +402,7 @@ fn hosts_events(ctx: &mut Ctx, value: Option<String>) -> Vec<Event> {
             }
             out.join("\n")
         }
-        _ => "Changed, too large to compare".into(),
+        _ => "Changed, too large to compare".into(), // lang: no
     };
     vec![event(Kind::Hosts, "hosts", "hosts", detail)]
 }
@@ -490,6 +495,38 @@ mod tests {
         ctx.now += Duration::from_secs(10);
         assert!(startup_events(&mut ctx, "u", &[]).is_empty(), "removed");
         assert!(startup_events(&mut ctx, "other", &first).is_empty());
+    }
+
+    #[test]
+    fn what_is_stored_is_the_same_in_every_language() {
+        use startup::Source::*;
+        let all = [
+            RunUser,
+            RunMachine,
+            RunMachine32,
+            FolderUser,
+            FolderCommon,
+            Task,
+            Store,
+        ];
+        for source in all {
+            let lines = || format!("Command: a.exe\nPlace: {}", place(&source));
+            crate::events::stored_lines(lines);
+        }
+        crate::events::stored_lines(|| {
+            let mut ctx = Ctx::default();
+            hosts_events(&mut ctx, Some("T1 a".into()));
+            let mut lines = hosts_events(&mut ctx, Some("T2 b".into())).remove(0).detail;
+            lines += "\n";
+            lines + &hosts_events(&mut ctx, Some("Habc".into())).remove(0).detail
+        });
+        crate::events::stored_lines(|| {
+            let mut ctx = Ctx::default();
+            startup_events(&mut ctx, "u", &[]);
+            startup_events(&mut ctx, "u", &[item("c", "c.exe", true)])
+                .remove(0)
+                .detail
+        });
     }
 
     #[test]

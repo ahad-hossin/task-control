@@ -40,8 +40,10 @@ use windows::Win32::System::Threading::{
     STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES, STARTUPINFOW,
 };
 
+use crate::lang;
 use crate::place;
 use crate::single::{join_args, wide};
+use crate::ui::fmt;
 
 const GIB: u64 = 1 << 30;
 const POLL: Duration = Duration::from_millis(20);
@@ -101,7 +103,7 @@ pub fn stop() {
 }
 
 pub(crate) const MOVING: &str =
-    "The data is being moved to another folder. Try again when that is done.";
+    n!("The data is being moved to another folder. Try again when that is done.");
 
 /// Holds the one place for a dump until it is dropped.
 struct Claim;
@@ -110,10 +112,10 @@ impl Claim {
     fn take(status: Status) -> Result<Claim, String> {
         let mut now = running();
         if now.is_some() {
-            return Err("A memory dump is already being saved".into());
+            return Err(t!("A memory dump is already being saved").into());
         }
         if place::now().is_some() {
-            return Err(MOVING.into());
+            return Err(lang::get(MOVING).into());
         }
         CANCEL.store(false, Ordering::SeqCst);
         *now = Some(status);
@@ -163,12 +165,12 @@ pub(crate) fn expected(process: HANDLE) -> Result<u64, String> {
 fn room(expected: u64, free: Option<u64>) -> Result<(), String> {
     match free {
         Some(free) if free >= expected.saturating_add(GIB) => Ok(()),
-        Some(free) => Err(format!(
-            "Not enough free space: about {:.1} GB and 1 GB to spare are needed, {:.1} GB are free",
-            expected as f64 / GIB as f64,
-            free as f64 / GIB as f64
+        Some(free) => Err(tf!(
+            "Not enough free space: about {needed} GB and 1 GB to spare are needed, {free} GB are free",
+            needed = fmt::decimal(expected as f64 / GIB as f64, 1),
+            free = fmt::decimal(free as f64 / GIB as f64, 1)
         )),
-        None => Err("Windows does not say how much space is free".into()),
+        None => Err(t!("Windows does not say how much space is free").into()),
     }
 }
 
@@ -204,7 +206,7 @@ pub(crate) fn remove_old_parts(dir: &Path) {
 static SAVED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 const DELETE_IN_USE: &str =
-    "Another program is using it, so it was not deleted. Close that program and try again.";
+    n!("Another program is using it, so it was not deleted. Close that program and try again.");
 
 /// A dump of the data folder `dir` by its form: directly in `dumps`, ending in .dmp, and neither
 /// it nor that folder a link.
@@ -225,18 +227,18 @@ fn is_dump(dir: &Path, file: &Path) -> bool {
 fn delete(dir: &Path, file: &Path) -> std::result::Result<(), String> {
     // It would be there again afterwards.
     if place::now().is_some() {
-        return Err(MOVING.into());
+        return Err(lang::get(MOVING).into());
     }
     if matches!(fs::symlink_metadata(file), Err(e) if e.kind() == ErrorKind::NotFound) {
-        return Err("It is not there any more".into());
+        return Err(t!("It is not there any more").into());
     }
     if !is_dump(dir, file) {
-        return Err("This is not a memory dump of Task Control".into());
+        return Err(t!("This is not a memory dump of Task Control").into());
     }
     fs::remove_file(file).map_err(|e| match e.raw_os_error() {
         // In use, or mapped into a program that reads it.
-        Some(5 | 32) => DELETE_IN_USE.into(),
-        _ => format!("It could not be deleted: {e}"),
+        Some(5 | 32) => lang::get(DELETE_IN_USE).into(),
+        _ => tf!("It could not be deleted: {why}", why = e),
     })
 }
 
@@ -244,7 +246,7 @@ fn delete(dir: &Path, file: &Path) -> std::result::Result<(), String> {
 pub(crate) fn delete_saved(dir: &Path, file: &Path) -> std::result::Result<(), String> {
     let saved = SAVED.lock().unwrap_or_else(PoisonError::into_inner);
     if !saved.iter().any(|f| f == file) {
-        return Err("Task Control has not saved this file since it started".into());
+        return Err(t!("Task Control has not saved this file since it started").into());
     }
     delete(dir, file)
 }
@@ -272,16 +274,13 @@ pub(crate) fn delete_all(dir: &Path) -> String {
             Err(e) => (left, why) = (left + 1, e),
         }
     }
-    let files = |n| {
-        if n == 1 {
-            "1 file".into()
-        } else {
-            format!("{n} files")
-        }
-    };
+    let deleted = tn!(n = done, "Deleted {n} file.", "Deleted {n} files.");
     match left {
-        0 => format!("Deleted {}.", files(done)),
-        _ => format!("Deleted {}. {} left. {why}", files(done), files(left)),
+        0 => deleted,
+        _ => {
+            let left = tn!(n = left, "{n} file left.", "{n} files left.");
+            format!("{deleted} {left} {why}")
+        }
     }
 }
 
@@ -586,7 +585,7 @@ fn write_while(
     // Not `create_dir_all`: a data folder that is gone must not be made again with open rights.
     if let Err(e) = fs::create_dir(&folder) {
         if !folder.is_dir() {
-            return Err(format!("Could not make the dumps folder: {e}"));
+            return Err(tf!("Could not make the dumps folder: {why}", why = e));
         }
     }
     remove_old_parts(dir);
@@ -605,9 +604,9 @@ fn write_while(
         .access_mode(GENERIC_WRITE.0 | DELETE.0)
         .create_new(true)
         .open(&part)
-        .map_err(|e| format!("Could not make the file: {e}"))?;
+        .map_err(|e| tf!("Could not make the file: {why}", why = e))?;
     let part = Part(part);
-    let failed = |why: &dyn std::fmt::Display| format!("Could not save it: {why}");
+    let failed = |why: &dyn std::fmt::Display| tf!("Could not save it: {why}", why = why);
     let (child, pipe) = start_writer(process, &file).map_err(|e| failed(&e.message()))?;
     let (mut pipe, mut full, mut code) = (Some(pipe), false, 0);
     // SAFETY: the handle is open.
@@ -631,13 +630,14 @@ fn write_while(
     drop((file, pipe));
     // Each of these also after a reported success: the file could be cut short.
     if CANCEL.load(Ordering::SeqCst) {
-        return Err("Cancelled".into());
+        // `ui::actions` knows it by this and shows nothing.
+        return Err("Cancelled".into()); // lang: no
     }
     if full {
-        return Err("Not enough free space".into());
+        return Err(t!("Not enough free space").into());
     }
     if ended(process) {
-        return Err("The program ended while it was being saved".into());
+        return Err(t!("The program ended while it was being saved").into());
     }
     if code > 1 {
         let error = Error::from_hresult(HRESULT(code as i32));

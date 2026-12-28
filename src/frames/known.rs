@@ -44,13 +44,13 @@ impl Why {
 
     pub fn text(self) -> &'static str {
         match self {
-            Why::Windows => "Windows knows this as a game.",
-            Why::Epic => "Installed by Epic Games.",
-            Why::Gog => "Installed by GOG.",
-            Why::Riot => "Installed by Riot Games.",
-            Why::Xbox => "Its files say that it is a game.",
-            Why::Steam => "Installed by Steam.",
-            Why::Engine => "Made with a game engine.",
+            Why::Windows => t!("Windows knows this as a game."),
+            Why::Epic => t!("Installed by Epic Games."),
+            Why::Gog => t!("Installed by GOG."),
+            Why::Riot => t!("Installed by Riot Games."),
+            Why::Xbox => t!("Its files say that it is a game."),
+            Why::Steam => t!("Installed by Steam."),
+            Why::Engine => t!("Made with a game engine."),
         }
     }
 }
@@ -68,6 +68,7 @@ const MOST_BYTES: u64 = 1 << 20;
 const SETTLED: u64 = 10 * 10_000_000;
 
 /// Folders of Steam with tools: these are no games, unless the user says so.
+// lang: no
 const TOOLS: [&str; 20] = [
     "aseprite",
     "blender",
@@ -90,6 +91,7 @@ const TOOLS: [&str; 20] = [
     "vtube studio",
     "wallpaper_engine",
 ];
+
 /// Parts of the names of programs that come with a game and are none. In small letters and digits.
 const HELPERS: [&str; 22] = [
     "anticheat",
@@ -300,7 +302,8 @@ impl Records {
             let key = format!(r"{key}\{game}");
             // A value of another type is an error, and means nothing.
             let text = |name| reg::text(root, &key, name).ok().flatten();
-            match reg::number(root, &key, "Type") {
+            let kind = reg::number(root, &key, "Type"); // lang: no
+            match kind {
                 Ok(Some(1)) => {
                     let exe = text("MatchedExeFullPath").filter(|p| is_file_path(p));
                     self.exes.extend(exe.map(|p| fold(&p)));
@@ -323,7 +326,8 @@ impl Records {
         };
         let folder = folder.trim_end_matches('\\');
         let name = folder.rsplit('\\').next().unwrap_or_default();
-        if is_file_path(folder) && !name.eq_ignore_ascii_case("Riot Client") {
+        let client = name.eq_ignore_ascii_case("Riot Client"); // lang: no
+        if is_file_path(folder) && !client {
             self.folders.push((folder.into(), why));
         }
     }

@@ -306,6 +306,23 @@ fn the_result_is_kept_as_an_event() {
 }
 
 #[test]
+fn the_event_is_the_same_in_every_language() {
+    let named = result(&[("a", 2000, &[3200i64; 4][..]), ("b", 3000, &[1500])], 0);
+    let mut unnamed = named.clone();
+    for d in &mut unnamed.drivers {
+        (d.file, d.path) = Default::default();
+    }
+    let none = result(&[("a", 3000, &[20])], 0);
+    let missing = result(&[("a", 3000, &[20])], 5);
+    for f in [named, unnamed, none, missing] {
+        events::stored_lines(|| {
+            let e = f.event();
+            format!("{}\n{}", e.subject, e.detail)
+        });
+    }
+}
+
+#[test]
 fn why_it_did_not_start() {
     let e = |code: windows::Win32::Foundation::WIN32_ERROR| windows::core::Error::from(code);
     assert_eq!(why_not(e(ERROR_ACCESS_DENIED), &[]), NO_RIGHTS);
