@@ -78,6 +78,7 @@ fn every_place_that_is_written_is_in_the_table() {
         ("db.rs", 7),
         ("dump.rs", 4),
         ("etw.rs", 2),
+        ("place.rs", 9),
         ("reg.rs", 3),
         ("sensors/driver.rs", 6),
         ("setup.rs", 11),

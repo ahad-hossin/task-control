@@ -109,13 +109,16 @@ const MAX_BUCKETS: i128 = 4096;
 const MAX_S1_ROWS: i64 = 10_800;
 const GIB: u64 = 1 << 30;
 /// `meta` keys that are not settings.
-pub(crate) const RESERVED: [&str; 5] = [
+pub(crate) const RESERVED: [&str; 6] = [
     "clean",
     "m1_done",
     "m5_done",
     "recovered_from",
     "events_from",
+    MOVED_TO,
 ];
+/// The folder for which this file was copied and checked, see `place`. A new file never has it.
+pub(crate) const MOVED_TO: &str = "moved_to";
 
 pub struct Db {
     conn: Connection,

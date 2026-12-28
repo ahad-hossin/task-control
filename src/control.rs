@@ -626,7 +626,7 @@ fn dump_of(
     }
 }
 
-/// Whether `path` is the data folder `data`, or that of an installed copy, or lies inside.
+/// Whether `path` is the data folder `data`, or one that an installed copy uses, or lies inside.
 fn in_data_folder(path: &str, data: Option<&Path>) -> bool {
     // Links and short names resolved where Windows can, and no difference of case.
     let real = |p: &Path| {
@@ -635,8 +635,9 @@ fn in_data_folder(path: &str, data: Option<&Path>) -> bool {
         PathBuf::from(p.strip_prefix(r"\\?\").unwrap_or(&p))
     };
     let path = real(Path::new(path));
-    let folders = [data, Some(Path::new(crate::single::DATA_DIR))];
-    folders.iter().flatten().any(|d| path.starts_with(real(d)))
+    let folders = crate::place::all().into_iter();
+    let mut folders = folders.chain(data.map(Path::to_path_buf));
+    folders.any(|d| path.starts_with(real(&d)))
 }
 
 /// Opens Explorer at this file. Never in the data folder `data`: Explorer has no right to it,

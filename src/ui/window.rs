@@ -27,6 +27,7 @@ use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETAUTOHIDEBAREX, APPBARDAT
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::events;
+use crate::place;
 use crate::recorder::{lock, Query, Reply, Shared, WriterMsg};
 use crate::ui::actions::Flow;
 use crate::ui::dialog::{self, Dialog};
@@ -449,6 +450,10 @@ impl Window {
             icons: Vec::new(),
         };
         win.retheme();
+        // Something was done there that made the program begin again.
+        if place::has_news() {
+            win.open_panel(Panel::Settings);
+        }
         win
     }
 
