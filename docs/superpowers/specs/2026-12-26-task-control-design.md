@@ -444,8 +444,9 @@ Until the first release is published, GitHub answers 404, and the program says "
 first setup recommends them together with the installation; nothing is asked before its last step, and
 skipping it leaves them off. It looks once a day; only "no connection" is tried again after an hour. "Check
 now", in Settings and in About, looks once, also while updates are off, and leaves them off. While a new
-version is offered, Settings has a dot in the rail. A new version is stored and named in one
-tray message. Nothing is downloaded before the user asks for it. A release is two fixed files in the releases of
+version is offered, Settings has a dot in the rail, and a strip above every page has "Update now" and "Later"
+(on Monitor the strip about an overload goes first). A new version is stored and named in one tray message; a
+click on that opens the window. Nothing is downloaded before the user asks for it. A release is two fixed files in the releases of
 a public GitHub repository that holds only the finished program: `update.txt` and `taskcontrol.exe`. GitHub
 sees the internet address of the PC, and nothing else: no version and no ID.
 
@@ -460,7 +461,12 @@ P-256 with SHA-256, as 128 hex digits); then `Task Control update 1`, `version`,
 it is newer than the program and not older than the highest signed version that was seen. If the history of
 this PC is older than `min_schema`, the version has to be installed by hand.
 
-**Installing.** The program is downloaded into its own folder, which only administrators change, as
+**Installing.** One click on "Update now", in the strip, in About or in Settings, does all of it: download,
+check, installation and restart. The progress, "Cancel", a failure and "Try again" are in the same place. The
+new version opens its window if that was open, and says once in the strip that it is there. A version that has
+to be installed by hand has "Copy address" instead.
+
+The program is downloaded into its own folder, which only administrators change, as
 `taskcontrol.update.exe` (at most 32 MB). Its size and hash are checked through a handle that stays open, so
 that what was checked is what starts. It then installs itself with `--install --quiet`. An update is refused
 while an app is suspended or being uninstalled, a memory dump is saved or the data is moved.
