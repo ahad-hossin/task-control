@@ -11,7 +11,8 @@ assets\app.rc, KEYS and BASE in src\update.rs filled in, and passing tests. The 
 and taskcontrol.exe, checked with the program's own code.
 
 .PARAMETER NewKey
-Makes a password-protected EC P-256 key in -Folder and prints its public key for KEYS.
+Makes a password-protected EC P-256 key in -Folder, prints its public key for KEYS and writes that into
+taskcontrol-update.public.txt beside it. Only the public key may be shown to others.
 
 .PARAMETER Folder
 With -NewKey: an existing folder outside the repository. An existing file is never overwritten.
@@ -170,12 +171,16 @@ if ($NewKey) {
     if (-not $Folder) { throw 'Name the folder for the key: -NewKey -Folder <folder>' }
     if (-not (Test-Path -LiteralPath $Folder -PathType Container)) { throw "$Folder is not a folder." }
     $dir = (Resolve-Path -LiteralPath $Folder).ProviderPath
+    # A "\" before the closing quote would garble what git is given.
+    if ($dir -ne [IO.Path]::GetPathRoot($dir)) { $dir = $dir.TrimEnd('\') }
     if (Test-InRepository $dir) { throw 'A key never goes into the repository. Name another folder.' }
     $path = Join-Path $dir 'taskcontrol-update.key'
     $public = New-KeyFile $openssl $path
     Write-Host "`nThe key: $path`nFor KEYS in src\update.rs:"
     Write-Host "    [$(($public | ForEach-Object { '0x{0:x2}' -f $_ }) -join ', ')],"
-    Write-Host "The same as hex: $([BitConverter]::ToString($public).Replace('-', '').ToLowerInvariant())"
+    $hex = [BitConverter]::ToString($public).Replace('-', '').ToLowerInvariant()
+    [IO.File]::WriteAllText((Join-Path $dir 'taskcontrol-update.public.txt'), "$hex`r`n")
+    Write-Host "The same as hex, also in taskcontrol-update.public.txt: $hex"
     return
 }
 
