@@ -227,6 +227,9 @@ struct Saved {
 type Open = (HWND, Rc<RefCell<Window>>);
 
 thread_local! {
+    /// For the window that opens next, as it begins again in another language: page, whether
+    /// Settings is open, and whether the keyboard is in use.
+    static RESUME: Cell<Option<(Page, bool, bool)>> = const { Cell::new(None) };
     static SAVED: Cell<Saved> = const {
         Cell::new(Saved { place: None, mode: None, accents: [None; 2] })
     };
@@ -420,6 +423,22 @@ impl Window {
         let _ = unsafe { DestroyWindow(hwnd) };
     }
 
+    /// Notes where the user is, for the window that is opened after this one is closed. False
+    /// when this one cannot go now.
+    pub fn remember(hwnd: HWND) -> bool {
+        let mut can = false;
+        change(hwnd, |win| {
+            can = win.dialogs.is_empty() && win.setup.is_none();
+            if can {
+                let now = place_of(hwnd);
+                update_saved(|s| s.place = now.or(s.place));
+                let settings = win.owner_of_panel() == Some(Panel::Settings.owner());
+                RESUME.set(Some((win.page, settings, win.ui.keyboard)));
+            }
+        });
+        can
+    }
+
     fn new(shared: Arc<Shared>, make: Make, dpi_override: Option<u32>) -> Window {
         let screen = (make.page)(Page::Monitor, &shared);
         let mut win = Window {
@@ -487,6 +506,14 @@ impl Window {
         // Something was done there that made the program begin again.
         if place::has_news() {
             win.open_panel(Panel::Setting(settings::Row::History));
+        }
+        if let Some((page, settings, keyboard)) = RESUME.take() {
+            win.ui.keyboard = keyboard;
+            win.go(page);
+            if settings {
+                win.open_panel(Panel::Setting(settings::Row::Language));
+                win.slide.set(1.0);
+            }
         }
         win.greet();
         win
@@ -4637,6 +4664,47 @@ mod tests {
         assert_eq!((after.1, after.2), (before.1, before.2));
         assert!(after.0 - before.0 < 1.5, "private bytes climb");
         Window::close(hwnd);
+    }
+
+    #[test]
+    #[ignore = "opens windows"]
+    fn language_reopens_in_place() {
+        aware();
+        reset();
+        let shared = Shared::new(None);
+        let open = || open_with(shared.clone(), Make::all(), None, false).expect("window");
+        let hwnd = open();
+        pump();
+        let place = place_of(hwnd);
+        change(hwnd, |win| {
+            win.go(Page::Events);
+            win.open_panel(Panel::Settings);
+            win.ui.keyboard = true;
+        });
+        pump();
+        assert!(Window::remember(hwnd));
+        Window::close(hwnd);
+        let hwnd = open();
+        pump();
+        assert_eq!(place_of(hwnd), place);
+        let state = state(hwnd).unwrap();
+        let win = state.borrow();
+        assert_eq!(win.page, Page::Events);
+        assert_eq!(win.owner_of_panel(), Some(Panel::Settings.owner()));
+        let focused = win.ui.focus.and_then(|id| win.ui.get(id));
+        let focused = focused.map(|w| (w.name.clone(), w.selected));
+        assert_eq!(focused, Some(("Language: Like Windows".into(), true)));
+        drop(win);
+        // What the next window is, is its own affair again.
+        Window::close(hwnd);
+        let hwnd = open();
+        pump();
+        assert_eq!(state_of_panel(hwnd), None);
+        Window::close(hwnd);
+    }
+
+    fn state_of_panel(hwnd: HWND) -> Option<u8> {
+        state(hwnd).unwrap().borrow().owner_of_panel()
     }
 
     #[test]

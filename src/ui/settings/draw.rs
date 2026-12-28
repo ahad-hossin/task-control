@@ -1,9 +1,9 @@
 //! The topics: what can be seen is chosen by seeing it.
 
 use super::{
-    Control, Field, Row, Settings, AGAIN, APPLY, BAR, CHOOSE, EXAMPLE, FIELDS, HEADING, LIGHT,
-    LIMITS, MORE, NOTE, NOW, REPAIR, SHORTCUT, SLIDE, STANDARD, TAB_NAMES, TEXT, TITLE, UNITS,
-    WARN,
+    Control, Field, Row, Settings, AGAIN, APPLY, BAR, CHOOSE, EXAMPLE, FIELDS, HEADING, LANGUAGES,
+    LIGHT, LIMITS, MORE, NOTE, NOW, REPAIR, SHORTCUT, SLIDE, STANDARD, TAB_NAMES, TEXT, TITLE,
+    UNITS, WARN,
 };
 use crate::db;
 use crate::lang;
@@ -41,6 +41,7 @@ fn heading(row: Row) -> Option<&'static str> {
         Row::Theme => Some(t!("Theme")),
         Row::Accent => Some(t!("Accent color")),
         Row::Tabs => Some(t!("Tabs on Monitor")),
+        Row::Language => Some(t!("Language")),
         Row::Limits => Some(t!("Warn when it gets too hot")),
         Row::Supply => Some(t!("For a better estimate")),
         _ => None,
@@ -81,6 +82,7 @@ impl Settings {
                 Row::Theme => self.draw_themes(g, ui, at, t),
                 Row::Accent => choices::accents(g, ui, row.id(MORE), at, t),
                 Row::Tabs => self.draw_tabs(g, ui, at, t),
+                Row::Language => self.draw_languages(g, ui, at, t),
                 Row::Limits => self.draw_limits(g, ui, at, t),
                 Row::Shortcuts => self.draw_shortcuts(g, ui, at, t),
                 _ => self.draw_row(g, ui, at, row, t),
@@ -132,6 +134,22 @@ impl Settings {
     fn draw_themes(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
         let y = choices::themes(g, ui, Row::Theme.id(MORE), r, t);
         self.draw_words(g, ui, Row::Theme, (r.x, y, r.w), t)
+    }
+
+    fn draw_languages(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
+        let names = LANGUAGES.map(|(_, name)| lang::get(name));
+        let said = names.map(|name| tf!("Language: {name}", name = name));
+        let all = std::array::from_fn(|i| (names[i], said[i].as_str()));
+        let w = (r.w / 4.0).floor();
+        choices::segments::<4>(
+            g,
+            ui,
+            Row::Language.id(MORE),
+            (all, self.language(), w),
+            (r.x + 4.0 * w, r.y),
+            t,
+        );
+        self.draw_words(g, ui, Row::Language, (r.x, r.y + 36.0, r.w), t)
     }
 
     /// The tabs as Monitor has them, with what they say now.
@@ -340,7 +358,7 @@ impl Settings {
     fn draw_units(&self, g: &mut Gfx, ui: &mut Ui, end: f32, y: f32, t: &Theme) -> f32 {
         let chosen = usize::from(self.setting("temp_unit") == "f");
         let all = UNITS.map(|(_, name, sign)| (sign, lang::get(name)));
-        choices::two(
+        choices::segments(
             g,
             ui,
             Row::TempUnit.id(MORE),

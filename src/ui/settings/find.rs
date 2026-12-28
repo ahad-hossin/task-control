@@ -58,7 +58,7 @@ impl Topic {
     /// From top to bottom. What is rare or cannot be undone comes last.
     pub fn rows(self) -> &'static [Row] {
         match self {
-            Topic::Look => &[Row::Theme, Row::Accent, Row::Tabs],
+            Topic::Look => &[Row::Theme, Row::Accent, Row::Language, Row::Tabs],
             Topic::Heat => &[Row::CpuTemp, Row::Limits, Row::TempUnit],
             Topic::Power => &[Row::Price, Row::Supply, Row::Wall],
             Topic::History => &[Row::History, Row::Pause, Row::Keep, Row::Dumps, Row::Clear],
@@ -86,55 +86,42 @@ impl Row {
         Topic::ALL.into_iter().find(|t| t.rows().contains(&self))
     }
 
-    /// What somebody may call it who does not know its name.
+    /// What somebody may call it who does not know its name, in English. Marked, so that the
+    /// other languages have words of their own.
     fn everyday(self) -> &'static str {
-        // lang: no
         match self {
-            Row::Start => "install setup start startup autostart boot login sign in automatic",
-            Row::Updates => {
-                "update updates upgrade version new newer newest latest release check download \
-                 automatic automatically online offline internet network github"
-            }
-            Row::Taskmgr => "replace default ctrl shift esc taskmgr instead",
-            Row::Theme => "theme dark light night day mode black white bright appearance design",
-            Row::Accent => "accent colour teal purple blue green orange pink design",
-            Row::Tabs => {
-                "visible hide show hidden columns cpu memory ram disk gpu graphics net network \
-                 internet processes temp power"
-            }
-            Row::Shortcuts => "hotkey hotkeys key keys combination open show pause ctrl win",
-            Row::AskKill => "confirm question kill close end stop terminate warning mistake",
-            Row::AskDisable => "confirm question block forbid warning mistake",
-            Row::CpuTemp => {
-                "processor hot cold heat warm cool cooling fan sensor driver pawnio degrees read"
-            }
-            Row::TempUnit => "celsius fahrenheit degrees hot cold c f",
-            Row::Limits => {
-                "critical limit alert alerts warning alarm too hot cold heat overheat cooling cpu \
-                 processor gpu graphics card disk ssd degrees"
-            }
-            Row::Price => {
-                "cost costs money euro euros dollar dollars pound currency kwh kilowatt energy \
-                 bill expensive cheap"
-            }
-            Row::Supply => "psu 80 plus watt watts loss electricity",
-            Row::Wall => "power plug socket outlet watt watts measure calibrate electricity",
-            Row::PauseRules => "priority priorities disabled stop",
-            Row::Pause => "stop off recording private",
-            Row::History => {
-                "place folder drive move location data save saved storage size space database \
-                 repair another"
-            }
-            Row::Original => "old normal microsoft original",
-            Row::About => "version license licence help info information update setup set up first start again",
-            Row::Exit => "quit close stop end leave off",
-            Row::Ai => "artificial intelligence claude chatgpt gpt assistant mcp connect",
-            Row::Dumps => "delete remove crash files space",
-            Row::Keep => {
-                "automatic automatically auto clear remove erase limit days months old age keep \
-                 retention size privacy"
-            }
-            Row::Clear => "delete erase remove reset empty wipe forget privacy",
+            Row::Start => n!("install setup start startup autostart boot login sign in automatic"),
+            Row::Updates => n!("update updates upgrade version new newer newest latest release check download \
+                 automatic automatically online offline internet network github"),
+            Row::Taskmgr => n!("replace default ctrl shift esc taskmgr instead"),
+            Row::Theme => n!("theme dark light night day mode black white bright appearance design"),
+            Row::Accent => n!("accent colour teal purple blue green orange pink design"),
+            Row::Tabs => n!("visible hide show hidden columns cpu memory ram disk gpu graphics net network \
+                 internet processes temp power"),
+            Row::Shortcuts => n!("hotkey hotkeys key keys combination open show pause ctrl win"),
+            Row::AskKill => n!("confirm question kill close end stop terminate warning mistake"),
+            Row::AskDisable => n!("confirm question block forbid warning mistake"),
+            Row::CpuTemp => n!("processor hot cold heat warm cool cooling fan sensor driver pawnio degrees read"),
+            Row::TempUnit => n!("celsius fahrenheit degrees hot cold c f"),
+            Row::Limits => n!("critical limit alert alerts warning alarm too hot cold heat overheat cooling cpu \
+                 processor gpu graphics card disk ssd degrees"),
+            Row::Price => n!("cost costs money euro euros dollar dollars pound currency kwh kilowatt energy \
+                 bill expensive cheap"),
+            Row::Supply => n!("psu 80 plus watt watts loss electricity"),
+            Row::Wall => n!("power plug socket outlet watt watts measure calibrate electricity"),
+            Row::PauseRules => n!("priority priorities disabled stop"),
+            Row::Pause => n!("stop off recording private"),
+            Row::History => n!("place folder drive move location data save saved storage size space database \
+                 repair another"),
+            Row::Original => n!("old normal microsoft original"),
+            Row::About => n!("version license licence help info information update setup set up first start again"),
+            Row::Exit => n!("quit close stop end leave off"),
+            Row::Ai => n!("artificial intelligence claude chatgpt gpt assistant mcp connect"),
+            Row::Dumps => n!("delete remove crash files space"),
+            Row::Keep => n!("automatic automatically auto clear remove erase limit days months old age keep \
+                 retention size privacy"),
+            Row::Language => n!("language german deutsch spanish español espanol english locale translation"),
+            Row::Clear => n!("delete erase remove reset empty wipe forget privacy"),
         }
     }
 }
@@ -159,8 +146,15 @@ impl Settings {
         for row in rows().filter(|r| self.there(*r)) {
             let name = self.words(row, t).1;
             let topic = row.topic().map_or("", Topic::name);
-            if fits(&text, &format!("{name} {topic} {}", row.everyday())) {
-                all.push((!fits(&text, name), row));
+            // The English words work in every language.
+            let (english, english_topic) = lang::english(|| {
+                let topic = row.topic().map_or("", Topic::name);
+                (self.words(row, t).1, topic)
+            });
+            let (words, own) = (row.everyday(), lang::get(row.everyday()));
+            let all_of_it = format!("{name} {topic} {own} {english} {english_topic} {words}");
+            if fits(&text, &all_of_it) {
+                all.push((!fits(&text, name) && !fits(&text, english), row));
             }
         }
         all.sort_by_key(|r| r.0);
@@ -334,6 +328,7 @@ pub(super) fn keys_of(row: Row) -> Vec<&'static str> {
         Row::Tabs => &["tabs_hidden"],
         Row::TempUnit => &["temp_unit"],
         Row::CpuTemp => &["cpu_temp"],
+        Row::Language => &[lang::SETTING],
         _ => &[],
     };
     let switch = row.switch_key().into_iter();
