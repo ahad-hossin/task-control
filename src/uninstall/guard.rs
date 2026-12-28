@@ -385,6 +385,19 @@ pub(super) fn is_gone(path: &Path) -> bool {
             .is_some_and(|(above, m)| above.parent().is_none() || m.file_attributes() & 0x400 == 0)
 }
 
+/// Whether more than the icon or the uninstaller, which lie in it, says that the folder is the app's:
+/// the entry, or its own name.
+pub(super) fn is_claimed(app: &App, folder: &Path) -> bool {
+    let own = Named::new(&app.name, &app.publisher);
+    let name = folder.file_name().map(|n| fold(&n.to_string_lossy()));
+    let is = |n: &String| {
+        [&own.full, &own.bare, &own.makers]
+            .iter()
+            .any(|l| l.contains(n))
+    };
+    app.named || name.is_some_and(|n| is(&n))
+}
+
 /// Whether the uninstaller of an app is surely gone. `env`: of the owner of the entry.
 pub(super) fn uninstaller_gone(how: &How, env: &Env) -> bool {
     match how {
@@ -446,8 +459,8 @@ impl World {
         };
         World {
             proven: app.folder.as_ref().is_some_and(|folder| {
-                app.icon.as_ref().is_some_and(|f| inside(f, folder))
-                    || all_inside(&uninstaller, folder)
+                let icon = app.icon.as_ref().is_some_and(|f| inside(f, folder));
+                (icon || all_inside(&uninstaller, folder)) && is_claimed(app, folder)
             }),
             msi: matches!(app.how, How::Msi(_)),
             sid: sid.into(),
@@ -1298,6 +1311,7 @@ pub(super) mod tests {
             last_used: None,
             icon: None,
             folder,
+            named: false,
             how: How::Missing,
         }
     }
@@ -1744,6 +1758,14 @@ pub(super) mod tests {
         assert!(world(&a).proven);
         a.icon = None;
         a.how = How::Command(r"C:\Program Files\Foo\bin\u.exe /S".into());
+        assert!(world(&a).proven);
+        // Not by itself, where neither the entry nor the name says that the folder is the app's.
+        a.folder = Some(r"C:\Program Files\Foo\bin".into());
+        assert!(!world(&a).proven);
+        a.publisher = "Bin Ltd".into();
+        assert!(world(&a).proven, "the maker's");
+        a.publisher = String::new();
+        a.named = true;
         assert!(world(&a).proven);
         a.how = How::Msi("{1}".into());
         assert!(!world(&a).proven && world(&a).msi);

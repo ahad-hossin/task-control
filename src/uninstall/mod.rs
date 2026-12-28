@@ -52,6 +52,8 @@ pub struct App {
     pub last_used: Option<i64>,
     pub icon: Option<PathBuf>,
     pub folder: Option<PathBuf>,
+    /// The entry names that folder. Else it is only where the icon or the uninstaller is.
+    pub named: bool,
     pub how: How,
 }
 
@@ -657,6 +659,7 @@ mod tests {
             last_used: None,
             icon: None,
             folder: Some(r"C:\a\Later".into()),
+            named: true,
             how,
         }
     }

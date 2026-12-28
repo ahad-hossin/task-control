@@ -70,6 +70,7 @@ fn app(m: Made) -> App {
         last_used: ago(used),
         icon: None,
         folder: Some(PathBuf::from(format!(r"C:\Program Files\{name}"))),
+        named: true,
         how: How::Command(format!(r#""C:\Program Files\{name}\uninstall.exe""#)),
     }
 }

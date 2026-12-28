@@ -10,7 +10,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::guard::{is_gone, Named, Place, World};
+use super::guard::{is_claimed, is_gone, Named, Place, World};
 use super::{list, App, Class, Find, Hive, Notes, Origin, What};
 use crate::facts::{self, Sign};
 use crate::reg::{self, Root};
@@ -110,7 +110,7 @@ const LEGAL: &[&str] = &[
 #[derive(Clone, Default, Debug)]
 pub struct Traces {
     app: Option<App>,
-    /// The uninstaller or icon program really lies in the app's folder.
+    /// The uninstaller or icon program really lies in the app's folder, which is known to be that.
     proven: bool,
     /// Stems of the programs in the folder, in lower case.
     programs: Vec<String>,
@@ -173,7 +173,8 @@ fn note_with(app: &App, pc: &Pc) -> Traces {
     traces.proven = [uninstaller.as_deref(), app.icon.as_deref()]
         .into_iter()
         .flatten()
-        .any(|p| within(p, folder));
+        .any(|p| within(p, folder))
+        && is_claimed(app, folder);
     let programs = programs(folder);
     traces.signer = programs.iter().take(5).find_map(|p| (pc.signer)(p));
     traces.programs = programs
@@ -1135,6 +1136,7 @@ mod tests {
             last_used: None,
             icon: None,
             folder,
+            named: false,
             how: How::Missing,
         }
     }
@@ -1303,6 +1305,13 @@ mod tests {
         let traces = note_with(&own, &pc);
         assert!(traces.proven);
         assert_eq!(t.finds(&traces, &pc), want(&[("Projects", false)]));
+        // A program in a folder of another name proves nothing, unless the entry names that.
+        let mut tool = proven(app("Foobar", "Acme", Some(t.dir(r"local\Toolbox"))));
+        t.file(r"local\Toolbox\foobar.exe");
+        let found = |a: &App| t.finds(&note_with(a, &pc), &pc);
+        assert_eq!(found(&tool), want(&[(r"local\Toolbox", false)]));
+        tool.named = true;
+        assert_eq!(found(&tool), want(&[(r"local\Toolbox", true)]));
         // A portable app inside Documents: proven, and still not sure. The guard refuses it.
         let folder = t.dir(r"Documents\Foobar");
         let inside = proven(app("Foobar", "", Some(folder.clone())));

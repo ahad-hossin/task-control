@@ -145,6 +145,9 @@ fn app(origin: Origin, key: &str, raw: Raw, env: &Env) -> Option<App> {
     };
     let icon = icon_file(&raw.icon, env);
     let folder = folder_of(&raw.location, icon.as_deref(), command, env);
+    let named = folder
+        .as_ref()
+        .is_some_and(|f| *f == path_in(&raw.location, env));
     Some(App {
         id: super::id(origin, key),
         origin,
@@ -156,6 +159,7 @@ fn app(origin: Origin, key: &str, raw: Raw, env: &Env) -> Option<App> {
         last_used: None,
         icon,
         folder,
+        named,
         how,
     })
 }
@@ -373,6 +377,7 @@ fn packaged(p: Package) -> Option<App> {
         last_used: None,
         icon: None,
         folder: folder.filter(|f| there(f, true)),
+        named: true,
         how: How::Package(full),
     })
 }
@@ -536,12 +541,23 @@ mod tests {
         assert_eq!(folder_of("", icon.as_deref(), ""), Some(dir.clone()));
         assert_eq!(
             folder_of("", None, &format!("\"{}\"", me.display())),
-            Some(dir)
+            Some(dir.clone())
         );
         let pf = std::env::var("ProgramFiles").unwrap();
         for shared in [r"C:\", r"C:\Windows\System32", &pf, r"\\pc\share\app"] {
             assert_eq!(folder_of(shared, None, ""), None, "{shared}");
         }
+        let of = |location: &str| {
+            let r = Raw {
+                location: location.into(),
+                icon: me.display().to_string(),
+                ..raw("a", "x")
+            };
+            of(r).map(|a| (a.folder, a.named)).unwrap()
+        };
+        assert_eq!(of(&named), (Some(dir.clone()), true));
+        assert_eq!(of(""), (Some(dir.clone()), false));
+        assert_eq!(of(&format!(r"{}\none", dir.display())), (Some(dir), false));
         assert!(passing(Path::new(r"C:\x\Temp\y")) && !passing(Path::new(r"C:\x\Tempo")));
     }
 
