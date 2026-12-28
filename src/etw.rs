@@ -6,6 +6,9 @@
 //!
 //! The disks have a session of their own: many small reads can fill its buffers, which must not cost
 //! network events, and it can be switched off alone. Windows has 8 places for such sessions.
+//!
+//! The frames of a game (`frames.rs`) and the stutter check (`stutter.rs`) are sources too, each with
+//! a state of its own. A session outlives its process: `stop_all` ends whatever is left.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -17,12 +20,12 @@ use std::thread::JoinHandle;
 use windows::core::{w, Error, Result, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_WMI_INSTANCE_NOT_FOUND, WIN32_ERROR};
 use windows::Win32::System::Diagnostics::Etw::{
-    CloseTrace, ControlTraceW, OpenTraceW, ProcessTrace, StartTraceW, CONTROLTRACE_HANDLE,
-    EVENT_RECORD, EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_FLAG,
-    EVENT_TRACE_FLAG_DISK_IO, EVENT_TRACE_FLAG_NETWORK_TCPIP, EVENT_TRACE_LOGFILEW,
-    EVENT_TRACE_PROPERTIES, EVENT_TRACE_REAL_TIME_MODE, EVENT_TRACE_SYSTEM_LOGGER_MODE,
-    PROCESSTRACE_HANDLE, PROCESS_TRACE_MODE_EVENT_RECORD, PROCESS_TRACE_MODE_REAL_TIME,
-    WNODE_FLAG_TRACED_GUID,
+    CloseTrace, ControlTraceW, OpenTraceW, ProcessTrace, QueryAllTracesW, StartTraceW,
+    CONTROLTRACE_HANDLE, EVENT_RECORD, EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_CONTROL_STOP,
+    EVENT_TRACE_FLAG, EVENT_TRACE_FLAG_DISK_IO, EVENT_TRACE_FLAG_NETWORK_TCPIP,
+    EVENT_TRACE_LOGFILEW, EVENT_TRACE_PROPERTIES, EVENT_TRACE_REAL_TIME_MODE,
+    EVENT_TRACE_SYSTEM_LOGGER_MODE, PROCESSTRACE_HANDLE, PROCESS_TRACE_MODE_EVENT_RECORD,
+    PROCESS_TRACE_MODE_RAW_TIMESTAMP, PROCESS_TRACE_MODE_REAL_TIME, WNODE_FLAG_TRACED_GUID,
 };
 
 /// What a session counts, and under which key.
@@ -31,8 +34,25 @@ pub trait Source: Sized + Send + Sync + 'static {
     const NAME: PCWSTR;
     const GUID: GUID;
     const FLAG: EVENT_TRACE_FLAG;
+    /// What the source keeps besides bytes per key.
+    type Extra: Default + Send + Sync;
+    const MODE: u32 = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE;
+    /// Time stamps as the performance counter gives them, not in steps of 100 ns.
+    const RAW_TIME: bool = false;
+    /// Most buffers of 64 KB.
+    const BUFFERS: u32 = 64;
+    /// Asks the new session for its events, where `FLAG` does not say it all.
+    fn set_up(_session: CONTROLTRACE_HANDLE, _extra: &Self::Extra) -> Result<()> {
+        Ok(())
+    }
     /// Adds an event to `shared`. Runs for every event, so it stays cheap and cannot panic.
-    fn count(shared: &Shared<Self>, provider: &GUID, opcode: u8, data: &[u8]);
+    fn count(_shared: &Shared<Self>, _provider: &GUID, _opcode: u8, _data: &[u8]) {}
+    /// The same for a source that needs the whole record.
+    fn event(shared: &Shared<Self>, rec: &EVENT_RECORD, data: &[u8]) {
+        let header = &rec.EventHeader;
+        let opcode = header.EventDescriptor.Opcode;
+        Self::count(shared, &header.ProviderId, opcode, data);
+    }
 }
 
 /// Bytes received and sent per process ID.
@@ -75,11 +95,11 @@ fn props<S: Source>() -> Props {
     // it is full. The minimum keeps an idle PC at 128 KB (Windows may raise it to its own floor,
     // since system loggers buffer per processor). The maximum is what a burst may use while the
     // consumer catches up: worst case 64 x 64 KB = 4 MiB. Events beyond that are dropped by
-    // Windows and reported by `lost`.
+    // Windows and reported by `lost`. A source that expects more says so in `BUFFERS`.
     p.BufferSize = 64; // KB
     p.MinimumBuffers = 2;
-    p.MaximumBuffers = 64;
-    p.LogFileMode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE;
+    p.MaximumBuffers = S::BUFFERS;
+    p.LogFileMode = S::MODE;
     p.FlushTimer = 1; // seconds
     p.EnableFlags = S::FLAG;
     p.LogFileNameOffset = 0;
@@ -110,6 +130,7 @@ type Bytes<K> = Mutex<HashMap<K, (u64, u64)>>;
 
 /// State shared with the consumer thread and its callback.
 pub struct Shared<S: Source> {
+    pub extra: S::Extra,
     map: Bytes<S::Key>,
     /// Events counted since the last call of `events`.
     events: AtomicU32,
@@ -122,8 +143,14 @@ pub struct Shared<S: Source> {
 }
 
 impl<S: Source> Shared<S> {
-    fn new() -> Shared<S> {
+    #[cfg(test)]
+    pub(crate) fn new() -> Shared<S> {
+        Shared::with(S::Extra::default())
+    }
+
+    fn with(extra: S::Extra) -> Shared<S> {
         Shared {
+            extra,
             map: Mutex::new(HashMap::new()),
             events: AtomicU32::new(0),
             exit: AtomicU32::new(RUNNING),
@@ -132,7 +159,7 @@ impl<S: Source> Shared<S> {
         }
     }
 
-    fn add(&self, key: S::Key, size: u32, second: bool) {
+    pub(crate) fn add(&self, key: S::Key, size: u32, second: bool) {
         self.events.fetch_add(1, Ordering::Relaxed);
         add_to(&self.map, key, size, second);
     }
@@ -198,6 +225,7 @@ fn parse(provider: &GUID, opcode: u8, data: &[u8]) -> Option<(u32, u32, bool, bo
 
 impl Source for Net {
     type Key = u32;
+    type Extra = ();
     const NAME: PCWSTR = w!("TaskControl-Kernel");
     const GUID: GUID = GUID::from_u128(0x6f0c2b1e_7a54_4d3b_9c1f_5e2a8d47b3a6);
     const FLAG: EVENT_TRACE_FLAG = EVENT_TRACE_FLAG_NETWORK_TCPIP;
@@ -239,6 +267,7 @@ fn parse_disk(provider: &GUID, opcode: u8, data: &[u8]) -> Option<(u32, u32, u32
 
 impl Source for Disk {
     type Key = (u32, u32);
+    type Extra = ();
     const NAME: PCWSTR = w!("TaskControl-Disk");
     const GUID: GUID = GUID::from_u128(0x2d9b64f7_51c8_4e0a_8b7d_c3f1a06e92d4);
     const FLAG: EVENT_TRACE_FLAG = EVENT_TRACE_FLAG_DISK_IO;
@@ -251,7 +280,7 @@ impl Source for Disk {
 }
 
 /// Runs on the consumer thread for every event of the session, so it stays cheap and cannot panic.
-unsafe extern "system" fn on_event<S: Source>(record: *mut EVENT_RECORD) {
+pub(crate) unsafe extern "system" fn on_event<S: Source>(record: *mut EVENT_RECORD) {
     // SAFETY: Windows passes a record valid for this call; `UserContext` is the `Shared` that the
     // consumer thread keeps alive for as long as `ProcessTrace` runs.
     let Some(rec) = (unsafe { record.as_ref() }) else {
@@ -263,17 +292,11 @@ unsafe extern "system" fn on_event<S: Source>(record: *mut EVENT_RECORD) {
     if rec.UserData.is_null() {
         return;
     }
-    // SAFETY: `UserData` is valid for `UserDataLength` bytes; `count` checks the length.
+    // SAFETY: `UserData` is valid for `UserDataLength` bytes; `event` checks the length.
     let data = unsafe {
         std::slice::from_raw_parts(rec.UserData.cast::<u8>(), usize::from(rec.UserDataLength))
     };
-    let header = &rec.EventHeader;
-    S::count(
-        shared,
-        &header.ProviderId,
-        header.EventDescriptor.Opcode,
-        data,
-    );
+    S::event(shared, rec, data);
 }
 
 /// Keeps the `OpenTraceW` input alive on the consumer thread. It only holds pointers to statics
@@ -294,6 +317,10 @@ pub struct Trace<S: Source> {
 impl<S: Source> Trace<S> {
     /// Stops any orphaned session, then starts the session and its consumer thread.
     pub fn start() -> Result<Trace<S>> {
+        Self::start_with(S::Extra::default())
+    }
+
+    pub fn start_with(extra: S::Extra) -> Result<Trace<S>> {
         Self::stop_orphan()?;
         let mut session = CONTROLTRACE_HANDLE::default();
         let mut p = props::<S>();
@@ -312,15 +339,21 @@ impl<S: Source> Trace<S> {
             trace: PROCESSTRACE_HANDLE {
                 Value: INVALID_TRACE,
             },
-            shared: Arc::new(Shared::new()),
+            shared: Arc::new(Shared::with(extra)),
             thread: None,
             lost_seen: AtomicU32::new(0),
         };
+        S::set_up(session, &this.shared.extra)?;
 
         let mut log = LogFile(Box::default());
         log.0.LoggerName = PWSTR(S::NAME.as_ptr().cast_mut());
+        let raw = if S::RAW_TIME {
+            PROCESS_TRACE_MODE_RAW_TIMESTAMP
+        } else {
+            0
+        };
         log.0.Anonymous1.ProcessTraceMode =
-            PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
+            PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD | raw;
         log.0.Anonymous2.EventRecordCallback = Some(on_event::<S>);
         log.0.Context = Arc::as_ptr(&this.shared).cast_mut().cast();
         // SAFETY: `log` is fully set up and outlives the call.
@@ -353,6 +386,10 @@ impl<S: Source> Trace<S> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         map.drain().map(|(key, (a, b))| (key, a, b)).collect()
+    }
+
+    pub fn extra(&self) -> &S::Extra {
+        &self.shared.extra
     }
 
     /// Events counted since the last call.
@@ -430,6 +467,42 @@ impl<S: Source> Drop for Trace<S> {
             let _ = thread.join();
         }
     }
+}
+
+/// Ends every session of ours that an earlier copy, or this one in a crash, has left. Each one goes
+/// on collecting until the PC restarts otherwise.
+pub fn stop_all() {
+    let _ = NetTrace::stop_orphan();
+    let _ = DiskTrace::stop_orphan();
+    crate::frames::clean_up();
+    crate::stutter::clean_up();
+}
+
+/// The names of the system loggers that run now: Windows has 8 places for them.
+pub fn system_loggers() -> Vec<String> {
+    const MOST: usize = 64;
+    let mut all: Vec<Props> = (0..MOST)
+        .map(|_| {
+            let mut p = props::<Net>();
+            p.p = EVENT_TRACE_PROPERTIES::default();
+            p.p.Wnode.BufferSize = size_of::<Props>() as u32;
+            p.p.LoggerNameOffset = size_of::<EVENT_TRACE_PROPERTIES>() as u32;
+            p
+        })
+        .collect();
+    // The names of files are not wanted, and are left out without a place for them.
+    let mut list: Vec<_> = all.iter_mut().map(|p| (&raw mut *p).cast()).collect();
+    let mut n = 0;
+    // SAFETY: each pointer leads to a buffer of the size it states, with room for the name.
+    let _ = unsafe { QueryAllTracesW(&mut list, &mut n) };
+    all.iter()
+        .take(n as usize)
+        .filter(|p| p.p.LogFileMode & EVENT_TRACE_SYSTEM_LOGGER_MODE != 0)
+        .map(|p| {
+            let len = p.name.iter().position(|c| *c == 0).unwrap_or(NAME_SPACE);
+            String::from_utf16_lossy(&p.name[..len])
+        })
+        .collect()
 }
 
 #[cfg(test)]

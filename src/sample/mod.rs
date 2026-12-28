@@ -900,7 +900,7 @@ impl Sampler {
             out: ProbeOut::default(),
             sensors: sensors::start(&shared),
             net: Trace::new(Some("net")),
-            frames: frames::Watch,
+            frames: frames::Watch::default(),
             by_dev: ByDev::new(),
             watch: control::Watch::default(),
             idle: HashMap::new(),
@@ -942,7 +942,7 @@ impl Sampler {
             match cmd {
                 Some(SamplerCmd::Stop) => break,
                 Some(SamplerCmd::Suspend) => {
-                    self.frames.stop();
+                    self.frames.stop(&self.shared);
                     self.alerts.rest(&self.shared);
                 }
                 Some(SamplerCmd::Resume | SamplerCmd::Unpause) => {
@@ -952,7 +952,7 @@ impl Sampler {
                 Some(SamplerCmd::Pause { .. }) => {
                     self.net = Trace::new(Some("net")); // ends the trace session
                     self.by_dev.stop();
-                    self.frames.stop();
+                    self.frames.stop(&self.shared);
                     self.idle = self.engine.procs.clone();
                     self.alerts.rest(&self.shared);
                 }
@@ -969,7 +969,7 @@ impl Sampler {
         // Stop order: the trace session ends here, before the writer is told to stop.
         drop(self.net.trace.take());
         self.by_dev.stop();
-        self.frames.stop();
+        self.frames.stop(&self.shared);
         self.probe.stop();
         self.sensors.stop();
         // What runs now was seen until now.

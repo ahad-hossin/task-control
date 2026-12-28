@@ -121,7 +121,7 @@ fn target(hwnd: HWND) -> HWND {
 
 /// The window in front and its process. `last`: the answer before, which is given again for the same
 /// window.
-pub(super) fn front(last: Option<(isize, u32)>) -> Option<(isize, u32)> {
+pub(crate) fn front(last: Option<(isize, u32)>) -> Option<(isize, u32)> {
     // SAFETY: a plain question.
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.is_invalid() {

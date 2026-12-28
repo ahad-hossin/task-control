@@ -148,6 +148,7 @@ fn only_our_own_names_are_ours() {
         "history.v1.bak",
         "crash.log",
         "measure.log",
+        "frames.log",
         "lock",
     ] {
         assert_eq!(kind_of_history(name), Some(HISTORY), "{name}");

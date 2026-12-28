@@ -1204,6 +1204,7 @@ impl Threads {
     /// under 3 seconds even with a hanging driver or a file that is still being opened.
     pub fn stop(self) {
         self.shared.end();
+        stutter::stop(&self.shared);
         if let Some(tx) = self.shared.sampler.get() {
             let _ = tx.send(SamplerCmd::Stop);
         }
