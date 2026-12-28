@@ -83,7 +83,7 @@ pub const DEVICE: u32 = 0x102;
 const DETAILS: u32 = 0x103;
 pub const HEADLINE: u32 = 0x104;
 const PAGE_FILE: u32 = 0x105;
-const TAB: u32 = 0x110;
+pub(super) const TAB: u32 = 0x110;
 const BANNER: u32 = 0x120;
 const BANNER_CLOSE: u32 = 0x130;
 /// Opens Settings, where something can be done about it.

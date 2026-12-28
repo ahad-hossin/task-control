@@ -4380,6 +4380,12 @@ pub(crate) mod tests {
         };
         let focus = || with_ui(hwnd, |ui| ui.focused().map(|w| (w.id, w.rect))).unwrap();
         pump();
+        // It opens on the table of processes, which has rows of its own.
+        send(
+            WM_WIDGET,
+            (crate::ui::monitor::TAB + Measure::Cpu as u32) as usize,
+            0,
+        );
         assert_eq!(rows()[..3], [1, 2, 3]);
         for i in 1..=60 {
             send(WM_KEYDOWN, VK_DOWN.0.into(), 0);
