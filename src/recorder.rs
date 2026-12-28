@@ -2088,7 +2088,7 @@ mod tests {
 
     fn session_listed() -> bool {
         let out = std::process::Command::new("logman")
-            .args(["query", "TaskControl-Kernel", "-ets"])
+            .args(["query", "TaskControl-Test-Kernel", "-ets"])
             .output()
             .expect("logman runs");
         out.status.success()

@@ -1445,7 +1445,7 @@ mod tests {
     fn admin_pause_stops_trace() {
         let listed = || {
             std::process::Command::new("logman")
-                .args(["query", "TaskControl-Kernel", "-ets"])
+                .args(["query", "TaskControl-Test-Kernel", "-ets"])
                 .output()
                 .expect("logman runs")
                 .status

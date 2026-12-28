@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use windows::core::{Interface, PWSTR};
+use windows::core::{w, Interface, PWSTR};
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
 use windows::Win32::Graphics::Direct3D11::{
@@ -831,7 +831,7 @@ fn admin_left_sessions_are_stopped() {
     assert_eq!(there(), [true; 5]);
     // F6: three of ours are system loggers, and run side by side.
     let names = etw::system_loggers();
-    let ours = names.iter().filter(|n| n.starts_with("TaskControl-"));
+    let ours = names.iter().filter(|n| n.starts_with("TaskControl-Test-"));
     assert_eq!(ours.count(), 3, "{names:?}");
     etw::stop_all();
     assert_eq!(there(), [false; 5]);

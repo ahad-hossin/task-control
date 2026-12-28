@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use windows::core::{w, GUID, PCWSTR};
+use windows::core::{GUID, PCWSTR};
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::Diagnostics::Etw::{
     CONTROLTRACE_HANDLE, EVENT_RECORD, EVENT_TRACE_FLAG, EVENT_TRACE_NO_PER_PROCESSOR_BUFFERING,
@@ -29,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION;
 
 use super::{listen, parse, Api};
 use crate::alerts::hang;
-use crate::etw::{self, Source, Trace};
+use crate::etw::{self, session_guid, session_name, Source, Trace};
 use crate::place::Place;
 use crate::recorder::lock;
 use crate::sample::nt::Snapshot;
@@ -52,8 +52,8 @@ impl Source for Count {
     /// Process, source and swap chain.
     type Key = (u32, Api, u64);
     type Extra = ();
-    const NAME: PCWSTR = w!("TaskControl-Count");
-    const GUID: GUID = GUID::from_u128(0xc80e52fb_9d17_4a6c_b3e4_06f7d8a2915b);
+    const NAME: PCWSTR = session_name!("TaskControl-Count", "TaskControl-Test-Count");
+    const GUID: GUID = session_guid(0xc80e52fb_9d17_4a6c_b3e4_06f7d8a2915b);
     const FLAG: EVENT_TRACE_FLAG = EVENT_TRACE_FLAG(0);
     const MODE: u32 = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_NO_PER_PROCESSOR_BUFFERING;
 
