@@ -31,7 +31,7 @@ use windows::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOTE};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 
 use crate::apps::windows_dir;
-use crate::control::{self, Prio, Rule, RuleKind};
+use crate::control::{self, auto::Auto, Prio, Rule, RuleKind};
 use crate::db::{self, Db, OpenOutcome};
 use crate::dump;
 use crate::recorder::{lock, Notice, Reply, Shared, WriterMsg};
@@ -1095,7 +1095,10 @@ pub(crate) fn rules_to_go(place: &Place) -> Vec<String> {
             Some(prio) => format!("{app}: priority {}", prio_name(prio)),
             None => match r.kind {
                 RuleKind::Efficiency => format!("{app}: efficiency mode"),
-                RuleKind::Auto => format!("{app}: automatic rule"),
+                RuleKind::Auto => match Auto::unpack(r.value) {
+                    Some(rule) => format!("{app}: {}", rule.text()),
+                    None => format!("{app}: automatic rule"),
+                },
                 _ => format!("{app}: processor cores"),
             },
         }
