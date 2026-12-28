@@ -3408,9 +3408,12 @@ mod tests {
             }
         }
         // The temperature and the watts come for the same stretches.
-        assert!(strip::shown(&m));
         let t = m.points()[300].t;
-        assert_eq!(lines(&m, t).len(), 5, "four parts and a temperature");
+        assert_eq!((strip::shown(&m), lines(&m, t).len()), (false, 4));
+        look_at(&mut m, &rx, &mut db, (Measure::Cpu, Period::Days30));
+        let t = m.points()[m.points().len() - 100].t;
+        assert_eq!((strip::shown(&m), lines(&m, t).len()), (true, 1));
+        look_at(&mut m, &rx, &mut db, (Measure::Power, Period::Days30));
         // The slider has the same axis, there and back.
         lay_slider(&mut m);
         let axis = slider_axis(&m);
