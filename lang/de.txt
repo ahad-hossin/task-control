@@ -5673,1752 +5673,1752 @@ en: Standard columns
 de: Standardspalten
 
 en: Count what an app started as part of it
-de:
+de: Von einer App Gestartetes zu ihr zählen
 
 en: highest first
-de:
+de: höchste zuerst
 
 en: lowest first
-de:
+de: niedrigste zuerst
 
 en: from A to Z
-de:
+de: von A bis Z
 
 en: from Z to A
-de:
+de: von Z bis A
 
 en: Sort by {column}
-de:
+de: Nach {column} sortieren
 
 en: Width of {column}
-de:
+de: Breite von {column}
 
 en: Columns scrolled sideways
-de:
+de: Spalten seitlich verschoben
 
 en: Windows processes
-de:
+de: Windows-Prozesse
 
 en: {n} processes, open
-de:
+de: {n} Prozesse, geöffnet
 
 en: {n} processes, closed
-de:
+de: {n} Prozesse, geschlossen
 
 en: , with {found}
-de:
+de: , mit {found}
 
 en: Hide the {count} processes of {app}
-de:
+de: Die {count} Prozesse von {app} ausblenden
 
 en: Show the {count} processes of {app}
-de:
+de: Die {count} Prozesse von {app} anzeigen
 
 en: {n} threads
-de:
+de: {n} Threads
 
 en: {n} handles
-de:
+de: {n} Handles
 
 en: Show the graph
-de:
+de: Diagramm anzeigen
 
 en: Hide the graph
-de:
+de: Diagramm ausblenden
 
 en: Select a row first
-de:
+de: Zuerst eine Zeile wählen
 
 en: It has ended
-de:
+de: Wurde beendet
 
 en: A priority is for all processes of an app
-de:
+de: Eine Priorität gilt für alle Prozesse einer App
 
 [src/ui/mod.rs]
 
 en: The window could not be opened
-de:
+de: Das Fenster konnte nicht geöffnet werden
 
 en: Task Control keeps running in the tray. You can try to open it again.
-de:
+de: Task Control läuft im Infobereich weiter. Sie können versuchen, es erneut zu öffnen.
 
 en: &Open
-de:
+de: &Öffnen
 
 en: &Pause recording
-de:
+de: Aufzeichnung &anhalten
 
 en: E&xit
-de:
+de: &Beenden
 
 en: History file was damaged
-de:
+de: Verlaufsdatei war beschädigt
 
 en: A new history was started. The old file was kept as {name}.
-de:
+de: Ein neuer Verlauf wurde begonnen. Die alte Datei wurde als {name} behalten.
 
 en: History is off
-de:
+de: Verlauf ist aus
 
 en: The data folder is not safe to use, so nothing is saved. Live values still work. Folder: {folder}
-de:
+de: Der Datenordner ist nicht sicher, daher wird nichts gespeichert. Livewerte funktionieren weiter. Ordner: {folder}
 
 en: Its folder cannot be found: {folder}. Is the drive connected? Open Settings to try again.
-de:
+de: Sein Ordner wird nicht gefunden: {folder}. Ist das Laufwerk verbunden? Öffnen Sie die Einstellungen, um es erneut zu versuchen.
 
 en: Other programs were let into the data folder, so nothing is saved. Open Settings to repair it.
-de:
+de: Andere Programme hatten Zugang zum Datenordner, daher wird nichts gespeichert. Öffnen Sie die Einstellungen, um ihn zu reparieren.
 
 en: The history was made by a newer version of Task Control. Live values still work, but nothing is saved.
-de:
+de: Der Verlauf stammt von einer neueren Version von Task Control. Livewerte funktionieren weiter, aber nichts wird gespeichert.
 
 en: The history file could not be opened. Live values still work, but nothing is saved.
-de:
+de: Die Verlaufsdatei konnte nicht geöffnet werden. Livewerte funktionieren weiter, aber nichts wird gespeichert.
 
 en: Some history is lost
-de:
+de: Ein Teil des Verlaufs ist verloren
 
 en: The history file could not be written for an hour. New values are lost until it can be written again.
-de:
+de: In die Verlaufsdatei konnte eine Stunde lang nicht geschrieben werden. Neue Werte gehen verloren, bis sie wieder beschrieben werden kann.
 
 en: Disk almost full
-de:
+de: Datenträger fast voll
 
 en: History is paused until there is more space.
-de:
+de: Der Verlauf ist angehalten, bis mehr Platz da ist.
 
 en: History is on again
-de:
+de: Verlauf ist wieder an
 
 en: There is enough disk space, so values are saved again.
-de:
+de: Es ist genug Speicherplatz frei, daher werden Werte wieder gespeichert.
 
 en: Network use per app is missing
-de:
+de: Netzwerknutzung je App fehlt
 
 en: Windows does not give these values right now. Task Control keeps trying. Everything else works.
-de:
+de: Windows liefert diese Werte gerade nicht. Task Control versucht es weiter. Alles andere funktioniert.
 
 en: Some values are missing
-de:
+de: Einige Werte fehlen
 
 en: Windows does not give them right now. Everything else works.
-de:
+de: Windows liefert sie gerade nicht. Alles andere funktioniert.
 
 en: One flag is waiting in Alerts.
-de:
+de: Ein Hinweis wartet unter "Meldungen".
 
 en: {n} flags are waiting in Alerts.
-de:
+de: {n} Hinweise warten unter "Meldungen".
 
 en: Your AI flagged something
-de:
+de: Ihre KI hat etwas gemeldet
 
 en: One more waits in Alerts.
-de:
+de: Noch eines wartet unter "Meldungen".
 
 en: {n} more wait in Alerts.
-de:
+de: {n} weitere warten unter "Meldungen".
 
 en: An AI wants to look at this PC
-de:
+de: Eine KI will diesen PC ansehen
 
 en: {name} asks. Allow it or not in Alerts.
-de:
+de: {name} fragt an. Unter "Meldungen" zulassen oder ablehnen.
 
 en: A keyboard shortcut does not work
-de:
+de: Eine Tastenkombination funktioniert nicht
 
 en: It is already in use. Click the tray icon to open Task Control.
-de:
+de: Sie wird bereits verwendet. Klicken Sie auf das Symbol im Infobereich, um Task Control zu öffnen.
 
 [src/ui/monitor.rs]
 
 en: Temp
-de:
+de: Temp.
 
 en: on average from {from} to {to}
-de:
+de: im Durchschnitt von {from} bis {to}
 
 en: Nothing recorded from {from} to {to}
-de:
+de: Nichts aufgezeichnet von {from} bis {to}
 
 en: Sent {sent}, received {got}
-de:
+de: Gesendet {sent}, empfangen {got}
 
 en: The list shows now. Click the graph for an earlier moment.
-de:
+de: Die Liste zeigt jetzt. Klicken Sie auf das Diagramm für einen früheren Moment.
 
 en: No CPU values were recorded in this time
-de:
+de: In dieser Zeit wurden keine CPU-Werte aufgezeichnet
 
 en: No memory values were recorded in this time
-de:
+de: In dieser Zeit wurden keine Werte des Arbeitsspeichers aufgezeichnet
 
 en: No disk values were recorded in this time
-de:
+de: In dieser Zeit wurden keine Werte der Datenträger aufgezeichnet
 
 en: No GPU values were recorded in this time
-de:
+de: In dieser Zeit wurden keine GPU-Werte aufgezeichnet
 
 en: No network values were recorded in this time
-de:
+de: In dieser Zeit wurden keine Netzwerkwerte aufgezeichnet
 
 en: No process values were recorded in this time
-de:
+de: In dieser Zeit wurden keine Prozesswerte aufgezeichnet
 
 en: No temperature values were recorded in this time
-de:
+de: In dieser Zeit wurden keine Temperaturen aufgezeichnet
 
 en: No power values were recorded in this time
-de:
+de: In dieser Zeit wurden keine Werte zum Stromverbrauch aufgezeichnet
 
 en: CPU use
-de:
+de: CPU-Auslastung
 
 en: Memory use
-de:
+de: Speichernutzung
 
 en: Disk use
-de:
+de: Datenträgernutzung
 
 en: GPU use
-de:
+de: GPU-Auslastung
 
 en: Network use
-de:
+de: Netzwerknutzung
 
 en: Temperature
-de:
+de: Temperatur
 
 en: Power use
-de:
+de: Stromverbrauch
 
 en: {what} of {name}: {value}
-de:
+de: {what} von {name}: {value}
 
 en: Use of each logical processor, last {seconds} seconds
-de:
+de: Auslastung je logischem Prozessor, letzte {seconds} Sekunden
 
 en: Use of each logical processor in percent, from processor 0
-de:
+de: Auslastung je logischem Prozessor in Prozent, ab Prozessor 0
 
 en: Processor {number}
-de:
+de: Prozessor {number}
 
 en: {used} of {total}
-de:
+de: {used} von {total}
 
 en: Page file –
-de:
+de: Auslagerungsdatei –
 
 en: Page file {used} of {size}
-de:
+de: Auslagerungsdatei {used} von {size}
 
 en: Whole CPU
-de:
+de: Ganze CPU
 
 en: Show the whole CPU
-de:
+de: Die ganze CPU anzeigen
 
 en: Per core
-de:
+de: Pro Kern
 
 en: Show each logical processor
-de:
+de: Jeden logischen Prozessor anzeigen
 
 en: {text}. Open virtual memory
-de:
+de: {text}. Virtuellen Arbeitsspeicher öffnen
 
 en: Graphics card
-de:
+de: Grafikkarte
 
 en: {kind}: {text}, choose another
-de:
+de: {kind}: {text}, andere wählen
 
 en: Up time
-de:
+de: Betriebszeit
 
 en: Speed
-de:
+de: Geschwindigkeit
 
 en: Promised to apps
-de:
+de: Zugesichert
 
 en: Cached
-de:
+de: Im Cache
 
 en: Hardware reserved
-de:
+de: Für Hardware reserviert
 
 en: Active
-de:
+de: Aktive Zeit
 
 en: Response
-de:
+de: Antwortzeit
 
 en: Driver
-de:
+de: Treiber
 
 en: Busiest of
-de:
+de: Am stärksten von
 
 en: {n} GPUs
-de:
+de: {n} GPUs
 
 en: All disks
-de:
+de: Alle Datenträger
 
 en: All GPUs
-de:
+de: Alle GPUs
 
 en: on this disk
-de:
+de: auf diesem Datenträger
 
 en: on this graphics card
-de:
+de: auf dieser Grafikkarte
 
 en: on this device
-de:
+de: auf diesem Gerät
 
 en: Nothing unusual
-de:
+de: Nichts Ungewöhnliches
 
 en: of {memory}, {name} held the most
-de:
+de: von {memory} belegte {name} am meisten
 
 en: of {memory}, {name} holds the most
-de:
+de: von {memory} belegt {name} am meisten
 
 en: of {memory}, the largest app is not known
-de:
+de: von {memory}, die größte App ist nicht bekannt
 
 en: {name} held the most
-de:
+de: {name} hatte am meisten
 
 en: {name} holds the most
-de:
+de: {name} hat am meisten
 
 en: the largest app is not known
-de:
+de: die größte App ist nicht bekannt
 
 en: Use by app is not known
-de:
+de: Nutzung je App ist nicht bekannt
 
 en: {name} used most of it
-de:
+de: {name} nutzte den größten Teil
 
 en: {name} uses most of it
-de:
+de: {name} nutzt den größten Teil
 
 en: Several apps used it, {name} the most
-de:
+de: Mehrere Apps nutzten es, {name} am meisten
 
 en: Several apps use it, {name} the most
-de:
+de: Mehrere Apps nutzen es, {name} am meisten
 
 en: Very hot
-de:
+de: Sehr heiß
 
 en: Which part takes most is not known
-de:
+de: Welches Teil am meisten braucht, ist nicht bekannt
 
 en: The graphics card
-de:
+de: Die Grafikkarte
 
 en: The other parts
-de:
+de: Die anderen Teile
 
 en: The power supply
-de:
+de: Das Netzteil
 
 en: {name} took most of it
-de:
+de: {name} nahm den größten Teil
 
 en: {name} takes most of it
-de:
+de: {name} nimmt den größten Teil
 
 en: {m} min
-de:
+de: {m} Min.
 
 en: {h} h {m} min
-de:
+de: {h} Std. {m} Min.
 
 en: {d} d {h} h
-de:
+de: {d} T. {h} Std.
 
 en: A new history was started. The damaged file is kept as {name}
-de:
+de: Ein neuer Verlauf wurde begonnen. Die beschädigte Datei wird als {name} behalten
 
 en: History is off: this folder is not safe to use: {folder}
-de:
+de: Verlauf ist aus: Dieser Ordner ist nicht sicher: {folder}
 
 en: History is off: its folder cannot be found: {folder}
-de:
+de: Verlauf ist aus: Sein Ordner wird nicht gefunden: {folder}
 
 en: History is off: other programs were let into its folder
-de:
+de: Verlauf ist aus: Andere Programme hatten Zugang zu seinem Ordner
 
 en: History is off: it was made by a newer version of Task Control
-de:
+de: Verlauf ist aus: Er stammt von einer neueren Version von Task Control
 
 en: History is off: its file could not be opened
-de:
+de: Verlauf ist aus: Seine Datei konnte nicht geöffnet werden
 
 en: Some history is lost: its file could not be written
-de:
+de: Ein Teil des Verlaufs ist verloren: In seine Datei konnte nicht geschrieben werden
 
 en: History is paused: the disk is almost full
-de:
+de: Verlauf ist angehalten: Der Datenträger ist fast voll
 
 en: Network use per app is missing: Windows does not give it now
-de:
+de: Netzwerknutzung je App fehlt: Windows liefert sie gerade nicht
 
 en: Some values are missing: Windows does not give them now
-de:
+de: Einige Werte fehlen: Windows liefert sie gerade nicht
 
 en: Win+Ctrl+A does not work: another program uses it
-de:
+de: Win+Strg+A funktioniert nicht: Ein anderes Programm verwendet es
 
 en: {more} more
-de:
+de: {more} weitere
 
 en: Settings
-de:
+de: Einstellungen
 
 en: Open Settings to repair the history
-de:
+de: Einstellungen öffnen, um den Verlauf zu reparieren
 
 en: Close: {text}
-de:
+de: Schließen: {text}
 
 [src/ui/notifications.rs]
 
 en: {n} flags of your AI wait for you
-de:
+de: {n} Hinweise Ihrer KI warten auf Sie
 
 en: {name} wants to look at this PC
-de:
+de: {name} will diesen PC ansehen
 
 en: Your AI flagged {name}
-de:
+de: Ihre KI hat {name} gemeldet
 
 en: something without a name
-de:
+de: etwas ohne Namen
 
 en: Another program has come with this key meanwhile, so nothing was allowed. Look at it again.
-de:
+de: Inzwischen kam ein anderes Programm mit diesem Schlüssel, daher wurde nichts zugelassen. Sehen Sie noch einmal nach.
 
 en: One thing waits for your decision
-de:
+de: Eine Sache wartet auf Ihre Entscheidung
 
 en: {n} things wait for your decision
-de:
+de: {n} Dinge warten auf Ihre Entscheidung
 
 en: Put aside
-de:
+de: Zurückgestellt
 
 en: Undo
-de:
+de: Rückgängig
 
 en: Now, for {time}
-de:
+de: Jetzt, seit {time}
 
 en: Over, {time}
-de:
+de: Vorbei, {time}
 
 en: Serious
-de:
+de: Ernst
 
 en: Show all {n}
-de:
+de: Alle {n} anzeigen
 
 en(for a decision): Waiting
-de:
+de: Wartet
 
 en: Later
-de:
+de: Später
 
 en: Decided
-de:
+de: Entschieden
 
 en: Alerts cannot be read now
-de:
+de: Meldungen können gerade nicht gelesen werden
 
 en: This did not work, so nothing was allowed. Try again.
-de:
+de: Das hat nicht funktioniert, daher wurde nichts zugelassen. Versuchen Sie es erneut.
 
 en: The file could not be read, so nothing was done.
-de:
+de: Die Datei konnte nicht gelesen werden, daher wurde nichts getan.
 
 [src/ui/notifications/alert.rs]
 
 en(verb): Lower priority
-de:
+de: Priorität senken
 
 en: Set the limit
-de:
+de: Grenzwert festlegen
 
 en: Show what is large
-de:
+de: Zeigen, was groß ist
 
 en: Show the disk
-de:
+de: Datenträger anzeigen
 
 en(verb): Wait
-de:
+de: Warten
 
 en(verb): Keep
-de:
+de: Behalten
 
 en: OK
-de:
+de: OK
 
 en: Don't tell me again
-de:
+de: Nicht mehr melden
 
 en: It is normal
-de:
+de: Das ist normal
 
 en: It is closed and started again. Work that is not saved there is lost.
-de:
+de: Wird geschlossen und neu gestartet. Nicht gespeicherte Arbeit darin geht verloren.
 
 en: It is started again, as from the Start menu.
-de:
+de: Wird neu gestartet, wie über das Startmenü.
 
 en: With a lower priority other programs go first.
-de:
+de: Bei niedrigerer Priorität kommen andere Programme zuerst.
 
 en: Disabled, it cannot start until you enable it again.
-de:
+de: Deaktiviert kann es erst wieder starten, wenn Sie es aktivieren.
 
 en: Blocked, it cannot use the network until you allow it again.
-de:
+de: Gesperrt kann es das Netzwerk erst wieder nutzen, wenn Sie es zulassen.
 
 en: Windows shows what takes the space. Nothing is deleted.
-de:
+de: Windows zeigt, was den Platz belegt. Nichts wird gelöscht.
 
 en: Wait gives it time: many programs come back by themselves.
-de:
+de: "Warten" gibt ihm Zeit: Viele Programme kommen von selbst zurück.
 
 en: Later puts it aside, without another reminder.
-de:
+de: "Später" stellt es zurück, ohne erneute Erinnerung.
 
 en: Keep leaves it alone and remembers that for this file.
-de:
+de: "Behalten" lässt es in Ruhe und merkt sich das für diese Datei.
 
 en: With "It is normal" you are not told about this again.
-de:
+de: Mit "Das ist normal" wird Ihnen das nicht mehr gemeldet.
 
 en: Seen
-de:
+de: Gesehen
 
 en: Kept
-de:
+de: Behalten
 
 en: Not told again
-de:
+de: Wird nicht mehr gemeldet
 
 en: Reopened
-de:
+de: Neu gestartet
 
 en: Opened again
-de:
+de: Neu geöffnet
 
 en(state): Lower priority
-de:
+de: Niedrigere Priorität
 
 en: You give it time
-de:
+de: Sie geben ihm Zeit
 
 en: You will not be told again
-de:
+de: Wird Ihnen nicht mehr gemeldet
 
 en: Find the driver
-de:
+de: Treiber suchen
 
 en: Show {name}
-de:
+de: {name} anzeigen
 
 en: Over since {time}. Nothing needs to be done.
-de:
+de: Seit {time} vorbei. Es muss nichts getan werden.
 
 en: It is running again.
-de:
+de: Läuft wieder.
 
 en: {n}, the first {time}
-de:
+de: {n}, das erste Mal {time}
 
 en(how often): Times
-de:
+de: Wie oft
 
 en: App details
-de:
+de: App-Details
 
 en: Its events
-de:
+de: Ihre Ereignisse
 
 en: That time on the graph
-de:
+de: Dieser Zeitpunkt im Diagramm
 
 en: The app is not known
-de:
+de: Die App ist nicht bekannt
 
 en: {button}, not possible: {why}
-de:
+de: {button}, nicht möglich: {why}
 
 en: Usual priority
-de:
+de: Gewohnte Priorität
 
 en: Decide again
-de:
+de: Neu entscheiden
 
 en: You are not asked about this file again.
-de:
+de: Sie werden zu dieser Datei nicht mehr gefragt.
 
 en: You are not told about this again for this app.
-de:
+de: Für diese App wird Ihnen das nicht mehr gemeldet.
 
 [src/ui/notifications/flag.rs]
 
 en: It is started through {file}, a part of Windows that runs what others give it. So the signature of that file says nothing about this.
-de:
+de: Wird über {file} gestartet, einen Teil von Windows, der ausführt, was andere ihm geben. Die Signatur dieser Datei sagt also nichts darüber.
 
 en: This is Task Control itself.
-de:
+de: Das ist Task Control selbst.
 
 en: This is security software. It protects your PC.
-de:
+de: Das ist Sicherheitssoftware. Sie schützt Ihren PC.
 
 en: This is part of Windows and protects your PC.
-de:
+de: Das ist Teil von Windows und schützt Ihren PC.
 
 en: This is part of Windows, and Windows does not work without it.
-de:
+de: Das ist Teil von Windows, und Windows funktioniert nicht ohne das.
 
 en: This is part of Windows, signed by {signer}.
-de:
+de: Das ist Teil von Windows, signiert von {signer}.
 
 en: But it runs what other programs give it, so see what has started it.
-de:
+de: Es führt aber aus, was andere Programme ihm geben, sehen Sie also nach, was es gestartet hat.
 
 en: Microsoft has signed it for the company that made it. It is not part of Windows.
-de:
+de: Microsoft hat es für die Firma signiert, die es gemacht hat. Es ist nicht Teil von Windows.
 
 en: Its app package has a valid signature.
-de:
+de: Das App-Paket hat eine gültige Signatur.
 
 en: Signed by {signer}. That says who made it, not what it does.
-de:
+de: Signiert von {signer}. Das sagt, wer es gemacht hat, nicht, was es tut.
 
 en: It lies in the folder of Windows, but nobody has signed it.
-de:
+de: Liegt im Windows-Ordner, aber niemand hat es signiert.
 
 en: Nobody has signed it, so its maker is not known. That is common for small tools.
-de:
+de: Niemand hat es signiert, daher ist der Hersteller nicht bekannt. Bei kleinen Werkzeugen ist das häufig.
 
 en: Its signature is not valid. The file may have been changed after it was signed.
-de:
+de: Die Signatur ist nicht gültig. Die Datei wurde vielleicht nach dem Signieren geändert.
 
 en: Its signature could not be checked.
-de:
+de: Die Signatur konnte nicht geprüft werden.
 
 en: Worth a look
-de:
+de: Einen Blick wert
 
 en: Suspicious
-de:
+de: Verdächtig
 
 en: Dangerous
-de:
+de: Gefährlich
 
 en: It suggests: End.
-de:
+de: Sie schlägt vor: Beenden.
 
 en: It suggests: Disable.
-de:
+de: Sie schlägt vor: Deaktivieren.
 
 en: It suggests: Block network.
-de:
+de: Sie schlägt vor: Netzwerk sperren.
 
 en: Dealt with
-de:
+de: Erledigt
 
 en: Starts with Windows
-de:
+de: Startet mit Windows
 
 en: Service
-de:
+de: Dienst
 
 en: I have dealt with it
-de:
+de: Ich habe mich darum gekümmert
 
 en: Show in System
-de:
+de: In "System" anzeigen
 
 en: Open event
-de:
+de: Ereignis öffnen
 
 en: From your AI, {name}
-de:
+de: Von Ihrer KI, {name}
 
 en: From your AI
-de:
+de: Von Ihrer KI
 
 en: What Task Control knows
-de:
+de: Was Task Control weiß
 
 en: Events of {name}
-de:
+de: Ereignisse von {name}
 
 en: Reading its file…
-de:
+de: Datei wird gelesen…
 
 en: The file is gone.
-de:
+de: Die Datei ist weg.
 
 en: Not now
-de:
+de: Jetzt nicht
 
 en: Yes, 1 process
-de:
+de: Ja, 1 Prozess
 
 en: Yes, {n} processes
-de:
+de: Ja, {n} Prozesse
 
 en: Your rules
-de:
+de: Ihre Regeln
 
 en: Copy SHA-256 hash
-de:
+de: SHA-256-Hash kopieren
 
 en: Changed since
-de:
+de: Geändert seit
 
 en: now
-de:
+de: jetzt
 
 en: No network, microphone, camera or location so far
-de:
+de: Bisher kein Netzwerk, Mikrofon, Kamera oder Standort
 
 en: You kept this. Your AI can flag it again only when something about it has changed or cannot be checked.
-de:
+de: Sie haben dies behalten. Ihre KI kann es erst wieder melden, wenn sich daran etwas geändert hat oder nicht geprüft werden kann.
 
 en: You ended this. That cannot be taken back; start it again if you need it.
-de:
+de: Sie haben dies beendet. Das kann nicht zurückgenommen werden; starten Sie es erneut, wenn Sie es brauchen.
 
 en: After you take it back, this waits again.
-de:
+de: Nach dem Zurücknehmen wartet dies wieder.
 
 en: Decide again puts it back to what waits.
-de:
+de: "Neu entscheiden" legt es zurück zu den wartenden.
 
 en: Keep leaves it alone and remembers that.
-de:
+de: "Behalten" lässt es in Ruhe und merkt sich das.
 
 en: Keep leaves it as it is and moves this to Decided.
-de:
+de: "Behalten" lässt es, wie es ist, und verschiebt es zu "Entschieden".
 
 en: You can switch it off in System.
-de:
+de: Sie können es unter "System" ausschalten.
 
 en: In System you see what it does, and can stop it.
-de:
+de: Unter "System" sehen Sie, was es tut, und können es beenden.
 
 en: Task Control removes no drivers, as that can keep Windows from starting. If you do not want it, uninstall the program it came with.
-de:
+de: Task Control entfernt keine Treiber, da Windows dann möglicherweise nicht startet. Wenn Sie ihn nicht möchten, deinstallieren Sie das Programm, mit dem er kam.
 
 en: An extension is removed in the browser itself.
-de:
+de: Eine Erweiterung wird im Browser selbst entfernt.
 
 en: Task Control does not change the hosts file.
-de:
+de: Task Control ändert die Hosts-Datei nicht.
 
 en: It is disabled
-de:
+de: Ist deaktiviert
 
 en: It is blocked
-de:
+de: Ist gesperrt
 
 en: Reading the file once more…
-de:
+de: Datei wird noch einmal gelesen…
 
 en: Cannot be ended, disabled or blocked.
-de:
+de: Kann nicht beendet, deaktiviert oder gesperrt werden.
 
 en: The program is signed by {name}. But it runs what others give it, so that does not say who asks.
-de:
+de: Das Programm ist von {name} signiert. Es führt aber aus, was andere ihm geben, daher sagt das nicht, wer anfragt.
 
 en: The program is signed by {name}.
-de:
+de: Das Programm ist von {name} signiert.
 
 en: The program has no valid signature.
-de:
+de: Das Programm hat keine gültige Signatur.
 
 en: The program could not be checked.
-de:
+de: Das Programm konnte nicht geprüft werden.
 
 en: Program
-de:
+de: Programm
 
 en: Allow
-de:
+de: Zulassen
 
 en: Don't allow
-de:
+de: Nicht zulassen
 
 en: It could then read what runs here and flag things for you. It can change nothing. Allow it only if this is the AI you have set up.
-de:
+de: Sie könnte dann lesen, was hier läuft, und Ihnen Dinge melden. Ändern kann sie nichts. Lassen Sie sie nur zu, wenn das die KI ist, die Sie eingerichtet haben.
 
 [src/ui/notifications/foot.rs]
 
 en: Crashes
-de:
+de: Abstürze
 
 en: Hanging apps
-de:
+de: Hängende Apps
 
 en: Uploads
-de:
+de: Uploads
 
 en: Heat
-de:
+de: Hitze
 
 en: Disk space, health
-de:
+de: Speicherplatz, Zustand
 
 en: Sudden restarts
-de:
+de: Plötzliche Neustarts
 
 en: New programs
-de:
+de: Neue Programme
 
 en: {name} looked just now
-de:
+de: {name} hat gerade geschaut
 
 en: {name} looked {n} minute ago
-de:
+de: {name} hat vor {n} Minute geschaut
 
 en: {name} looked {n} minutes ago
-de:
+de: {name} hat vor {n} Minuten geschaut
 
 en: {name} looked {n} hour ago
-de:
+de: {name} hat vor {n} Stunde geschaut
 
 en: {name} looked {n} hours ago
-de:
+de: {name} hat vor {n} Stunden geschaut
 
 en: {name} looked {n} day ago
-de:
+de: {name} hat vor {n} Tag geschaut
 
 en: {name} looked {n} days ago
-de:
+de: {name} hat vor {n} Tagen geschaut
 
 en: Last 7 days
-de:
+de: Letzte 7 Tage
 
 en: So far
-de:
+de: Bisher
 
 en: {n} crash
-de:
+de: {n} Absturz
 
 en: {n} crashes
-de:
+de: {n} Abstürze
 
 en: {n} app that hung
-de:
+de: {n} App hing
 
 en: {n} times an app hung
-de:
+de: {n}-mal hing eine App
 
 en: {n} sudden restart
-de:
+de: {n} plötzlicher Neustart
 
 en: {n} sudden restarts
-de:
+de: {n} plötzliche Neustarts
 
 en: no crash, nothing hung
-de:
+de: kein Absturz, nichts hing
 
 en: Your AI is switched off
-de:
+de: Ihre KI ist ausgeschaltet
 
 en: Your AI cannot look at this PC now
-de:
+de: Ihre KI kann diesen PC gerade nicht ansehen
 
 en: {name} may look, and has not yet
-de:
+de: {name} darf schauen und hat es noch nicht getan
 
 en: {name} waits for your answer
-de:
+de: {name} wartet auf Ihre Antwort
 
 en: {name} is set up, and has not looked yet
-de:
+de: {name} ist eingerichtet und hat noch nicht geschaut
 
 en: Your AI is not allowed to look
-de:
+de: Ihre KI darf nicht schauen
 
 en: All is well
-de:
+de: Alles in Ordnung
 
 en: Nothing waits for your decision.
-de:
+de: Nichts wartet auf Ihre Entscheidung.
 
 en: Task Control has watched {n} apps since {day} and knows what is usual for them. When something is wrong or out of the ordinary, it tells you here and asks what to do.
-de:
+de: Task Control beobachtet seit {day} {n} Apps und weiß, was für sie üblich ist. Wenn etwas nicht stimmt oder ungewöhnlich ist, meldet es sich hier und fragt, was zu tun ist.
 
 en: Task Control tells you here when something is wrong, and asks what to do. What is unusual for an app it can say after two days, when it knows what is usual.
-de:
+de: Task Control meldet sich hier, wenn etwas nicht stimmt, und fragt, was zu tun ist. Was für eine App ungewöhnlich ist, kann es nach zwei Tagen sagen, wenn es weiß, was üblich ist.
 
 en: Watched for you
-de:
+de: Für Sie beobachtet
 
 en: Show in Events
-de:
+de: In "Ereignisse" anzeigen
 
 en: Also tell me with a Windows notification
-de:
+de: Auch per Windows-Benachrichtigung melden
 
 en: Let your own AI look too
-de:
+de: Auch Ihre eigene KI schauen lassen
 
 en: Claude or another AI can read what runs here and flag what seems wrong. It changes nothing: only you decide.
-de:
+de: Claude oder eine andere KI kann lesen, was hier läuft, und melden, was nicht zu stimmen scheint. Sie ändert nichts: Nur Sie entscheiden.
 
 en(verb): Set up
-de:
+de: Einrichten
 
 en: Set up your AI
-de:
+de: Ihre KI einrichten
 
 [src/ui/notifications/part.rs]
 
 en: It saw:
-de:
+de: Sie hat gesehen:
 
 [src/ui/notifications/picture.rs]
 
 en: Written to disk
-de:
+de: Auf Datenträger geschrieben
 
 en: Sent to the network
-de:
+de: Ins Netzwerk gesendet
 
 en: Limit {value}
-de:
+de: Grenzwert {value}
 
 en: Before {value}
-de:
+de: Vorher {value}
 
 en: Usually up to {value}
-de:
+de: Üblich sind bis {value}
 
 en: {name}, now {value}
-de:
+de: {name}, jetzt {value}
 
 en: {name}, at most {value}
-de:
+de: {name}, höchstens {value}
 
 en: From {start} to {end}
-de:
+de: Von {start} bis {end}
 
 [src/ui/overload.rs]
 
 en: Your PC is overloaded. Details are paused.
-de:
+de: Ihr PC ist überlastet. Details sind angehalten.
 
 en: End: {name}
-de:
+de: Beenden: {name}
 
 en: The cause is not known yet
-de:
+de: Die Ursache ist noch nicht bekannt
 
 en: uses {text} of the processor
-de:
+de: nutzt {text} des Prozessors
 
 en: uses {text} of memory
-de:
+de: nutzt {text} Arbeitsspeicher
 
 en: reads and writes {text}
-de:
+de: liest und schreibt {text}
 
 [src/ui/pagefile.rs]
 
 en: A page file is space on a drive that Windows uses as extra memory when the real memory is full.
-de:
+de: Eine Auslagerungsdatei ist Platz auf einem Laufwerk, den Windows als zusätzlichen Arbeitsspeicher nutzt, wenn der echte voll ist.
 
 en: Enter both sizes in GB.
-de:
+de: Geben Sie beide Größen in GB ein.
 
 en: None
-de:
+de: Keine Angabe
 
 en: No page file here
-de:
+de: Hier keine Auslagerungsdatei
 
 en: Windows chooses
-de:
+de: Windows wählt
 
 en: Windows chooses the size
-de:
+de: Windows wählt die Größe
 
 en: Own size
-de:
+de: Eigene Größe
 
 en(page file): None
-de:
+de: Keine
 
 en: Set now\n{old}	After a restart\n{new}
-de:
+de: Jetzt eingestellt\n{old}	Nach einem Neustart\n{new}
 
 en: Change the virtual memory?
-de:
+de: Virtuellen Arbeitsspeicher ändern?
 
 en: Go back to the setting before?
-de:
+de: Zur vorigen Einstellung zurückkehren?
 
 en: Go back
-de:
+de: Zurück
 
 en: The old setting could not be kept, so nothing was changed. The history file of Task Control cannot be written now.
-de:
+de: Die alte Einstellung konnte nicht gesichert werden, daher wurde nichts geändert. In die Verlaufsdatei von Task Control kann gerade nicht geschrieben werden.
 
 en: This drive is not there now.
-de:
+de: Dieses Laufwerk ist gerade nicht da.
 
 en: Hard disk
-de:
+de: Festplatte
 
 en: {size} free
-de:
+de: {size} frei
 
 en: Counts after a restart
-de:
+de: Gilt nach einem Neustart
 
 en: Choose Restart in the Start menu. Shut down may not be enough.
-de:
+de: Wählen Sie im Startmenü "Neu starten". Herunterfahren reicht möglicherweise nicht.
 
 en: Windows uses a temporary page file
-de:
+de: Windows verwendet eine temporäre Auslagerungsdatei
 
 en: It could not make the one that is set. Choose another drive or size.
-de:
+de: Die eingestellte konnte nicht erstellt werden. Wählen Sie ein anderes Laufwerk oder eine andere Größe.
 
 en: What is set is not in use yet
-de:
+de: Die Einstellung ist noch nicht in Gebrauch
 
 en: It counts after a restart. If you see this after one, Windows could not make the page file.
-de:
+de: Sie gilt nach einem Neustart. Wenn Sie dies danach noch sehen, konnte Windows die Auslagerungsdatei nicht erstellen.
 
 en: As it was before
-de:
+de: Wie vorher
 
 en: Windows does not say what is in use.
-de:
+de: Windows gibt nicht an, was verwendet wird.
 
 en: No page file.
-de:
+de: Keine Auslagerungsdatei.
 
 en: {used} of {size}
-de:
+de: {used} von {size}
 
 en: At most {size} since Windows started
-de:
+de: Höchstens {size} seit dem Start von Windows
 
 en: Page file on {drive}: {label}
-de:
+de: Auslagerungsdatei auf {drive}: {label}
 
 en: From
-de:
+de: Von
 
 en(size range): to
-de:
+de: bis
 
 en: Smallest size on {drive}: in GB
-de:
+de: Kleinste Größe auf {drive}: in GB
 
 en: Largest size on {drive}: in GB
-de:
+de: Größte Größe auf {drive}: in GB
 
 en: This cannot be read now
-de:
+de: Kann gerade nicht gelesen werden
 
 en: Drive and size
-de:
+de: Laufwerk und Größe
 
 en: Task Control does not know this setting and leaves it alone until you choose something else:\n{words}
-de:
+de: Task Control kennt diese Einstellung nicht und lässt sie so, bis Sie etwas anderes wählen:\n{words}
 
 en: Recommended
-de:
+de: Empfohlen
 
 en: It chooses the drive and lets the page file grow when it has to.
-de:
+de: Wählt das Laufwerk und lässt die Auslagerungsdatei bei Bedarf wachsen.
 
 en: By hand
-de:
+de: Von Hand
 
 en: You choose the drives and the sizes.
-de:
+de: Sie wählen Laufwerke und Größen.
 
 en: Saving…
-de:
+de: Wird gespeichert…
 
 en: Windows did not answer.
-de:
+de: Windows hat nicht geantwortet.
 
 en: Virtual memory
-de:
+de: Virtueller Arbeitsspeicher
 
 [src/ui/parts.rs]
 
 en: Remove filter: {text}
-de:
+de: Filter entfernen: {text}
 
 [src/ui/power.rs]
 
 en: Other parts
-de:
+de: Andere Teile
 
 en: Power supply
-de:
+de: Netzteil
 
 en: Turn on CPU temperature?
-de:
+de: CPU-Temperatur einschalten?
 
 en: To read the CPU temperature, Task Control needs a driver (PawnIO, by namazso, signed by Microsoft). If it is not on this PC yet, it is installed now.\nIt can be removed at any time in Settings or by removing Task Control.
-de:
+de: Um die CPU-Temperatur zu lesen, braucht Task Control einen Treiber (PawnIO, von namazso, signiert von Microsoft). Ist er noch nicht auf diesem PC, wird er jetzt installiert.\nSie können ihn jederzeit in den Einstellungen entfernen oder indem Sie Task Control entfernen.
 
 en: Turn on
-de:
+de: Einschalten
 
 en: Turning on…
-de:
+de: Wird eingeschaltet…
 
 en: Sensor
-de:
+de: Sensor
 
 en: Cost
-de:
+de: Kosten
 
 en: Turn on CPU temperature
-de:
+de: CPU-Temperatur einschalten
 
 [src/ui/procs.rs]
 
 en: Saving the memory of ID {id}
-de:
+de: Speicher von ID {id} wird gespeichert
 
 en: {done} of about {all}
-de:
+de: {done} von etwa {all}
 
 en: ended
-de:
+de: beendet
 
 en: CPU {cpu}, memory {mem}
-de:
+de: CPU {cpu}, Arbeitsspeicher {mem}
 
 en: , of another app: opens its details
-de:
+de: , einer anderen App: öffnet deren Details
 
 [src/ui/run.rs]
 
 en: Type the name of a program, such as notepad, or its full path.
-de:
+de: Geben Sie den Namen eines Programms ein, z. B. notepad, oder seinen vollständigen Pfad.
 
 en: No program has this name or path. Documents and web addresses cannot be opened here.
-de:
+de: Kein Programm hat diesen Namen oder Pfad. Dokumente und Webadressen können hier nicht geöffnet werden.
 
 en: Other programs could have changed this file, and they would get these rights too. Run it only if you trust it.
-de:
+de: Andere Programme könnten diese Datei geändert haben, und sie bekämen auch diese Rechte. Führen Sie sie nur aus, wenn Sie ihr vertrauen.
 
 en: Browse
-de:
+de: Durchsuchen
 
 en: Program to run
-de:
+de: Auszuführendes Programm
 
 en(verb): Clear
-de:
+de: Leeren
 
 en: Will start
-de:
+de: Wird gestartet
 
 en: Will start: {path}
-de:
+de: Wird gestartet: {path}
 
 en: With {with}
-de:
+de: Mit {with}
 
 en: Run as administrator
-de:
+de: Als Administrator ausführen
 
 en: It can then change everything on this PC.
-de:
+de: Es kann dann alles auf diesem PC ändern.
 
 en: Run
-de:
+de: Ausführen
 
 en: Taskbar or desktop stuck?
-de:
+de: Taskleiste oder Desktop hängt?
 
 en: Explorer shows both. A restart usually brings them back.
-de:
+de: Der Explorer zeigt beide an. Ein Neustart bringt sie meist zurück.
 
 en: Restart Explorer
-de:
+de: Explorer neu starten
 
 en: Started with reduced rights of {account}.
-de:
+de: Mit eingeschränkten Rechten von {account} gestartet.
 
 en: It was not started. {why}
-de:
+de: Wurde nicht gestartet. {why}
 
 en: It is not known whether it was started.
-de:
+de: Ob es gestartet wurde, ist nicht bekannt.
 
 en: Run a program
-de:
+de: Programm ausführen
 
 [src/ui/screens.rs]
 
 en: Monitor
-de:
+de: Monitor
 
 en: System
-de:
+de: System
 
 en: Alerts
-de:
+de: Meldungen
 
 [src/ui/scroll.rs]
 
 en: Scroll position
-de:
+de: Bildlaufposition
 
 [src/ui/settings.rs]
 
 en: Price of one kWh
-de:
+de: Preis einer kWh
 
 en: Currency
-de:
+de: Währung
 
 en: Auto
-de:
+de: Auto
 
 en: Power supply efficiency in percent
-de:
+de: Wirkungsgrad des Netzteils in Prozent
 
 en: Wall meter reading in watts
-de:
+de: Messwert des Strommessgeräts in Watt
 
 en: Days or months that are kept
-de:
+de: Tage oder Monate, die aufbewahrt werden
 
 en: Celsius
-de:
+de: Celsius
 
 en: Fahrenheit
-de:
+de: Fahrenheit
 
 en: Show the window
-de:
+de: Fenster anzeigen
 
 en: Pause recording
-de:
+de: Aufzeichnung anhalten
 
 en: Start with Windows
-de:
+de: Mit Windows starten
 
 en: Records from the moment you sign in, without opening the window.
-de:
+de: Zeichnet ab Ihrer Anmeldung auf, ohne das Fenster zu öffnen.
 
 en: Install Task Control
-de:
+de: Task Control installieren
 
 en: This copy does not start by itself. Installing puts it into Program Files and starts it with Windows.
-de:
+de: Diese Kopie startet nicht von selbst. Beim Installieren wird sie in "Programme" abgelegt und mit Windows gestartet.
 
 en: Look for updates
-de:
+de: Nach Updates suchen
 
 en: Replace Task Manager
-de:
+de: Task-Manager ersetzen
 
 en: Another program already replaces Task Manager. Switch it off there first.
-de:
+de: Ein anderes Programm ersetzt den Task-Manager bereits. Schalten Sie das zuerst dort aus.
 
 en: Ctrl+Shift+Esc opens Task Control while it is running.
-de:
+de: Strg+Umschalt+Esc öffnet Task Control, solange es läuft.
 
 en: Theme
-de:
+de: Design
 
 en: Seen once Windows' contrast theme is switched off.
-de:
+de: Sichtbar, sobald das Kontrastdesign von Windows ausgeschaltet ist.
 
 en: Accent color
-de:
+de: Akzentfarbe
 
 en: Tabs on Monitor
-de:
+de: Registerkarten in "Monitor"
 
 en: Click one to hide or show it. What is hidden is still recorded.
-de:
+de: Zum Aus- oder Einblenden anklicken. Ausgeblendetes wird weiter aufgezeichnet.
 
 en: Keyboard shortcuts
-de:
+de: Tastenkombinationen
 
 en: They work in every program. Click one, then press the new keys. Esc keeps the old ones.
-de:
+de: Sie wirken in jedem Programm. Klicken Sie eine an und drücken Sie die neuen Tasten. Esc behält die alten.
 
 en: On. It can look at this PC, but only you can act.
-de:
+de: An. Sie kann diesen PC ansehen, aber nur Sie können handeln.
 
 en: Off. Lets Claude or another AI look at this PC.
-de:
+de: Aus. Lässt Claude oder eine andere KI diesen PC ansehen.
 
 en: Ask before ending an app
-de:
+de: Vor dem Beenden einer App fragen
 
 en: A wrong click then loses nothing.
-de:
+de: Dann geht bei einem Fehlklick nichts verloren.
 
 en: Ask before disabling an app
-de:
+de: Vor dem Deaktivieren einer App fragen
 
 en: A disabled app cannot start until you enable it again.
-de:
+de: Eine deaktivierte App kann erst wieder starten, wenn Sie sie aktivieren.
 
 en: CPU temperature
-de:
+de: CPU-Temperatur
 
 en: Temperature unit
-de:
+de: Temperatureinheit
 
 en: Warn when it gets too hot
-de:
+de: Warnen, wenn es zu heiß wird
 
 en: You get a message, and it is noted in Events.
-de:
+de: Sie erhalten eine Meldung, und es wird unter "Ereignisse" vermerkt.
 
 en: Electricity price
-de:
+de: Strompreis
 
 en: For one kWh, as on your electricity bill. Without it, only kWh are shown.
-de:
+de: Für eine kWh, wie auf Ihrer Stromrechnung. Ohne ihn werden nur kWh angezeigt.
 
 en: Power supply efficiency
-de:
+de: Wirkungsgrad des Netzteils
 
 en: The part that reaches the PC. Leave it empty if you do not know it.
-de:
+de: Der Anteil, der beim PC ankommt. Leer lassen, wenn Sie ihn nicht kennen.
 
 en: Wall meter reading
-de:
+de: Messwert des Strommessgeräts
 
 en: If you have a power meter, enter what it shows now. It makes the estimate for the whole PC better.
-de:
+de: Wenn Sie ein Strommessgerät haben, geben Sie ein, was es jetzt anzeigt. Das verbessert die Schätzung für den ganzen PC.
 
 en: Keep app rules while paused
-de:
+de: App-Regeln in der Pause beibehalten
 
 en: Priorities and disabled apps stay in force while recording is paused.
-de:
+de: Prioritäten und deaktivierte Apps gelten weiter, während die Aufzeichnung angehalten ist.
 
 en: Closes the window. Opening it again ends the pause.
-de:
+de: Schließt das Fenster. Erneutes Öffnen beendet die Pause.
 
 en: Where the history is
-de:
+de: Wo der Verlauf liegt
 
 en: Nothing is deleted by itself. Enter how much shall be kept.
-de:
+de: Nichts wird von selbst gelöscht. Geben Sie ein, wie viel aufbewahrt werden soll.
 
 en: What is older than {long} is deleted, every day. To keep all of it, leave the number empty.
-de:
+de: Was älter als {long} ist, wird jeden Tag gelöscht. Um alles aufzubewahren, lassen Sie die Zahl leer.
 
 en: Delete old history
-de:
+de: Alten Verlauf löschen
 
 en: Clear the history
-de:
+de: Verlauf leeren
 
 en: Asks first. What is cleared cannot be brought back.
-de:
+de: Fragt zuerst. Gelöschtes kann nicht wiederhergestellt werden.
 
 en: {n} file, {size}
-de:
+de: {n} Datei, {size}
 
 en: {n} files, {size}
-de:
+de: {n} Dateien, {size}
 
 en: Opens the one that comes with Windows.
-de:
+de: Öffnet den, der bei Windows dabei ist.
 
 en: About Task Control
-de:
+de: Über Task Control
 
 en: Exit Task Control
-de:
+de: Task Control beenden
 
 en: Recording stops until you start it again.
-de:
+de: Die Aufzeichnung stoppt, bis Sie es wieder starten.
 
 en: Installing…
-de:
+de: Wird installiert…
 
 en: Install
-de:
+de: Installieren
 
 en(verb): Pause
-de:
+de: Anhalten
 
 en: Almost done…
-de:
+de: Fast fertig…
 
 en: Cancel the move
-de:
+de: Verschieben abbrechen
 
 en: Change…
-de:
+de: Ändern…
 
 en: Change the folder of the history
-de:
+de: Ordner des Verlaufs ändern
 
 en: Clearing…
-de:
+de: Wird geleert…
 
 en: Deleting…
-de:
+de: Wird gelöscht…
 
 en: Delete all
-de:
+de: Alle löschen
 
 en: Delete all memory dumps
-de:
+de: Alle Speicherabbilder löschen
 
 en(verb): Open
-de:
+de: Öffnen
 
 en: Open Windows Task Manager
-de:
+de: Windows-Task-Manager öffnen
 
 en: Install Task Control?
-de:
+de: Task Control installieren?
 
 en: The program is put into {folder} and starts with Windows from then on. This window closes and the installed copy opens. Your history stays.
-de:
+de: Das Programm wird in {folder} abgelegt und startet von da an mit Windows. Dieses Fenster wird geschlossen, und die installierte Kopie öffnet sich. Ihr Verlauf bleibt.
 
 en: Replace Task Manager?
-de:
+de: Task-Manager ersetzen?
 
 en: Ctrl+Shift+Esc and every other way to Task Manager then open Task Control, while it is running.\n\nSome antivirus programs report this setting, because harmful programs use the same one. If yours does, switch this off again.\n\nYou do not need it: Win+Ctrl+A opens Task Control without it.
-de:
+de: Strg+Umschalt+Esc und jeder andere Weg zum Task-Manager öffnen dann Task Control, solange es läuft.\n\nEinige Antivirenprogramme melden diese Einstellung, weil schädliche Programme dieselbe verwenden. Wenn Ihres das tut, schalten Sie dies wieder aus.\n\nSie brauchen sie nicht: Win+Strg+A öffnet Task Control auch ohne sie.
 
 en: Replace
-de:
+de: Ersetzen
 
 en: One tab has to stay.
-de:
+de: Eine Registerkarte muss bleiben.
 
 en: Trying…
-de:
+de: Wird versucht…
 
 en: Use the standard folder?
-de:
+de: Standardordner verwenden?
 
 en: From now on the history is in {to}. If there is none, a new one begins.\n\nThe history in {from} stays there. To use it again, choose that place with "Change".
-de:
+de: Ab jetzt liegt der Verlauf in {to}. Gibt es dort keinen, beginnt ein neuer.\n\nDer Verlauf in {from} bleibt dort. Um ihn wieder zu verwenden, wählen Sie diesen Ort mit "Ändern".
 
 en: Use it
-de:
+de: Verwenden
 
 en: Clear the history?
-de:
+de: Verlauf leeren?
 
 en: All graphs, app times and totals recorded until now are deleted, and the free space history of your disks. This cannot be undone.\n\nEvents, disk health, settings and app rules stay. Recording goes on.
-de:
+de: Alle bisher aufgezeichneten Diagramme, App-Zeiten und Summen werden gelöscht, ebenso der Verlauf des freien Speicherplatzes Ihrer Datenträger. Dies kann nicht rückgängig gemacht werden.\n\nEreignisse, Datenträgerzustand, Einstellungen und App-Regeln bleiben. Die Aufzeichnung läuft weiter.
 
 en: Delete all memory dumps?
-de:
+de: Alle Speicherabbilder löschen?
 
 en: Every memory dump that Task Control has saved is deleted. This cannot be undone.
-de:
+de: Alle Speicherabbilder, die Task Control gespeichert hat, werden gelöscht. Dies kann nicht rückgängig gemacht werden.
 
 en: Starting…
-de:
+de: Wird gestartet…
 
 en: The data was not moved
-de:
+de: Die Daten wurden nicht verschoben
 
 en: Repairing…
-de:
+de: Wird repariert…
 
 en: Working…
-de:
+de: In Arbeit…
 
 en: Delete what is older than {long}?
-de:
+de: Alles löschen, was älter als {long} ist?
 
 en: All graphs, app times and totals and the free space history of your disks that are older than {long} are deleted now, and from then on every day. This cannot be undone.\n\nEvents, disk health, settings and app rules stay.
-de:
+de: Alle Diagramme, App-Zeiten und Summen und der Verlauf des freien Speicherplatzes Ihrer Datenträger, die älter als {long} sind, werden jetzt gelöscht und von da an jeden Tag. Dies kann nicht rückgängig gemacht werden.\n\nEreignisse, Datenträgerzustand, Einstellungen und App-Regeln bleiben.
 
 en: Copying to the new folder: {done} of {total}.
-de:
+de: Kopieren in den neuen Ordner: {done} von {total}.
 
 en: {folder} is a link to another place, and other programs could change where it leads. So nothing is recorded. Use a folder without a link.
-de:
+de: {folder} ist eine Verknüpfung zu einem anderen Ort, und andere Programme könnten ändern, wohin sie führt. Daher wird nichts aufgezeichnet. Verwenden Sie einen Ordner ohne Verknüpfung.
 
 en: This folder cannot be found, so nothing is recorded. Connect its drive and try again.
-de:
+de: Dieser Ordner wird nicht gefunden, daher wird nichts aufgezeichnet. Verbinden Sie sein Laufwerk und versuchen Sie es erneut.
 
 en: Other programs can change this folder, and {why}. So nothing is recorded, and its rights are left as they are. Choose another folder.
-de:
+de: Andere Programme können diesen Ordner ändern, und {why}. Daher wird nichts aufgezeichnet, und seine Rechte bleiben, wie sie sind. Wählen Sie einen anderen Ordner.
 
 en: Other programs were let into this folder, so nothing is recorded until it is repaired.
-de:
+de: Andere Programme hatten Zugang zu diesem Ordner, daher wird nichts aufgezeichnet, bis er repariert ist.
 
 en: This folder is a link, belongs to somebody else or cannot be opened, so nothing is recorded.
-de:
+de: Dieser Ordner ist eine Verknüpfung, gehört jemand anderem oder kann nicht geöffnet werden, daher wird nichts aufgezeichnet.
 
 en: Reading its size…
-de:
+de: Größe wird gelesen…
 
 en: Its size could not be read.
-de:
+de: Die Größe konnte nicht gelesen werden.
 
 en: This folder was given with --data at the start, so it cannot be changed here.
-de:
+de: Dieser Ordner wurde beim Start mit --data angegeben, daher kann er hier nicht geändert werden.
 
 en: Choosing…
-de:
+de: Wird ausgewählt…
 
 en: Other programs were given rights to this folder, for example by "Continue" in Explorer. Since then they could have read or changed the history, and Task Control cannot tell whether they did.\n\nRepairing lets only administrators in again. Recording goes on with the history that is there.
-de:
+de: Andere Programme haben Rechte für diesen Ordner bekommen, zum Beispiel durch "Fortsetzen" im Explorer. Seitdem könnten sie den Verlauf gelesen oder geändert haben, und Task Control kann nicht feststellen, ob sie das getan haben.\n\nDas Reparieren lässt wieder nur Administratoren hinein. Die Aufzeichnung läuft mit dem vorhandenen Verlauf weiter.
 
 en: These rules are removed, as another program could have made them. You can set them again:
-de:
+de: Diese Regeln werden entfernt, da ein anderes Programm sie erstellt haben könnte. Sie können sie neu festlegen:
 
 en: and {n} more
-de:
+de: und {n} weitere
 
 en: Repair the data folder?
-de:
+de: Datenordner reparieren?
 
 en: Repair
-de:
+de: Reparieren
 
 en: {to} has a history of Task Control already.\n\nThe history in {from} stays there and is not shown any more. The window closes for a moment.
-de:
+de: {to} hat bereits einen Verlauf von Task Control.\n\nDer Verlauf in {from} bleibt dort und wird nicht mehr angezeigt. Das Fenster schließt sich für einen Moment.
 
 en: Use the history that is there?
-de:
+de: Den vorhandenen Verlauf verwenden?
 
 en: A new history begins in {to}.\n\nThe folder {from} stays as it is and is not used any more. The window closes for a moment.
-de:
+de: In {to} beginnt ein neuer Verlauf.\n\nDer Ordner {from} bleibt, wie er ist, und wird nicht mehr verwendet. Das Fenster schließt sich für einen Moment.
 
 en: Begin a new history?
-de:
+de: Neuen Verlauf beginnen?
 
 en: Begin
-de:
+de: Beginnen
 
 en: From: {from}\nTo: {to}\nSize: {size}, with the memory dumps\n\nRecording pauses while the history is copied. Then the window closes for a moment, and the old files are deleted. Until then you can cancel.
-de:
+de: Von: {from}\nNach: {to}\nGröße: {size}, mit den Speicherabbildern\n\nDie Aufzeichnung pausiert, während der Verlauf kopiert wird. Dann schließt sich das Fenster für einen Moment, und die alten Dateien werden gelöscht. Bis dahin können Sie abbrechen.
 
 en: From: {from}\nTo: {to}\nSize: {size}\n\nRecording pauses while the history is copied. Then the window closes for a moment, and the old files are deleted. Until then you can cancel.
-de:
+de: Von: {from}\nNach: {to}\nGröße: {size}\n\nDie Aufzeichnung pausiert, während der Verlauf kopiert wird. Dann schließt sich das Fenster für einen Moment, und die alten Dateien werden gelöscht. Bis dahin können Sie abbrechen.
 
 en: Move the history?
-de:
+de: Verlauf verschieben?
 
 en: Move
-de:
+de: Verschieben
 
 en: Motherboard and fans now count as {w} W.
-de:
+de: Mainboard und Lüfter zählen jetzt als {w} W.
 
 en: {name} already has these keys.
-de:
+de: {name} hat diese Tasten bereits.
 
 en: The history could not be cleared. Try again later.
-de:
+de: Der Verlauf konnte nicht geleert werden. Versuchen Sie es später erneut.
 
 en: Needs a small driver, because Windows does not tell programs this.
-de:
+de: Braucht einen kleinen Treiber, weil Windows Programmen dies nicht mitteilt.
 
 en: Working on it…
-de:
+de: Wird bearbeitet…
 
 en: Read with PawnIO {version}, which goes when you switch this off.
-de:
+de: Mit PawnIO {version} gelesen, das entfernt wird, wenn Sie dies ausschalten.
 
 en: Read with PawnIO {version}, which another program has installed.
-de:
+de: Mit PawnIO {version} gelesen, das ein anderes Programm installiert hat.
 
 en: Not available: the driver is not installed. Switch this off and on to install it.
-de:
+de: Nicht verfügbar: Der Treiber ist nicht installiert. Schalten Sie dies aus und wieder ein, um ihn zu installieren.
 
 en: Not available: {why}
-de:
+de: Nicht verfügbar: {why}
 
 en: Not available: this processor is not supported.
-de:
+de: Nicht verfügbar: Dieser Prozessor wird nicht unterstützt.
 
 en: What was older is deleted.
-de:
+de: Was älter war, ist gelöscht.
 
 en: Not everything could be deleted now. It is done bit by bit while recording.
-de:
+de: Nicht alles konnte jetzt gelöscht werden. Es geschieht Stück für Stück beim Aufzeichnen.
 
 en: The history is cleared.
-de:
+de: Der Verlauf ist geleert.
 
 [src/ui/settings/draw.rs]
 
 en: For a better estimate
-de:
+de: Für eine bessere Schätzung
 
 en: Hidden
-de:
+de: Ausgeblendet
 
 en: Show the tab {name}
-de:
+de: Registerkarte {name} anzeigen
 
 en: Disks
-de:
+de: Datenträger
 
 en: No warning
-de:
+de: Keine Warnung
 
 en: Warn when the CPU gets too hot
-de:
+de: Warnen, wenn die CPU zu heiß wird
 
 en: Warn when the GPU gets too hot
-de:
+de: Warnen, wenn die GPU zu heiß wird
 
 en: Warn when a disk gets too hot
-de:
+de: Warnen, wenn ein Datenträger zu heiß wird
 
 en: {temp} now
-de:
+de: {temp} jetzt
 
 en: Not measured now
-de:
+de: Derzeit nicht gemessen
 
 en: Warn when the CPU is hotter than
-de:
+de: Warnen, wenn die CPU heißer ist als
 
 en: Warn when the GPU is hotter than
-de:
+de: Warnen, wenn die GPU heißer ist als
 
 en: Warn when a disk is hotter than
-de:
+de: Warnen, wenn ein Datenträger heißer ist als
 
 en: Press the new keys…
-de:
+de: Neue Tasten drücken…
 
 en(shortcut): None
-de:
+de: Keine
 
 en: Choose keys
-de:
+de: Tasten wählen
 
 en: Deleting
-de:
+de: Wird gelöscht
 
 en: Choose another folder…
-de:
+de: Anderen Ordner wählen…
 
 en: Repair…
-de:
+de: Reparieren…
 
 en: Use the standard folder…
-de:
+de: Standardordner verwenden…
 
 en(kept): All
-de:
+de: Alles
 
 [src/ui/settings/find.rs]
 
 en(appearance): Look
-de:
+de: Aussehen
 
 en: Power and cost
-de:
+de: Strom und Kosten
 
 en: History
-de:
+de: Verlauf
 
 en: Start and shortcuts
-de:
+de: Start und Tastenkombinationen
 
 en: Safety
-de:
+de: Sicherheit
 
 en: Windows' contrast colors
-de:
+de: Kontrastfarben von Windows
 
 en: Light, {name}
-de:
+de: Hell, {name}
 
 en: Dark, {name}
-de:
+de: Dunkel, {name}
 
 en: Like Windows, {name}
-de:
+de: Wie Windows, {name}
 
 en: {shown} of {all} tabs
-de:
+de: {shown} von {all} Registerkarten
 
 en: No warnings
-de:
+de: Keine Warnungen
 
 en: Warns when the CPU is above {v}
-de:
+de: Warnt, wenn die CPU über {v} liegt
 
 en: Warns when the GPU is above {v}
-de:
+de: Warnt, wenn die GPU über {v} liegt
 
 en: Warns when a disk is above {v}
-de:
+de: Warnt, wenn ein Datenträger über {v} liegt
 
 en: Warns about the CPU and the GPU
-de:
+de: Warnt für CPU und GPU
 
 en: Warns about the CPU and a disk
-de:
+de: Warnt für CPU und einen Datenträger
 
 en: Warns about the GPU and a disk
-de:
+de: Warnt für GPU und einen Datenträger
 
 en: Warns about CPU, GPU and disks
-de:
+de: Warnt für CPU, GPU und Datenträger
 
 en: {price} per kWh
-de:
+de: {price} pro kWh
 
 en: No electricity price yet
-de:
+de: Noch kein Strompreis
 
 en: Not installed yet
-de:
+de: Noch nicht installiert
 
 en: Starts when you open it
-de:
+de: Startet, wenn Sie es öffnen
 
 en: {keys} opens it
-de:
+de: {keys} öffnet es
 
 en: Asks first, before ending or disabling an app
-de:
+de: Fragt vor dem Beenden oder Deaktivieren einer App
 
 en: Asks before ending an app
-de:
+de: Fragt vor dem Beenden einer App
 
 en: Asks before disabling an app
 de:
