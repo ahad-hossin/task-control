@@ -601,11 +601,13 @@ impl Translator {
         (error, answer.replace("\\\"", "\""))
     }
 
+    #[track_caller]
     fn fails(&mut self, tool: &str, args: &str, why: &str) {
         let (error, text) = self.call(tool, args);
         assert!(error && text.contains(why), "{text}");
     }
 
+    #[track_caller]
     fn works(&mut self, tool: &str, args: &str, what: &str) {
         let (error, text) = self.call(tool, args);
         assert!(!error && text.contains(what), "{text}");
