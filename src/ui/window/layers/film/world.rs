@@ -326,7 +326,7 @@ impl World {
     }
 
     /// Writes the history after `since`: seconds, minutes and five minutes, the older the coarser.
-    fn fill(&self, since: i64) {
+    pub fn fill(&self, since: i64) {
         let plot = self.plot;
         let now = plot.start;
         self.shared.write_db(Box::new(move |db| {
