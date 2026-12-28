@@ -90,8 +90,10 @@ const DEFAULT: (f32, f32) = (853.0, 959.0);
 const MINIMUM: (f32, f32) = (640.0, 600.0);
 const TITLE_H: f32 = 44.0;
 const BUTTON_W: f32 = 48.0;
-/// Width of the navigation rail at the left.
-const RAIL_W: f32 = 68.0;
+/// Width of the navigation rail at the left. The longest name fits into an item with some room.
+pub(super) const RAIL_W: f32 = 84.0;
+/// Room at both sides of an item.
+pub(super) const RAIL_EDGE: f32 = 4.0;
 /// Height of an item of the rail, and the distance from one to the next.
 const RAIL_ITEM: (f32, f32) = (52.0, 56.0);
 /// The panel goes this much further out than it is wide, and its shadow with it.
@@ -1788,7 +1790,12 @@ impl Window {
             } else if self.mark.target() != y {
                 self.mark.go(y, motion::FOLLOW);
             }
-            let at = rect(6.0, self.mark.value(), RAIL_W - 12.0, RAIL_ITEM.0);
+            let at = rect(
+                RAIL_EDGE,
+                self.mark.value(),
+                RAIL_W - 2.0 * RAIL_EDGE,
+                RAIL_ITEM.0,
+            );
             g.rrect(at, 10.0, Some(t.nav_pill), edge(t));
         }
         let pages = self.make.ready.iter().enumerate();
@@ -1804,7 +1811,7 @@ impl Window {
         for (page, id, icon, name, y) in items {
             let open = panel == Some(below(id)) || menu && id == COG;
             let on = page.map_or(open, |p| p == self.page);
-            let r = rect(6.0, y, RAIL_W - 12.0, RAIL_ITEM.0);
+            let r = rect(RAIL_EDGE, y, RAIL_W - 2.0 * RAIL_EDGE, RAIL_ITEM.0);
             if on && page.is_none() {
                 g.rrect(r, 10.0, Some(t.nav_pill), edge(t));
             }
@@ -4131,6 +4138,20 @@ mod tests {
             }
         }
         Window::close(hwnd);
+    }
+
+    /// "Notifications" once stuck out of its item.
+    #[test]
+    fn names_fit_into_the_rail() {
+        let room = RAIL_W - 2.0 * RAIL_EDGE - 8.0;
+        for zoom in [100.0, 125.0, 150.0, 200.0] {
+            let mut g = Gfx::offscreen(100, 100, 96.0 * zoom / 100.0).unwrap();
+            let names = Page::ALL.map(|p| p.name());
+            for name in names.into_iter().chain(["Run", "Settings"]) {
+                let w = g.text_width(name, font(11, 500));
+                assert!(w <= room, "{name} is {w} wide at {zoom}%, there is {room}");
+            }
+        }
     }
 
     /// What motion and glass cost. Run it with `--release` for numbers that count.

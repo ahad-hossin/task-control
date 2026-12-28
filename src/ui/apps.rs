@@ -909,6 +909,7 @@ pub(super) mod tests {
     use crate::model::ProcKey;
     use crate::ui::gfx::testutil::*;
     use crate::ui::theme::{resolve, Accent, Color, Mode};
+    use crate::ui::window::RAIL_W;
 
     const PAGE: Rect = Rect {
         x: 0.0,
@@ -1373,13 +1374,13 @@ pub(super) mod tests {
         let (w, h) = size;
         let mut g = Gfx::offscreen((w * s) as u32, (h * s) as u32, 96.0 * s).expect("gfx");
         let mut ui = Ui::default();
-        let r = rect(68.0, 44.0, w - 68.0, h - 44.0);
+        let r = rect(RAIL_W, 44.0, w - RAIL_W, h - 44.0);
         for _ in 0..2 {
             ui.focus = p.focus;
             g.begin(t.bg_bottom);
             let all = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
             g.gradient_fill(&all, t.bg_top, t.bg_bottom);
-            g.rrect(rect(0.0, 44.0, 68.0, h - 44.0), 0.0, Some(t.nav), None);
+            g.rrect(rect(0.0, 44.0, RAIL_W, h - 44.0), 0.0, Some(t.nav), None);
             ui.begin();
             p.draw(&mut g, &mut ui, r, t);
             for cmd in p.commands() {
