@@ -206,7 +206,7 @@ en: The way to a web address was changed
 es: Se cambió el camino a una dirección web
 
 en: {name} is new, and nobody has signed it
-es: {name} no se había visto antes y nadie lo ha firmado
+es: {name}: nunca visto y sin firma
 
 en: {name} stuttered again
 es: {name} volvió a dar tirones
@@ -6795,1866 +6795,1866 @@ en: Turn on
 es: Activar
 
 en: Turning on…
-es:
+es: Activando…
 
 en: Sensor
-es:
+es: Sensor
 
 en: Cost
-es:
+es: Coste
 
 en: Turn on CPU temperature
-es:
+es: Activar temperatura de la CPU
 
 [src/ui/procs.rs]
 
 en: Saving the memory of ID {id}
-es:
+es: Guardando la memoria del id. {id}
 
 en: {done} of about {all}
-es:
+es: {done} de unos {all}
 
 en: ended
-es:
+es: terminado
 
 en: CPU {cpu}, memory {mem}
-es:
+es: CPU {cpu}, memoria {mem}
 
 en: , of another app: opens its details
-es:
+es: , de otra aplicación: abre sus detalles
 
 [src/ui/run.rs]
 
 en: Type the name of a program, such as notepad, or its full path.
-es:
+es: Escribe el nombre de un programa, como notepad, o su ruta completa.
 
 en: No program has this name or path. Documents and web addresses cannot be opened here.
-es:
+es: Ningún programa tiene este nombre o ruta. Aquí no se pueden abrir documentos ni direcciones web.
 
 en: Other programs could have changed this file, and they would get these rights too. Run it only if you trust it.
-es:
+es: Otros programas podrían haber cambiado este archivo, y ellos tendrían también estos derechos. Ejecútalo solo si confías en él.
 
 en: Browse
-es:
+es: Examinar
 
 en: Program to run
-es:
+es: Programa que ejecutar
 
 en(verb): Clear
-es:
+es: Borrar
 
 en: Will start
-es:
+es: Se iniciará
 
 en: Will start: {path}
-es:
+es: Se iniciará: {path}
 
 en: With {with}
-es:
+es: Con {with}
 
 en: Run as administrator
-es:
+es: Ejecutar como administrador
 
 en: It can then change everything on this PC.
-es:
+es: Entonces puede cambiarlo todo en este PC.
 
 en: Run
-es:
+es: Ejecutar
 
 en: Taskbar or desktop stuck?
-es:
+es: ¿Se colgó la barra de tareas o el escritorio?
 
 en: Explorer shows both. A restart usually brings them back.
-es:
+es: El Explorador muestra ambos. Un reinicio suele devolverlos.
 
 en: Restart Explorer
-es:
+es: Reiniciar el Explorador
 
 en: Started with reduced rights of {account}.
-es:
+es: Se inició con derechos reducidos de {account}.
 
 en: It was not started. {why}
-es:
+es: No se inició. {why}
 
 en: It is not known whether it was started.
-es:
+es: No se sabe si se inició.
 
 en: Run a program
-es:
+es: Ejecutar un programa
 
 [src/ui/screens.rs]
 
 en: Monitor
-es:
+es: Monitor
 
 en: System
-es:
+es: Sistema
 
 en: Alerts
-es:
+es: Alertas
 
 [src/ui/scroll.rs]
 
 en: Scroll position
-es:
+es: Posición de desplazamiento
 
 [src/ui/settings.rs]
 
 en: Price of one kWh
-es:
+es: Precio de un kWh
 
 en: Currency
-es:
+es: Moneda
 
 en: Auto
-es:
+es: Auto
 
 en: Power supply efficiency in percent
-es:
+es: Eficiencia de la fuente de alimentación en porcentaje
 
 en: Wall meter reading in watts
-es:
+es: Lectura del medidor de la pared en vatios
 
 en: Days or months that are kept
-es:
+es: Días o meses que se conservan
 
 en: Celsius
-es:
+es: Celsius
 
 en: Fahrenheit
-es:
+es: Fahrenheit
 
 en: Show the window
-es:
+es: Mostrar la ventana
 
 en: Pause recording
-es:
+es: Pausar registro
 
 en: Start with Windows
-es:
+es: Iniciar con Windows
 
 en: Records from the moment you sign in, without opening the window.
-es:
+es: Registra desde que inicias sesión, sin abrir la ventana.
 
 en: Install Task Control
-es:
+es: Instalar Task Control
 
 en: This copy does not start by itself. Installing puts it into Program Files and starts it with Windows.
-es:
+es: Esta copia no se inicia sola. Al instalarla pasa a Archivos de programa y se inicia con Windows.
 
 en: Look for updates
-es:
+es: Buscar actualizaciones
 
 en: Replace Task Manager
-es:
+es: Reemplazar el Administrador de tareas
 
 en: Another program already replaces Task Manager. Switch it off there first.
-es:
+es: Otro programa ya reemplaza el Administrador de tareas. Desactívalo allí primero.
 
 en: Ctrl+Shift+Esc opens Task Control while it is running.
-es:
+es: Ctrl+Mayús+Esc abre Task Control mientras se está ejecutando.
 
 en: Theme
-es:
+es: Tema
 
 en: Seen once Windows' contrast theme is switched off.
-es:
+es: Se ve cuando se desactiva el tema de contraste de Windows.
 
 en: Accent color
-es:
+es: Color de énfasis
 
 en: Tabs on Monitor
-es:
+es: Pestañas de Monitor
 
 en: Click one to hide or show it. What is hidden is still recorded.
-es:
+es: Haz clic en una para ocultarla o mostrarla. Lo oculto se sigue registrando.
 
 en: Keyboard shortcuts
-es:
+es: Atajos de teclado
 
 en: They work in every program. Click one, then press the new keys. Esc keeps the old ones.
-es:
+es: Funcionan en todos los programas. Haz clic en uno y pulsa las teclas nuevas. Esc conserva las anteriores.
 
 en: On. It can look at this PC, but only you can act.
-es:
+es: Activado. Puede ver este PC, pero solo tú puedes actuar.
 
 en: Off. Lets Claude or another AI look at this PC.
-es:
+es: Desactivado. Permite que Claude u otra IA vea este PC.
 
 en: Ask before ending an app
-es:
+es: Preguntar antes de finalizar una aplicación
 
 en: A wrong click then loses nothing.
-es:
+es: Así un clic equivocado no pierde nada.
 
 en: Ask before disabling an app
-es:
+es: Preguntar antes de deshabilitar una aplicación
 
 en: A disabled app cannot start until you enable it again.
-es:
+es: Una aplicación deshabilitada no puede iniciarse hasta que la habilites.
 
 en: CPU temperature
-es:
+es: Temperatura de la CPU
 
 en: Temperature unit
-es:
+es: Unidad de temperatura
 
 en: Warn when it gets too hot
-es:
+es: Avisar cuando se caliente demasiado
 
 en: You get a message, and it is noted in Events.
-es:
+es: Recibes un mensaje y se anota en Eventos.
 
 en: Electricity price
-es:
+es: Precio de la electricidad
 
 en: For one kWh, as on your electricity bill. Without it, only kWh are shown.
-es:
+es: De un kWh, como en tu factura de la luz. Sin él, solo se muestran kWh.
 
 en: Power supply efficiency
-es:
+es: Eficiencia de la fuente de alimentación
 
 en: The part that reaches the PC. Leave it empty if you do not know it.
-es:
+es: La parte que llega al PC. Déjalo vacío si no la conoces.
 
 en: Wall meter reading
-es:
+es: Lectura del medidor de la pared
 
 en: If you have a power meter, enter what it shows now. It makes the estimate for the whole PC better.
-es:
+es: Si tienes un medidor de consumo, escribe lo que marca ahora. Mejora la estimación de todo el PC.
 
 en: Keep app rules while paused
-es:
+es: Mantener las reglas de aplicaciones en pausa
 
 en: Priorities and disabled apps stay in force while recording is paused.
-es:
+es: Las prioridades y las aplicaciones deshabilitadas siguen vigentes mientras el registro está en pausa.
 
 en: Closes the window. Opening it again ends the pause.
-es:
+es: Cierra la ventana. Al abrirla de nuevo termina la pausa.
 
 en: Where the history is
-es:
+es: Dónde está el historial
 
 en: Nothing is deleted by itself. Enter how much shall be kept.
-es:
+es: Nada se elimina solo. Escribe cuánto hay que conservar.
 
 en: What is older than {long} is deleted, every day. To keep all of it, leave the number empty.
-es:
+es: Lo que tenga más de {long} se elimina cada día. Para conservarlo todo, deja el número vacío.
 
 en: Delete old history
-es:
+es: Eliminar historial antiguo
 
 en: Clear the history
-es:
+es: Borrar el historial
 
 en: Asks first. What is cleared cannot be brought back.
-es:
+es: Pregunta primero. Lo que se borra no se puede recuperar.
 
 en: {n} file, {size}
-es:
+es: {n} archivo, {size}
 
 en: {n} files, {size}
-es:
+es: {n} archivos, {size}
 
 en: Opens the one that comes with Windows.
-es:
+es: Abre el que viene con Windows.
 
 en: About Task Control
-es:
+es: Acerca de Task Control
 
 en: Exit Task Control
-es:
+es: Salir de Task Control
 
 en: Recording stops until you start it again.
-es:
+es: El registro se detiene hasta que lo inicies de nuevo.
 
 en: Installing…
-es:
+es: Instalando…
 
 en: Install
-es:
+es: Instalar
 
 en(verb): Pause
-es:
+es: Pausar
 
 en: Almost done…
-es:
+es: Casi listo…
 
 en: Cancel the move
-es:
+es: Cancelar el traslado
 
 en: Change…
-es:
+es: Cambiar…
 
 en: Change the folder of the history
-es:
+es: Cambiar la carpeta del historial
 
 en: Clearing…
-es:
+es: Borrando…
 
 en: Deleting…
-es:
+es: Eliminando…
 
 en: Delete all
-es:
+es: Eliminar todos
 
 en: Delete all memory dumps
-es:
+es: Eliminar todos los volcados de memoria
 
 en(verb): Open
-es:
+es: Abrir
 
 en: Open Windows Task Manager
-es:
+es: Abrir el Administrador de tareas de Windows
 
 en: Install Task Control?
-es:
+es: ¿Instalar Task Control?
 
 en: The program is put into {folder} and starts with Windows from then on. This window closes and the installed copy opens. Your history stays.
-es:
+es: El programa pasa a {folder} y desde entonces se inicia con Windows. Esta ventana se cierra y se abre la copia instalada. Tu historial se conserva.
 
 en: Replace Task Manager?
-es:
+es: ¿Reemplazar el Administrador de tareas?
 
 en: Ctrl+Shift+Esc and every other way to Task Manager then open Task Control, while it is running.\n\nSome antivirus programs report this setting, because harmful programs use the same one. If yours does, switch this off again.\n\nYou do not need it: Win+Ctrl+A opens Task Control without it.
-es:
+es: Ctrl+Mayús+Esc y todas las demás formas de abrir el Administrador de tareas abren entonces Task Control, mientras se está ejecutando.\n\nAlgunos antivirus avisan sobre este ajuste, porque los programas dañinos usan el mismo. Si el tuyo lo hace, desactívalo de nuevo.\n\nNo lo necesitas: Win+Ctrl+A abre Task Control sin él.
 
 en: Replace
-es:
+es: Reemplazar
 
 en: One tab has to stay.
-es:
+es: Tiene que quedar una pestaña.
 
 en: Trying…
-es:
+es: Probando…
 
 en: Use the standard folder?
-es:
+es: ¿Usar la carpeta estándar?
 
 en: From now on the history is in {to}. If there is none, a new one begins.\n\nThe history in {from} stays there. To use it again, choose that place with "Change".
-es:
+es: A partir de ahora el historial está en {to}. Si no hay ninguno, empieza uno nuevo.\n\nEl historial de {from} se queda allí. Para volver a usarlo, elige ese lugar con "Cambiar".
 
 en: Use it
-es:
+es: Usarla
 
 en: Clear the history?
-es:
+es: ¿Borrar el historial?
 
 en: All graphs, app times and totals recorded until now are deleted, and the free space history of your disks. This cannot be undone.\n\nEvents, disk health, settings and app rules stay. Recording goes on.
-es:
+es: Se eliminan todos los gráficos, tiempos de aplicaciones y totales registrados hasta ahora, y el historial de espacio libre de tus discos. No se puede deshacer.\n\nLos eventos, el estado de los discos, la configuración y las reglas de aplicaciones se conservan. El registro continúa.
 
 en: Delete all memory dumps?
-es:
+es: ¿Eliminar todos los volcados de memoria?
 
 en: Every memory dump that Task Control has saved is deleted. This cannot be undone.
-es:
+es: Se eliminan todos los volcados de memoria que ha guardado Task Control. No se puede deshacer.
 
 en: Starting…
-es:
+es: Iniciando…
 
 en: The data was not moved
-es:
+es: Los datos no se movieron
 
 en: Repairing…
-es:
+es: Reparando…
 
 en: Working…
-es:
+es: Trabajando…
 
 en: Delete what is older than {long}?
-es:
+es: ¿Eliminar lo que tenga más de {long}?
 
 en: All graphs, app times and totals and the free space history of your disks that are older than {long} are deleted now, and from then on every day. This cannot be undone.\n\nEvents, disk health, settings and app rules stay.
-es:
+es: Todos los gráficos, tiempos de aplicaciones y totales y el historial de espacio libre de tus discos que tengan más de {long} se eliminan ahora, y desde entonces cada día. No se puede deshacer.\n\nLos eventos, el estado de los discos, la configuración y las reglas de aplicaciones se conservan.
 
 en: Copying to the new folder: {done} of {total}.
-es:
+es: Copiando a la carpeta nueva: {done} de {total}.
 
 en: {folder} is a link to another place, and other programs could change where it leads. So nothing is recorded. Use a folder without a link.
-es:
+es: {folder} es un vínculo a otro lugar, y otros programas podrían cambiar adónde lleva. Así que no se registra nada. Usa una carpeta sin vínculo.
 
 en: This folder cannot be found, so nothing is recorded. Connect its drive and try again.
-es:
+es: No se encuentra esta carpeta, así que no se registra nada. Conecta su unidad y vuelve a intentarlo.
 
 en: Other programs can change this folder, and {why}. So nothing is recorded, and its rights are left as they are. Choose another folder.
-es:
+es: Otros programas pueden cambiar esta carpeta, y {why}. Así que no se registra nada y sus derechos se dejan como están. Elige otra carpeta.
 
 en: Other programs were let into this folder, so nothing is recorded until it is repaired.
-es:
+es: Se dio acceso a otros programas a esta carpeta, así que no se registra nada hasta que se repare.
 
 en: This folder is a link, belongs to somebody else or cannot be opened, so nothing is recorded.
-es:
+es: Esta carpeta es un vínculo, pertenece a otra persona o no se puede abrir, así que no se registra nada.
 
 en: Reading its size…
-es:
+es: Leyendo su tamaño…
 
 en: Its size could not be read.
-es:
+es: No se pudo leer su tamaño.
 
 en: This folder was given with --data at the start, so it cannot be changed here.
-es:
+es: Esta carpeta se indicó con --data al iniciar, así que no se puede cambiar aquí.
 
 en: Choosing…
-es:
+es: Eligiendo…
 
 en: Other programs were given rights to this folder, for example by "Continue" in Explorer. Since then they could have read or changed the history, and Task Control cannot tell whether they did.\n\nRepairing lets only administrators in again. Recording goes on with the history that is there.
-es:
+es: Otros programas recibieron derechos sobre esta carpeta, por ejemplo con "Continuar" en el Explorador. Desde entonces podrían haber leído o cambiado el historial, y Task Control no puede saber si lo hicieron.\n\nLa reparación vuelve a dejar entrar solo a los administradores. El registro continúa con el historial que hay allí.
 
 en: These rules are removed, as another program could have made them. You can set them again:
-es:
+es: Estas reglas se quitan, porque otro programa podría haberlas creado. Puedes volver a ponerlas:
 
 en: and {n} more
-es:
+es: y {n} más
 
 en: Repair the data folder?
-es:
+es: ¿Reparar la carpeta de datos?
 
 en: Repair
-es:
+es: Reparar
 
 en: {to} has a history of Task Control already.\n\nThe history in {from} stays there and is not shown any more. The window closes for a moment.
-es:
+es: {to} ya tiene un historial de Task Control.\n\nEl historial de {from} se queda allí y ya no se muestra. La ventana se cierra un momento.
 
 en: Use the history that is there?
-es:
+es: ¿Usar el historial que hay allí?
 
 en: A new history begins in {to}.\n\nThe folder {from} stays as it is and is not used any more. The window closes for a moment.
-es:
+es: En {to} empieza un historial nuevo.\n\nLa carpeta {from} se queda como está y ya no se usa. La ventana se cierra un momento.
 
 en: Begin a new history?
-es:
+es: ¿Empezar un historial nuevo?
 
 en: Begin
-es:
+es: Empezar
 
 en: From: {from}\nTo: {to}\nSize: {size}, with the memory dumps\n\nRecording pauses while the history is copied. Then the window closes for a moment, and the old files are deleted. Until then you can cancel.
-es:
+es: De: {from}\nA: {to}\nTamaño: {size}, con los volcados de memoria\n\nEl registro se pausa mientras se copia el historial. Después la ventana se cierra un momento y se eliminan los archivos antiguos. Hasta entonces puedes cancelar.
 
 en: From: {from}\nTo: {to}\nSize: {size}\n\nRecording pauses while the history is copied. Then the window closes for a moment, and the old files are deleted. Until then you can cancel.
-es:
+es: De: {from}\nA: {to}\nTamaño: {size}\n\nEl registro se pausa mientras se copia el historial. Después la ventana se cierra un momento y se eliminan los archivos antiguos. Hasta entonces puedes cancelar.
 
 en: Move the history?
-es:
+es: ¿Mover el historial?
 
 en: Move
-es:
+es: Mover
 
 en: Motherboard and fans now count as {w} W.
-es:
+es: La placa base y los ventiladores ahora cuentan como {w} W.
 
 en: {name} already has these keys.
-es:
+es: {name} ya tiene estas teclas.
 
 en: The history could not be cleared. Try again later.
-es:
+es: No se pudo borrar el historial. Inténtalo más tarde.
 
 en: Needs a small driver, because Windows does not tell programs this.
-es:
+es: Necesita un pequeño controlador, porque Windows no da este dato a los programas.
 
 en: Working on it…
-es:
+es: Trabajando en ello…
 
 en: Read with PawnIO {version}, which goes when you switch this off.
-es:
+es: Se lee con PawnIO {version}, que se quita al desactivar esto.
 
 en: Read with PawnIO {version}, which another program has installed.
-es:
+es: Se lee con PawnIO {version}, que ha instalado otro programa.
 
 en: Not available: the driver is not installed. Switch this off and on to install it.
-es:
+es: No disponible: el controlador no está instalado. Desactiva y activa esto para instalarlo.
 
 en: Not available: {why}
-es:
+es: No disponible: {why}
 
 en: Not available: this processor is not supported.
-es:
+es: No disponible: este procesador no es compatible.
 
 en: What was older is deleted.
-es:
+es: Se eliminó lo más antiguo.
 
 en: Not everything could be deleted now. It is done bit by bit while recording.
-es:
+es: No se pudo eliminar todo ahora. Se hace poco a poco mientras se registra.
 
 en: The history is cleared.
-es:
+es: El historial está borrado.
 
 [src/ui/settings/draw.rs]
 
 en: For a better estimate
-es:
+es: Para una estimación mejor
 
 en: Hidden
-es:
+es: Oculta
 
 en: Show the tab {name}
-es:
+es: Mostrar la pestaña {name}
 
 en: Disks
-es:
+es: Discos
 
 en: No warning
-es:
+es: Sin aviso
 
 en: Warn when the CPU gets too hot
-es:
+es: Avisar cuando la CPU se caliente demasiado
 
 en: Warn when the GPU gets too hot
-es:
+es: Avisar cuando la GPU se caliente demasiado
 
 en: Warn when a disk gets too hot
-es:
+es: Avisar cuando un disco se caliente demasiado
 
 en: {temp} now
-es:
+es: {temp} ahora
 
 en: Not measured now
-es:
+es: Ahora no se mide
 
 en: Warn when the CPU is hotter than
-es:
+es: Avisar cuando la CPU supere
 
 en: Warn when the GPU is hotter than
-es:
+es: Avisar cuando la GPU supere
 
 en: Warn when a disk is hotter than
-es:
+es: Avisar cuando un disco supere
 
 en: Press the new keys…
-es:
+es: Pulsa las teclas nuevas…
 
 en(shortcut): None
-es:
+es: Ninguno
 
 en: Choose keys
-es:
+es: Elegir teclas
 
 en: Deleting
-es:
+es: Eliminando
 
 en: Choose another folder…
-es:
+es: Elegir otra carpeta…
 
 en: Repair…
-es:
+es: Reparar…
 
 en: Use the standard folder…
-es:
+es: Usar la carpeta estándar…
 
 en(kept): All
-es:
+es: Todo
 
 [src/ui/settings/find.rs]
 
 en(appearance): Look
-es:
+es: Aspecto
 
 en: Power and cost
-es:
+es: Consumo y coste
 
 en: History
-es:
+es: Historial
 
 en: Start and shortcuts
-es:
+es: Inicio y atajos
 
 en: Safety
-es:
+es: Seguridad
 
 en: Windows' contrast colors
-es:
+es: Colores de contraste de Windows
 
 en: Light, {name}
-es:
+es: Claro, {name}
 
 en: Dark, {name}
-es:
+es: Oscuro, {name}
 
 en: Like Windows, {name}
-es:
+es: Como Windows, {name}
 
 en: {shown} of {all} tabs
-es:
+es: {shown} de {all} pestañas
 
 en: No warnings
-es:
+es: Sin avisos
 
 en: Warns when the CPU is above {v}
-es:
+es: Avisa cuando la CPU supera {v}
 
 en: Warns when the GPU is above {v}
-es:
+es: Avisa cuando la GPU supera {v}
 
 en: Warns when a disk is above {v}
-es:
+es: Avisa cuando un disco supera {v}
 
 en: Warns about the CPU and the GPU
-es:
+es: Avisa sobre la CPU y la GPU
 
 en: Warns about the CPU and a disk
-es:
+es: Avisa sobre la CPU y un disco
 
 en: Warns about the GPU and a disk
-es:
+es: Avisa sobre la GPU y un disco
 
 en: Warns about CPU, GPU and disks
-es:
+es: Avisa sobre CPU, GPU y discos
 
 en: {price} per kWh
-es:
+es: {price} por kWh
 
 en: No electricity price yet
-es:
+es: Aún sin precio de la electricidad
 
 en: Not installed yet
-es:
+es: Aún no instalado
 
 en: Starts when you open it
-es:
+es: Se inicia cuando lo abres
 
 en: {keys} opens it
-es:
+es: {keys} lo abre
 
 en: Asks first, before ending or disabling an app
-es:
+es: Pregunta antes de finalizar o deshabilitar una aplicación
 
 en: Asks before ending an app
-es:
+es: Pregunta antes de finalizar una aplicación
 
 en: Asks before disabling an app
-es:
+es: Pregunta antes de deshabilitar una aplicación
 
 en: Does not ask first
-es:
+es: No pregunta antes
 
 en: Moving, {percent}%
-es:
+es: Moviendo, {percent}%
 
 en: Not recording. See why
-es:
+es: No se registra. Ver por qué
 
 en: {size} on drive {letter}
-es:
+es: {size} en la unidad {letter}
 
 en: {size} on another PC
-es:
+es: {size} en otro PC
 
 en: Kept on drive {letter}
-es:
+es: Se guarda en la unidad {letter}
 
 en: Kept on another PC
-es:
+es: Se guarda en otro PC
 
 en: Then it starts with Windows and records from then on.
-es:
+es: Entonces se inicia con Windows y registra desde ese momento.
 
 en: Needs a small driver, which comes with Task Control.
-es:
+es: Necesita un pequeño controlador, que viene con Task Control.
 
 en: Read the CPU temperature
-es:
+es: Leer la temperatura de la CPU
 
 en: Ctrl+Shift+Esc then opens Task Control.
-es:
+es: Ctrl+Mayús+Esc abre entonces Task Control.
 
 [src/ui/settings/start.rs]
 
 en: Search, for example "dark"
-es:
+es: Busca, por ejemplo "tema"
 
 en: Search settings
-es:
+es: Buscar en la configuración
 
 en: Nothing found
-es:
+es: No se encontró nada
 
 en: Try another word, such as color, price or delete.
-es:
+es: Prueba con otra palabra, como color, precio o eliminar.
 
 en: Worth doing first
-es:
+es: Conviene hacerlo primero
 
 en: Put this away
-es:
+es: Guardar esto
 
 [src/ui/settings/update.rs]
 
 en: Off
-es:
+es: Desactivado
 
 en: Once a day
-es:
+es: Una vez al día
 
 en: Copy address
-es:
+es: Copiar dirección
 
 en: Looked today, {clock}.
-es:
+es: Buscado hoy, {clock}.
 
 en: Looked yesterday, {clock}.
-es:
+es: Buscado ayer, {clock}.
 
 en: Looked on {date}.
-es:
+es: Buscado el {date}.
 
 en: Version {version} is ready
-es:
+es: La versión {version} está lista
 
 en: Your history and settings stay. Task Control restarts once.
-es:
+es: Tu historial y tu configuración se conservan. Task Control se reinicia una vez.
 
 en(verb): Update
-es:
+es: Actualizar
 
 en: Version {version} has to be installed by hand
-es:
+es: La versión {version} hay que instalarla a mano
 
 en: It cannot continue your history by itself. Get it here:\n{address}
-es:
+es: No puede continuar tu historial por sí sola. Consíguela aquí:\n{address}
 
 en: Version {version} was not installed
-es:
+es: La versión {version} no se instaló
 
 en: Installing the new version
-es:
+es: Instalando la versión nueva
 
 en: Task Control closes in a moment and opens again.
-es:
+es: Task Control se cierra en un momento y vuelve a abrirse.
 
 en: Downloading the new version
-es:
+es: Descargando la versión nueva
 
 en: {done} of {total}
-es:
+es: {done} de {total}
 
 en: What is new
-es:
+es: Novedades
 
 en: Install Task Control to get updates.
-es:
+es: Instala Task Control para recibir actualizaciones.
 
 en: Off. Task Control stays offline.
-es:
+es: Desactivado. Task Control se queda sin conexión.
 
 en: Looking for a new version…
-es:
+es: Buscando una versión nueva…
 
 en: Version {version} is the newest.
-es:
+es: La versión {version} es la más reciente.
 
 en: GitHub sees your internet address, nothing else.
-es:
+es: GitHub ve tu dirección de internet, nada más.
 
 en: Downloaded
-es:
+es: Descargado
 
 [src/ui/strip.rs]
 
 en: Disk temperature
-es:
+es: Temperatura del disco
 
 en: GPU temperature
-es:
+es: Temperatura de la GPU
 
 en: CPU temperature is off. Open the settings to turn it on
-es:
+es: La temperatura de la CPU está desactivada. Abre la configuración para activarla
 
 en: {name} on the graph
-es:
+es: {name} en el gráfico
 
 [src/ui/system.rs]
 
 en: Startup
-es:
+es: Inicio
 
 en: Services
-es:
+es: Servicios
 
 en: File locks
-es:
+es: Bloqueos de archivos
 
 en: On first
-es:
+es: Activados primero
 
 en: Off first
-es:
+es: Desactivados primero
 
 en: Running first
-es:
+es: En ejecución primero
 
 en: Drivers
-es:
+es: Controladores
 
 en: 30 days
-es:
+es: 30 días
 
 en: 1 year
-es:
+es: 1 año
 
 en: All
-es:
+es: Todo
 
 en: Registry, only you
-es:
+es: Registro, solo tú
 
 en: Registry, all users
-es:
+es: Registro, todos los usuarios
 
 en: Registry, all users, 32-bit
-es:
+es: Registro, todos los usuarios, 32 bits
 
 en: Startup folder, only you
-es:
+es: Carpeta Inicio, solo tú
 
 en: Startup folder, all users
-es:
+es: Carpeta Inicio, todos los usuarios
 
 en: Scheduled task
-es:
+es: Tarea programada
 
 en: Store app
-es:
+es: Aplicación de la Store
 
 en: Stopped
-es:
+es: Detenido
 
 en: Starting
-es:
+es: Iniciándose
 
 en: Stopping
-es:
+es: Deteniéndose
 
 en: Starts with the system core
-es:
+es: Se inicia con el núcleo del sistema
 
 en: Starts with the system
-es:
+es: Se inicia con el sistema
 
 en: Automatic
-es:
+es: Automático
 
 en: Manual
-es:
+es: Manual
 
 en: Start type unknown
-es:
+es: Tipo de inicio desconocido
 
 en: Start
-es:
+es: Iniciar
 
 en: Stop
-es:
+es: Detener
 
 en: This drive does not report its health
-es:
+es: Esta unidad no informa de su estado
 
 en: Expects to fail soon
-es:
+es: Prevé fallar pronto
 
 en: Few spare blocks left
-es:
+es: Quedan pocos bloques de reserva
 
 en: Unreliable because of errors
-es:
+es: Poco fiable por errores
 
 en: Can only be read
-es:
+es: Solo se puede leer
 
 en: Protection against power loss has failed
-es:
+es: La protección contra cortes de luz ha fallado
 
 en: Reports no problem
-es:
+es: No informa de problemas
 
 en: Reports a problem
-es:
+es: Informa de un problema
 
 en: Not reported
-es:
+es: No indicado
 
 en: Life used
-es:
+es: Vida útil usada
 
 en: Hours on
-es:
+es: Horas encendida
 
 en: Written
-es:
+es: Escrito
 
 en: Errors
-es:
+es: Errores
 
 en: Service {service}.
-es:
+es: Servicio {service}.
 
 en: Windows needs it to run.
-es:
+es: Windows lo necesita para funcionar.
 
 en: Process {pid}
-es:
+es: Proceso {pid}
 
 en: Needed by Windows
-es:
+es: Necesario para Windows
 
 en: This program is not known or has ended. Search again.
-es:
+es: Este programa no se conoce o ha terminado. Busca de nuevo.
 
 en: These need it and stop first: {names}.
-es:
+es: Estos lo necesitan y se detienen primero: {names}.
 
 en: Stop {name}?
-es:
+es: ¿Detener {name}?
 
 en: The history cannot be read now. It may still be opening: try again in a moment.
-es:
+es: Ahora no se puede leer el historial. Puede que aún se esté abriendo: inténtalo de nuevo en un momento.
 
 en: A change counts from your next sign-in. Policies and other hidden places to start from are not listed.
-es:
+es: Un cambio se aplica a partir del próximo inicio de sesión. No se muestran las directivas ni otros lugares ocultos desde los que iniciar.
 
 en: Windows starts an automatic service again when the PC restarts.
-es:
+es: Windows vuelve a iniciar un servicio automático cuando se reinicia el PC.
 
 en: Reading startup apps…
-es:
+es: Leyendo las aplicaciones de inicio…
 
 en: Reading services…
-es:
+es: Leyendo los servicios…
 
 en: Startup apps cannot be read now
-es:
+es: Ahora no se pueden leer las aplicaciones de inicio
 
 en: Services cannot be read now
-es:
+es: Ahora no se pueden leer los servicios
 
 en: Nothing starts when you sign in
-es:
+es: No se inicia nada cuando inicias sesión
 
 en: Windows lists no services
-es:
+es: Windows no muestra ningún servicio
 
 en: Reading what is known about your disks…
-es:
+es: Leyendo lo que se sabe de tus discos…
 
 en: Disks cannot be read now
-es:
+es: Ahora no se pueden leer los discos
 
 en: Nothing is known yet
-es:
+es: Aún no se sabe nada
 
 en: Disks are read a minute after the start, then every hour.
-es:
+es: Los discos se leen un minuto después del inicio y luego cada hora.
 
 en: Searching…
-es:
+es: Buscando…
 
 en: This can take half a minute for a large folder.
-es:
+es: Puede tardar medio minuto en una carpeta grande.
 
 en: What keeps a file in use?
-es:
+es: ¿Qué mantiene un archivo en uso?
 
 en: Choose a file or folder that cannot be deleted, moved or changed. You see which programs have it open.
-es:
+es: Elige un archivo o carpeta que no se pueda eliminar, mover ni cambiar. Verás qué programas lo tienen abierto.
 
 en: Filter and order
-es:
+es: Filtrar y ordenar
 
 en: Sort by: {order}
-es:
+es: Ordenar por: {order}
 
 en: Sort by, {order}
-es:
+es: Ordenar por, {order}
 
 en: Sort by
-es:
+es: Ordenar por
 
 en: Period of the graphs
-es:
+es: Periodo de los gráficos
 
 en: Graphs of used space
-es:
+es: Gráficos de espacio usado
 
 en: Find
-es:
+es: Buscar
 
 en: File or folder
-es:
+es: Archivo o carpeta
 
 en: Choose file
-es:
+es: Elegir archivo
 
 en: Choose folder
-es:
+es: Elegir carpeta
 
 en: On
-es:
+es: Activado
 
 en: Drives
-es:
+es: Unidades
 
 en: Volumes
-es:
+es: Volúmenes
 
 en: Show less of {name}
-es:
+es: Mostrar menos de {name}
 
 en: Show more of {name}
-es:
+es: Mostrar más de {name}
 
 en: Checked {time}
-es:
+es: Comprobado {time}
 
 en: {free} free of {total}
-es:
+es: {free} libres de {total}
 
 en: Size not known
-es:
+es: Tamaño desconocido
 
 en: Nothing was recorded in this period
-es:
+es: No se registró nada en este periodo
 
 en: Used space of {name}, {period}: from {from}% to {to}%
-es:
+es: Espacio usado de {name}, {period}: del {from}% al {to}%
 
 en: Nothing recorded, {from} to {to}
-es:
+es: Nada registrado, de {from} a {to}
 
 [src/ui/system/stutter.rs]
 
 en: Does the PC stutter? Find the driver.
-es:
+es: ¿El PC da tirones? Busca el controlador.
 
 en: Watch for 30 seconds
-es:
+es: Vigilar durante 30 segundos
 
 en: Adding up…
-es:
+es: Sumando…
 
 en: Watching the drivers, 1 second left
-es:
+es: Vigilando los controladores, queda 1 segundo
 
 en: Watching the drivers, {n} seconds left
-es:
+es: Vigilando los controladores, quedan {n} segundos
 
 en: Do now what makes the PC stutter. You can leave this page.
-es:
+es: Haz ahora lo que provoca los tirones. Puedes salir de esta página.
 
 en: Checked at {time}. The result is also in Events.
-es:
+es: Comprobado a las {time}. El resultado también está en Eventos.
 
 en: Check again
-es:
+es: Comprobar de nuevo
 
 en: The check did not work
-es:
+es: La comprobación no funcionó
 
 en: Hide the result
-es:
+es: Ocultar el resultado
 
 en: Progress: {said}
-es:
+es: Progreso: {said}
 
 [src/ui/timebar.rs]
 
 en: 5 minutes
-es:
+es: 5 minutos
 
 en: 1 hour
-es:
+es: 1 hora
 
 en: 3 hours
-es:
+es: 3 horas
 
 en: 1 day
-es:
+es: 1 día
 
 en: 3 days
-es:
+es: 3 días
 
 en: All time
-es:
+es: Todo
 
 en: Custom
-es:
+es: Personalizado
 
 en: History could not be read
-es:
+es: No se pudo leer el historial
 
 en: History is being opened
-es:
+es: Se está abriendo el historial
 
 en: This time is still to come
-es:
+es: Ese momento aún no ha llegado
 
 en: The end must be later than the start
-es:
+es: El final debe ser posterior al inicio
 
 en: Write it like 2026-12-26 14:30
-es:
+es: Escríbelo así: 2026-12-26 14:30
 
 en: There is no such date
-es:
+es: No existe esa fecha
 
 en: There is no such time
-es:
+es: No existe esa hora
 
 en: Clocks went forward and skipped this time
-es:
+es: El reloj se adelantó y se saltó esa hora
 
 en: all time
-es:
+es: todo el tiempo
 
 en: last hour
-es:
+es: última hora
 
 en: last day
-es:
+es: último día
 
 en: last 12 months
-es:
+es: últimos 12 meses
 
 en: last {period}
-es:
+es: últimos {period}
 
 en: {text}, pinned at {pinned}
-es:
+es: {text}, fijado en {pinned}
 
 en: {text}. Nothing recorded, {range}
-es:
+es: {text}. Nada registrado, {range}
 
 en: 5 min
-es:
+es: 5 min
 
 en: 1 month
-es:
+es: 1 mes
 
 en(time): All
-es:
+es: Todo
 
 en: Zoom out
-es:
+es: Alejar
 
 en: Time period
-es:
+es: Periodo de tiempo
 
 en: Return to live
-es:
+es: Volver al directo
 
 en: Range slider
-es:
+es: Control de intervalo
 
 en: To
-es:
+es: A
 
 en: YYYY-MM-DD HH:MM
-es:
+es: AAAA-MM-DD HH:MM
 
 en: From, like 2026-12-26 14:30
-es:
+es: De, como 2026-12-26 14:30
 
 en: To, like 2026-12-26 14:30
-es:
+es: A, como 2026-12-26 14:30
 
 en: Show this range
-es:
+es: Mostrar este intervalo
 
 en: Pinned moment
-es:
+es: Momento fijado
 
 en: Not assigned
-es:
+es: Sin asignar
 
 en: No app used it
-es:
+es: Ninguna aplicación lo usó
 
 en: Not known per app
-es:
+es: No se sabe por aplicación
 
 en: Apps by CPU use
-es:
+es: Aplicaciones por uso de CPU
 
 en: Nothing recorded
-es:
+es: Nada registrado
 
 en: Click graph to see {n} other
-es:
+es: Haz clic en el gráfico para ver {n} más
 
 en: Click graph to see {n} others
-es:
+es: Haz clic en el gráfico para ver {n} más
 
 [src/ui/tray.rs]
 
 en: Task Control - Paused
-es:
+es: Task Control - En pausa
 
 [src/ui/ways.rs]
 
 [src/ui/welcome/draw.rs]
 
 en: Count with {price} per kWh
-es:
+es: Calcular con {price} por kWh
 
 en: Show no cost, only kWh
-es:
+es: No mostrar el coste, solo kWh
 
 en: Show alerts as Windows notifications
-es:
+es: Mostrar las alertas como notificaciones de Windows
 
 en: Show alerts only in Task Control
-es:
+es: Mostrar las alertas solo en Task Control
 
 en: Keep all history
-es:
+es: Conservar todo el historial
 
 en: Delete history older than {long} for good
-es:
+es: Eliminar definitivamente el historial de más de {long}
 
 en: Use the history that is there
-es:
+es: Usar el historial que hay allí
 
 en: In {to}. The one of now stays where it is.
-es:
+es: En {to}. El actual se queda donde está.
 
 en: Begin a history in another folder
-es:
+es: Empezar un historial en otra carpeta
 
 en: In {to}.
-es:
+es: En {to}.
 
 en: To {to}, {size}, with the memory dumps.
-es:
+es: A {to}, {size}, con los volcados de memoria.
 
 en: To {to}, {size}.
-es:
+es: A {to}, {size}.
 
 en: Move the history
-es:
+es: Mover el historial
 
 en: Installs the driver PawnIO.
-es:
+es: Instala el controlador PawnIO.
 
 en: Stop reading the CPU temperature
-es:
+es: Dejar de leer la temperatura de la CPU
 
 en: Removes the driver PawnIO, unless another program has installed it.
-es:
+es: Quita el controlador PawnIO, salvo que otro programa lo haya instalado.
 
 en: Replace Windows Task Manager
-es:
+es: Reemplazar el Administrador de tareas de Windows
 
 en: Also from the taskbar and with Ctrl+Shift+Esc.
-es:
+es: También desde la barra de tareas y con Ctrl+Mayús+Esc.
 
 en: Use Windows Task Manager again
-es:
+es: Volver a usar el Administrador de tareas de Windows
 
 en: Ctrl+Shift+Esc then opens it, as before.
-es:
+es: Entonces Ctrl+Mayús+Esc lo abre, como antes.
 
 en: Starts with Windows from then on. This window closes and opens again.
-es:
+es: Desde entonces se inicia con Windows. Esta ventana se cierra y vuelve a abrirse.
 
 en: Later: Settings, Power and cost.
-es:
+es: Más tarde: Configuración, Consumo y coste.
 
 en: Later: at the end of the page Alerts.
-es:
+es: Más tarde: al final de la página Alertas.
 
 en: Later: Settings, History.
-es:
+es: Más tarde: Configuración, Historial.
 
 en: Later: Settings, Temperature.
-es:
+es: Más tarde: Configuración, Temperatura.
 
 en: Later: Settings, Start and shortcuts.
-es:
+es: Más tarde: Configuración, Inicio y atajos.
 
 en: Step {step} of {steps}
-es:
+es: Paso {step} de {steps}
 
 en: Set up Task Control
-es:
+es: Configurar Task Control
 
 en: Welcome to Task Control
-es:
+es: Te damos la bienvenida a Task Control
 
 en: It shows which apps use your PC, now and earlier. First, choose how it looks.
-es:
+es: Muestra qué aplicaciones usan tu PC, ahora y antes. Primero, elige su aspecto.
 
 en: How do you want to use it?
-es:
+es: ¿Cómo quieres usarlo?
 
 en: Nothing is changed on this PC until you click Start on the last step.
-es:
+es: No se cambia nada en este PC hasta que hagas clic en Empezar en el último paso.
 
 en: What should it watch?
-es:
+es: ¿Qué debe vigilar?
 
 en: Processor, memory, disks, network and graphics card are always recorded.
-es:
+es: El procesador, la memoria, los discos, la red y la tarjeta gráfica se registran siempre.
 
 en: What does your electricity cost?
-es:
+es: ¿Cuánto cuesta tu electricidad?
 
 en: Then you see what your PC costs. Leave it empty if you do not know it.
-es:
+es: Así ves cuánto cuesta tu PC. Déjalo vacío si no lo sabes.
 
 en: Everything stays as it is.
-es:
+es: Todo se queda como está.
 
 en: Nothing is installed or changed on this PC. Recording has begun.
-es:
+es: No se instala ni se cambia nada en este PC. El registro ha empezado.
 
 en: None of this happens until you click Start.
-es:
+es: Nada de esto ocurre hasta que hagas clic en Empezar.
 
 en: Ready
-es:
+es: Listo
 
 en: Moving a large history can take some minutes.
-es:
+es: Mover un historial grande puede tardar unos minutos.
 
 en: This takes a few seconds.
-es:
+es: Tarda unos segundos.
 
 en: Working on it
-es:
+es: Trabajando en ello
 
 en: All set
-es:
+es: Todo listo
 
 en: You can change all of it in Settings.
-es:
+es: Puedes cambiarlo todo en Configuración.
 
 en: One thing did not work
-es:
+es: Una cosa no funcionó
 
 en: Everything else is done, and Task Control works without it.
-es:
+es: Todo lo demás está hecho y Task Control funciona sin ello.
 
 en: Some things did not work
-es:
+es: Algunas cosas no funcionaron
 
 en: {n} of {all}. Task Control works without them.
-es:
+es: {n} de {all}. Task Control funciona sin ellas.
 
 en: Skip setup
-es:
+es: Omitir configuración
 
 en: Next
-es:
+es: Siguiente
 
 en(verb): Start
-es:
+es: Empezar
 
 en: Back
-es:
+es: Atrás
 
 en: You can change all of this later in Settings.
-es:
+es: Puedes cambiar todo esto más tarde en Configuración.
 
 en: Task Control is installed
-es:
+es: Task Control está instalado
 
 en: To remove it, open Installed apps in the Settings of Windows.
-es:
+es: Para quitarlo, abre Aplicaciones instaladas en la Configuración de Windows.
 
 en: Install it
-es:
+es: Instalarlo
 
 en: Records from the start
-es:
+es: Registra desde el inicio
 
 en: Is in the Start menu
-es:
+es: Está en el menú Inicio
 
 en: Just try it
-es:
+es: Solo probarlo
 
 en: Installs nothing
-es:
+es: No instala nada
 
 en: Records until you exit it
-es:
+es: Registra hasta que salgas
 
 en: Can be installed later
-es:
+es: Se puede instalar más tarde
 
 en: Another program does this already. Switch it off there first.
-es:
+es: Otro programa ya hace esto. Desactívalo allí primero.
 
 en: Choose "Install it" above to use this.
-es:
+es: Elige "Instalarlo" arriba para usar esto.
 
 en: In the taskbar menu too. Some antivirus programs report this.
-es:
+es: También en el menú de la barra de tareas. Algunos antivirus avisan sobre esto.
 
 en: Delete history older than
-es:
+es: Eliminar el historial de más de
 
 en: Empty: all of it is kept.
-es:
+es: Vacío: se conserva todo.
 
 en: There is a history here already. It is used then.
-es:
+es: Aquí ya hay un historial. En ese caso se usa.
 
 en: Your history will be kept in
-es:
+es: Tu historial se guardará en
 
 en: Your history is not recorded now
-es:
+es: Ahora no se registra tu historial
 
 en: Your history is kept in
-es:
+es: Tu historial se guarda en
 
 en: Windows does not tell programs this, so it needs a small driver: PawnIO by namazso, signed by Microsoft. It comes with Task Control, and switching this off removes it.
-es:
+es: Windows no da este dato a los programas, así que necesita un pequeño controlador: PawnIO, de namazso, firmado por Microsoft. Viene con Task Control y se quita al desactivar esto.
 
 en: Recommended for temperatures. The rest works without it.
-es:
+es: Recomendado para las temperaturas. El resto funciona sin él.
 
 en: Task Control cannot read the temperature of this processor yet. Those of disks and graphics card are shown.
-es:
+es: Task Control todavía no puede leer la temperatura de este procesador. Las de los discos y la tarjeta gráfica sí se muestran.
 
 en: Windows notifications for alerts
-es:
+es: Notificaciones de Windows para las alertas
 
 en: When an app crashes, hangs or uses far more than usual. At most one in 10 minutes.
-es:
+es: Cuando una aplicación se bloquea, se cuelga o usa mucho más de lo habitual. Como máximo una cada 10 minutos.
 
 en: Without them, alerts still wait for you in Task Control.
-es:
+es: Sin ellas, las alertas te esperan igualmente en Task Control.
 
 en: Price for one kWh
-es:
+es: Precio de un kWh
 
 en: It is on your electricity bill.
-es:
+es: Está en tu factura de la luz.
 
 en: Your own AI can look at this PC too, if you want: Settings, Your AI.
-es:
+es: Tu propia IA también puede ver este PC, si quieres: Configuración, Tu IA.
 
 en: This window closes and opens again.
-es:
+es: Esta ventana se cierra y vuelve a abrirse.
 
 en(state): Done
-es:
+es: Hecho
 
 en: Waits
-es:
+es: En espera
 
 en: Working on it. {text}
-es:
+es: Trabajando en ello. {text}
 
 en: Cancel the move of the history
-es:
+es: Cancelar el traslado del historial
 
 en: Try again: {name}
-es:
+es: Volver a intentarlo: {name}
 
 en: Later in Settings
-es:
+es: Más tarde en Configuración
 
 en: Later in Settings: {name}
-es:
+es: Más tarde en Configuración: {name}
 
 [src/ui/welcome/work.rs]
 
 en: This could not be stored, so it holds only until Task Control ends.
-es:
+es: No se pudo guardar, así que solo vale hasta que se cierre Task Control.
 
 en: The history that is there did not take this over.
-es:
+es: El historial que hay allí no asumió esto.
 
 en: This needs Task Control to be installed.
-es:
+es: Para esto, Task Control tiene que estar instalado.
 
 [src/ui/window.rs]
 
 en: Light
-es:
+es: Claro
 
 en: Dark
-es:
+es: Oscuro
 
 en: Teal
-es:
+es: Verde azulado
 
 en: Purple
-es:
+es: Morado
 
 en: Blue
-es:
+es: Azul
 
 en: Green
-es:
+es: Verde
 
 en: Orange
-es:
+es: Naranja
 
 en: Pink
-es:
+es: Rosa
 
 en: Accent
-es:
+es: Énfasis
 
 en: About
-es:
+es: Acerca de
 
 en: Exit
-es:
+es: Salir
 
 en: History: off
-es:
+es: Historial: desactivado
 
 en: History: {size} MB
-es:
+es: Historial: {size} MB
 
 en: Show in Alerts
-es:
+es: Mostrar en Alertas
 
 en: Back to Settings
-es:
+es: Volver a Configuración
 
 en: Close panel
-es:
+es: Cerrar panel
 
 en: Minimize
-es:
+es: Minimizar
 
 en: Restore
-es:
+es: Restaurar
 
 en: Maximize
-es:
+es: Maximizar
 
 en: {n} new
-es:
+es: {n} nuevos
 
 en: Icons
-es:
+es: Iconos
 
 en: Font
-es:
+es: Fuente
 
 en: Database
-es:
+es: Base de datos
 
 en: Motion and glass
-es:
+es: Movimiento y cristal
 
 en: Version {version}
-es:
+es: Versión {version}
 
 en: Run the setup again
-es:
+es: Volver a ejecutar la configuración inicial
 
 [src/uninstall/find.rs]
 
 en: Has a similar name
-es:
+es: Tiene un nombre parecido
 
 en: Not everything: the search took too long
-es:
+es: No está todo: la búsqueda tardó demasiado
 
 en: Has exactly the name of {app}
-es:
+es: Tiene exactamente el nombre de {app}
 
 en: Data of {app}, by maker and name
-es:
+es: Datos de {app}, por autor y nombre
 
 en: what another installation of {app} uses too
-es:
+es: lo que también usa otra instalación de {app}
 
 en: {app}'s entry in the list of apps
-es:
+es: Entrada de {app} en la lista de aplicaciones
 
 en: Started a program of {app} that is gone
-es:
+es: Iniciaba un programa de {app} que ya no está
 
 en: {app} was installed here
-es:
+es: Aquí estaba instalado {app}
 
 en: Its entry names this folder
-es:
+es: Su entrada indica esta carpeta
 
 en: {file} could not be read
-es:
+es: No se pudo leer {file}
 
 en: Temporary files of {app}
-es:
+es: Archivos temporales de {app}
 
 en: Made by the same company
-es:
+es: Hecho por la misma empresa
 
 en: An empty folder of its maker
-es:
+es: Una carpeta vacía de su autor
 
 en: Part of the registry could not be read
-es:
+es: No se pudo leer parte del Registro
 
 en: An empty key of its maker
-es:
+es: Una clave vacía de su autor
 
 en: Crash report of {app}
-es:
+es: Informe de errores de {app}
 
 en: Data of this Store app
-es:
+es: Datos de esta aplicación de la Store
 
 en: Some folders were not counted to the end: they are larger than shown
-es:
+es: Algunas carpetas no se contaron hasta el final: son más grandes de lo que se muestra
 
 en: The list of installed apps could not be read
-es:
+es: No se pudo leer la lista de aplicaciones instaladas
 
 en: Startup entries could not be read
-es:
+es: No se pudieron leer las entradas de inicio
 
 en: Services could not be read
-es:
+es: No se pudieron leer los servicios
 
 [src/uninstall/guard.rs]
 
 en: Not everything on this PC could be read
-es:
+es: No se pudo leer todo en este PC
 
 en: It is not a plain path
-es:
+es: No es una ruta simple
 
 en: It is not on a drive of this PC
-es:
+es: No está en una unidad de este PC
 
 en: It is, or is in, a link or a synchronised folder
-es:
+es: Es un vínculo o una carpeta sincronizada, o está dentro de uno
 
 en: It is not a folder of only one app
-es:
+es: No es una carpeta de una sola aplicación
 
 en: It can belong to Windows
-es:
+es: Puede pertenecer a Windows
 
 en: Task Control needs it
-es:
+es: Task Control la necesita
 
 en: Your own files can be in it
-es:
+es: Puede contener tus propios archivos
 
 en: Another app uses it
-es:
+es: Otra aplicación la usa
 
 en: A running program or a service uses it
-es:
+es: Un programa o servicio en ejecución la usa
 
 en: An app of only one user has no say in it
-es:
+es: Una aplicación de un solo usuario no decide sobre esto
 
 en: It could not be told whose it is
-es:
+es: No se pudo saber de quién es
 
 en: Folders of the user
-es:
+es: Carpetas del usuario
 
 en: User accounts
-es:
+es: Cuentas de usuario
 
 en: Synchronised folders
-es:
+es: Carpetas sincronizadas
 
 en: Installed apps
-es:
+es: Aplicaciones instaladas
 
 en: Store apps
-es:
+es: Aplicaciones de la Store
 
 en: Running programs and services
-es:
+es: Programas y servicios en ejecución
 
 en: A name in {text} is not known
-es:
+es: Un nombre de {text} no se conoce
 
 [src/uninstall/keys.rs]
 
 en: It has a link to another place in it
-es:
+es: Contiene un vínculo a otro lugar
 
 en: It has a name that cannot be saved
-es:
+es: Tiene un nombre que no se puede guardar
 
 en: This part of the registry is not looked at
-es:
+es: Esta parte del Registro no se examina
 
 en: It is too large to be saved first
-es:
+es: Es demasiado grande para guardarlo antes
 
 en: Windows removes it with the next restart
-es:
+es: Windows lo quita en el próximo reinicio
 
 en: The saved entries are damaged
-es:
+es: Las entradas guardadas están dañadas
 
 en: A service in it is not gone yet. Restart the PC first
-es:
+es: Uno de sus servicios todavía no ha desaparecido. Reinicia el PC primero
 
 en: The user {user} is not signed in
-es:
+es: El usuario {user} no ha iniciado sesión
 
 [src/uninstall/list.rs]
 
 en: Its maker does not allow this
-es:
+es: Su autor no lo permite
 
 en: Its entry names no uninstaller
-es:
+es: Su entrada no indica ningún desinstalador
 
 en: Its uninstall command is too long
-es:
+es: Su comando de desinstalación es demasiado largo
 
 en: Its uninstaller is on the network
-es:
+es: Su desinstalador está en la red
 
 [src/uninstall/mod.rs]
 
 en: Another app is being uninstalled
-es:
+es: Se está desinstalando otra aplicación
 
 en: Its uninstaller may still be running. When it is not, restart Task Control and try again.
-es:
+es: Puede que su desinstalador siga ejecutándose. Cuando ya no lo esté, reinicia Task Control y vuelve a intentarlo.
 
 en: This app can only be removed by its uninstaller
-es:
+es: Esta aplicación solo se puede quitar con su desinstalador
 
 en: Windows could not start it
-es:
+es: Windows no pudo iniciarlo
 
 en: {app} is installed again.
-es:
+es: {app} vuelve a estar en el PC.
 
 en: It could not be checked whether {app} is installed again.
-es:
+es: No se pudo comprobar si {app} vuelve a estar en el PC.
 
 [src/uninstall/remove.rs]
 
 en: It does not fit in the Recycle Bin. Delete it yourself in Explorer.
-es:
+es: No cabe en la Papelera de reciclaje. Elimínalo tú en el Explorador.
 
 en: Windows deleted it for good instead of moving it to the Recycle Bin.
-es:
+es: Windows lo eliminó definitivamente en lugar de moverlo a la Papelera de reciclaje.
 
 en: You stopped before it.
-es:
+es: Paraste antes de llegar.
 
 en: The folder of the app is still there.
-es:
+es: La carpeta de la aplicación sigue ahí.
 
 en: Open in {programs}.
-es:
+es: Abierto en {programs}.
 
 en: Windows did not move it.
-es:
+es: Windows no lo movió.
 
 en: It changed while the rest was removed, so its backup is old.
-es:
+es: Cambió mientras se quitaba el resto, así que su copia de seguridad está anticuada.
 
 en: Windows did not remove it.
-es:
+es: Windows no lo quitó.
 
 en: It took too long.
-es:
+es: Tardó demasiado.
 
 en: The registry entries could not be saved: the data folder is not safe
-es:
+es: No se pudieron guardar las entradas del Registro: la carpeta de datos no es segura
 
 en: The registry entries could not be saved.
-es:
+es: No se pudieron guardar las entradas del Registro.
 
 en: There is no such file.
-es:
+es: No existe ese archivo.
 
 en: The saved entries could not be read.
-es:
+es: No se pudieron leer las entradas guardadas.
 
 en: The saved entries are damaged.
-es:
+es: Las entradas guardadas están dañadas.
 
 en: The folder it is in cannot be held in place
-es:
+es: La carpeta en la que está no se puede mantener en su sitio
 
 en: The registry entries could not be saved: the file is not right
-es:
+es: No se pudieron guardar las entradas del Registro: el archivo no es correcto
 
 [src/uninstall/run.rs]
 
 en: The user of this desktop could not be asked
-es:
+es: No se pudo preguntar al usuario de este escritorio
 
 en: Our own path is not usable
-es:
+es: Nuestra propia ruta no se puede usar
 
 en: Its entry is damaged
-es:
+es: Su entrada está dañada
 
 en: Its uninstaller is gone
-es:
+es: Falta su desinstalador
 
 en: {app} is still installed.
-es:
+es: {app} sigue en el PC.
 
 en: It was cancelled.
-es:
+es: Se canceló.
 
 en: Another installation is running. Try again when that is through.
-es:
+es: Hay otra instalación en curso. Vuelve a intentarlo cuando termine.
 
 en: Windows Installer cannot find what it needs.
-es:
+es: Windows Installer no encuentra lo que necesita.
 
 en: The uninstaller of {app} could not be started.
-es:
+es: No se pudo iniciar el desinstalador de {app}.
 
 en: {app} is still installed. Its uninstaller ended without a word.
-es:
+es: {app} sigue en el PC. Su desinstalador terminó sin decir nada.
 
 en: {app} is still installed. Restart the PC and look again.
-es:
+es: {app} sigue en el PC. Reinicia el PC y vuelve a mirar.
 
 en: {app} is still installed. Its uninstaller ended with code {code}.
-es:
+es: {app} sigue en el PC. Su desinstalador terminó con el código {code}.
 
 [src/update.rs]
 
 en: It is not signed by the maker of Task Control.
-es:
+es: No está firmada por el autor de Task Control.
 
 [src/update/load.rs]
 
 en: Updates are off.
-es:
+es: Las actualizaciones están desactivadas.
 
 en: There is no new version.
-es:
+es: No hay ninguna versión nueva.
 
 en: Task Control is busy with updates already.
-es:
+es: Task Control ya está ocupado con las actualizaciones.
 
 en: Task Control is being updated and closes for that. Try again afterwards.
-es:
+es: Task Control se está actualizando y se cierra para ello. Vuelve a intentarlo después.
 
 en: An app is being uninstalled. Finish that first, then try again.
-es:
+es: Se está desinstalando una aplicación. Termina eso primero y vuelve a intentarlo.
 
 en: Nothing was changed.
-es:
+es: No se cambió nada.
 
 en: Cancelled.
-es:
+es: Cancelado.
 
 [src/update/look.rs]
 
 en: Open Settings to install it.
-es:
+es: Abre Configuración para instalarla.
 
 en: It has to be installed by hand. Settings says where to get it.
-es:
+es: Hay que instalarla a mano. Configuración dice dónde conseguirla.
 
 en: Task Control {version} is available
-es:
+es: Task Control {version} está disponible
