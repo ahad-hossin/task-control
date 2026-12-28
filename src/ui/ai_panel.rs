@@ -18,8 +18,9 @@ use crate::ai::clients::{self, Entry};
 use crate::ai::mcp::KEY_VARIABLE;
 use crate::ai::view::{self, ON};
 use crate::ai::wire::Status;
-use crate::ai::{Client, ClientState};
+use crate::ai::{Access, Client, ClientState};
 use crate::apps::clean;
+use crate::lang;
 use crate::recorder::{lock, Reply, Shared, WriterMsg};
 use crate::setup;
 use crate::ui::actions;
@@ -98,26 +99,44 @@ pub(super) fn is_on(shared: &Shared) -> bool {
     lock(&shared.settings).get(ON).is_some_and(|v| v == "1")
 }
 
+/// `Access::trouble` in the language of the user: what `ai` says itself is not marked.
+fn trouble(access: Access) -> Option<&'static str> {
+    match access {
+        Access::Off | Access::Starting | Access::On => None,
+        Access::Taken => Some(t!(
+            "AI access does not work: another program uses the name that Task Control needs for \
+             it. Task Control keeps trying."
+        )),
+        Access::OtherUser => Some(t!(
+            "AI access is not available: Task Control was started with the password of another \
+             account than the one you are signed in with."
+        )),
+        Access::Failed => Some(t!(
+            "AI access does not work: Windows refused it. Task Control keeps trying."
+        )),
+    }
+}
+
 /// In the order of `wire::Ask::tag`.
 const ASKS: [&str; 9] = [
-    "Overview of the PC",
-    "List of apps",
-    "One app",
-    "What starts with Windows",
-    "Services and drivers",
-    "Events",
-    "Open connections",
-    "Its own flags",
-    "Flagged something",
+    n!("Overview of the PC"),
+    n!("List of apps"),
+    n!("One app"),
+    n!("What starts with Windows"),
+    n!("Services and drivers"),
+    n!("Events"),
+    n!("Open connections"),
+    n!("Its own flags"),
+    n!("Flagged something"),
 ];
 
 fn status_name(status: Status) -> &'static str {
     match status {
         Status::Ok => "",
-        Status::Wait => "Waited for you",
-        Status::Refused | Status::NoKey => "Refused",
-        Status::Busy => "Too many at once",
-        Status::Bad | Status::Failed => "Not answered",
+        Status::Wait => t!("Waited for you"),
+        Status::Refused | Status::NoKey => t!("Refused"),
+        Status::Busy => t!("Too many at once"),
+        Status::Bad | Status::Failed => t!("Not answered"),
     }
 }
 
@@ -130,12 +149,31 @@ enum Kind {
     Other,
 }
 
+/// It is stored as the name of the client, with a number from the second one on.
+const OTHER: &str = n!("Another AI");
+// lang: no
 const KINDS: [(Kind, &str); 3] = [
     (Kind::Desktop, "Claude Desktop"),
     (Kind::Code, "Claude Code"),
-    (Kind::Other, "Another AI"),
+    (Kind::Other, OTHER),
 ];
 
+/// The name of a client as it is shown.
+pub(super) fn client_name(name: &str) -> String {
+    let name = clean(name, 60);
+    match name.strip_prefix(OTHER) {
+        Some("") => lang::get(OTHER).into(),
+        Some(n)
+            if n.strip_prefix(' ')
+                .is_some_and(|n| n.parse::<u32>().is_ok()) =>
+        {
+            format!("{}{n}", lang::get(OTHER))
+        }
+        _ => name,
+    }
+}
+
+// lang: no
 /// What the user puts into the settings of the AI.
 fn setup_text(kind: Kind, exe: &str, key: &[u8; 16]) -> String {
     let key: String = key.iter().map(|b| format!("{b:02x}")).collect();
@@ -164,14 +202,14 @@ fn setup_text(kind: Kind, exe: &str, key: &[u8; 16]) -> String {
 
 fn how(kind: Kind) -> &'static str {
     match kind {
-        Kind::Desktop => {
+        Kind::Desktop => t!(
             "In Claude Desktop, open Settings, Developer, Edit Config. Put this into the file, save \
              it, and start Claude Desktop again. If the file has an \"mcpServers\" part already, \
              add only what is inside it."
-        }
-        Kind::Code => "Run this line once in a terminal.",
+        ),
+        Kind::Code => t!("Run this line once in a terminal."),
         Kind::Other => {
-            "Most AI programs that know MCP take this form. Their help says where it belongs."
+            t!("Most AI programs that know MCP take this form. Their help says where it belongs.")
         }
     }
 }
@@ -301,9 +339,9 @@ impl AiPanel {
                 };
                 setup.copied = actions::copy_secret(&setup.text);
                 if !setup.copied {
-                    self.message = "It was not copied: another program is using the clipboard. \
-                                    Try again."
-                        .into();
+                    self.message =
+                        t!("It was not copied: another program is using the clipboard. Try again.")
+                            .into();
                 }
             }
             CLIENTS.. => {
@@ -315,19 +353,21 @@ impl AiPanel {
                 if action & 3 == 1 {
                     self.out.push(Cmd::Go(Page::Notifications));
                 } else {
-                    let name = clean(&c.name, 60);
+                    let name = client_name(&c.name);
                     self.out.push(Cmd::Ask(Dialog {
                         owner: OWNER,
                         tag: c.id as u32,
-                        title: format!("Remove {name}?"),
-                        text: "It cannot look at this PC any more, and its key stops working. To \
-                               let it look again you have to add it again.\n\nWhat it has flagged \
-                               stays in Alerts."
-                            .into(),
+                        title: tf!("Remove {name}?", name = name),
+                        text: t!(
+                            "It cannot look at this PC any more, and its key stops working. To \
+                             let it look again you have to add it again.\n\nWhat it has flagged \
+                             stays in Alerts."
+                        )
+                        .into(),
                         check: None,
                         buttons: vec![
-                            ("Cancel".into(), Look::Plain),
-                            ("Remove".into(), Look::Danger),
+                            (t!("Cancel").into(), Look::Plain),
+                            (t!("Remove").into(), Look::Danger),
                         ],
                     }));
                 }
@@ -364,7 +404,7 @@ impl AiPanel {
         let exe = std::env::current_exe().ok();
         let exe = exe.map(|p| p.to_string_lossy().into_owned());
         let (Some(key), Some(exe)) = (key, exe) else {
-            self.message = "It could not be added. The history file cannot be used now.".into();
+            self.message = t!("It could not be added. The history file cannot be used now.").into();
             return;
         };
         self.setup = Some(Setup {
@@ -393,15 +433,15 @@ impl AiPanel {
     }
 
     fn draw_client(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, c: &Client, t: &Theme) -> f32 {
-        let name = clean(&c.name, 60);
+        let name = client_name(&c.name);
         let state = match c.state {
-            ClientState::New => "Has not come yet",
-            ClientState::Asked => "Waits for your answer",
-            ClientState::Allowed => "May look",
-            ClientState::Refused => "Not allowed",
+            ClientState::New => t!("Has not come yet"),
+            ClientState::Asked => t!("Waits for your answer"),
+            ClientState::Allowed => t!("May look"),
+            ClientState::Refused => t!("Not allowed"),
         };
         let mut end = r.x + r.w + 8.0;
-        for (part, label) in [(2, "Remove"), (1, "Decide")] {
+        for (part, label) in [(2, t!("Remove")), (1, t!("Decide"))] {
             if part == 1 && c.state != ClientState::Asked {
                 continue;
             }
@@ -433,15 +473,15 @@ impl AiPanel {
         if let Some(path) = &c.path {
             more.push(clean(path, 1000));
             more.push(match &c.signer {
-                Some(by) => format!("Signed by {}", clean(by, 100)),
-                None => "No valid signature".into(),
+                Some(by) => tf!("Signed by {name}", name = clean(by, 100)),
+                None => t!("No valid signature").into(),
             });
         }
         if let Some(last) = c.last {
-            more.push(format!("Last time: {}", when(&self.clock, last)));
+            more.push(tf!("Last time: {time}", time = when(&self.clock, last)));
         }
         if c.state == ClientState::Refused {
-            more.push("To allow it after all, remove it and add it again.".into());
+            more.push(t!("To allow it after all, remove it and add it again.").into());
         }
         let more = more.join("\n");
         let mut y = r.y + 28.0;
@@ -466,25 +506,33 @@ impl AiPanel {
             SMALL,
             Some(t.text),
         );
-        let name = format!("Text to copy: {}", s.text);
+        let name = format!("{}: {}", t!("Text to copy"), s.text);
         ui.add(Widget::new(SETUP, Role::Text, ground, name));
         let mut y = y + h + 10.0;
-        let label = if s.copied { "Copied" } else { "Copy" };
-        let copy_w = kit::button_width(g, "Copied");
+        let label = if s.copied { t!("Copied") } else { t!("Copy") };
+        // It does not get narrower or wider when it is used.
+        let copy_w = f32::max(
+            kit::button_width(g, t!("Copied")),
+            kit::button_width(g, t!("Copy")),
+        );
         let at = rect(r.x, y, copy_w, 32.0);
         kit::button(g, ui, COPY, at, label, Look::Main, true, t);
-        let done_w = kit::button_width(g, "Done");
+        let done = t!("Done");
+        let done_w = kit::button_width(g, done);
         let at = rect(r.x + copy_w + 8.0, y, done_w, 32.0);
-        kit::button(g, ui, CLOSE, at, "Done", Look::Plain, true, t);
+        kit::button(g, ui, CLOSE, at, done, Look::Plain, true, t);
         y += 32.0 + 10.0;
-        let mut text = String::from(
+        let mut text = String::from(t!(
             "The text has the key for this AI: it is shown only now, and stays out of the clipboard \
              history. Then ask the AI to look at your PC. When it comes for the first time, Alerts \
-             asks you whether it may.",
-        );
+             asks you whether it may."
+        ));
         if !setup::installed() {
-            text += "\n\nThis copy of Task Control is not installed. If you install or move it, \
-                     the path in the text has to be changed too.";
+            text += "\n\n";
+            text += t!(
+                "This copy of Task Control is not installed. If you install or move it, the path \
+                 in the text has to be changed too."
+            );
         }
         Self::say(
             g,
@@ -502,7 +550,9 @@ impl AiPanel {
         for (i, a) in self.log.iter().take(n).enumerate() {
             let time = when(&self.clock, a.t);
             let what = ASKS.get(usize::from(a.ask));
-            let mut text = what.copied().unwrap_or("Something else").to_string();
+            let mut text = what
+                .map_or(t!("Something else"), |w| lang::get(w))
+                .to_string();
             let app = a.about.strip_prefix("app-").and_then(|n| n.parse().ok());
             let app = app.and_then(|app| lock(&self.shared.apps).meta(app).map(|m| m.name.clone()));
             let about = app.unwrap_or_else(|| clean(&a.about, 60));
@@ -521,14 +571,18 @@ impl AiPanel {
             let at = rect(r.x + 132.0, y, (r.w - 132.0 - end_w - 12.0).max(0.0), 24.0);
             g.text(&text, at, SMALL, t.text, Align::Left);
             let who = self.clients.iter().find(|c| c.id == a.client);
-            let who = who.map_or("An AI you removed".into(), |c| clean(&c.name, 60));
+            let who = who.map_or(t!("An AI you removed").into(), |c| client_name(&c.name));
             let row = rect(r.x, y, r.w, 24.0);
             let spoken = format!("{time}, {who}: {text}, {end}");
             ui.add(Widget::new(LOG + i as u32, Role::Text, row, spoken));
             y += 24.0;
         }
         if self.log.len() > FEW {
-            let label = if self.more { "Show less" } else { "Show more" };
+            let label = if self.more {
+                t!("Show less")
+            } else {
+                t!("Show more")
+            };
             let w = parts::plain_width(g, label);
             let at = rect(r.x - 8.0, y + 2.0, w, 28.0);
             parts::plain(g, ui, MORE, at, label, None, label, t);
@@ -555,28 +609,34 @@ impl AiPanel {
             kit::heading(g, ui, id, rect(r.x, y, r.w, 20.0), text, t);
             y + 24.0
         };
-        let text = "Claude or another AI can look at this PC through Task Control and flag what \
-                    seems wrong. It can change nothing here. Only you decide what happens.";
+        let text = t!(
+            "Claude or another AI can look at this PC through Task Control and flag what \
+                    seems wrong. It can change nothing here. Only you decide what happens."
+        );
         let mut y = Self::say(g, ui, INTRO, (at(r.y + 12.0), TEXT, false), text, t) + 16.0;
 
-        y = head(g, ui, SEES_HEAD, y, "What it can see");
-        let text = "Your apps, who made them, where they lie and what they use. What starts with \
+        y = head(g, ui, SEES_HEAD, y, t!("What it can see"));
+        let text = t!(
+            "Your apps, who made them, where they lie and what they use. What starts with \
                     Windows, services and drivers, events, and open connections with the addresses \
                     they lead to. When your hosts file changes: how many lines, and the names of \
                     the websites and computers in them.\nNothing else that is in your files, and \
-                    never your windows or what you type. Your user name is taken out of paths.";
+                    never your windows or what you type. Your user name is taken out of paths."
+        );
         y = Self::say(g, ui, SEES, (at(y), SMALL, false), text, t) + 16.0;
 
-        y = head(g, ui, KNOW_HEAD, y, "Good to know");
-        let text = "What it reads goes to the company that runs the AI.\nAn AI that can use a \
-                    terminal can still change this PC there. Task Control cannot stop that.";
+        y = head(g, ui, KNOW_HEAD, y, t!("Good to know"));
+        let text = t!(
+            "What it reads goes to the company that runs the AI.\nAn AI that can use a \
+                    terminal can still change this PC there. Task Control cannot stop that."
+        );
         y = Self::say(g, ui, KNOW, (at(y), SMALL, false), text, t) + 14.0;
 
         for (id, name, is, usable) in [
-            (SWITCH, "Let my AI look at this PC", on, true),
+            (SWITCH, t!("Let my AI look at this PC"), on, true),
             (
                 COMMANDS,
-                "Show it command lines too",
+                t!("Show it command lines too"),
                 self.commands_on(),
                 on,
             ),
@@ -589,13 +649,13 @@ impl AiPanel {
             g.text(name, words, NAME, t.text, Align::Left);
             kit::switch(g, ui, id, band, name, is, true, t);
             y += 36.0;
-            let trouble = lock(&self.shared.ai_access).trouble();
+            let trouble = trouble(*lock(&self.shared.ai_access));
             if let (SWITCH, true, Some(text)) = (id, on, trouble) {
                 y = Self::say(g, ui, TROUBLE, (at(y), NAME, false), text, t) + 8.0;
             }
         }
         if on {
-            let text = "How each program was started. That can hold passwords.";
+            let text = t!("How each program was started. That can hold passwords.");
             let place = rect(r.x, y - 4.0, r.w - 52.0, 0.0);
             y = Self::say(g, ui, COMMANDS_TEXT, (place, SMALL, true), text, t);
         }
@@ -604,19 +664,20 @@ impl AiPanel {
         }
 
         if !self.clients.is_empty() {
-            y = head(g, ui, MINE_HEAD, y + GAP, "Your AIs");
+            y = head(g, ui, MINE_HEAD, y + GAP, t!("Your AIs"));
             for c in &self.clients {
                 y = self.draw_client(g, ui, at(y), c, t);
             }
             y -= 12.0;
         }
         if on {
-            y = head(g, ui, ADD_HEAD, y + GAP, "Add an AI");
+            y = head(g, ui, ADD_HEAD, y + GAP, t!("Add an AI"));
             if let Some(setup) = &self.setup {
                 y = self.draw_setup(g, ui, at(y), setup, t);
             } else {
                 let mut x = r.x;
                 for (i, (_, name)) in KINDS.iter().enumerate() {
+                    let name = lang::get(name);
                     let w = kit::button_width(g, name);
                     if x > r.x && x + w > r.x + r.w {
                         (x, y) = (r.x, y + 40.0);
@@ -625,20 +686,21 @@ impl AiPanel {
                     let free = self.adding.is_none();
                     kit::button(g, ui, id, at, name, Look::Plain, free, t);
                     if let Some(w) = ui.widgets.last_mut() {
-                        w.name = format!("Add {name}");
+                        w.name = tf!("Add {name}", name = name);
                     }
                     x += w + 8.0;
                 }
-                let text = "You get a short text to put into its settings.";
+                let text = t!("You get a short text to put into its settings.");
                 y = Self::say(g, ui, ADD_TEXT, (at(y + 44.0), SMALL, true), text, t);
             }
         }
         if !self.log.is_empty() {
-            y = head(g, ui, LOG_HEAD, y + GAP, "What it asked");
+            y = head(g, ui, LOG_HEAD, y + GAP, t!("What it asked"));
             y = self.draw_log(g, ui, at(y), t);
         }
         if self.failed && !self.loaded {
-            let text = "Which AIs are added cannot be read now: the history file cannot be used.";
+            let text =
+                t!("Which AIs are added cannot be read now: the history file cannot be used.");
             y = Self::say(g, ui, NOTE + 0x40, (at(y + GAP), SMALL, true), text, t);
         }
         self.height = y + 16.0 - r.y;
@@ -717,7 +779,7 @@ impl Screen for AiPanel {
                 true => TitleIcon::Back(BACK),
                 false => TitleIcon::Icon("user"),
             },
-            text: "Your AI".into(),
+            text: t!("Your AI").into(),
         }
     }
 

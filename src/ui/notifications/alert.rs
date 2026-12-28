@@ -3,6 +3,7 @@
 use crate::ai::{About, FlagState};
 use crate::alerts::{Act, Alert, Cause};
 use crate::apps::clean;
+use crate::lang;
 use crate::model::Measure;
 use crate::recorder::lock;
 use crate::ui::actions::{self, Verb};
@@ -70,47 +71,49 @@ const SHORT: usize = 24;
 /// need another one to make sense.
 pub(super) fn label(act: Act, cause: Cause) -> &'static str {
     match (act, cause) {
-        (Act::End, _) => "End",
-        (Act::Restart, _) => "End and open again",
-        (Act::Open, _) => "Open again",
-        (Act::LowerPriority, _) => "Lower priority",
-        (Act::Disable, _) => "Disable",
-        (Act::Block, _) => "Block network",
-        (Act::SetLimit, _) => "Set the limit",
-        (Act::Storage, _) => "Show what is large",
-        (Act::Details, Cause::DiskHealth | Cause::DiskFull) => "Show the disk",
-        (Act::Details, _) => "Details",
-        (Act::Later, Cause::NotResponding) => "Wait",
-        (Act::Later, _) => "Later",
-        (Act::Normal, Cause::Unsafe) => "Keep",
-        (Act::Normal, Cause::Restarted) => "OK",
+        (Act::End, _) => t!("End", "verb"),
+        (Act::Restart, _) => t!("End and open again"),
+        (Act::Open, _) => t!("Open again"),
+        (Act::LowerPriority, _) => t!("Lower priority", "verb"),
+        (Act::Disable, _) => t!("Disable"),
+        (Act::Block, _) => t!("Block network"),
+        (Act::SetLimit, _) => t!("Set the limit"),
+        (Act::Storage, _) => t!("Show what is large"),
+        (Act::Details, Cause::DiskHealth | Cause::DiskFull) => t!("Show the disk"),
+        (Act::Details, _) => t!("Details"),
+        (Act::Later, Cause::NotResponding) => t!("Wait", "verb"),
+        (Act::Later, _) => t!("Later"),
+        (Act::Normal, Cause::Unsafe) => t!("Keep", "verb"),
+        (Act::Normal, Cause::Restarted) => t!("OK"),
         (Act::Normal, Cause::Crash | Cause::DiskFull | Cause::DiskHealth | Cause::Stutter) => {
-            "Don't tell me again"
+            t!("Don't tell me again")
         }
-        (Act::Normal, _) => "It is normal",
+        (Act::Normal, _) => t!("It is normal"),
     }
 }
 
 /// What follows a click, in a few words.
 fn follows(act: Act, cause: Cause) -> &'static str {
     match (act, cause) {
-        (Act::End, _) => "End closes it. Work that is not saved there is lost.",
+        (Act::End, _) => t!("End closes it. Work that is not saved there is lost."),
         (Act::Restart, _) => {
-            "It is closed and started again. Work that is not saved there is lost."
+            t!("It is closed and started again. Work that is not saved there is lost.")
         }
-        (Act::Open, _) => "It is started again, as from the Start menu.",
-        (Act::LowerPriority, _) => "With a lower priority other programs go first.",
-        (Act::Disable, _) => "Disabled, it cannot start until you enable it again.",
-        (Act::Block, _) => "Blocked, it cannot use the network until you allow it again.",
-        (Act::Storage, _) => "Windows shows what takes the space. Nothing is deleted.",
+        (Act::Open, _) => t!("It is started again, as from the Start menu."),
+        (Act::LowerPriority, _) => t!("With a lower priority other programs go first."),
+        (Act::Disable, _) => t!("Disabled, it cannot start until you enable it again."),
+        (Act::Block, _) => t!("Blocked, it cannot use the network until you allow it again."),
+        (Act::Storage, _) => t!("Windows shows what takes the space. Nothing is deleted."),
         (Act::Later, Cause::NotResponding) => {
-            "Wait gives it time: many programs come back by themselves."
+            t!("Wait gives it time: many programs come back by themselves.")
         }
-        (Act::Later, _) => "Later puts it aside, without another reminder.",
-        (Act::Normal, Cause::Unsafe) => "Keep leaves it alone and remembers that for this file.",
+        (Act::Later, _) => t!("Later puts it aside, without another reminder."),
+        (Act::Normal, Cause::Unsafe) => {
+            t!("Keep leaves it alone and remembers that for this file.")
+        }
         (Act::Normal, Cause::Restarted) => "",
         (Act::Normal, Cause::Crash | Cause::DiskFull | Cause::DiskHealth | Cause::Stutter) => "",
-        (Act::Normal, _) => "With \"It is normal\" you are not told about this again.",
+        (Act::Normal, _) => t!("With \"It is normal\" you are not told about this again."),
         (Act::SetLimit | Act::Details, _) => "",
     }
 }
@@ -156,27 +159,29 @@ pub(super) fn outcome(a: &Alert) -> &'static str {
     match (a.state, a.done) {
         (FlagState::Waiting | FlagState::Later, _) => "",
         (FlagState::Kept, _) => match a.cause {
-            Cause::Restarted => "Seen",
-            Cause::Unsafe => "Kept",
-            Cause::Crash | Cause::DiskFull | Cause::DiskHealth | Cause::Stutter => "Not told again",
-            _ => "Normal",
+            Cause::Restarted => t!("Seen"),
+            Cause::Unsafe => t!("Kept"),
+            Cause::Crash | Cause::DiskFull | Cause::DiskHealth | Cause::Stutter => {
+                t!("Not told again")
+            }
+            _ => t!("Normal"),
         },
-        (FlagState::Acted, Some(Act::End)) => "Ended",
-        (FlagState::Acted, Some(Act::Restart)) => "Reopened",
-        (FlagState::Acted, Some(Act::Open)) => "Opened again",
-        (FlagState::Acted, Some(Act::LowerPriority)) => "Lower priority",
-        (FlagState::Acted, Some(Act::Disable)) => "Disabled",
-        (FlagState::Acted, Some(Act::Block)) => "Network blocked",
-        (FlagState::Acted, _) => "Seen",
+        (FlagState::Acted, Some(Act::End)) => t!("Ended"),
+        (FlagState::Acted, Some(Act::Restart)) => t!("Reopened"),
+        (FlagState::Acted, Some(Act::Open)) => t!("Opened again"),
+        (FlagState::Acted, Some(Act::LowerPriority)) => t!("Lower priority", "state"),
+        (FlagState::Acted, Some(Act::Disable)) => t!("Disabled"),
+        (FlagState::Acted, Some(Act::Block)) => t!("Network blocked"),
+        (FlagState::Acted, _) => t!("Seen"),
     }
 }
 
 /// The same right after the click, with what follows from it.
 pub(super) fn settled(a: &Alert) -> &'static str {
     match (a.state, a.cause) {
-        (FlagState::Later, Cause::NotResponding) => "You give it time",
-        (FlagState::Later, _) => "Put aside",
-        (FlagState::Kept, _) => "You will not be told again",
+        (FlagState::Later, Cause::NotResponding) => t!("You give it time"),
+        (FlagState::Later, _) => t!("Put aside"),
+        (FlagState::Kept, _) => t!("You will not be told again"),
         _ => outcome(a),
     }
 }
@@ -223,6 +228,7 @@ pub(super) fn on_of(id: u32) -> Option<On> {
 /// "for 3 min", of what goes on.
 pub(super) fn lasting(a: &Alert, now: i64) -> String {
     match (now - a.first).max(0) {
+        // lang: no
         s @ ..60 => format!("{s} s"),
         s @ 60..3600 => format!("{} min", s / 60),
         s => format!("{} h", s / 3600),
@@ -240,7 +246,7 @@ impl Notifications {
         Button {
             id: button_id(a.id, on),
             label: label.into(),
-            name: format!("{label}: {}", a.name),
+            name: format!("{label}: {}", a.who()),
             enabled: true,
             main: false,
         }
@@ -249,20 +255,20 @@ impl Notifications {
     /// For a game that stuttered: what leads on, in place of its own details.
     fn leads_on(&self, a: &Alert) -> Button {
         if !a.explained() {
-            return self.alert_button(a, On::Check, "Find the driver");
+            return self.alert_button(a, On::Check, t!("Find the driver"));
         }
         let apps = lock(&self.shared.apps);
         let Some(app) = blamed(a).and_then(|app| apps.meta(app)) else {
             // What helps against the heat, or a full memory, is said already.
-            return self.alert_button(a, On::Act(Act::Details), "Details");
+            return self.alert_button(a, On::Act(Act::Details), t!("Details"));
         };
         let mut short = clean(&app.name, SHORT);
         if short.len() < app.name.len() {
             short.push('\u{2026}');
         }
         Button {
-            label: format!("Show {short}").into(),
-            name: format!("Show {}: {}", app.name, a.name),
+            label: tf!("Show {name}", name = short).into(),
+            name: format!("{}: {}", tf!("Show {name}", name = app.name), a.name),
             ..self.alert_button(a, On::Blamed, "")
         }
     }
@@ -273,12 +279,12 @@ impl Notifications {
         let back_again = a.cause == Cause::Crash && self.runs(a.app);
         if !decided && passes(a.cause) && !a.live {
             let since = when(&self.clock, a.last);
-            out.push(Part::Over(format!(
-                "Over since {}. Nothing needs to be done.",
-                lower(&since)
+            out.push(Part::Over(tf!(
+                "Over since {time}. Nothing needs to be done.",
+                time = lower(&since)
             )));
         } else if !decided && back_again {
-            out.push(Part::Over("It is running again.".into()));
+            out.push(Part::Over(t!("It is running again.").into()));
         }
         if decided {
             self.taken_back(a, &mut out);
@@ -289,22 +295,19 @@ impl Notifications {
         let picture = Picture::of(a, pts.map(|p| &p.1[..]), unix_now());
         let seen = picture.is_some();
         out.extend(picture.map(Part::Picture));
-        let mut facts = a.facts.clone();
+        let mut facts: Vec<Part> = a.facts.iter().map(stored).collect();
         if a.count > 1 {
             let first = lower(&when(&self.clock, a.first));
-            facts.push(("Times".into(), format!("{}, the first {first}", a.count)));
+            let text = tf!("{n}, the first {time}", n = a.count, time = first);
+            facts.push(fact(t!("Times", "how often"), text, None));
         }
         if let (Cause::Unsafe, Some(path)) = (a.cause, &a.path) {
-            facts.push(("File".into(), clean(path, PATH_MAX)));
+            facts.push(fact(t!("File"), clean(path, PATH_MAX), None));
         }
         if !facts.is_empty() && !seen {
             out.push(Part::Space(12.0));
         }
-        out.extend(
-            facts
-                .into_iter()
-                .map(|(name, text)| fact(&name, text, None)),
-        );
+        out.extend(facts);
         self.links(a, &mut out);
         out
     }
@@ -312,17 +315,17 @@ impl Notifications {
     fn links(&self, a: &Alert, out: &mut Vec<Part>) {
         let mut all = Vec::new();
         if a.app.is_some() && a.live && a.cause == Cause::NotResponding {
-            all.push(self.alert_button(a, On::Waits, crate::ui::details::QUESTION));
+            all.push(self.alert_button(a, On::Waits, lang::get(crate::ui::details::QUESTION)));
         }
         if a.app.is_some() {
-            all.push(self.alert_button(a, On::App, "App details"));
-            all.push(self.alert_button(a, On::Events, "Its events"));
+            all.push(self.alert_button(a, On::App, t!("App details")));
+            all.push(self.alert_button(a, On::Events, t!("Its events")));
         }
         // What a drive reports and what is new on the PC is not seen there.
         let seen =
             passes(a.cause) || matches!(a.cause, Cause::Crash | Cause::Restarted | Cause::Stutter);
         if seen {
-            all.push(self.alert_button(a, On::Graph, "That time on the graph"));
+            all.push(self.alert_button(a, On::Graph, t!("That time on the graph")));
         }
         if all.is_empty() {
             return;
@@ -339,7 +342,7 @@ impl Notifications {
             && (passes(a.cause)
                 || matches!(a.cause, Cause::Crash | Cause::Restarted | Cause::Stutter));
         if past {
-            leave.push(self.alert_button(a, On::Fine, "OK"));
+            leave.push(self.alert_button(a, On::Fine, t!("OK")));
         }
         for what in a.acts() {
             if what == Act::Open && back_again {
@@ -360,13 +363,13 @@ impl Notifications {
             };
             let why = match (verb(what), a.app) {
                 (Some(verb), Some(app)) => actions::why_not(&self.shared, app, verb),
-                (Some(_), None) => Some("The app is not known".into()),
+                (Some(_), None) => Some(t!("The app is not known").into()),
                 _ => None,
             };
             let follows = follows(what, a.cause);
             if let Some(why) = why {
                 b.enabled = false;
-                b.name = format!("{}, not possible: {why}", b.name);
+                b.name = tf!("{button}, not possible: {why}", button = b.name, why = why);
                 words.push(format!("{}: {why}.", b.label));
             } else if !follows.is_empty() && words.len() < 2 {
                 words.push(follows.into());
@@ -403,17 +406,17 @@ impl Notifications {
         let mut all = Vec::new();
         if let Some(undo) = self.undo(a) {
             let label = match undo {
-                Verb::Enable => "Enable",
-                Verb::Unblock => "Allow network",
-                _ => "Usual priority",
+                Verb::Enable => t!("Enable"),
+                Verb::Unblock => t!("Allow network"),
+                _ => t!("Usual priority"),
             };
             all.push(self.alert_button(a, On::Undo, label));
         }
-        all.push(self.alert_button(a, On::Again, "Decide again"));
+        all.push(self.alert_button(a, On::Again, t!("Decide again")));
         out.push(Part::Buttons(vec![all], Line::Full));
         let hint = match (a.state, a.cause) {
-            (FlagState::Kept, Cause::Unsafe) => "You are not asked about this file again.",
-            (FlagState::Kept, _) => "You are not told about this again for this app.",
+            (FlagState::Kept, Cause::Unsafe) => t!("You are not asked about this file again."),
+            (FlagState::Kept, _) => t!("You are not told about this again for this app."),
             _ => "",
         };
         if !hint.is_empty() && a.app.is_some() {
@@ -514,19 +517,28 @@ impl Notifications {
     }
 }
 
+/// A fact as it was stored, in the language of the user.
+fn stored((name, text): &(String, String)) -> Part {
+    let line = format!("{name}: {text}");
+    match lang::stored(&line).split_once(": ") {
+        Some((name, text)) => fact(name, text, None),
+        None => fact(name, text, None),
+    }
+}
+
 /// The app that was busy when the game stuttered.
 fn blamed(a: &Alert) -> Option<u32> {
     let app = a.usual.filter(|_| a.cause == Cause::Stutter)?;
     u32::try_from(app).ok()
 }
 
-/// `today, 14:30`, inside a sentence. Names of months stay as they are.
+/// `today, 14:30` for what `when` has given, inside a sentence. Names of months stay as they are:
+/// only a date has a number in it.
 pub(super) fn lower(when: &str) -> String {
-    match when
-        .strip_prefix("Today")
-        .or(when.strip_prefix("Yesterday"))
-    {
-        Some(rest) => format!("{}{rest}", when[..when.len() - rest.len()].to_lowercase()),
-        None => when.into(),
+    match when.split_once(", ") {
+        Some((day, time)) if !day.contains(char::is_numeric) => {
+            format!("{}, {time}", day.to_lowercase())
+        }
+        _ => when.into(),
     }
 }

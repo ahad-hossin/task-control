@@ -1,7 +1,0 @@
-src/ui/ai_panel.rs
-src/ui/notifications.rs
-src/ui/notifications/alert.rs
-src/ui/notifications/flag.rs
-src/ui/notifications/foot.rs
-src/ui/notifications/part.rs
-src/ui/notifications/picture.rs

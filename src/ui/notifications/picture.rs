@@ -118,7 +118,7 @@ impl Picture {
             .and_then(|p| graph::time_range(p, STEP))
             .unwrap_or(range(a, now));
         let end = match a.live {
-            true => "Now".into(),
+            true => t!("Now").into(),
             false => fmt::axis_time(to, to - from),
         };
         Some(Picture {
@@ -134,11 +134,11 @@ impl Picture {
 
     fn caption(&self) -> &'static str {
         match self.measure {
-            Measure::Mem => "Memory",
-            Measure::Disk => "Written to disk",
-            Measure::Net => "Sent to the network",
-            Measure::Temp => "Temperature",
-            _ => "Processor",
+            Measure::Mem => t!("Memory"),
+            Measure::Disk => t!("Written to disk"),
+            Measure::Net => t!("Sent to the network"),
+            Measure::Temp => t!("Temperature"),
+            _ => t!("Processor"),
         }
     }
 
@@ -147,28 +147,30 @@ impl Picture {
         let v = text(self.measure, v);
         match self.measure {
             // What it is compared with is no habit.
-            Measure::Temp => format!("Limit {v}"),
+            Measure::Temp => tf!("Limit {value}", value = v),
             // As it was before it began to grow.
-            Measure::Mem => format!("Before {v}"),
+            Measure::Mem => tf!("Before {value}", value = v),
             // The most there was in 14 days.
-            _ => format!("Usually up to {v}"),
+            _ => tf!("Usually up to {value}", value = v),
         }
     }
 
     fn spoken(&self) -> String {
-        let mut all = self.caption().to_string();
-        if let Some(v) = self.value {
-            let when = if self.live { "now" } else { "at most" };
-            all += &format!(", {when} {}", text(self.measure, v));
-        }
+        let name = self.caption();
+        let mut all = match self.value.map(|v| text(self.measure, v)) {
+            Some(v) if self.live => tf!("{name}, now {value}", name = name, value = v),
+            Some(v) => tf!("{name}, at most {value}", name = name, value = v),
+            None => name.into(),
+        };
         if let Some(v) = self.usual {
-            all += &format!(". {}", self.usually(v));
+            all = format!("{all}. {}", self.usually(v));
         }
-        format!(
-            "{all}. From {} to {}",
-            self.times.0,
-            self.times.1.to_lowercase()
-        )
+        let times = tf!(
+            "From {start} to {end}",
+            start = self.times.0,
+            end = self.times.1.to_lowercase()
+        );
+        format!("{all}. {times}")
     }
 
     pub fn draw(&self, g: &mut Gfx, ui: &mut Ui, id: u32, r: Rect, t: &Theme) {
@@ -179,7 +181,7 @@ impl Picture {
         let Some(pts) = &self.pts else {
             let at = rect(plot.x, plot.y, plot.w, plot.h);
             g.text(
-                "Reading\u{2026}",
+                t!("Reading\u{2026}"),
                 at,
                 SMALL,
                 t.text_secondary,

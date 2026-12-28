@@ -1225,6 +1225,19 @@ fn each_alert_is_told_once_and_the_worst_of_several() {
 }
 
 #[test]
+fn only_words_for_a_day_get_small_letters_in_a_sentence() {
+    for (when, inside) in [
+        ("Today, 14:30", "today, 14:30"),
+        ("Gestern, 14:30", "gestern, 14:30"),
+        ("Dec 26, 14:30", "Dec 26, 14:30"),
+        ("26. Dez, 14:30", "26. Dez, 14:30"),
+        ("2025-12-26, 14:30", "2025-12-26, 14:30"),
+    ] {
+        assert_eq!(alert::lower(when), inside);
+    }
+}
+
+#[test]
 fn the_calm_page_says_only_what_is_known() {
     let now = 1_800_000_000;
     let week = |since, crashes, hangs| {
