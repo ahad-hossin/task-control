@@ -24,9 +24,11 @@ use windows::Win32::System::Diagnostics::Etw::{
 use crate::etw::{self, session_guid, session_name, Source, Trace};
 use crate::events::{self, Event, Kind, Who};
 use crate::facts::{self, Facts, Sign};
+use crate::lang;
 use crate::recorder::{join_within, lock, Shared};
 use crate::setup::plain;
 use crate::system::services;
+use crate::ui::fmt;
 
 // The crate's function sits behind a feature that is not enabled, for this one call.
 windows::core::link!("kernel32.dll" "system" fn QueryPerformanceFrequency(freq: *mut i64) -> i32);
@@ -78,12 +80,12 @@ pub struct Found {
 // ----- Words -----
 
 fn ms(us: u32) -> String {
-    format!("{:.1} ms", f64::from(us) / 1000.0)
+    format!("{} ms", fmt::decimal(f64::from(us) / 1000.0, 1)) // lang: no
 }
 
 /// Parts of Windows through which the drivers of others work, by file name without its end.
 const SHARED: [(&str, &str); 16] = [
-    ("acpi", "This part of Windows handles power and temperature. The cause may be the BIOS of the PC."),
+    ("acpi", n!("This part of Windows handles power and temperature. The cause may be the BIOS of the PC.")),
     ("dxgkrnl", GRAPHICS),
     ("dxgmms2", GRAPHICS),
     ("hdaudbus", SOUND),
@@ -91,61 +93,61 @@ const SHARED: [(&str, &str); 16] = [
     ("ndis", NETWORK),
     ("netio", NETWORK),
     ("tcpip", NETWORK),
-    ("ntoskrnl", "This is Windows itself. The cause may be a driver it worked for."),
-    ("storport", "This part of Windows handles disks. The cause may be the driver of a disk or its controller."),
-    ("storahci", "This part of Windows handles disks. The cause may be a disk or its cable."),
-    ("stornvme", "This part of Windows handles disks. The cause may be a disk."),
+    ("ntoskrnl", n!("This is Windows itself. The cause may be a driver it worked for.")),
+    ("storport", n!("This part of Windows handles disks. The cause may be the driver of a disk or its controller.")),
+    ("storahci", n!("This part of Windows handles disks. The cause may be a disk or its cable.")),
+    ("stornvme", n!("This part of Windows handles disks. The cause may be a disk.")),
     ("usbhub3", USB),
     ("usbport", USB),
     ("usbxhci", USB),
-    ("wdf01000", "Many drivers work through this part of Windows. The cause may be one of them."),
+    ("wdf01000", n!("Many drivers work through this part of Windows. The cause may be one of them.")),
 ];
 const GRAPHICS: &str =
-    "This part of Windows handles graphics. The cause may be the driver of the graphics card.";
+    n!("This part of Windows handles graphics. The cause may be the driver of the graphics card.");
 const SOUND: &str =
-    "This part of Windows handles sound. The cause may be the driver of a sound device.";
-const NETWORK: &str =
-    "This part of Windows handles the network. The cause may be the driver of the network adapter.";
-const USB: &str = "This part of Windows handles USB. The cause may be a USB device or its driver.";
+    n!("This part of Windows handles sound. The cause may be the driver of a sound device.");
+const NETWORK: &str = n!(
+    "This part of Windows handles the network. The cause may be the driver of the network adapter."
+);
+const USB: &str =
+    n!("This part of Windows handles USB. The cause may be a USB device or its driver.");
 
 impl Driver {
     /// "nvlddmkm.sys (NVIDIA Corporation)"
     pub fn name(&self) -> String {
         match (self.file.is_empty(), self.maker.is_empty()) {
-            (true, _) => "A driver that could not be named".into(),
+            (true, _) => t!("A driver that could not be named").into(),
             (_, true) => self.file.clone(),
             _ => format!("{} ({})", self.file, self.maker),
         }
     }
 
     pub fn words(&self) -> String {
-        let name = self.name();
-        match self.long {
-            1 => format!(
-                "{name} held up a processor once, for {}",
-                ms(self.longest_us)
-            ),
-            n => format!(
-                "{name} held up a processor {n} times, for up to {}",
-                ms(self.longest_us)
-            ),
-        }
+        tn!(
+            n = self.long,
+            "{driver} held up a processor once, for {time}",
+            "{driver} held up a processor {n} times, for up to {time}",
+            driver = self.name(),
+            time = ms(self.longest_us)
+        )
     }
 
     /// The same for a list.
     fn line(&self) -> String {
-        let times = match self.long {
-            1 => "once".into(),
-            n => format!("{n} times"),
-        };
-        format!("{}: {times}, up to {}", self.name(), ms(self.longest_us))
+        tn!(
+            n = self.long,
+            "{driver}: once, up to {time}",
+            "{driver}: {n} times, up to {time}",
+            driver = self.name(),
+            time = ms(self.longest_us)
+        )
     }
 
     /// What has to be known before this driver is taken for the cause. Empty: nothing.
     pub fn note(&self) -> &'static str {
         let stem = self.file.rsplit_once('.').map_or(&*self.file, |f| f.0);
         let known = SHARED.iter().find(|s| s.0.eq_ignore_ascii_case(stem));
-        known.map_or("", |s| s.1)
+        known.map_or("", |s| lang::get(s.1))
     }
 }
 
@@ -154,8 +156,11 @@ impl Found {
     pub fn title(&self) -> String {
         match (self.drivers.first(), self.lost) {
             (Some(d), _) => format!("{}.", d.words()),
-            (None, 0) => format!("No driver held up the PC in these {} seconds.", self.secs),
-            _ => "No driver was seen holding up the PC, but some moments are missing.".into(),
+            (None, 0) => tf!(
+                "No driver held up the PC in these {secs} seconds.",
+                secs = self.secs
+            ),
+            _ => t!("No driver was seen holding up the PC, but some moments are missing.").into(),
         }
     }
 
@@ -169,24 +174,30 @@ impl Found {
         let others = self.drivers.iter().skip(1);
         out.extend(others.map(Driver::line));
         if self.drivers.is_empty() {
-            let longest = ms(self.longest_us);
-            out.push(format!(
-                "The longest turn of a driver took {longest}. It is felt from about 1 ms on. If the PC \
-                 stutters at other times, check again while it does."
+            out.push(tf!(
+                "The longest turn of a driver took {time}. It is felt from about 1 ms on. If the PC \
+                 stutters at other times, check again while it does.",
+                time = ms(self.longest_us)
             ));
         } else if self.drivers[0].long < 3 {
             out.push(
-                "That is rare, so it need not be what you notice. Check again while it stutters."
+                t!("That is rare, so it need not be what you notice. Check again while it stutters.")
                     .into(),
             );
         }
         if self.lost > 0 && !self.drivers.is_empty() {
-            out.push("Some moments are missing: there was too much to count.".into());
+            out.push(t!("Some moments are missing: there was too much to count.").into());
         }
         out
     }
 
+    /// For the history, so in English.
     fn event(&self) -> Event {
+        lang::english(|| self.event_now())
+    }
+
+    fn event_now(&self) -> Event {
+        // lang: no
         let subject = match self.drivers.first() {
             Some(d) => d.words(),
             None => self.title().trim_end_matches('.').into(),
@@ -504,7 +515,7 @@ pub fn start(s: &Arc<Shared>) -> bool {
             true
         }
         Err(e) => {
-            *state = State::Failed(format!("The check could not start. {e}"));
+            *state = State::Failed(tf!("The check could not start. {why}", why = e));
             false
         }
     }
@@ -514,7 +525,7 @@ pub fn start(s: &Arc<Shared>) -> bool {
 fn check(s: &Shared, ended: &AtomicBool, since: i64) -> Option<Result<Found, String>> {
     let before = modules();
     if before.is_empty() {
-        return Some(Err(NO_RIGHTS.into()));
+        return Some(Err(lang::get(NO_RIGHTS).into()));
     }
     let trace = match Trace::<Dpc>::start() {
         Ok(trace) => trace,
@@ -526,13 +537,14 @@ fn check(s: &Shared, ended: &AtomicBool, since: i64) -> Option<Result<Found, Str
             return None;
         }
         if !trace.is_running() {
-            return Some(Err("Another program ended the check.".into()));
+            return Some(Err(t!("Another program ended the check.").into()));
         }
         // Every driver seems to take long while the PC sleeps.
         if last.elapsed() > Duration::from_secs(5) {
-            return Some(Err(
-                "The PC was asleep or stood still during the check.".into()
-            ));
+            return Some(Err(t!(
+                "The PC was asleep or stood still during the check."
+            )
+            .into()));
         }
         last = Instant::now();
     }
@@ -540,23 +552,26 @@ fn check(s: &Shared, ended: &AtomicBool, since: i64) -> Option<Result<Found, Str
     let turns = std::mem::take(&mut *lock(&trace.extra().turns));
     drop(trace);
     if turns.by_routine.is_empty() {
-        return Some(Err("Windows reported nothing about its drivers.".into()));
+        return Some(Err(t!("Windows reported nothing about its drivers.").into()));
     }
     let all = by_driver(&turns, &before, &modules());
     Some(Ok(found(since, SECS, &all, lost, facts::read)))
 }
 
-const NO_RIGHTS: &str = "Task Control has to run as administrator for this.";
+const NO_RIGHTS: &str = n!("Task Control has to run as administrator for this.");
 
 fn why_not(e: windows::core::Error, running: &[String]) -> String {
     if e.code() == ERROR_ACCESS_DENIED.to_hresult() {
-        NO_RIGHTS.into()
+        lang::get(NO_RIGHTS).into()
     } else if e.code() == ERROR_NO_SYSTEM_RESOURCES.to_hresult() {
         let others = running.iter().filter(|n| !n.starts_with("TaskControl-"));
         let names = others.map(String::as_str).collect::<Vec<_>>().join(", ");
-        format!("Too many programs measure Windows at the same time. Close one of them. These run now: {names}.")
+        tf!(
+            "Too many programs measure Windows at the same time. Close one of them. These run now: {names}.",
+            names = names
+        )
     } else {
-        format!("The check could not start. {}", plain(e))
+        tf!("The check could not start. {why}", why = plain(e))
     }
 }
 

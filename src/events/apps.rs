@@ -1,4 +1,4 @@
-//! New and updated apps. E6.
+//! New and updated apps. E6. All texts here are stored, so they are English.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -65,7 +65,7 @@ fn detect(conn: &Connection, app: u32, new: &Facts, now: i64) -> rusqlite::Resul
             (Some(was), Some(is)) => was[..] != is[..],
             _ => old.size != i64::try_from(new.size).ok() || old.version != new.version,
         };
-        let lines = [("Old version", &old.version), ("New version", &new.version)];
+        let lines = [("Old version", &old.version), ("New version", &new.version)]; // lang: no
         let detail = lines.iter().filter(|(_, v)| !v.is_empty());
         let detail: Vec<_> = detail.map(|(l, v)| format!("{l}: {v}")).collect();
         let ev = || {
@@ -91,11 +91,11 @@ fn detect(conn: &Connection, app: u32, new: &Facts, now: i64) -> rusqlite::Resul
     }
 
     if let Some(before) = moved_from(conn, app, &old.path, new)? {
-        let detail = format!("From: {}\nTo: {}", folder(&before), folder(&old.path));
+        let detail = format!("From: {}\nTo: {}", folder(&before), folder(&old.path)); // lang: no
         let ev = event(Kind::AppUpdated, app, &old.path, new, detail, now);
         return Ok(Some(ev));
     }
-    let detail = format!("File: {}", old.path);
+    let detail = format!("File: {}", old.path); // lang: no
     let mut ev = event(Kind::NewApp, app, &old.path, new, detail, now);
     if ev.key != WINDOWS_FILES {
         if let Some(group) = flood(conn, app, &old.path, new, now)? {
@@ -118,10 +118,10 @@ fn file_name(path: &str) -> String {
 fn event(kind: Kind, app: u32, path: &str, new: &Facts, detail: String, now: i64) -> Event {
     let windows = format!("{}\\", windows_dir()).to_lowercase();
     let ours = new.sign == Sign::Valid
-        && new.signer.starts_with("Microsoft ")
+        && new.signer.starts_with("Microsoft ") // lang: no
         && path.to_lowercase().starts_with(&windows);
     let (key, subject, who) = match ours {
-        true => (WINDOWS_FILES.into(), "Files of Windows".into(), Who::Nobody),
+        true => (WINDOWS_FILES.into(), "Files of Windows".into(), Who::Nobody), // lang: no
         false => {
             let name = match new.name.is_empty() {
                 true => Path::new(path)

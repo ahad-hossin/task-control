@@ -30,6 +30,7 @@ use windows::Win32::System::Threading::{
 
 use super::{browsers, consent, store, system, winlog, Event, Kind, Who};
 use crate::alerts;
+use crate::lang;
 use crate::recorder::{join_within, Reply, Shared};
 
 /// Everything is armed and scanned again this often: new browser profiles, and what failed.
@@ -228,7 +229,7 @@ pub fn few(evs: Vec<Event>, title: &str) -> Vec<Event> {
         } else if !out.iter().any(|e| e.kind == kind && e.n > 0) {
             let mut lines: Vec<_> = new(kind).take(50).map(|e| e.subject.clone()).collect();
             if count > 50 {
-                lines.push(format!("And {} more", count - 50));
+                lines.push(format!("And {} more", count - 50)); // lang: no
             }
             out.push(Event {
                 t: new(kind).map(|e| e.t).min().unwrap_or(ev.t),
@@ -394,7 +395,8 @@ pub(super) fn start_with(
         .spawn(move || {
             // SAFETY: plain call on the current thread. Failing leaves the priority as it is.
             let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
-            let _ = run.all(sources);
+            // What it finds is stored.
+            let _ = lang::english(|| run.all(sources));
             #[cfg(test)]
             run.shared.hooks.report("events", run.wakes);
         });

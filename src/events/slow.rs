@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use super::{record, Event, Kind, Who};
 use crate::apps::clean;
+use crate::lang;
 use crate::model::{
     Entry, SysVals, A_CPU, A_DISK_R, A_DISK_W, A_GPU, A_MEM, D_DISK_ACT, D_TEMP, S_CPU, S_CPU_TEMP,
     S_DISK_ACT, S_DISK_R, S_DISK_W, S_MEM, S_MEM_TOTAL,
@@ -156,6 +157,7 @@ impl Measure {
     }
 
     fn detail(&self, shared: &Shared) -> String {
+        // lang: no
         let mut top: Vec<_> = self.used.iter().filter(|u| *u.1 > 0).collect();
         top.sort_unstable_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
         let percent = |v: u64| (v * 100 / self.total.max(1)).min(100);
@@ -213,6 +215,7 @@ impl Default for Slow {
     fn default() -> Slow {
         Slow {
             measures: [
+                // lang: no
                 Measure::new("cpu", "Processor", 9000, 8500),
                 Measure::new("mem", "Memory", 9000, 8500),
                 Measure::new("disk", "Disk", 9500, 9000),
@@ -225,7 +228,7 @@ impl Default for Slow {
 fn app_name(shared: &Shared, app: u32) -> String {
     let apps = lock(&shared.apps);
     let name = apps.meta(app).map(|m| clean(&m.name, 128));
-    name.unwrap_or_else(|| "Unknown app".into())
+    name.unwrap_or_else(|| "Unknown app".into()) // lang: no
 }
 
 fn most(cur: &[Entry], field: usize) -> Option<u32> {
@@ -332,7 +335,7 @@ impl Slow {
         }
         let mut values = Vec::new();
         if let Some(limit) = cpu {
-            let name = || Some("Processor".to_owned());
+            let name = || Some("Processor".to_owned()); // lang: no
             values.push((PROCESSOR, sys.v[S_CPU_TEMP], limit, name()));
         }
         if gpu.is_some() || disk.is_some() {
@@ -391,14 +394,18 @@ impl Slow {
                     record(shared, heat.event(sensor, Kind::TempHigh, since, t, 1));
                     if heat.notified.is_none_or(|n| t - n >= QUIET) {
                         heat.notified = Some(t);
-                        let mut text = format!(
-                            "{} is at {}.",
-                            heat.name,
-                            fmt::temp(value.unwrap_or(heat.highest))
-                        );
+                        let part = match sensor {
+                            PROCESSOR => t!("Processor"),
+                            _ => &heat.name,
+                        };
+                        let temp = fmt::temp(value.unwrap_or(heat.highest));
+                        // lang: max 120
+                        let mut text = tf!("{part} is at {temp}.", part = part, temp = temp);
                         if !heat.app.is_empty() {
-                            text += &format!(" {} uses it the most.", heat.app);
+                            let more = tf!("{app} uses it the most.", app = heat.app);
+                            text = format!("{text} {more}");
                         }
+
                         shared.notify(Notice::Say {
                             title: Kind::TempHigh.title().into(),
                             text,
@@ -428,11 +435,9 @@ impl Slow {
 
 impl Heat {
     fn event(&self, sensor: Sensor, kind: Kind, t: i64, until: i64, n: u32) -> Event {
-        let mut detail = format!(
-            "Highest: {}\nLimit: {}",
-            fmt::temp(self.highest),
-            fmt::temp(self.limit)
-        );
+        // lang: no
+        let temps = [self.highest, self.limit].map(|t| lang::english(|| fmt::temp(t)));
+        let mut detail = format!("Highest: {}\nLimit: {}", temps[0], temps[1]);
         if !self.app.is_empty() {
             detail += &format!("\nApp: {}", self.app);
         }

@@ -47,6 +47,7 @@ struct Log {
     query: &'static str,
 }
 
+// lang: no
 const APPLICATION: Log = Log {
     src: "log-app",
     name: "Application",
@@ -289,6 +290,7 @@ fn read(log: &Log, last: Mark, max: usize) -> Result<(Vec<Record>, Mark, bool)> 
 
 fn seek(all: &Evt, log: &Log, id: u64) -> Result<()> {
     let xml = HSTRING::from(format!(
+        // lang: no
         "<BookmarkList><Bookmark Channel='{}' RecordId='{id}' IsCurrent='true'/></BookmarkList>",
         log.name
     ));
@@ -504,7 +506,7 @@ fn events(records: &[Record], asked: &mut Option<Asked>, now: i64) -> Vec<Event>
                 kind,
                 who: Who::Nobody,
                 key: String::new(),
-                subject: "Windows".into(),
+                subject: "Windows".into(), // lang: no
                 detail,
                 n: 1,
             });
@@ -532,7 +534,7 @@ fn events(records: &[Record], asked: &mut Option<Asked>, now: i64) -> Vec<Event>
             13 => windows(Kind::Shutdown, answer(asked, t)),
             42 if off => windows(Kind::Shutdown, answer(asked, t)),
             42 if r.get("EffectiveState", None) == HIBERNATE => {
-                windows(Kind::Sleep, "Type: hibernation".into());
+                windows(Kind::Sleep, "Type: hibernation".into()); // lang: no
             }
             42 | 506 => windows(Kind::Sleep, String::new()),
             41 => windows(Kind::Unexpected, unexpected(r)),
@@ -570,6 +572,7 @@ fn crash(r: &Record, t: i64) -> Option<Event> {
     let subject = [file_name(path), name].map(|s| clean(s, MAX_NAME));
     let subject = subject.into_iter().find(|s| !s.is_empty())?;
     let full = path.contains('\\');
+    // lang: no
     let detail = if hang {
         lines(&[("File", path)])
     } else {
@@ -610,6 +613,7 @@ fn who_asked(r: &Record) -> String {
         "0x0" => "",
         _ => r.get("param3", Some(2)),
     };
+    // lang: no
     lines(&[
         ("Asked for by", file_name(program)),
         ("Type", r.get("param5", Some(4))),
@@ -623,6 +627,7 @@ fn unexpected(r: &Record) -> String {
     let set = |name| !matches!(r.get(name, None), "" | "0");
     let code = r.get("BugcheckCode", None).parse::<u32>().unwrap_or(0);
     let code = (code != 0).then(|| format!("0x{code:08X}"));
+    // lang: no
     let button = set("PowerButtonTimestamp").then_some("was held down");
     let sleep = set("SleepInProgress").then_some("the PC was falling asleep or waking up");
     lines(&[
