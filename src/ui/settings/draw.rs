@@ -4,7 +4,7 @@ use super::{
     Control, Field, Row, Settings, AGAIN, BAR, CHOOSE, EXAMPLE, FIELDS, HEADING, LIGHT, LIMITS,
     MORE, NOTE, NOW, REPAIR, SHORTCUT, SLIDE, STANDARD, TAB_NAMES, TEXT, TITLE, UNITS, WARN,
 };
-use crate::model::{Measure, S_CPU_TEMP};
+use crate::model::S_CPU_TEMP;
 use crate::place::{self, Trouble};
 use crate::recorder::{lock, DEV_DISK, DEV_GPU};
 use crate::ui::dialog::Look;
@@ -222,26 +222,18 @@ impl Settings {
 
     /// The tabs as Monitor has them, with what they say now.
     fn draw_tabs(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
-        const ALL: [Measure; 8] = [
-            Measure::Cpu,
-            Measure::Mem,
-            Measure::Disk,
-            Measure::Gpu,
-            Measure::Net,
-            Measure::Procs,
-            Measure::Temp,
-            Measure::Power,
-        ];
         const GAP: f32 = 8.0;
         const H: f32 = 52.0;
         let sys = lock(&self.shared.live).ring.back().map(|r| r.sys.clone());
         let hidden = self.setting("tabs_hidden");
         let w = (r.w - 3.0 * GAP) / 4.0;
-        for (i, (key, name)) in TAB_NAMES.iter().enumerate() {
-            let id = Row::Tabs.id(MORE + i as u32);
+        // In the order of the tabs. Each is known by its measure, not by its place.
+        for (i, (measure, _)) in monitor::TABS.into_iter().enumerate() {
+            let (key, name) = TAB_NAMES[measure as usize];
+            let id = Row::Tabs.id(MORE + measure as u32);
             let (col, line) = ((i % 4) as f32, (i / 4) as f32);
             let at = rect(r.x + col * (w + GAP), r.y + line * (H + GAP), w, H);
-            let on = !hidden.split(',').any(|h| h == *key);
+            let on = !hidden.split(',').any(|h| h == key);
             let part = ui.eased(id, f32::from(u8::from(on))).clamp(0.0, 1.0);
             let line = edge(t).unwrap_or((faded(t.text, 0.18 * (1.0 - part)), 1.0));
             g.rrect(at, 8.0, Some(faded(t.card, part)), Some(line));
@@ -251,7 +243,7 @@ impl Settings {
             let ink = mix(faded(t.text_secondary, 0.75), t.text, part);
             let words = rect(at.x + 10.0, at.y + 8.0, w - 32.0, 16.0);
             g.text(name, words, font(12, 400), ink, Align::Left);
-            let value = sys.as_ref().and_then(|s| monitor::tab_value(ALL[i], s));
+            let value = sys.as_ref().and_then(|s| monitor::tab_value(measure, s));
             let value = value.filter(|_| on);
             let value = value.unwrap_or(if on { "\u{2013}" } else { "Hidden" }.into());
             let words = rect(at.x + 10.0, at.y + 26.0, w - 16.0, 18.0);

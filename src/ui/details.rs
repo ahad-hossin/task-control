@@ -1411,6 +1411,7 @@ mod tests {
             app: 1,
             cpu: 310,
             mem_kb: 120 << 10,
+            more: None,
         }
     }
 

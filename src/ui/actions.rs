@@ -33,7 +33,7 @@ use crate::recorder::{lock, Reply, Shared, WriterMsg};
 use crate::ui::dialog::{Dialog, Look};
 use crate::ui::fmt;
 use crate::ui::gfx::{Gfx, Rect};
-use crate::ui::list;
+use crate::ui::list::{self, table::group};
 use crate::ui::notifications::{self, Choice};
 use crate::ui::screens::{self, ready, Cmd, Page, Panel, Screen};
 use crate::ui::theme::Theme;
@@ -80,6 +80,10 @@ pub enum Verb {
     KillOne(ProcKey),
     /// The process and everything it has started.
     KillTree(ProcKey),
+    /// What a row of the table of processes shows: the app with what it has started.
+    EndRow,
+    /// Of that only the app itself.
+    EndOwn,
     Suspend,
     Resume,
     SuspendOne(ProcKey),
@@ -109,7 +113,7 @@ impl Verb {
     /// As in the menu.
     fn label(self) -> &'static str {
         match self {
-            Verb::Kill | Verb::KillOne(_) => "End",
+            Verb::Kill | Verb::KillOne(_) | Verb::EndRow | Verb::EndOwn => "End",
             Verb::KillTree(_) => "End with everything it started",
             Verb::Suspend | Verb::SuspendOne(_) => "Suspend",
             Verb::Resume | Verb::ResumeOne(_) => "Resume",
@@ -130,7 +134,7 @@ impl Verb {
 
     fn icon(self) -> &'static str {
         match self {
-            Verb::Kill | Verb::KillOne(_) => "close_square",
+            Verb::Kill | Verb::KillOne(_) | Verb::EndRow | Verb::EndOwn => "close_square",
             Verb::KillTree(_) => "close_circle",
             Verb::Suspend | Verb::SuspendOne(_) => "pause",
             Verb::Resume | Verb::ResumeOne(_) | Verb::Enable => "play",
@@ -155,6 +159,7 @@ impl Verb {
                 format!("A process of {name}")
             }
             Verb::KillTree(_) => format!("A process of {name} and what it started"),
+            Verb::EndRow => format!("{name} and what it started"),
             Verb::CommandLine(_) => format!("The command line of {name}"),
             Verb::Dump(_) | Verb::SaveDump(_) => format!("The memory of {name}"),
             Verb::CancelDump => "The memory dump".into(),
@@ -166,6 +171,7 @@ impl Verb {
         };
         let done = match self {
             Verb::Kill | Verb::KillOne(_) | Verb::KillTree(_) => "ended",
+            Verb::EndRow | Verb::EndOwn => "ended",
             Verb::Suspend | Verb::SuspendOne(_) => "suspended",
             Verb::Resume | Verb::ResumeOne(_) => "resumed",
             Verb::CommandLine(_) => "read",
@@ -224,6 +230,8 @@ impl Subject {
         let idle = || self.procs.is_empty().then(|| "It is not running".into());
         match verb {
             Verb::Kill | Verb::Suspend => self.guard(false).or_else(idle),
+            // The app itself may have ended while what it started runs: see `begin_row`.
+            Verb::EndRow | Verb::EndOwn => self.guard(false),
             Verb::KillOne(key) | Verb::KillTree(key) | Verb::SuspendOne(key) => {
                 self.guard(false).or_else(|| self.gone(key))
             }
@@ -260,7 +268,7 @@ impl Subject {
     }
 
     /// The question before `verb` and the setting that turns it off, if it can be turned off.
-    /// `started` is for `KillTree`.
+    /// `started` is for `KillTree`, and for `EndRow` the programs of other apps in the row.
     fn question(
         &self,
         verb: Verb,
@@ -295,6 +303,38 @@ impl Subject {
                 }
                 (title, text, "")
             }
+            Verb::EndRow if !started.is_empty() => {
+                let (left, end): (Vec<_>, Vec<_>) = started.iter().partition(|s| s.guarded);
+                let many = if end.len() == 1 { "" } else { "s" };
+                let programs = format!("{} program{many}", end.len());
+                let title = match (self.procs.is_empty(), end.is_empty()) {
+                    (_, true) => format!("End {name}?"),
+                    (true, _) => format!("End {programs} that {name} started?"),
+                    _ => format!("End {name} and {programs} it started?"),
+                };
+                let mut text = match self.procs.is_empty() {
+                    true => format!("{name} itself has ended. It started: {}", names(&end)),
+                    false => ends.clone(),
+                };
+                if !self.procs.is_empty() && !end.is_empty() {
+                    text = format!(
+                        "{} of {name} will be ended, with what it started: {}",
+                        count(self.procs.len()),
+                        names(&end)
+                    );
+                }
+                text += &format!(". {lost}");
+                if !left.is_empty() {
+                    text += &format!(" Protected and left alone: {}.", names(&left));
+                }
+                (title, text, "")
+            }
+            // The app runs elsewhere too, started by another one.
+            Verb::EndRow => (
+                format!("End {name}?"),
+                format!("{ends}. {lost} What another program has started of it goes on."),
+                CONFIRM_KILL,
+            ),
             Verb::Disable => {
                 let mut text = "It cannot start until you enable it again.".to_string();
                 if !self.procs.is_empty() {
@@ -338,6 +378,7 @@ impl Subject {
                 (
                     match verb {
                         Verb::KillTree(_) => "End all".into(),
+                        Verb::EndRow if !started.is_empty() => "End all".into(),
                         _ => verb.label().into(),
                     },
                     Look::Danger,
@@ -361,6 +402,11 @@ fn started(shared: &Shared, key: ProcKey) -> Vec<Started> {
     let apps: Vec<u32> = below
         .filter_map(|k| all.iter().find(|p| p.key == k).map(|p| p.app))
         .collect();
+    named(shared, &apps)
+}
+
+/// One for each process, which is of the app at its place in `apps`.
+fn named(shared: &Shared, apps: &[u32]) -> Vec<Started> {
     let reg = lock(&shared.apps);
     let rules = lock(&shared.rules);
     let one = |app: &u32| {
@@ -382,6 +428,10 @@ fn names(of: &[&Started]) -> String {
             Some(a) => a.1 += 1,
             None => all.push((&s.name, 1)),
         }
+    }
+    // Where some are not named, it is those with the fewest.
+    if all.len() > REASONS {
+        all.sort_by_key(|a| std::cmp::Reverse(a.1));
     }
     let one = |(name, n): &(&str, usize)| match n {
         1 => short(name),
@@ -443,6 +493,8 @@ struct Asked {
     flag: Option<i64>,
     /// The setting behind its check box.
     key: Option<&'static str>,
+    /// The apps that a question about a row has named.
+    row: Vec<u32>,
 }
 
 #[derive(PartialEq, Debug)]
@@ -485,7 +537,22 @@ impl Flow {
         if owner == list::PRIORITY {
             return self.priorities(app, owner, anchor);
         }
+        self.app_menu(app, owner, anchor, false)
+    }
+
+    /// The same for a row in the table of processes: it ends what the row shows, and says that all
+    /// else is for the app alone.
+    pub fn row_menu(&mut self, app: u32, owner: u32, anchor: Rect) -> Option<Menu> {
+        self.app_menu(app, owner, anchor, true)
+    }
+
+    fn app_menu(&mut self, app: u32, owner: u32, anchor: Rect, row: bool) -> Option<Menu> {
         let s = Subject::of(&self.shared, app)?;
+        let members = match row {
+            true => group::members(&self.shared, app),
+            false => Vec::new(),
+        };
+        let others = members.iter().any(|m| m.1 != app);
         let state = &s.state;
         let mut items = vec![MenuItem::note(short(&s.meta.name))];
         if let Some(why) = s.guard(false) {
@@ -501,7 +568,7 @@ impl Flow {
         }
         let either = |on: bool, back: Verb, forth: Verb| Pick::Do(if on { back } else { forth });
         let mut picks = vec![
-            Pick::Do(Verb::Kill),
+            Pick::Do(if row { Verb::EndRow } else { Verb::Kill }),
             either(state.paused, Verb::Resume, Verb::Suspend),
             // A rule that Windows has lost can be made again.
             either(state.disabled == Some(true), Verb::Enable, Verb::Disable),
@@ -521,7 +588,15 @@ impl Flow {
             if i == line {
                 items.push(MenuItem::separator());
             }
+            if i == 1 && others {
+                items.push(MenuItem::separator());
+                let name = short(&s.meta.name);
+                items.push(MenuItem::note(format!("Only {name}, not what it started")));
+            }
             let (verb, why) = match pick {
+                Pick::Do(Verb::EndRow) if members.is_empty() => {
+                    (Verb::EndRow, Some("It is not running".into()))
+                }
                 Pick::Do(verb) => (verb, s.why_not(verb)),
                 Pick::Priorities => {
                     let set = Verb::Priority(Some(Prio::Normal));
@@ -674,6 +749,7 @@ impl Flow {
             Verb::Events => return self.out.push(Cmd::Filter(Page::Events, app)),
             Verb::RestartShell => return self.ask_restart(),
             Verb::CancelDump => return dump::cancel(),
+            Verb::EndRow | Verb::EndOwn => return self.begin_row(app, verb, None),
             _ => {}
         }
         let Some(s) = Subject::of(&self.shared, app) else {
@@ -716,11 +792,68 @@ impl Flow {
                     verb,
                     flag,
                     key,
+                    row: Vec::new(),
                 });
                 self.out.push(Cmd::Ask(dialog));
             }
             _ => self.send(app, verb, flag),
         }
+    }
+
+    /// Ends what a row shows, or of that only the app. `named` are the apps of the question that
+    /// was just answered with yes. Without it, or if the row has got others since, it asks.
+    fn begin_row(&mut self, app: u32, verb: Verb, named_before: Option<&[u32]>) {
+        let Some(mut s) = Subject::of(&self.shared, app) else {
+            return self.tell(verb.label().into(), "This app is not known".into());
+        };
+        let mut row = group::members(&self.shared, app);
+        if verb == Verb::EndOwn {
+            row.retain(|m| m.1 == app);
+        }
+        let idle = || row.is_empty().then(|| "It is not running".into());
+        if let Some(why) = s.why_not(verb).or_else(idle) {
+            let (what, done) = verb.outcome(&s.meta.name);
+            return self.tell(format!("{what} cannot be {done}"), why);
+        }
+        let others: Vec<u32> = row.iter().map(|m| m.1).filter(|a| *a != app).collect();
+        let started = named(&self.shared, &others);
+        let own = row.len() - others.len();
+        if others.is_empty() && own == s.procs.len() && named_before.is_none() {
+            return self.begin(app, Verb::Kill, None);
+        }
+        let new = |before: &[u32]| {
+            let mut all = others.iter().zip(&started);
+            all.any(|(a, s)| !s.guarded && !before.contains(a))
+        };
+        if verb == Verb::EndOwn || named_before.is_some_and(|b| !new(b)) {
+            let procs = row.iter().map(|m| m.0).collect();
+            return self.request(app, verb, None, Job::KillRow { app, procs });
+        }
+        s.procs = row.iter().filter(|m| m.1 == app).map(|m| m.0).collect();
+        let tag = self.next();
+        let Some((mut dialog, key)) = s.question(verb, tag, &started) else {
+            return;
+        };
+        let off = key.is_some_and(|key| {
+            let settings = lock(&self.shared.settings);
+            settings.get(key).is_some_and(|v| v == "0")
+        });
+        if off {
+            return self.begin_row(app, verb, Some(&[]));
+        }
+        if own > 0 && started.iter().any(|s| !s.guarded) {
+            let only = format!("Only {}", short(&s.meta.name));
+            dialog.buttons.push((only, Look::Danger));
+        }
+        self.asked.push(Asked {
+            tag,
+            app,
+            verb,
+            flag: None,
+            key,
+            row: others,
+        });
+        self.out.push(Cmd::Ask(dialog));
     }
 
     fn ask_restart(&mut self) {
@@ -731,6 +864,7 @@ impl Flow {
             verb: Verb::RestartShell,
             flag: None,
             key: None,
+            row: Vec::new(),
         });
         self.out.push(Cmd::Ask(Dialog {
             owner: OWNER,
@@ -771,15 +905,22 @@ impl Flow {
             verb,
             flag,
             key,
+            row,
             ..
         } = self.asked.remove(at);
+        if verb == Verb::EndRow && button == 2 {
+            return self.begin_row(app, Verb::EndOwn, Some(&[]));
+        }
         if !yes {
             return;
         }
         if let (true, Some(key), Some(writer)) = (checked, key, self.shared.writer.get()) {
             let _ = writer.send(WriterMsg::Setting(key.into(), "0".into()));
         }
-        self.send(app, verb, flag);
+        match verb {
+            Verb::EndRow => self.begin_row(app, verb, Some(&row)),
+            _ => self.send(app, verb, flag),
+        }
     }
 
     fn delete_dump(&mut self, path: String) {
@@ -815,7 +956,13 @@ impl Flow {
             Verb::Dump(key) => Job::Estimate(app, key),
             Verb::SaveDump(key) => Job::Dump { app, key },
             Verb::Details | Verb::Events | Verb::CancelDump | Verb::DeleteDump => return,
+            // Only with what the row shows: see `begin_row`.
+            Verb::EndRow | Verb::EndOwn => return,
         };
+        self.request(app, verb, flag, job);
+    }
+
+    fn request(&mut self, app: u32, verb: Verb, flag: Option<i64>, job: Job) {
         match control::ask(&self.shared, OWNER, job) {
             Some(id) => self.sent.push((id, app, verb, flag)),
             None => self.tell(
@@ -881,6 +1028,7 @@ impl Flow {
             verb: Verb::SaveDump(key),
             flag: None,
             key: None,
+            row: Vec::new(),
         });
         self.out.push(Cmd::Ask(Dialog {
             owner: OWNER,
@@ -1218,6 +1366,7 @@ mod tests {
                     app,
                     cpu: 0,
                     mem_kb: 0,
+                    more: None,
                 });
             }
         }
@@ -1505,6 +1654,7 @@ mod tests {
                 app,
                 cpu: 0,
                 mem_kb: 0,
+                more: None,
             });
         };
         for n in 901..904 {
@@ -1532,6 +1682,156 @@ mod tests {
         }
         assert_eq!(line(&menu, "Command line").unwrap().1, None);
         assert_eq!(menu.items[1], MenuItem::note(Guard::Core.to_string()));
+    }
+
+    /// Adds a process that the first one of Notes has started.
+    fn start(f: &Flow, pid: u32, app: u32) -> ProcKey {
+        let key = ProcKey { pid, start: 9 };
+        let mut live = lock(&f.shared.live);
+        live.procs.insert(key, app);
+        live.proc_now.push(ProcNow {
+            key,
+            parent: super::tests::key(NOTES, 1).pid,
+            app,
+            cpu: 0,
+            mem_kb: 0,
+            more: None,
+        });
+        key
+    }
+
+    fn end(f: &Flow, key: ProcKey) {
+        let mut live = lock(&f.shared.live);
+        live.procs.remove(&key);
+        live.proc_now.retain(|p| p.key != key);
+    }
+
+    fn row_job(rx: &Receiver<Job>) -> Vec<u32> {
+        match job(rx).1 {
+            Job::KillRow { app: NOTES, procs } => {
+                let mut pids: Vec<u32> = procs.iter().map(|k| k.pid).collect();
+                pids.sort_unstable();
+                pids
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_row_with_other_programs_is_always_asked_about() {
+        let (mut f, rx) = flow();
+        // The user does not want to be asked about ending an app.
+        lock(&f.shared.settings).insert(CONFIRM_KILL.into(), "0".into());
+        f.act(NOTES, Verb::EndRow);
+        assert!(matches!(
+            job(&rx).1,
+            Job::Kill {
+                app: NOTES,
+                only: None
+            }
+        ));
+
+        for pid in 901..904 {
+            start(&f, pid, PAINT);
+        }
+        start(&f, 904, CORE);
+        f.act(NOTES, Verb::EndRow);
+        let d = dialog(&mut f);
+        assert_eq!(d.title, "End Notes and 3 programs it started?");
+        assert_eq!(
+            d.text,
+            "2 processes of Notes will be ended, with what it started: Paint (3). Work that is \
+             not saved is lost. Protected and left alone: Core."
+        );
+        assert_eq!(d.check, None);
+        let buttons: Vec<&str> = d.buttons.iter().map(|b| b.0.as_str()).collect();
+        assert_eq!(buttons, ["Cancel", "End all", "Only Notes"]);
+        idle(&rx);
+        answer(&mut f, d.tag, 0, false);
+        idle(&rx);
+
+        // One more of a program that was named starts and one ends before the click: what is
+        // ended is what the row shows then.
+        f.act(NOTES, Verb::EndRow);
+        let d = dialog(&mut f);
+        end(&f, ProcKey { pid: 902, start: 9 });
+        start(&f, 905, PAINT);
+        answer(&mut f, d.tag, 1, false);
+        assert_eq!(row_job(&rx), [101, 102, 901, 903, 904, 905]);
+
+        // Only the app.
+        f.act(NOTES, Verb::EndRow);
+        let d = dialog(&mut f);
+        answer(&mut f, d.tag, 2, false);
+        assert_eq!(row_job(&rx), [101, 102]);
+
+        // A program nobody was told of: it asks again, with it.
+        f.act(NOTES, Verb::EndRow);
+        let d = dialog(&mut f);
+        start(&f, 906, BARE);
+        answer(&mut f, d.tag, 1, false);
+        idle(&rx);
+        let d = dialog(&mut f);
+        assert!(d.text.contains("Paint (3) and Helper"), "{}", d.text);
+        answer(&mut f, d.tag, 1, false);
+        assert_eq!(row_job(&rx).len(), 7);
+    }
+
+    #[test]
+    fn a_row_ends_when_the_app_itself_has_ended_or_runs_elsewhere_too() {
+        let (mut f, rx) = flow();
+        let child = start(&f, 901, PAINT);
+        {
+            // Notes has ended, and is known as the parent.
+            let mut live = lock(&f.shared.live);
+            let (gone, runs) = live.proc_now.iter().partition(|p| p.app == NOTES);
+            (live.gone, live.proc_now) = (gone, runs);
+            live.procs.retain(|_, app| *app != NOTES);
+        }
+        f.act(NOTES, Verb::EndRow);
+        let d = dialog(&mut f);
+        assert_eq!(d.title, "End 1 program that Notes started?");
+        assert_eq!(d.buttons.len(), 2, "there is nothing of Notes itself");
+        answer(&mut f, d.tag, 1, false);
+        assert_eq!(row_job(&rx), [901]);
+        end(&f, child);
+        f.act(NOTES, Verb::EndRow);
+        assert!(dialog(&mut f).text.contains("not running"));
+
+        // Paint runs here on its own, and below Notes: only its own row ends.
+        let (mut f, rx) = flow();
+        start(&f, 901, PAINT);
+        f.act(PAINT, Verb::EndRow);
+        let d = dialog(&mut f);
+        assert_eq!(d.title, "End Paint?");
+        answer(&mut f, d.tag, 1, false);
+        match job(&rx).1 {
+            Job::KillRow { app: PAINT, procs } => {
+                assert!(procs.iter().all(|k| k.pid != 901) && procs.len() == 2);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_menu_of_a_row_says_what_is_for_the_app_alone() {
+        let (mut f, rx) = flow();
+        let note = MenuItem::note("Only Notes, not what it started");
+        let menu = f.row_menu(NOTES, ROW, AT).unwrap();
+        assert!(!menu.items.contains(&note), "it has started nothing");
+        start(&f, 901, PAINT);
+        let menu = f.row_menu(NOTES, ROW, AT).unwrap();
+        assert!(menu.items.contains(&note));
+        let (action, _) = line(&menu, "Suspend").unwrap();
+        f.on_event(&Event::Action(action));
+        assert_eq!(job(&rx).1, Job::Suspend(NOTES));
+        let menu = f.row_menu(NOTES, ROW, AT).unwrap();
+        let (action, _) = line(&menu, "End").unwrap();
+        f.on_event(&Event::Action(action));
+        assert!(dialog(&mut f).title.contains("1 program it started"));
+        // A protected one at the top.
+        let menu = f.row_menu(CORE, ROW, AT).unwrap();
+        assert!(line(&menu, "End").unwrap().1.is_some());
     }
 
     #[test]

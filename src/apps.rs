@@ -4,7 +4,7 @@
 //! untrusted: every length is bounded, and every name passes through `clean` before it is stored or shown. Nothing
 //! here checks a signature, so a name or publisher is only what the file claims (phase 2 verifies the signer).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::Metadata;
 use std::mem::{size_of, ManuallyDrop};
 use std::os::windows::fs::MetadataExt;
@@ -29,7 +29,8 @@ use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, SHDefExtractIconW, VirtualDesktopManager};
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, EnumWindows, FindWindowExW, GetClassNameW, GetIconInfo, GetWindow,
-    GetWindowThreadProcessId, InternalGetWindowText, IsWindowVisible, GW_OWNER, HICON, ICONINFO,
+    GetWindowThreadProcessId, InternalGetWindowText, IsHungAppWindow, IsWindowVisible, GW_OWNER,
+    HICON, ICONINFO,
 };
 
 use crate::control::defender;
@@ -624,6 +625,15 @@ fn on_other_desktop(hwnd: HWND) -> bool {
     })
 }
 
+/// The windows of a process.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Shown {
+    /// Of the first one, which is the one used last.
+    pub title: String,
+    /// One of them has not answered Windows for 5 seconds.
+    pub hung: bool,
+}
+
 /// The process to credit for a top-level window, or `None` if the window does not make its process an app.
 fn window_pid(hwnd: HWND) -> Option<u32> {
     // SAFETY: window queries with buffers of the stated size. None of them sends a message, so a hung window
@@ -668,18 +678,29 @@ fn window_pid(hwnd: HWND) -> Option<u32> {
     }
 }
 
-/// Process IDs that own a visible, unowned, titled top-level window.
+/// Processes that own a visible, unowned, titled top-level window.
 ///
 /// Cloaked windows are left out, except those on another virtual desktop. A Store app's window is credited to
 /// the app, not to ApplicationFrameHost. Call it from the window thread, and only while the window is open.
-pub fn windows_pids() -> HashSet<u32> {
+pub fn windows_now() -> HashMap<u32, Shown> {
     unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
-        // SAFETY: `lp` is the set below, alive for the whole `EnumWindows` call.
-        let pids = unsafe { &mut *(lp.0 as *mut HashSet<u32>) };
-        pids.extend(window_pid(hwnd));
+        // SAFETY: `lp` is the map below, alive for the whole `EnumWindows` call.
+        let pids = unsafe { &mut *(lp.0 as *mut HashMap<u32, Shown>) };
+        if let Some(pid) = window_pid(hwnd) {
+            let shown = pids.entry(pid).or_default();
+            // SAFETY: as in `window_pid`.
+            shown.hung |= unsafe { IsHungAppWindow(hwnd) }.as_bool();
+            if shown.title.is_empty() {
+                let mut title = [0u16; 200];
+                // SAFETY: as in `window_pid`.
+                let n = unsafe { InternalGetWindowText(hwnd, &mut title) };
+                let title = String::from_utf16_lossy(&title[..n.clamp(0, 200) as usize]);
+                shown.title = clean(&title, 120);
+            }
+        }
         TRUE
     }
-    let mut pids = HashSet::new();
+    let mut pids = HashMap::new();
     // SAFETY: the callback runs only during this call, on this thread.
     let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut pids as isize)) };
     pids
@@ -1259,7 +1280,7 @@ mod tests {
         assert_eq!(window_pid(titled), Some(me));
         assert_eq!(window_pid(untitled), None);
         assert_eq!(window_pid(owned), None);
-        assert!(windows_pids().contains(&me));
+        assert!(windows_now().contains_key(&me));
         unsafe {
             DestroyWindow(owned).unwrap();
             DestroyWindow(untitled).unwrap();

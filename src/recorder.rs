@@ -125,6 +125,8 @@ pub struct Live {
     pub procs: HashMap<ProcKey, u32>,
     /// The same processes with their parent and load.
     pub proc_now: Vec<ProcNow>,
+    /// Those that have ended and that a running one came from: see `model::keep_gone`.
+    pub gone: Vec<ProcNow>,
     pub unknown: Unknown,
 }
 
@@ -143,6 +145,8 @@ pub struct Shared {
     pub recording: AtomicBool,
     /// Set while the per-core view is open.
     pub want_cores: AtomicBool,
+    /// Set while the table of processes is seen: `ProcNow::more` is filled in.
+    pub want_procs: AtomicBool,
     /// Set once by `spawn_writer`.
     pub writer: OnceLock<Sender<WriterMsg>>,
     /// Set once by whoever starts the sampler.
@@ -162,6 +166,8 @@ pub struct Shared {
     pub activity: Mutex<HashMap<u32, [i64; 4]>>,
     /// Apps with a window, as `list::Looker` last saw them. `None` before it has looked.
     pub windowed: Mutex<Option<HashSet<u32>>>,
+    /// The windows it has seen, by the ID of their process.
+    pub windows: Mutex<HashMap<u32, crate::apps::Shown>>,
     /// Events that have not been read, and a number that goes up whenever an event changes. Set
     /// by `events::store`.
     pub unread: AtomicU32,
@@ -205,6 +211,7 @@ impl Shared {
             replies: Mutex::default(),
             ui_hwnd: AtomicIsize::new(0),
             want_cores: AtomicBool::new(false),
+            want_procs: AtomicBool::new(false),
             writer: OnceLock::new(),
             sampler: OnceLock::new(),
             control: OnceLock::new(),
@@ -215,6 +222,7 @@ impl Shared {
             rules_gen: AtomicU32::new(0),
             activity: Mutex::default(),
             windowed: Mutex::default(),
+            windows: Mutex::default(),
             unread: AtomicU32::new(0),
             events_gen: AtomicU32::new(0),
             flags_waiting: AtomicU32::new(0),

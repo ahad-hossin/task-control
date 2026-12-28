@@ -215,6 +215,12 @@ pub enum Cmd {
         owner: u32,
         anchor: Rect,
     },
+    /// The menu of a row in the table of processes, which is an app with what it has started.
+    RowMenu {
+        app: u32,
+        owner: u32,
+        anchor: Rect,
+    },
     /// The same for one process of an app.
     ProcMenu {
         app: u32,
@@ -254,7 +260,7 @@ pub fn ready(p: Page) -> bool {
 /// `None` for a page that is not built yet.
 pub fn page(p: Page, shared: &Arc<Shared>) -> Option<Box<dyn Screen>> {
     match p {
-        Page::Monitor => Some(Box::new(Monitor::new(shared.clone()))),
+        Page::Monitor => Some(Box::new(Monitor::open(shared.clone()))),
         Page::Apps => apps::open(shared),
         Page::System => system::open(shared),
         Page::Events => events::open(shared),
