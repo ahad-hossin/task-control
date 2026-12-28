@@ -24,6 +24,7 @@ use windows::Win32::UI::Shell::{
     FOLDERID_StartMenu, FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY,
 };
 
+use super::command::{all_gone_or, folders, programs};
 use super::keys::{self, below};
 use super::run::Desk;
 use super::{App, Hive, How, Origin, What, ENTRIES, ENTRIES_32};
@@ -180,7 +181,7 @@ fn touches(a: &Path, b: &Path) -> bool {
 }
 
 /// `X:\...` with names that mean the same to every function of Windows.
-fn is_plain(path: &Path) -> bool {
+pub(super) fn is_plain(path: &Path) -> bool {
     const DEVICES: [&str; 6] = ["con", "prn", "aux", "nul", "conin$", "conout$"];
     let Some(text) = path.to_str() else {
         return false; // half a character
@@ -306,62 +307,24 @@ fn is_common(name: &str) -> bool {
     NAMES.contains(&name.to_lowercase().as_str())
 }
 
-/// The paths that a text of an entry names: the folder of a file, else the folder itself. Rather
-/// one too many: they are only protected.
-fn paths_in(text: &str) -> Vec<PathBuf> {
-    // Lower case letters of one byte only, so the places fit both texts.
-    let small = text.to_ascii_lowercase();
-    let starts = small.match_indices(r":\").filter_map(|(at, _)| {
-        let start = at.checked_sub(1)?;
-        small.as_bytes()[start]
-            .is_ascii_alphabetic()
-            .then_some(start)
-    });
-    let found = starts.filter_map(|start| {
-        let end = text[start..].find('"').map_or(text.len(), |n| start + n);
-        let ends = [
-            ".exe", ".dll", ".msi", ".cmd", ".bat", ".com", ".ico", ".cpl",
-        ];
-        let file = ends.iter().filter_map(|e| small[start..end].find(e)).min();
-        let path = match file {
-            Some(n) => Path::new(&text[start..start + n]).parent()?,
-            None => Path::new(text[start..end].trim_end_matches(['\\', ' ', '.'])),
-        };
-        Some(path.to_path_buf())
-    });
-    found.collect()
-}
-
-/// The program that a command starts, by its text alone.
-fn program_in(command: &str) -> Option<PathBuf> {
-    let command = startup::expand(command);
-    let command = command.trim();
-    let path = match command.strip_prefix('"') {
-        Some(quoted) => quoted.split_once('"')?.0,
-        None => {
-            let small = command.to_ascii_lowercase();
-            let ends = [".exe", ".com", ".cmd", ".bat"];
-            let end = ends.iter().filter_map(|e| small.find(e)).min()?;
-            &command[..end + 4]
-        }
-    };
-    let path = PathBuf::from(path);
-    (is_plain(&path) && path.parent().is_some()).then_some(path)
-}
-
 /// Surely not there: the drive is, and says so.
 pub(super) fn is_gone(path: &Path) -> bool {
     is_plain(path)
         && on_fixed_drive(path)
-        && fs::symlink_metadata(&path.to_string_lossy()[..3]).is_ok()
         && fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        // What is there above it says no, and is no link to a drive that may be away.
+        && path
+            .ancestors()
+            .skip(1)
+            .find_map(|above| fs::symlink_metadata(above).ok().map(|m| (above, m)))
+            .is_some_and(|(above, m)| above.parent().is_none() || m.file_attributes() & 0x400 == 0)
 }
 
 /// Whether the uninstaller of an app is surely gone.
 pub(super) fn uninstaller_gone(how: &How) -> bool {
     match how {
         How::Missing => true,
-        How::Command(command) => program_in(command).is_some_and(|p| is_gone(&p)),
+        How::Command(command) => all_gone_or(&startup::expand(command), &|_| false),
         _ => false,
     }
 }
@@ -403,15 +366,14 @@ impl World {
     fn of(app: &App, sid: &str) -> World {
         let maker = makers(&app.publisher);
         let uninstaller = match &app.how {
-            How::Command(command) => program_in(command),
-            _ => None,
+            How::Command(command) => programs(&startup::expand(command)),
+            _ => Vec::new(),
         };
-        let mut files = app.icon.iter().chain(&uninstaller);
         World {
-            proven: app
-                .folder
-                .as_ref()
-                .is_some_and(|folder| files.any(|f| inside(f, folder))),
+            proven: app.folder.as_ref().is_some_and(|folder| {
+                app.icon.as_ref().is_some_and(|f| inside(f, folder))
+                    || all_inside(&uninstaller, folder)
+            }),
             msi: matches!(app.how, How::Msi(_)),
             sid: sid.into(),
             machine: matches!(app.origin, Origin::Machine | Origin::Machine32),
@@ -691,19 +653,20 @@ impl World {
         if !matches!(kind, 1 | 2) {
             return Err(NOT_SAFE);
         }
-        self.program_ours(&program_in(text).ok_or(NOT_SAFE)?)
+        self.command_ours(&startup::expand(text))
     }
 
-    fn program_ours(&self, program: &Path) -> Yes {
-        if self
-            .windows
-            .iter()
-            .chain(&self.ours)
-            .any(|w| inside(program, w))
-        {
+    /// Every program that the command can mean is gone or in the folder of the app.
+    fn command_ours(&self, command: &str) -> Yes {
+        let all = programs(command);
+        let kept: Vec<_> = self.windows.iter().chain(&self.ours).collect();
+        if all.is_empty() {
+            return Err(NOT_SAFE);
+        }
+        if all.iter().any(|p| kept.iter().any(|w| inside(p, w))) {
             return Err(WINDOWS);
         }
-        if is_gone(program) || self.in_own_folder(program) {
+        if all_gone_or(command, &|p| self.in_own_folder(p)) {
             Ok(())
         } else {
             Err(OTHER)
@@ -725,8 +688,8 @@ impl World {
         if service.run != Run::Stopped {
             return Err("It is still running");
         }
-        let file = program_in(&services::full(service.path.trim())).ok_or(NOT_SAFE)?;
-        self.program_ours(&file)
+        let command = service_command(id).map_err(|_| NOT_SAFE)?;
+        self.command_ours(&command.ok_or(NOT_SAFE)?)
     }
 
     /// Whether the entry of the app is one of the machine, so that our own rights may be used at
@@ -891,7 +854,7 @@ impl World {
                     "Inno Setup: App Path",
                 ] {
                     let text = text(value).map(|t| startup::expand(&t)).unwrap_or_default();
-                    self.others.extend(paths_in(&text));
+                    self.others.extend(folders(&text));
                 }
                 let Some(name) = text("DisplayName").filter(|n| !n.trim().is_empty()) else {
                     continue;
@@ -950,14 +913,18 @@ impl World {
             self.busy.extend(image_of(p.key.pid));
         }
         for s in services::list().map_err(failed)? {
-            let path = services::full(s.path.trim());
-            let file = program_in(&path).unwrap_or_else(|| path.trim_matches('"').into());
+            let command = service_command(&s.id).map_err(failed)?.unwrap_or_default();
+            let files = programs(&command);
             // One of the app itself that stands still goes with it.
-            let own = |f: &PathBuf| self.proven && inside(&file, f);
+            let own = |f: &PathBuf| self.proven && all_inside(&files, f);
             if s.run == Run::Stopped && self.folder.as_ref().is_some_and(own) {
                 continue;
             }
-            self.busy.push(file);
+            if files.is_empty() {
+                self.busy
+                    .push(command.trim_matches('"').replace('/', r"\").into());
+            }
+            self.busy.extend(files);
             if s.driver {
                 continue;
             }
@@ -1037,6 +1004,18 @@ pub(super) fn packages() -> windows::core::Result<PackageManager> {
     let keep = || unsafe { CoIncrementMTAUsage() }.map(|_| ());
     KEPT.get_or_init(keep).clone()?;
     PackageManager::new()
+}
+
+fn all_inside(files: &[PathBuf], folder: &Path) -> bool {
+    !files.is_empty() && files.iter().all(|f| inside(f, folder))
+}
+
+/// How a service starts, as it is in the registry: the list of services has it cleaned and cut, for
+/// showing.
+fn service_command(id: &str) -> windows::core::Result<Option<String>> {
+    let key = format!(r"SYSTEM\CurrentControlSet\Services\{id}");
+    let command = reg::text(Root::Machine, &key, "ImagePath")?;
+    Ok(command.map(|c| services::full(c.trim())))
 }
 
 /// `Name_1.2.3.4_x64__hash` belongs to `Name_hash`.
@@ -1385,37 +1364,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn texts_of_entries_become_folders() {
-        for (text, want) in [
-            (r"C:\Foo\", &[r"C:\Foo"][..]),
-            (
-                r#""C:\Program Files\Foo Bar\unins000.exe" /SILENT"#,
-                &[r"C:\Program Files\Foo Bar"],
-            ),
-            (
-                r"C:\Program Files\Foo Bar\unins000.exe /x",
-                &[r"C:\Program Files\Foo Bar"],
-            ),
-            (r"c:\foo\APP.EXE,0", &[r"c:\foo"]),
-            (r#"rundll32 "D:\a\b.dll",Run "E:\c""#, &[r"D:\a", r"E:\c"]),
-            ("MsiExec.exe /X{1}", &[]),
-            ("", &[]),
-            (r":\", &[]),
-            (r"ü:\x", &[]),
-        ] {
-            let want: Vec<PathBuf> = want.iter().map(PathBuf::from).collect();
-            assert_eq!(paths_in(text), want, "{text}");
-        }
-        for (text, want) in [
-            (r#""C:\Foo\a b.exe" /x"#, Some(r"C:\Foo\a b.exe")),
-            (r"C:\Foo\a b.EXE /x y.exe", Some(r"C:\Foo\a b.EXE")),
-            (r"foo.exe", None),
-            (r#""C:\Foo\a.exe"#, None),
-            (r"\\pc\a.exe", None),
-            (r"C:\Foo\..\a.exe", None),
-        ] {
-            assert_eq!(program_in(text), want.map(PathBuf::from), "{text}");
-        }
+    fn the_family_of_a_package() {
         let full = "Maker.App_1.2.3.4_x64__8wekyb3d8bbwe";
         assert_eq!(family_of(full).as_deref(), Some("Maker.App_8wekyb3d8bbwe"));
         assert_eq!(family_of("Maker.App"), None);
@@ -1437,6 +1386,44 @@ pub(super) mod tests {
         assert!(uninstaller_gone(&how(&dir.0.join("not.exe"))));
         assert!(!uninstaller_gone(&How::Command("something".into())));
         assert!(!uninstaller_gone(&How::Msi("{1}".into())));
+    }
+
+    #[test]
+    fn a_link_to_nowhere_is_not_gone() {
+        let dir = Dir::new("gone link");
+        let away = dir.folder("away");
+        make_junction(&dir.folder("link"), &away).unwrap();
+        fs::remove_dir(&away).unwrap();
+        assert!(!is_gone(&dir.0.join(r"link\x.exe")));
+        assert!(!is_gone(&dir.0.join(r"link\in\x.exe")));
+    }
+
+    /// Endings in the names of folders, and what other programs write in odd ways.
+    #[test]
+    fn folders_that_end_like_files() {
+        let dir = Dir::new("endings");
+        let mine = dir.folder(r"PF\Foo.Company");
+        let live = dir.file(r"PF\Foo.Company\svc.exe");
+        dir.folder(r"PF\monday.com");
+        let mut w = World::test(&dir.0, &app(Origin::Machine, "Foo.Company", None));
+        assert_eq!(w.may_offer(&dir.0.join(r"PF\monday.com")), YES);
+        for text in [
+            dir.0.join(r"PF\monday.com").display().to_string(),
+            format!("{}/PF/monday.com/", dir.0.display()),
+        ] {
+            let mut w = w.clone();
+            w.others = folders(&text);
+            w.finish();
+            assert_eq!(w.may_offer(&dir.0.join(r"PF\monday.com")), Err(OTHER));
+            assert_eq!(w.may_offer(&mine), YES);
+        }
+        let command = format!("{} -k", live.display());
+        assert_eq!(w.command_ours(&command), Err(OTHER), "it is there");
+        assert!(!uninstaller_gone(&How::Command(command.clone())));
+        fs::remove_file(&live).unwrap();
+        assert_eq!(w.command_ours(&command), YES);
+        w.windows.push(dir.0.join("PF"));
+        assert_eq!(w.command_ours(&command), Err(WINDOWS));
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //!
 //! Every function here blocks: run it on the thread "uninstall" or through `Shared::work`.
 
+mod command;
 pub mod find;
 pub mod guard;
 mod keys;
