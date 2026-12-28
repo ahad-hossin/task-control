@@ -42,6 +42,7 @@ use crate::setup::{self, name, STATE_KEY};
 use crate::single::{self, lower, same_path as same, wide, Folder, Why, DATA_DIR};
 use crate::ui::actions::prio_name;
 use crate::ui::fmt;
+use crate::update;
 
 /// The folder that is made in the one that the user chooses.
 const FOLDER: &str = name!("Task Control", "");
@@ -814,6 +815,10 @@ pub(crate) fn transfer(shared: &Arc<Shared>, agreed: &Plan) -> Done {
     if dump::now().is_some() {
         return Err("A memory dump is being saved. Try again when it is finished.".into());
     }
+    // `update` looks here in the same way.
+    if update::installing(shared) {
+        return Err(update::INSTALLING.into());
+    }
     let chosen = agreed.to.parent().ok_or("There is no such folder.")?;
     // Held to the end, and all of it looked at again: the question may have been open for long.
     let (_parent, _) = parent(chosen)?;
@@ -1127,7 +1132,7 @@ pub(crate) fn rules_to_go(place: &Place) -> Vec<String> {
 /// our rights.
 fn take_rules(dir: &Path) -> rusqlite::Result<()> {
     let file = dir.join("history.db");
-    if !file.exists() {
+    if matches!(file.try_exists(), Ok(false)) {
         return Ok(());
     }
     let conn = Connection::open(file)?;

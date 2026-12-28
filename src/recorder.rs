@@ -40,7 +40,7 @@ use crate::stutter;
 use crate::system::{self, pagefile};
 use crate::totals;
 use crate::ui::graph::Pt;
-use crate::ui::{fmt, WM_NOTICE, WM_QUERY_DONE, WM_SETTINGS};
+use crate::ui::{fmt, WM_NOTICE, WM_QUERY_DONE, WM_SETTINGS, WM_TICK};
 use crate::uninstall;
 use crate::update;
 
@@ -576,8 +576,9 @@ pub enum Notice {
 /// seconds after an unclean stop), so the IDs already stored have to be known by then. The file
 /// can be of an older version here, so this names only columns that version 1 has.
 fn stored_apps(dir: &Path) -> Option<Vec<AppRow>> {
-    let path = dir.join("history.db"); // the name `db::open` uses
-    if !path.exists() {
+    // The name `db::open` uses. Not `exists`, which also says no when it cannot tell.
+    let path = dir.join("history.db");
+    if matches!(path.try_exists(), Ok(false)) {
         return Some(Vec::new());
     }
     let read = || {
@@ -918,6 +919,7 @@ impl Writer {
                     return self.off(Notice::DbOff);
                 }
                 let _ = self.shared.history.set(true);
+                self.shared.post(WM_TICK); // for `Controller::say_alive`
                 if let OpenOutcome::Recovered { kept } = outcome {
                     self.shared.notify(Notice::DbRecovered(kept));
                 }
@@ -2091,7 +2093,7 @@ mod tests {
 
     fn session_listed() -> bool {
         let out = std::process::Command::new("logman")
-            .args(["query", "TaskControl-Kernel", "-ets"])
+            .args(["query", "TaskControl-Test-Kernel", "-ets"])
             .output()
             .expect("logman runs");
         out.status.success()

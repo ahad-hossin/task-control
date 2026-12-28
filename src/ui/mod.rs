@@ -283,7 +283,7 @@ struct Controller {
     alerts: Cell<u32>,
     slots: RefCell<[Slot; 2]>,
     /// An installation that waits for it has been told that all this works.
-    said_alive: Cell<bool>,
+    said_alive: Cell<Option<Option<bool>>>,
     /// The settings file has been read, so a changed shortcut is the user's doing.
     loaded: Cell<bool>,
 }
@@ -359,13 +359,12 @@ impl Controller {
         }
     }
 
-    /// Once, as soon as something was handled here and the writer knows how it is about the history.
-    /// If that comes last, the next `WM_TICK` leads here.
+    /// As soon as something was handled here, and once more when the writer knows how it is about the
+    /// history, which can take long. It posts a message then, which leads here.
     fn say_alive(&self) {
-        if let Some(open) = self.shared.history.get() {
-            if !self.said_alive.replace(true) {
-                setup::alive(*open);
-            }
+        let open = self.shared.history.get().copied();
+        if self.said_alive.replace(Some(open)) != Some(open) {
+            setup::alive(open);
         }
     }
 
@@ -1238,12 +1237,12 @@ mod tests {
             }
             ctl.pump(*show);
         };
+        assert_eq!(ctl.said_alive.get(), None);
         pump();
-        assert!(!ctl.said_alive.get(), "the history is still being opened");
+        assert_eq!(ctl.said_alive.get(), Some(None), "it is being opened");
         shared.history.set(true).unwrap();
-        assert!(!ctl.said_alive.get());
         pump();
-        assert!(ctl.said_alive.get());
+        assert_eq!(ctl.said_alive.get(), Some(Some(true)));
         ctl.tray.stop();
     }
 

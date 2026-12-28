@@ -20,9 +20,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::events::{self, Event, Kind, Who};
-use crate::recorder::{lock, Shared};
+use crate::recorder::{lock, Notice, Shared};
 use crate::reg::{self, Root};
 use crate::ui::{fmt, WM_QUERY_DONE};
+use crate::update;
 
 use find::Traces;
 use guard::World;
@@ -287,6 +288,10 @@ fn begin_with(s: &Arc<Shared>, app: App, forced: bool, hands: impl Hands) -> Res
     let number;
     {
         let mut flow = lock(&s.uninstall);
+        // Under this lock, by which `update` looks here after it has said so.
+        if update::installing(s) {
+            return Err(update::INSTALLING.into());
+        }
         let failed = match flow.as_ref() {
             None => false,
             Some(f) if matches!(f.step, Step::Done(_) | Step::Failed(_)) => false,
@@ -508,6 +513,13 @@ fn remove_with(s: &Arc<Shared>, mut ticked: Vec<What>, hands: impl Hands) {
         }
         if ticked.is_empty() {
             return;
+        }
+        if update::installing(s) {
+            return s.notify(Notice::Say {
+                title: "Nothing was removed".into(),
+                text: update::INSTALLING.into(),
+                warning: true,
+            });
         }
         ctl.stop.store(false, SeqCst);
         flow.step = Step::Removing {
@@ -886,6 +898,29 @@ mod tests {
         s.writer.get().unwrap().send(WriterMsg::Stop).unwrap();
         thread.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn nothing_goes_while_an_update_is_installed() {
+        let s = Shared::new(None);
+        update::load::tests::pretend_installing(&s);
+        assert_eq!(
+            begin_with(&s, command(), false, fake(gone())),
+            Err(update::INSTALLING.into())
+        );
+        assert_eq!(step(&s), None);
+        // Also what was found or kept before.
+        let what = What::Folder(r"C:\x".into());
+        *lock(&s.uninstall) = Some(Flow {
+            app: command(),
+            step: Step::Done(Outcome {
+                kept: vec![(what.clone(), "why".into())],
+                ..Outcome::default()
+            }),
+        });
+        remove_with(&s, vec![what], fake(gone()));
+        assert!(matches!(step(&s), Some(Step::Done(_))));
+        assert!(matches!(&lock(&s.notices)[..], [Notice::Say { .. }]));
     }
 
     #[test]

@@ -96,6 +96,16 @@ fn same(why: &str) -> String {
     rest.expect(why).into()
 }
 
+/// As if the installer ran.
+pub(crate) fn pretend_installing(shared: &Shared) {
+    let last = Progress {
+        done: 1,
+        total: 1,
+        last: true,
+    };
+    claim(shared, Now::Loading(last)).unwrap();
+}
+
 type Sends<'a> = dyn Fn(Wanted, u64, &mut dyn Write) -> Result<(), Failure> + 'a;
 
 /// A network that does not care about the most it may send.
@@ -129,6 +139,7 @@ fn what_was_checked_cannot_be_changed_before_it_starts() {
             last: true,
         };
         assert_eq!(case.now(), Some(last));
+        assert!(installing(&case.shared));
         cancel(&case.shared);
         assert!(!lock(&case.shared.update).cancel, "too late");
         assert!(OpenOptions::new().write(true).open(file).is_err());
@@ -143,9 +154,14 @@ fn what_was_checked_cannot_be_changed_before_it_starts() {
         Ok(())
     };
     // Nobody can read or change it while it is written either.
-    let piece = |_| assert!(File::open(case.file()).is_err());
+    let piece = |_| {
+        assert!(File::open(case.file()).is_err());
+        assert!(!installing(&case.shared));
+    };
     assert_eq!(case.run(&sends(&body, &piece), &install), Ok(()));
     assert!(case.installed.get() == 1 && !case.file().exists());
+    finish(&case.shared, Ok(()));
+    assert!(!installing(&case.shared));
 }
 
 /// It is started while both handles are open.

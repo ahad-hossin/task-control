@@ -403,7 +403,7 @@ fn admin_the_end_of_the_program_ends_the_check() {
     let runs = || {
         etw::system_loggers()
             .iter()
-            .any(|n| n == "TaskControl-Stutter")
+            .any(|n| n == "TaskControl-Test-Stutter")
     };
     let s = Shared::new(None);
     assert!(start(&s));

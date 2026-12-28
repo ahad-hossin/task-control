@@ -83,7 +83,7 @@ fn every_place_that_is_written_is_in_the_table() {
         ("place.rs", 12),
         ("reg.rs", 3),
         ("sensors/driver.rs", 6),
-        ("setup.rs", 14),
+        ("setup.rs", 15),
         ("setup/leftovers.rs", 1),
         ("setup/task.rs", 1),
         ("setup/taskmgr.rs", 4),
