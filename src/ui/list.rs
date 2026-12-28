@@ -42,7 +42,7 @@ use crate::recorder::{lock, Query, Reply, Shared, Unknown, WriterMsg};
 use crate::ui::actions::{why_not, Verb};
 use crate::ui::dialog;
 use crate::ui::fmt;
-use crate::ui::gfx::{Align, Gfx, Rect};
+use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::graph::{self, Pt, Scale};
 use crate::ui::kit::{self, edge, faded, font, mix, rect, Look};
 use crate::ui::monitor::{worth, Monitor, Part, View, DEVICE, LIST_IDS, LIST_PROCS, LIST_ROWS};
@@ -1890,19 +1890,11 @@ impl State {
                     }
                 }
                 Line::Quiet(n) => {
-                    parts::ground(g, ui, QUIET, all, ui.focus == Some(QUIET), t);
                     let many = if n == 1 { "app" } else { "apps" };
                     let verb = if self.show_quiet { "Hide" } else { "Show" };
                     let text = format!("{verb} {n} quiet {many}");
-                    let icon = if self.show_quiet {
-                        "alt_arrow_up"
-                    } else {
-                        "alt_arrow_down"
-                    };
-                    let at = rect(r.x + 1.0, y + ROW_H / 2.0 - 7.0, 14.0, 14.0);
-                    g.icon(icon, at, t.text_secondary);
-                    let at = rect(indent, y, (columns.right - indent).max(0.0), ROW_H);
-                    g.text(&text, at, TEXT, t.text_secondary, Align::Left);
+                    let look = (TEXT, t.text_secondary);
+                    draw_fold(g, ui, (QUIET, self.show_quiet), all, &text, look, t);
                     ui.add(Widget {
                         action: QUIET,
                         ..Widget::new(QUIET, Role::Button, seen, text)
@@ -1910,26 +1902,16 @@ impl State {
                     set_expanded(ui, self.show_quiet);
                 }
                 Line::Windows => {
-                    parts::ground(g, ui, WINDOWS, all, ui.focus == Some(WINDOWS), t);
                     let (n, sum) = self.left_out();
                     let sums = self.own.as_ref().is_some_and(|o| o.sums);
                     let unit = (measure, sums);
-                    let ink = if self.windows_first {
-                        t.text
-                    } else {
-                        t.text_secondary
+                    let look = match self.windows_first {
+                        true => (NAME, t.text),
+                        false => (TEXT, t.text_secondary),
                     };
                     let text = windows_text(n);
-                    let icon = if self.show_windows {
-                        "alt_arrow_up"
-                    } else {
-                        "alt_arrow_down"
-                    };
-                    let at = rect(r.x + 1.0, y + ROW_H / 2.0 - 7.0, 14.0, 14.0);
-                    g.icon(icon, at, ink);
-                    let at = rect(indent, y, (columns.bar.0 - 16.0 - indent).max(0.0), ROW_H);
-                    g.text(&text, at, TEXT, ink, Align::Left);
-                    draw_value(g, all, &columns, sum, (unit, self.whole), ink, t);
+                    draw_fold(g, ui, (WINDOWS, self.show_windows), all, &text, look, t);
+                    draw_value(g, all, &columns, sum, (unit, self.whole), look.1, t);
                     let value = sum.map_or("unknown".into(), |v| unit_text(unit, v));
                     ui.add(Widget {
                         action: WINDOWS,
@@ -1942,6 +1924,31 @@ impl State {
         }
         g.pop_clip();
     }
+}
+
+/// A line that stands for other rows: an arrow that says whether they are shown, and its text.
+fn draw_fold(
+    g: &mut Gfx,
+    ui: &Ui,
+    (id, open): (u32, bool),
+    r: Rect,
+    text: &str,
+    (font, ink): (Font, Color),
+    t: &Theme,
+) {
+    parts::ground(g, ui, id, r, ui.focus == Some(id), t);
+    let icon = if open {
+        "alt_arrow_down"
+    } else {
+        "alt_arrow_right"
+    };
+    g.icon(
+        icon,
+        rect(r.x + 3.0, r.y + r.h / 2.0 - 7.0, 14.0, 14.0),
+        ink,
+    );
+    let at = rect(r.x + INDENT, r.y, (r.w - INDENT).max(0.0), r.h);
+    g.text(text, at, font, ink, Align::Left);
 }
 
 /// Whether the last widget is open in place. `Ui::add` takes `expanded` for that of a menu.

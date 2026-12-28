@@ -472,6 +472,14 @@ impl Apps {
             self.closed().insert(group);
         }
         self.relist();
+        if open {
+            // At the lower end of the list one would not see that something has opened.
+            let card = &self.cards[card];
+            let top = self.lines[self.line(Some(card.id)).unwrap_or(0)].y;
+            let end = card.bottom.min(top + 4.0 * ROW_H);
+            self.scroll.set(self.list, self.height);
+            self.scroll.reveal(top, end);
+        }
     }
 
     /// Moves the focus by a key, or opens and closes a card. False when it does nothing.
