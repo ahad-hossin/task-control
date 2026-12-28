@@ -11,13 +11,17 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO,
-    NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS,
-    NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICONDATAW_0, NOTIFYICON_VERSION_4,
-    NOTIFY_ICON_DATA_FLAGS, NOTIFY_ICON_MESSAGE,
+    SHQueryUserNotificationState, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP,
+    NIF_TIP, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NIM_SETFOCUS, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICONDATAW_0, NOTIFYICON_VERSION_4,
+    NOTIFY_ICON_DATA_FLAGS, NOTIFY_ICON_MESSAGE, QUNS_BUSY, QUNS_PRESENTATION_MODE,
+    QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 
-use super::{icon_px, make_icon, notice_text, of_ai, put_text, settle, told_together, ID, WM_TRAY};
+use super::{
+    icon_px, make_icon, may_tell_alert, notice_text, put_text, settle, to_alerts, told_together,
+    ID, WM_TRAY,
+};
 use crate::recorder::{join_within, lock, Notice, Shared};
 
 /// At logon Explorer may not be ready for the icon. After a minute of tries only `TaskbarCreated` is
@@ -33,8 +37,8 @@ pub enum Job {
     Icon { paused: bool },
     /// `Shared::notices` has a new entry.
     Notices,
-    /// What the AI has done, which the window has not told the user.
-    OfAi(Vec<Notice>),
+    /// What waits in Alerts, which the window has not told the user.
+    OfAlerts(Vec<Notice>),
     /// The keyboard goes back to the tray.
     Focus,
     /// Takes the icon away and ends the thread.
@@ -43,8 +47,8 @@ pub enum Job {
 
 pub struct Tray {
     tx: Sender<Job>,
-    /// The notification shown last is about the AI.
-    of_ai: Arc<AtomicBool>,
+    /// The notification shown last leads to Alerts.
+    alerts: Arc<AtomicBool>,
     thread: std::cell::Cell<Option<std::thread::JoinHandle<()>>>,
 }
 
@@ -53,7 +57,7 @@ impl Tray {
     pub fn start(shared: Arc<Shared>, hwnd: HWND) -> Tray {
         let (tx, jobs) = channel();
         let last = Arc::new(AtomicBool::new(false));
-        let of_ai = last.clone();
+        let alerts = last.clone();
         let hwnd = hwnd.0 as isize;
         let run = move || {
             Icon {
@@ -63,8 +67,9 @@ impl Tray {
                 shown: false,
                 tries: 0,
                 seen: 0,
-                ai: Vec::new(),
+                new: Vec::new(),
                 told: None,
+                told_alert: None,
                 last,
             }
             .run(&jobs)
@@ -72,14 +77,14 @@ impl Tray {
         let thread = std::thread::Builder::new().name("tray".into()).spawn(run);
         Tray {
             tx,
-            of_ai,
+            alerts,
             thread: std::cell::Cell::new(thread.ok()),
         }
     }
 
     /// A click on the notification shown last leads to Alerts.
     pub fn leads_to_alerts(&self) -> bool {
-        self.of_ai.load(Relaxed)
+        self.alerts.load(Relaxed)
     }
 
     pub fn send(&self, job: Job) {
@@ -95,6 +100,17 @@ impl Tray {
     }
 }
 
+/// A film, a game or a talk fills the screen.
+fn full_screen() -> bool {
+    let full = [
+        QUNS_BUSY,
+        QUNS_RUNNING_D3D_FULL_SCREEN,
+        QUNS_PRESENTATION_MODE,
+    ];
+    // SAFETY: plain call.
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|now| full.contains(&now))
+}
+
 struct Icon {
     shared: Arc<Shared>,
     hwnd: HWND,
@@ -102,12 +118,13 @@ struct Icon {
     shown: bool,
     /// Tries left to add it.
     tries: u32,
-    /// How many entries of `Shared::notices` have been shown, without those of the AI: the
-    /// controller takes these out at any time.
+    /// How many entries of `Shared::notices` have been shown, without those that lead to
+    /// Alerts: the controller takes these out at any time.
     seen: usize,
-    /// Those of the AI that have not been shown, and when the last one was.
-    ai: Vec<Notice>,
+    /// Those that have not been shown, and when the last one of the AI and of our own was.
+    new: Vec<Notice>,
     told: Option<Instant>,
+    told_alert: Option<Instant>,
     last: Arc<AtomicBool>,
 }
 
@@ -126,8 +143,8 @@ impl Icon {
                 }
                 Err(RecvTimeoutError::Timeout) => self.add(),
                 Ok(Job::Notices) => self.notices(),
-                Ok(Job::OfAi(new)) => {
-                    self.ai.extend(new);
+                Ok(Job::OfAlerts(new)) => {
+                    self.new.extend(new);
                     self.notices();
                 }
                 Ok(Job::Focus) => {
@@ -191,7 +208,7 @@ impl Icon {
         loop {
             let next = {
                 let list = lock(&self.shared.notices);
-                let mut others = list.iter().filter(|n| !of_ai(n));
+                let mut others = list.iter().filter(|n| !to_alerts(n));
                 others.nth(self.seen).cloned()
             };
             let Some(notice) = next else { break };
@@ -208,23 +225,32 @@ impl Icon {
             self.told = None;
             self.seen += 1;
         }
-        let count = |list: &[Notice]| list.iter().filter(|n| !of_ai(n)).count();
+        let count = |list: &[Notice]| list.iter().filter(|n| !to_alerts(n)).count();
         let mut list = lock(&self.shared.notices);
         if self.seen == count(&list) {
             settle(&mut list);
             self.seen = count(&list);
         }
         drop(list);
-        while let Some(notice) = self.ai.first() {
-            if !told_together(&self.ai, self.told.map(|at| at.elapsed())) {
+        while let Some(notice) = self.new.first() {
+            let own = matches!(notice, Notice::Alert(_));
+            let since = |at: Option<Instant>| at.map(|at| at.elapsed());
+            let show = match own {
+                true => may_tell_alert(since(self.told_alert), full_screen()),
+                false => !told_together(&self.new, since(self.told)),
+            };
+            if show {
                 let (title, text) = notice_text(notice);
                 if !self.balloon(title, &text, false) {
                     break;
                 }
                 self.last.store(true, Relaxed);
-                self.told = Some(Instant::now());
+                match own {
+                    true => self.told_alert = Some(Instant::now()),
+                    false => self.told = Some(Instant::now()),
+                }
             }
-            self.ai.remove(0);
+            self.new.remove(0);
         }
     }
 

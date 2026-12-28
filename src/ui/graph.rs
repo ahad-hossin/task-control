@@ -267,7 +267,11 @@ fn is_mini(r: Rect) -> bool {
 /// The part of `r` that `draw` plots in: `r` without the label column and the padding.
 /// A mini graph has neither.
 pub fn plot_rect(r: Rect) -> Rect {
-    if is_mini(r) {
+    plot_in(r, is_mini(r))
+}
+
+fn plot_in(r: Rect, mini: bool) -> Rect {
+    if mini {
         Rect {
             x: r.x + 1.0,
             y: r.y + 1.0,
@@ -492,7 +496,23 @@ pub fn draw_heat(
     draw_in(g, r, pts, scale, Measure::Temp, step, &hues, theme);
 }
 
-/// `hues` are the colors of the plot from its top (position 0) to its bottom (position 1).
+/// Line and fill only, edge to edge, whatever the size of `r`. Temperatures have a `critical`.
+pub fn draw_small(
+    g: &mut Gfx,
+    r: Rect,
+    pts: &[Pt],
+    scale: &Scale,
+    critical: Option<f64>,
+    step: i64,
+    theme: &Theme,
+) {
+    let (measure, hues) = match critical {
+        Some(c) => (Measure::Temp, heat_hues(0.0, scale.top, c, theme)),
+        None => (Measure::Cpu, hues(scale, false, theme.accent, theme.accent)),
+    };
+    draw_as(g, r, true, pts, scale, measure, step, &hues, theme);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_in(
     g: &mut Gfx,
@@ -504,12 +524,27 @@ fn draw_in(
     hues: &[(f32, Color)],
     theme: &Theme,
 ) {
+    draw_as(g, r, is_mini(r), pts, scale, measure, step, hues, theme);
+}
+
+/// `hues` are the colors of the plot from its top (position 0) to its bottom (position 1).
+#[allow(clippy::too_many_arguments)]
+fn draw_as(
+    g: &mut Gfx,
+    r: Rect,
+    mini: bool,
+    pts: &[Pt],
+    scale: &Scale,
+    measure: Measure,
+    step: i64,
+    hues: &[(f32, Color)],
+    theme: &Theme,
+) {
     let usable = [r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) && r.w > 0.0 && r.h > 0.0;
     if !usable {
         return;
     }
-    let mini = is_mini(r);
-    let plot = plot_rect(r);
+    let plot = plot_in(r, mini);
     let axis = Axis::of(pts, step, plot.w).unwrap_or(Axis::plain((0, 1), plot.w));
     let mut merged;
     let mut pts = pts;

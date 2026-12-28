@@ -27,6 +27,7 @@ use crate::ui::actions::Verb;
 use crate::ui::dialog::Dialog;
 use crate::ui::gfx::{Gfx, Rect};
 use crate::ui::monitor::Monitor;
+use crate::ui::notifications::Key;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{Event, Menu, Ui};
 use crate::ui::{
@@ -64,6 +65,8 @@ pub trait Screen {
     }
     /// For System, after `Cmd::Find`.
     fn look_for(&mut self, _about: &About, _name: &str) {}
+    /// For Alerts, after `Cmd::Alert`: opens that entry.
+    fn show_alert(&mut self, _key: Key) {}
     /// Hands over what the window shall do, in this order.
     fn commands(&mut self) -> Vec<Cmd> {
         Vec::new()
@@ -214,16 +217,19 @@ pub enum Cmd {
         anchor: Rect,
     },
     Act(u32, Verb),
-    /// An action on an app from a flag of the AI: it always asks first. `changed` when the file
-    /// is not the one the AI looked at.
+    /// An action on an app from an entry in Alerts, which is decided once it has worked. For a
+    /// flag of the AI it always asks first. `changed` when the file is not the one the AI looked
+    /// at.
     ActFor {
-        flag: i64,
+        key: Key,
         app: u32,
         verb: Verb,
         changed: bool,
     },
     /// Goes to System and looks there for what a flag is about, by its name.
     Find(About, String),
+    /// Goes to Alerts and opens this entry.
+    Alert(Key),
     /// Goes to Monitor and shows it at that time.
     Moment {
         t: i64,

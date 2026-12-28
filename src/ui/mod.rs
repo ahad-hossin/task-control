@@ -116,6 +116,8 @@ const ID: u32 = 1;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 /// Flags that come within this time are told by one tray notification.
 const TOGETHER: Duration = Duration::from_secs(60);
+/// At least so long lies between two tray notifications about alerts of our own.
+const SPARING: Duration = Duration::from_secs(600);
 
 const CMD_OPEN: usize = 1;
 const CMD_EXIT: usize = 2;
@@ -270,6 +272,8 @@ struct Controller {
     in_menu: Cell<bool>,
     suspended: Cell<bool>,
     paused: Cell<bool>,
+    /// `alerts_gen` as it was last looked at.
+    alerts: Cell<u32>,
     slots: RefCell<[Slot; 2]>,
     /// The settings file has been read, so a changed shortcut is the user's doing.
     loaded: Cell<bool>,
@@ -301,6 +305,7 @@ impl Controller {
             in_menu: Cell::default(),
             suspended: Cell::default(),
             paused: Cell::default(),
+            alerts: Cell::default(),
             slots: RefCell::default(),
             loaded: Cell::default(),
         }
@@ -349,7 +354,10 @@ impl Controller {
             return None;
         }
         match msg {
-            WM_TICK => self.pass_on(msg, w, l),
+            WM_TICK => {
+                self.look_for_alerts();
+                self.pass_on(msg, w, l);
+            }
             WM_SETTINGS => {
                 self.shortcuts();
                 ai::follow(&self.shared);
@@ -365,7 +373,7 @@ impl Controller {
                 self.pass_on(msg, w, l);
             }
             WM_NOTICE => {
-                self.tell_of_ai();
+                self.tell_of_alerts();
                 self.tray.send(Job::Notices);
             }
             WM_PULSE => self.shared.steady.pulse.store(w.0 as u32, Relaxed),
@@ -650,18 +658,38 @@ impl Controller {
 
     // ----- Notices -----
 
-    /// What the AI has done is told in the window. If the user does not have that in front of them,
-    /// a tray notification follows.
-    fn tell_of_ai(&self) {
-        let new: Vec<_> = lock(&self.shared.notices)
-            .extract_if(.., |n| of_ai(n))
+    /// Has the writer thread tell what is new among the alerts, if they have changed.
+    fn look_for_alerts(&self) {
+        let gen = self.shared.alerts_gen.load(Relaxed);
+        if self.alerts.replace(gen) == gen || self.shared.alerts_waiting.load(Relaxed) == 0 {
+            return;
+        }
+        let shared = self.shared.clone();
+        self.shared.write_db(Box::new(move |db| {
+            notifications::tell_new(&shared, db).map(|()| crate::recorder::Reply::Done)
+        }));
+    }
+
+    /// What waits in Alerts is told in the window. If the user does not have that in front of
+    /// them, a tray notification follows.
+    fn tell_of_alerts(&self) {
+        let mut new: Vec<_> = lock(&self.shared.notices)
+            .extract_if(.., |n| to_alerts(n))
             .collect();
         let Some(last) = new.last() else { return };
         let seen = self
             .main()
             .is_some_and(|main| window::tell(main, last) && in_front(main, false));
-        if !seen {
-            self.tray.send(Job::OfAi(new));
+        let settings = lock(&self.shared.settings);
+        if settings
+            .get(notifications::NOTIFY)
+            .is_some_and(|v| v == "0")
+        {
+            new.retain(of_ai);
+        }
+        drop(settings);
+        if !seen && !new.is_empty() {
+            self.tray.send(Job::OfAlerts(new));
         }
     }
 
@@ -717,6 +745,17 @@ fn repeated(last: Option<u32>, now: u32, limit: u32) -> bool {
 /// Told once in the window, or else as a tray notification that leads to Alerts.
 fn of_ai(notice: &Notice) -> bool {
     matches!(notice, Notice::Flags(_) | Notice::AiAsks(_))
+}
+
+/// The same for all that leads to Alerts.
+fn to_alerts(notice: &Notice) -> bool {
+    of_ai(notice) || matches!(notice, Notice::Alert(_))
+}
+
+/// An alert may be shown outside the window: the last one was `since` ago, and nothing fills the
+/// screen. What may not is dropped, as the number in the window still says it.
+fn may_tell_alert(since: Option<Duration>, full_screen: bool) -> bool {
+    !full_screen && since.is_none_or(|t| t >= SPARING)
 }
 
 /// The first of `new` needs no tray notification of its own: one for the AI was shown `since`
@@ -800,6 +839,14 @@ fn notice_text(notice: &Notice) -> (&str, String) {
             };
             return ("Your AI flagged something", text);
         }
+        Notice::Alert(new) => {
+            let more = match new.more {
+                0 => String::new(),
+                1 => " One more waits in Alerts.".into(),
+                n => format!(" {n} more wait in Alerts."),
+            };
+            return (&new.title, format!("{}{more}", new.text));
+        }
         Notice::AiAsks(name) => {
             return (
                 "An AI wants to look at this PC",
@@ -821,8 +868,8 @@ fn settle(list: &mut Vec<Notice>) {
             list.retain(|n| *n != Notice::DiskLow);
         } else if matches!(notice, Notice::Say { .. }) {
             // Said once, and over with that.
-        } else if of_ai(&notice) || !list.contains(&notice) {
-            // `tell_of_ai` takes those of the AI.
+        } else if to_alerts(&notice) || !list.contains(&notice) {
+            // `tell_of_alerts` takes those.
             list.push(notice);
         }
     }
@@ -1200,6 +1247,15 @@ mod tests {
             Notice::Flags(1),
             Notice::Flags(3),
             Notice::AiAsks("Claude Desktop".into()),
+            Notice::Alert(Box::new(crate::recorder::NewAlert {
+                id: 1,
+                cause: crate::alerts::Cause::Crash,
+                title: "Photo Editor crashed 3 times today".into(),
+                text: "It closed by itself. What was not saved there may be lost.".into(),
+                app: Some(1),
+                act: Some(crate::alerts::Act::Open),
+                more: 2,
+            })),
         ]
     }
 
@@ -1237,6 +1293,13 @@ mod tests {
         let mixed = [Notice::DiskLow, Notice::Flags(1), Notice::DiskOk];
         assert_eq!(told(&mixed, Some(TOGETHER / 2)), [false, true, false]);
         assert_eq!(told(&mixed, None), [false; 3]);
+    }
+
+    #[test]
+    fn alerts_are_told_sparingly() {
+        assert!(may_tell_alert(None, false) && may_tell_alert(Some(SPARING), false));
+        assert!(!may_tell_alert(Some(SPARING / 2), false), "too soon");
+        assert!(!may_tell_alert(None, true), "over a film or a game");
     }
 
     #[test]

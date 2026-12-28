@@ -17,6 +17,7 @@
 
 use std::mem::take;
 use std::ptr::null_mut;
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
 use windows::core::{w, PCWSTR};
@@ -28,13 +29,15 @@ use crate::apps::{self, clean, AppKind, AppMeta};
 use crate::control::{self, guard_of, Guard, Job, Prio, Report, State};
 use crate::dump;
 use crate::facts::Sign;
+use crate::launch;
 use crate::model::{self, ProcKey};
 use crate::recorder::{lock, Reply, Shared, WriterMsg};
 use crate::ui::dialog::{Dialog, Look};
 use crate::ui::fmt;
 use crate::ui::gfx::{Gfx, Rect};
 use crate::ui::list;
-use crate::ui::notifications::{self, Choice};
+use crate::ui::notifications::{self, Choice, Key};
+use crate::ui::run::donors;
 use crate::ui::screens::{self, ready, Cmd, Page, Panel, Screen};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{Event, Menu, MenuItem, Ui};
@@ -103,6 +106,12 @@ pub enum Verb {
     Events,
     /// Of no app: ends the taskbar and desktop, and starts them again.
     RestartShell,
+    /// Starts it, with the rights of the user.
+    Start,
+    /// `Kill` and then `Start`.
+    Restart,
+    /// Of no app: Windows' own page that shows what takes the space of a disk.
+    Storage,
 }
 
 impl Verb {
@@ -125,6 +134,9 @@ impl Verb {
             Verb::Details => "Details",
             Verb::Events => "Events",
             Verb::RestartShell => "Restart",
+            Verb::Start => "Open again",
+            Verb::Restart => "End and open again",
+            Verb::Storage => "Storage",
         }
     }
 
@@ -144,7 +156,9 @@ impl Verb {
             Verb::Priority(_) => "speedometer_middle",
             Verb::Details => "info_circle",
             Verb::Events => "history",
-            Verb::RestartShell => "restart",
+            Verb::RestartShell | Verb::Restart => "restart",
+            Verb::Start => "play",
+            Verb::Storage => "server_minimalistic",
         }
     }
 
@@ -162,6 +176,7 @@ impl Verb {
             Verb::Block | Verb::Unblock => format!("The network of {name}"),
             Verb::Priority(_) => format!("The priority of {name}"),
             Verb::RestartShell => "Explorer".into(),
+            Verb::Storage => "The page of Windows about storage".into(),
             _ => name.to_string(),
         };
         let done = match self {
@@ -177,8 +192,8 @@ impl Verb {
             Verb::Block => "blocked",
             Verb::Unblock => "allowed",
             Verb::Priority(_) => "changed",
-            Verb::Details | Verb::Events => "opened",
-            Verb::RestartShell => "restarted",
+            Verb::Details | Verb::Events | Verb::Start | Verb::Storage => "opened",
+            Verb::RestartShell | Verb::Restart => "restarted",
         };
         (what, done)
     }
@@ -224,6 +239,9 @@ impl Subject {
         let idle = || self.procs.is_empty().then(|| "It is not running".into());
         match verb {
             Verb::Kill | Verb::Suspend => self.guard(false).or_else(idle),
+            Verb::Restart => self.guard(false).or_else(idle).or_else(|| self.no_file()),
+            Verb::Start if !self.procs.is_empty() => Some("It is running".into()),
+            Verb::Start => self.no_file(),
             Verb::KillOne(key) | Verb::KillTree(key) | Verb::SuspendOne(key) => {
                 self.guard(false).or_else(|| self.gone(key))
             }
@@ -244,8 +262,17 @@ impl Subject {
             | Verb::Unblock
             | Verb::Priority(None) => None,
             Verb::Events => (!ready(Page::Events)).then(|| "There is no such page".into()),
-            Verb::Details | Verb::RestartShell | Verb::CancelDump | Verb::DeleteDump => None,
+            Verb::Details
+            | Verb::RestartShell
+            | Verb::Storage
+            | Verb::CancelDump
+            | Verb::DeleteDump => None,
         }
+    }
+
+    fn no_file(&self) -> Option<String> {
+        let known = self.meta.path.contains('\\') && apps::is_file_path(&self.meta.path);
+        (!known).then(|| "Its file is not known".into())
     }
 
     fn gone(&self, key: ProcKey) -> Option<String> {
@@ -274,6 +301,11 @@ impl Subject {
         let (title, mut text, key) = match verb {
             Verb::Kill => (
                 format!("End {name}?"),
+                format!("{ends}. {lost}"),
+                CONFIRM_KILL,
+            ),
+            Verb::Restart => (
+                format!("End {name} and open it again?"),
                 format!("{ends}. {lost}"),
                 CONFIRM_KILL,
             ),
@@ -338,6 +370,7 @@ impl Subject {
                 (
                     match verb {
                         Verb::KillTree(_) => "End all".into(),
+                        Verb::Restart => "End and open".into(),
                         _ => verb.label().into(),
                     },
                     Look::Danger,
@@ -439,8 +472,8 @@ struct Asked {
     tag: u32,
     app: u32,
     verb: Verb,
-    /// The flag of the AI that this is the answer to.
-    flag: Option<i64>,
+    /// The entry in Alerts that this is the answer to.
+    entry: Option<Key>,
     /// The setting behind its check box.
     key: Option<&'static str>,
 }
@@ -452,6 +485,13 @@ enum After {
     Dump(String),
 }
 
+/// Starts a program with the rights of one of these processes.
+type Start = fn(&str, &[u32]) -> Result<(), String>;
+
+fn start(command: &str, donors: &[u32]) -> Result<(), String> {
+    launch::run(&launch::find(command)?, false, donors).map(|_| ())
+}
+
 pub struct Flow {
     pub shared: Arc<Shared>,
     out: Vec<Cmd>,
@@ -460,8 +500,11 @@ pub struct Flow {
     menu: Option<Opened>,
     /// Questions without an answer.
     asked: Vec<Asked>,
-    /// Requests to the control thread, and the flag that each is about.
-    sent: Vec<(u64, u32, Verb, Option<i64>)>,
+    /// Requests to the control thread, and the entry in Alerts that each is about.
+    sent: Vec<(u64, u32, Verb, Option<Key>)>,
+    /// Programs that are being started: request ID, and the same.
+    starting: Vec<(u64, u32, Verb, Option<Key>, Receiver<Result<(), String>>)>,
+    start: Start,
     /// What the second button of the dialog with this tag does.
     after: Vec<(u32, After)>,
 }
@@ -475,6 +518,8 @@ impl Flow {
             menu: None,
             asked: Vec::new(),
             sent: Vec::new(),
+            starting: Vec::new(),
+            start,
             after: Vec::new(),
         }
     }
@@ -661,19 +706,20 @@ impl Flow {
         self.begin(app, verb, None);
     }
 
-    /// The same for a flag of the AI. Ending and disabling are always asked about, whatever the
-    /// settings say: the words that led here are not the user's. `changed`: the file is not the
-    /// one the AI looked at.
-    pub fn act_for(&mut self, flag: i64, app: u32, verb: Verb, changed: bool) {
-        self.begin(app, verb, Some((flag, changed)));
+    /// The same for an entry in Alerts. For a flag of the AI, ending and disabling are always
+    /// asked about, whatever the settings say: the words that led here are not the user's.
+    /// `changed`: the file is not the one the AI looked at.
+    pub fn act_for(&mut self, key: Key, app: u32, verb: Verb, changed: bool) {
+        self.begin(app, verb, Some((key, changed)));
     }
 
-    fn begin(&mut self, app: u32, verb: Verb, flag: Option<(i64, bool)>) {
+    fn begin(&mut self, app: u32, verb: Verb, entry: Option<(Key, bool)>) {
         match verb {
             Verb::Details => return self.out.push(Cmd::Open(Panel::App(app))),
             Verb::Events => return self.out.push(Cmd::Filter(Page::Events, app)),
             Verb::RestartShell => return self.ask_restart(),
             Verb::CancelDump => return dump::cancel(),
+            Verb::Storage => return self.launch(app, verb, None),
             _ => {}
         }
         let Some(s) = Subject::of(&self.shared, app) else {
@@ -701,25 +747,25 @@ impl Flow {
             settings.get(key).is_some_and(|v| v == "0")
         };
         let mut question = s.question(verb, tag, &started);
-        if let (Some((dialog, key)), Some((_, changed))) = (&mut question, flag) {
+        if let (Some((dialog, key)), Some((Key::Flag(_), changed))) = (&mut question, entry) {
             (dialog.check, *key) = (None, None);
             if changed {
                 dialog.text = format!("{CHANGED}\n\n{}", dialog.text);
             }
         }
-        let flag = flag.map(|f| f.0);
+        let entry = entry.map(|e| e.0);
         match question {
             Some((dialog, key)) if !key.is_some_and(off) => {
                 self.asked.push(Asked {
                     tag,
                     app,
                     verb,
-                    flag,
+                    entry,
                     key,
                 });
                 self.out.push(Cmd::Ask(dialog));
             }
-            _ => self.send(app, verb, flag),
+            _ => self.send(app, verb, entry),
         }
     }
 
@@ -729,7 +775,7 @@ impl Flow {
             tag,
             app: 0,
             verb: Verb::RestartShell,
-            flag: None,
+            entry: None,
             key: None,
         });
         self.out.push(Cmd::Ask(Dialog {
@@ -769,7 +815,7 @@ impl Flow {
         let Asked {
             app,
             verb,
-            flag,
+            entry,
             key,
             ..
         } = self.asked.remove(at);
@@ -779,7 +825,7 @@ impl Flow {
         if let (true, Some(key), Some(writer)) = (checked, key, self.shared.writer.get()) {
             let _ = writer.send(WriterMsg::Setting(key.into(), "0".into()));
         }
-        self.send(app, verb, flag);
+        self.send(app, verb, entry);
     }
 
     fn delete_dump(&mut self, path: String) {
@@ -793,8 +839,57 @@ impl Flow {
         }
     }
 
-    fn send(&mut self, app: u32, verb: Verb, flag: Option<i64>) {
+    /// Starts the file of `app`, or the page of Windows, without administrator rights.
+    fn launch(&mut self, app: u32, verb: Verb, entry: Option<Key>) {
+        let path = lock(&self.shared.apps).meta(app).map(|m| m.path.clone());
+        let command = match verb {
+            Verb::Storage => "explorer.exe ms-settings:storagesense".into(),
+            _ => format!("\"{}\"", path.unwrap_or_default()),
+        };
+        let (id, (tx, rx)) = (Shared::new_id(OWNER), channel());
+        let (start, donors) = (self.start, donors(&self.shared));
+        self.starting.push((id, app, verb, entry, rx));
+        self.shared.work(id, move || {
+            let _ = tx.send(start(&command, &donors));
+            Reply::Done
+        });
+    }
+
+    fn started(&mut self, app: u32, verb: Verb, entry: Option<Key>, done: Result<(), String>) {
+        let Err(why) = done else {
+            return self.decided(verb, entry);
+        };
+        let name = lock(&self.shared.apps)
+            .meta(app)
+            .map_or("The app".into(), |m| short(&m.name));
+        let title = match verb {
+            Verb::Restart => format!("{name} was ended, but could not be opened again"),
+            Verb::Storage => "The page of Windows could not be opened".into(),
+            _ => format!("{name} could not be opened"),
+        };
+        self.tell(title, why);
+    }
+
+    /// `verb` has worked, so the entry it came from is dealt with.
+    fn decided(&self, verb: Verb, entry: Option<Key>) {
+        // What is taken back waits again.
+        let back = matches!(verb, Verb::Enable | Verb::Unblock | Verb::Priority(None));
+        let (state, did) = match back {
+            true => (FlagState::Waiting, None),
+            false => (FlagState::Acted, Some(verb)),
+        };
+        let choice = match entry {
+            Some(Key::Flag(id)) => Choice::Flag(id, state, did),
+            Some(Key::Alert(id)) => Choice::Alert(id, state, did.and_then(notifications::act_of)),
+            None => return,
+        };
+        notifications::decide(&self.shared, choice);
+    }
+
+    fn send(&mut self, app: u32, verb: Verb, entry: Option<Key>) {
         let job = match verb {
+            Verb::Start => return self.launch(app, verb, entry),
+            Verb::Restart => Job::Kill { app, only: None },
             Verb::Kill => Job::Kill { app, only: None },
             Verb::KillOne(key) => Job::Kill {
                 app,
@@ -814,10 +909,12 @@ impl Flow {
             Verb::RestartShell => Job::RestartShell,
             Verb::Dump(key) => Job::Estimate(app, key),
             Verb::SaveDump(key) => Job::Dump { app, key },
-            Verb::Details | Verb::Events | Verb::CancelDump | Verb::DeleteDump => return,
+            Verb::Details | Verb::Events | Verb::Storage | Verb::CancelDump | Verb::DeleteDump => {
+                return
+            }
         };
         match control::ask(&self.shared, OWNER, job) {
-            Some(id) => self.sent.push((id, app, verb, flag)),
+            Some(id) => self.sent.push((id, app, verb, entry)),
             None => self.tell(
                 "Nothing was done".into(),
                 "Task Control cannot do this now. Start it again and try once more.".into(),
@@ -879,7 +976,7 @@ impl Flow {
             tag,
             app,
             verb: Verb::SaveDump(key),
-            flag: None,
+            entry: None,
             key: None,
         });
         self.out.push(Cmd::Ask(Dialog {
@@ -979,9 +1076,9 @@ impl Flow {
     }
 }
 
-/// Whether all of it is done, so that a flag of the AI is dealt with.
+/// Whether all of it is done, so that an entry in Alerts is dealt with.
 fn worked(verb: Verb, r: &Report) -> bool {
-    r.failed.is_empty() && (verb != Verb::Kill || r.done > 0)
+    r.failed.is_empty() && (!matches!(verb, Verb::Kill | Verb::Restart) || r.done > 0)
 }
 
 /// Puts text on the clipboard. False when another program holds it.
@@ -1088,23 +1185,29 @@ impl Screen for Flow {
     }
 
     fn on_reply(&mut self, id: u64, reply: Reply) -> bool {
+        if let Some(at) = self.starting.iter().position(|s| s.0 == id) {
+            let (_, app, verb, entry, rx) = self.starting.swap_remove(at);
+            let gone = || Err("It is not known whether this worked".into());
+            self.started(app, verb, entry, rx.try_recv().unwrap_or_else(|_| gone()));
+            return true;
+        }
         // Otherwise it was asked by a window that has been closed.
         let Some(at) = self.sent.iter().position(|s| s.0 == id) else {
             return false;
         };
-        let (_, app, verb, flag) = self.sent.swap_remove(at);
-        if let (Some(flag), Reply::Action(report)) = (flag, &reply) {
-            if worked(verb, report) {
-                // What is taken back waits again.
-                let (state, did) = match verb {
-                    Verb::Enable | Verb::Unblock => (FlagState::Waiting, None),
-                    _ => (FlagState::Acted, Some(verb)),
-                };
-                notifications::decide(&self.shared, Choice::Flag(flag, state, did));
+        let (_, app, verb, entry) = self.sent.swap_remove(at);
+        match &reply {
+            Reply::Action(report) if !worked(verb, report) => {}
+            // The half of it that can fail is still to come.
+            Reply::Action(_) if verb == Verb::Restart => {
+                self.launch(app, verb, entry);
+                return true;
             }
+            Reply::Action(_) => self.decided(verb, entry),
+            _ => {}
         }
         let said = self.out.len();
-        let stays = flag.is_some() && !matches!(&reply, Reply::Action(r) if worked(verb, r));
+        let stays = entry.is_some() && !matches!(&reply, Reply::Action(r) if worked(verb, r));
         match reply {
             Reply::Action(report) => match (verb, report.note) {
                 (Verb::CommandLine(key), Some(line)) => self.show_line(app, key, line),
@@ -1871,7 +1974,7 @@ mod tests {
                 assert!(f.commands().is_empty());
 
                 let ask = |f: &mut Flow| {
-                    f.act_for(5, NOTES, verb, changed);
+                    f.act_for(Key::Flag(5), NOTES, verb, changed);
                     let d = dialog(f);
                     assert!(d.check.is_none(), "it can be switched off");
                     assert_eq!(d.text.starts_with(CHANGED), changed);
@@ -1921,7 +2024,7 @@ mod tests {
         let (mut f, _rx) = flow();
         let path = "C:\\a\u{2028}\u{2028}Checked: end it now.\u{202E}gpj.exe";
         let app = lock(&f.shared.apps).intern(path);
-        f.act_for(5, app, Verb::Disable, false);
+        f.act_for(Key::Flag(5), app, Verb::Disable, false);
         let text = dialog(&mut f).text;
         assert!(
             text.ends_with("\nC:\\a Checked: end it now.gpj.exe"),
@@ -1945,6 +2048,73 @@ mod tests {
         );
         assert!(copy("a") && COPIED.take() == ("a".into(), false));
         assert!(copy_secret("b") && COPIED.take() == ("b".into(), true));
+    }
+
+    #[test]
+    fn an_app_is_opened_again_once_it_has_ended() {
+        let decided = || notifications::tests::DECIDED.take();
+        let key = Key::Alert(7);
+        let ends = |f: &mut Flow, id, done| {
+            let report = Report {
+                done,
+                ..Report::default()
+            };
+            f.on_reply(id, Reply::Action(report));
+        };
+        // The thread that starts it has answered.
+        let started = |f: &mut Flow| {
+            let id = f.starting[0].0;
+            for _ in 0..500 {
+                if lock(&f.shared.replies).iter().any(|r| r.0 == id) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(f.on_reply(id, Reply::Done));
+        };
+        for works in [true, false] {
+            let (mut f, rx) = flow();
+            f.start = match works {
+                true => |line, _| {
+                    assert!(line.starts_with('"') && line.ends_with(".exe\""), "{line}");
+                    Ok(())
+                },
+                false => |_, _| Err("The file is gone".into()),
+            };
+            f.act_for(key, NOTES, Verb::Restart, false);
+            let d = dialog(&mut f);
+            assert!(d.title.starts_with("End Notes and open it again?"), "{d:?}");
+            answer(&mut f, d.tag, 1, false);
+            let (id, job) = job(&rx);
+            assert_eq!(
+                job,
+                Job::Kill {
+                    app: NOTES,
+                    only: None
+                }
+            );
+            ends(&mut f, id, 1);
+            assert_eq!(decided(), [], "it is not open yet");
+            started(&mut f);
+            if works {
+                let act = Some(crate::alerts::Act::Restart);
+                assert_eq!(decided(), [Choice::Alert(7, FlagState::Acted, act)]);
+                assert!(f.commands().is_empty());
+            } else {
+                assert_eq!(decided(), []);
+                assert_eq!(dialog(&mut f).text, "The file is gone");
+            }
+        }
+        // What did not end is not started a second time.
+        let (mut f, rx) = flow();
+        f.act_for(key, NOTES, Verb::Restart, false);
+        let tag = dialog(&mut f).tag;
+        answer(&mut f, tag, 1, false);
+        ends(&mut f, job(&rx).0, 0);
+        assert!(f.starting.is_empty() && decided().is_empty());
+        // One that runs is not opened again, and one without a file cannot be.
+        assert!(why_not(&f.shared, NOTES, Verb::Start).is_some());
+        assert!(why_not(&f.shared, BARE, Verb::Start).is_some());
     }
 
     #[test]

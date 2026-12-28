@@ -21,6 +21,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::ai;
+use crate::alerts;
 use crate::apps::{self, Registry};
 use crate::block;
 use crate::control;
@@ -450,6 +451,20 @@ enum Inner {
     FilesDone,
 }
 
+/// What is told about a new alert outside the page "Alerts".
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct NewAlert {
+    pub id: i64,
+    pub cause: alerts::Cause,
+    pub title: String,
+    pub text: String,
+    pub app: Option<u32>,
+    /// What is recommended.
+    pub act: Option<alerts::Act>,
+    /// So many others are new too.
+    pub more: u32,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Notice {
     DbRecovered(PathBuf),
@@ -470,6 +485,8 @@ pub enum Notice {
     HotkeyTaken,
     /// So many flags of the AI wait. Told once.
     Flags(u32),
+    /// The worst of what Task Control itself has just found. Told once.
+    Alert(Box<NewAlert>),
     /// The AI client of this name wants to look and has not been allowed yet.
     AiAsks(String),
     /// Something to tell once, as a tray notification and not as a banner.
