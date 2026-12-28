@@ -322,6 +322,12 @@ impl Shared {
     }
 }
 
+/// The setting that says how far the setup at the first start has come: see `ui::welcome`. Files from
+/// before there was one do not have it.
+pub const SETUP: &str = "setup";
+/// Of a file that has just been created. Nobody has seen the setup yet.
+pub const SETUP_NEW: &str = "new";
+
 /// What tests switch or read inside the threads.
 #[cfg(test)]
 #[derive(Default)]
@@ -836,6 +842,10 @@ impl Writer {
                     _ => 0,
                 };
                 self.store = Store::Ready(db);
+                if outcome == OpenOutcome::Created {
+                    let mut all = lock(&self.shared.settings);
+                    all.entry(SETUP.into()).or_insert(SETUP_NEW.into());
+                }
                 if !self.adopt(from) {
                     return self.off(Notice::DbOff);
                 }

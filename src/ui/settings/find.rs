@@ -114,7 +114,7 @@ impl Row {
                  repair another"
             }
             Row::Original => "old normal microsoft original",
-            Row::About => "version license licence help info information update",
+            Row::About => "version license licence help info information update setup set up first start again",
             Row::Exit => "quit close stop end leave off",
             Row::Ai => "artificial intelligence claude chatgpt gpt assistant mcp connect",
             Row::Dumps => "delete remove crash files space",

@@ -17,14 +17,11 @@ mod start;
 mod tests;
 
 use std::mem::take;
-use std::os::windows::process::CommandExt;
-use std::process::Command;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetActiveWindow, GetKeyState, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VIRTUAL_KEY, VK_BACK,
     VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR,
@@ -41,7 +38,7 @@ use crate::sensors::{self, pawnio};
 use crate::setup::taskmgr::{self, Redirect};
 use crate::setup::{self, task};
 use crate::single;
-use crate::system::locks;
+use crate::ui::choices::{self, check, Takes};
 use crate::ui::dialog::{Dialog, Look};
 use crate::ui::gfx::{Gfx, Rect};
 use crate::ui::keys::{self, Chord};
@@ -147,16 +144,6 @@ impl Row {
             _ => None,
         }
     }
-}
-
-/// What a text box takes. Empty is always right and means the default.
-#[derive(Clone, Copy)]
-enum Takes {
-    Whole(u32, u32),
-    /// From 0 up to this.
-    Decimal(u32),
-    /// So many characters.
-    Text(usize),
 }
 
 struct Field {
@@ -326,31 +313,6 @@ pub fn open(shared: &Arc<Shared>, at: Option<Row>) -> Option<Box<dyn Screen>> {
     Some(Box::new(panel))
 }
 
-/// The text to store, or why it is refused.
-fn check(takes: Takes, text: &str) -> Result<String, String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(String::new());
-    }
-    match takes {
-        Takes::Whole(min, max) => {
-            let v = text.parse().ok().filter(|v| (min..=max).contains(v));
-            v.map(|v: u32| v.to_string())
-                .ok_or(format!("Enter a whole number from {min} to {max}."))
-        }
-        Takes::Decimal(max) => {
-            let v = text.replace(',', ".").parse().ok();
-            v.filter(|v| (0.0..=f64::from(max)).contains(v))
-                .map(|v| v.to_string())
-                .ok_or(format!("Enter a number from 0 to {max}."))
-        }
-        Takes::Text(most) if text.chars().count() > most => {
-            Err(format!("Enter up to {most} characters."))
-        }
-        Takes::Text(_) => Ok(text.into()),
-    }
-}
-
 /// `list` without `name`, or with it.
 fn flip(list: &str, name: &str) -> String {
     let mut all: Vec<&str> = list.split(',').filter(|s| !s.is_empty()).collect();
@@ -379,21 +341,6 @@ fn dumps(shared: &Shared) -> Vec<Got> {
     let dir = shared.data_dir.as_deref();
     let (files, bytes) = dir.map_or((0, 0), dump::stored);
     vec![Got::Dumps(files, bytes)]
-}
-
-/// Runs the installer and waits for it. It has messages of its own and, if all goes well, ends
-/// this copy.
-fn install() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let run = Command::new(exe)
-        .arg("--install")
-        .creation_flags(CREATE_NO_WINDOW.0)
-        .status();
-    match run {
-        Ok(code) if code.success() => Ok(()),
-        Ok(_) => Err("Task Control was not installed.".into()),
-        Err(e) => Err(format!("The installation did not start. {e}")),
-    }
 }
 
 impl Settings {
@@ -773,7 +720,7 @@ impl Settings {
             (Row::CpuTemp, _) => self.ask(
                 row,
                 "Turn on CPU temperature?",
-                "Windows does not tell programs the CPU temperature. To read it, Task Control installs PawnIO, a small signed driver that comes with Task Control.\n\nIt is removed again when you switch this off or uninstall Task Control. If another program has installed PawnIO already, that one is used and stays.",
+                choices::DRIVER,
                 ("Turn on", Look::Main),
             ),
             (Row::Limits, WARN..NOW) => {
@@ -853,7 +800,7 @@ impl Settings {
     fn agreed(&mut self, tag: u32) {
         if tag == Row::Start as u32 {
             self.run(Row::Start, |_| {
-                let failed = install().err();
+                let failed = setup::install_here().err();
                 failed
                     .map(|why| Got::Note(Row::Start, why))
                     .into_iter()
@@ -908,12 +855,7 @@ impl Settings {
     // --- The data folder ---
 
     fn place(&self) -> Place {
-        self.shared.place.get().cloned().unwrap_or_else(|| Place {
-            dir: self.shared.data_dir.clone().unwrap_or_default(),
-            given: false,
-            standard: true,
-            trouble: None,
-        })
+        choices::place(&self.shared)
     }
 
     fn history_text(&self) -> String {
@@ -978,19 +920,9 @@ impl Settings {
 
     /// Lets the user choose a folder and looks at it.
     fn choose(&mut self) {
-        let Place {
-            dir: from, trouble, ..
-        } = self.place();
-        let plan = match trouble {
-            None => place::plan,
-            Some(_) => place::plan_without,
-        };
+        let place = self.place();
         self.placing("Choosing\u{2026}", move |shared| {
-            if let Err(why) = place::nothing_suspended(shared) {
-                return vec![Got::Note(Row::History, why)];
-            }
-            let plan = locks::pick(true).map(|dir| plan(&dir, &from));
-            vec![match plan.transpose() {
+            vec![match choices::pick_folder(shared, &place) {
                 Ok(plan) => Got::Plan(plan),
                 Err(why) => Got::Note(Row::History, why),
             }]

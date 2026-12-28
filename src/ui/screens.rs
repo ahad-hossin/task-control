@@ -325,8 +325,8 @@ mod tests {
         ];
         let pages = Page::ALL.map(Page::owner);
         let mut all: Vec<u8> = pages.into_iter().chain(panels.map(Panel::owner)).collect();
-        // The panel's frame, the menu of an app and the window.
-        all.extend([7, crate::ui::actions::OWNER, 15]);
+        // The panel's frame, the menu of an app, the setup and the window.
+        all.extend([7, crate::ui::actions::OWNER, crate::ui::welcome::OWNER, 15]);
         let n = all.len();
         all.sort_unstable();
         all.dedup();

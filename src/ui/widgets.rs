@@ -332,7 +332,7 @@ impl Ui {
         for w in self.active().iter().filter(|w| w.focusable() && w.tab) {
             let grouped = matches!(w.role, Role::Tab | Role::Radio | Role::ListItem);
             match stops.last_mut() {
-                Some(last) if grouped && last.role == w.role => {
+                Some(last) if grouped && together(last, w) => {
                     let better = |w: &Widget| (self.focus == Some(w.id), w.selected);
                     if better(w) > better(last) {
                         *last = w;
@@ -380,7 +380,7 @@ impl Ui {
         let usable = self.active().iter();
         let usable: Vec<&Widget> = usable.filter(|w| w.focusable() && w.tab).collect();
         let ids: Vec<u32> = usable
-            .chunk_by(|a, b| a.role == b.role)
+            .chunk_by(|a, b| together(a, b))
             .find(|run| match self.focused() {
                 Some(f) => run.iter().any(|w| w.id == f.id),
                 None => run[0].role == role,
@@ -892,6 +892,12 @@ fn clipboard_text() -> Option<String> {
         CloseClipboard();
         text
     }
+}
+
+/// Of one group for the arrow keys. Two questions with radio buttons can follow each other: those of
+/// one question are within 16 IDs.
+fn together(a: &Widget, b: &Widget) -> bool {
+    a.role == b.role && (a.role != Role::Radio || a.id >> 4 == b.id >> 4)
 }
 
 #[cfg(test)]

@@ -6,6 +6,8 @@ use crate::ui::dialog::Look;
 use crate::ui::gfx::testutil::{self, out_dir};
 use crate::ui::widgets::TextBox;
 
+mod setup;
+
 type Log = Rc<RefCell<Vec<(u8, String)>>>;
 
 /// A made-up screen: a search box on pages, and rows with a menu button each.
@@ -136,6 +138,10 @@ impl Bench {
     }
 
     fn sized(size: (f32, f32), scale: f32) -> Bench {
+        Bench::with(Shared::new(None), size, scale)
+    }
+
+    fn with(shared: Arc<Shared>, size: (f32, f32), scale: f32) -> Bench {
         let log = Log::default();
         let commands = Rc::<RefCell<Vec<(u8, Cmd)>>>::default();
         let make = |rows: u32| {
@@ -152,7 +158,7 @@ impl Bench {
             page: Box::new(move |p, _| pages(p.owner())),
             panel: Box::new(move |p, _| panels(p.owner())),
         };
-        let mut win = Window::new(Shared::new(None), make, Some((96.0 * scale) as u32));
+        let mut win = Window::new(shared, make, Some((96.0 * scale) as u32));
         win.active = true;
         win.dirty = true;
         let px = |v: f32| (v * scale) as u32;
