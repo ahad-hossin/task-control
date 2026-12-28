@@ -102,6 +102,15 @@ fn data(name: &str) -> PathBuf {
 
 // ----- Without administrator rights -----
 
+/// Deletes what a test has made. A virus scanner may still read a program that has just ended.
+fn clear(dir: &Path) {
+    let since = Instant::now();
+    while let Err(why) = fs::remove_dir_all(dir) {
+        assert!(since.elapsed() < Duration::from_secs(10), "{why}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// A new folder in the temp folder, with this program in it as `name`.
 fn temp_copy(test: &str, name: &str) -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!("taskcontrol-{test}-{}", std::process::id()));
@@ -308,7 +317,7 @@ fn libraries_beside_the_program_are_not_loaded() {
 <file name="dwmapi.dll"/></assembly>"#;
     fs::write(dir.join("taskcontrol.exe.manifest"), manifest).unwrap();
     starts("a manifest");
-    fs::remove_dir_all(dir).unwrap();
+    clear(&dir);
 }
 
 #[test]
@@ -343,7 +352,7 @@ fn command_line_refuses_what_it_cannot_do() {
             "{args:?} {text}"
         );
     }
-    fs::remove_dir_all(dir).unwrap();
+    clear(&dir);
 }
 
 /// P4.
@@ -353,7 +362,7 @@ fn a_swapped_program_file_is_not_taken_for_ours() {
     let out = child_in(&exe, "moved").output().unwrap();
     println!("{}", String::from_utf8_lossy(&out.stdout));
     assert!(out.status.success(), "{out:?}");
-    fs::remove_dir_all(dir).unwrap();
+    clear(&dir);
 }
 
 #[test]
@@ -757,7 +766,7 @@ fn admin_restore_from_portable_copy() {
     assert!(now.task.is_some() && now.link && !now.entry.is_empty() && !now.files.is_empty());
     assert_eq!(fs::read(data("history.db")).unwrap(), b"damaged");
     assert!(restore().contains("nothing to restore"));
-    fs::remove_dir_all(dir).unwrap();
+    clear(&dir);
 }
 
 /// The whole way through the command line, and the end of the installed file by its own hand.
@@ -780,7 +789,7 @@ fn admin_command_line_installs_and_removes() {
     until("the folder is deleted", || !Path::new(DIR).exists());
     let left = seen();
     assert!(left.task.is_none() && left.entry.is_empty() && !left.link && !left.running);
-    fs::remove_dir_all(dir).unwrap();
+    clear(&dir);
 }
 
 #[test]
