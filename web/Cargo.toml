@@ -1,0 +1,117 @@
+# The app in a web page. `web/build.py` copies the app's source next to this file, puts the files of
+# this folder in place of what needs Windows, and builds it.
+[package]
+name = "taskcontrol-web"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "taskcontrol"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Built much faster, for trying something out.
+[profile.dev]
+opt-level = 1
+debug = false
+panic = "abort"
+
+[patch.crates-io]
+rusqlite = { path = "rusqlite" }
+windows = { path = "windows" }
+windows-collections = { path = "windows-collections" }
+windows-core = { path = "windows-core" }
+windows-future = { path = "windows-future" }
+windows-numerics = { path = "windows-numerics" }
+windows-reference = { path = "windows-reference" }
+windows-result = { path = "windows-result" }
+windows-strings = { path = "windows-strings" }
+windows-threading = { path = "windows-threading" }
+windows-time = { path = "windows-time" }
+
+[dependencies]
+webstd = { path = "std" }
+rusqlite = { version = "0.43", features = ["bundled"] }
+windows = { version = "0.101.0", features = [
+    "ApplicationModel",
+    "Data_Json",
+    "Foundation_Collections",
+    "Graphics_Effects",
+    "Management",
+    "Management_Deployment",
+    "System",
+    "UI_Composition_Desktop",
+    "Wdk_Graphics_Direct3D",
+    "Wdk_Storage_FileSystem",
+    "Wdk_System_SystemInformation",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WindowsFirewall",
+    "Win32_Networking",
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Nvme",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_Etw",
+    "Win32_System_EventLog",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_JobObjects",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Pipes",
+    "Win32_System_Power",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_RestartManager",
+    "Win32_System_Services",
+    "Win32_System_SystemInformation",
+    "Win32_System_TaskScheduler",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Composition",
+    "Win32_System_WinRT_Graphics_Direct2D",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
