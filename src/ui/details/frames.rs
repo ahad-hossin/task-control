@@ -1,13 +1,13 @@
 //! The frame rate of the app. A card of the details panel.
 //!
-//! Nothing is shown of a program that was never played, unless it keeps the graphics card busy now:
-//! then the user can say that it is a game.
+//! Nothing is shown of a program that is not known as a game and was never played, unless it keeps the
+//! graphics card busy now: then the user can say that it is a game.
 
 use std::time::{Duration, Instant};
 
 use super::{Part, Seen, CARD_IDS, CARD_ID_STEP, DASH, OWNER};
 use crate::apps::{self, AppKind};
-use crate::frames::{self, Live, Pt, Sec, Sum};
+use crate::frames::{self, known, Live, Play, Pt, Sec, Sum};
 use crate::model::A_GPU;
 use crate::recorder::{lock, Reply};
 use crate::ui::apps::unix_now;
@@ -27,8 +27,13 @@ pub(in crate::ui) const WAITING: &str = "Waiting for the next frames.";
 #[derive(Default)]
 pub(super) struct Card {
     live: Live,
+    /// It is played, also while the user is elsewhere: here, for example.
+    play: Option<Play>,
     /// The user's word on it.
     marked: Option<bool>,
+    /// Who else knows it as a game, and whether that was asked.
+    why: Option<known::Why>,
+    asked_why: bool,
     /// It has kept the graphics card busy since the panel was opened.
     draws: bool,
     /// The last hour of play.
@@ -97,8 +102,9 @@ fn when(from: i64, to: i64) -> String {
 
 impl Card {
     fn is_game(&self, app: u32) -> bool {
-        let seen = !self.past.is_empty() || about(&self.live, app);
-        self.marked.unwrap_or(seen)
+        let seen = !self.past.is_empty() || about(&self.live, app) || self.play.is_some();
+        let known = self.why.is_some_and(|w| w.sure());
+        self.marked.unwrap_or(seen || known)
     }
 }
 
@@ -106,19 +112,24 @@ impl super::Card for Card {
     fn tick(&mut self, d: &Seen) -> bool {
         let live = lock(&d.shared.frames).clone();
         let live = if about(&live, d.app) { live } else { Live::Off };
+        let play = lock(&d.shared.play).filter(|p| p.app == d.app);
         let marked = frames::marked(d.shared, &d.meta.path);
+        self.asked_why = self.asked_why || known::ask(d.shared, d.app, true);
+        let why = known::said(d.shared, d.app).flatten();
         let draws = self.draws || {
             let live = lock(&d.shared.live);
             let gpu = live.now.iter().find(|e| e.id == d.app);
             gpu.is_some_and(|e| e.v[A_GPU] >= DRAWS)
                 && apps::kind(d.meta, false) != AppKind::Windows
         };
-        let new = (&live, marked, draws) != (&self.live, self.marked, self.draws);
+        let new = (&live, play, marked, why, draws)
+            != (&self.live, self.play, self.marked, self.why, self.draws);
         // The minute in which the play ended is the last one that is still missing.
         if matches!((&self.live, &live), (Live::Now(_), Live::Off)) {
             self.next = Some(Instant::now() + EVERY);
         }
-        (self.live, self.marked, self.draws) = (live, marked, draws);
+        (self.live, self.play, self.marked) = (live, play, marked);
+        (self.why, self.draws) = (why, draws);
 
         let due = !self.begun || self.next.is_some_and(|t| Instant::now() >= t);
         let never = apps::kind(d.meta, false) == AppKind::Windows;
@@ -163,10 +174,11 @@ impl super::Card for Card {
             Live::Off if !self.past.is_empty() => {
                 out.push(numbers("Average", mean(&sum(&self.past))));
             }
-            Live::Off if self.marked == Some(true) => {
-                out.push(note("Measured from the next time this is in front."));
-            }
-            Live::Off => {}
+            Live::Off => match &self.play {
+                Some(play) if game => out.push(numbers("Average", mean(&play.sum))),
+                _ if game => out.push(note("Measured from the next time this is in front.")),
+                _ => {}
+            },
         }
         if let (Some(first), Some(last), true) =
             (self.past.first(), self.past.last(), self.past.len() > 1)
@@ -187,6 +199,10 @@ impl super::Card for Card {
             )));
         }
         out.push(Part::Switch(MARK, "This is a game", game, true));
+        // The user needs no reason for what they have said themselves.
+        if let (Some(why), true, None) = (self.why, game, self.marked) {
+            out.push(note(why.text()));
+        }
         out
     }
 
@@ -372,6 +388,58 @@ mod tests {
         let (said, on) = p.said();
         assert_eq!((said[1].contains("next time"), on), (true, Some(true)));
         assert!(!p.with(|c, d| c.action(MARK + 1, Rect::default(), d, &mut Vec::new())));
+    }
+
+    /// The user looks at this while the game goes on behind it.
+    #[test]
+    fn a_game_stays_one_while_the_user_is_here() {
+        let mut p = Panel::new();
+        let mut sum = Sum::default();
+        sum.add(120, 1e6, 12_500.0);
+        *lock(&p.shared.play) = Some(Play {
+            app: 1,
+            key: ProcKey { pid: 100, start: 1 },
+            since: Instant::now(),
+            left: Some(Instant::now()),
+            sum,
+        });
+        assert!(p.live(Live::Off));
+        let (said, on) = p.said();
+        assert_eq!(said, ["Frame rate", "Average 120 FPS", "Slowest 1% 80 FPS"]);
+        assert_eq!(on, Some(true));
+        *lock(&p.shared.play) = None;
+        assert!(p.live(Live::Off));
+        assert_eq!(p.said(), (vec![], None));
+    }
+
+    #[test]
+    fn a_known_game_is_one_before_it_is_played() {
+        let mut p = Panel::new();
+        let (tx, jobs) = std::sync::mpsc::channel();
+        p.shared.control.set(tx).unwrap();
+        p.live(Live::Off);
+        p.live(Live::Off);
+        // Asked once.
+        assert_eq!(jobs.try_iter().count(), 1);
+        assert_eq!(p.said(), (vec![], None));
+        known::answer(&p.shared, 1, Some(known::Why::Windows));
+        assert!(p.live(Live::Off));
+        let (said, on) = p.said();
+        let next = "Measured from the next time this is in front.";
+        let why = "Windows knows this as a game.";
+        assert_eq!(said, ["Frame rate", next, why]);
+        assert_eq!(on, Some(true));
+        // Switched off it is a "no", and no reason is given for that.
+        assert!(p.with(|c, d| c.action(MARK, Rect::default(), d, &mut Vec::new())));
+        assert_eq!(frames::marked(&p.shared, PATH), Some(false));
+        assert_eq!(p.said(), (vec!["Frame rate".into()], Some(false)));
+        // Only a hint: it is one once it is played.
+        lock(&p.shared.settings).clear();
+        known::answer(&p.shared, 1, Some(known::Why::Steam));
+        p.live(Live::Off);
+        assert_eq!(p.said(), (vec![], None));
+        p.live(Live::Now(sec(1)));
+        assert_eq!(p.said().0.last().unwrap(), "Installed by Steam.");
     }
 
     #[test]

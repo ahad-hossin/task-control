@@ -44,6 +44,7 @@ use crate::block::{self, Firewall};
 use crate::db::{self, Db};
 use crate::dump;
 use crate::facts::{self, Sign};
+use crate::frames::known;
 use crate::launch::{self, Rights};
 use crate::model::{self, Entry, ProcKey, ProcNow, A_NET_RX, A_NET_TX};
 use crate::place;
@@ -436,6 +437,8 @@ pub enum Job {
     Drifted(Vec<(ProcKey, u32)>),
     /// From the writer: the facts of this app have been read.
     Known(u32),
+    /// Whether this app is a game: see `frames::known::ask`.
+    Game(u32, bool),
     /// Made by `ask`: a job and the request ID its answer goes to, with `Shared::reply`.
     Asked(u64, Box<Job>),
     /// From the writer, once the history file is open: the stored rules, and when apps last used
@@ -1074,6 +1077,7 @@ impl Worker {
             Job::Efficiency(app, on) => self.efficiency(app, on),
             Job::Auto(app, rule) => self.auto(app, rule),
             Job::Look(app) => return self.look(id, app),
+            Job::Game(app, fresh) => return known::look(&self.shared, app, fresh),
             Job::Dump { app, key } => return self.dump(id, app, key, false),
             Job::Estimate(app, key) => return self.dump(id, app, key, true),
             Job::Reveal(app) => return self.reveal(id, app),

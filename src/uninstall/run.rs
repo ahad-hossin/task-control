@@ -119,7 +119,7 @@ fn same_session(pid: u32) -> bool {
 }
 
 /// The file of a process, where it is now.
-fn image(pid: u32) -> Option<String> {
+pub(crate) fn image(pid: u32) -> Option<String> {
     let process = open(pid)?;
     let mut buf = [0u16; 2048];
     let mut len = buf.len() as u32;

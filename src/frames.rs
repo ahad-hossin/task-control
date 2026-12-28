@@ -4,9 +4,10 @@
 //! game is never opened, changed or injected into, so nothing here touches its protection either.
 //! The trace session runs only while a game is in front.
 
+pub mod known;
 pub mod probe;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -30,10 +31,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::alerts::hang;
 use crate::apps::{self, fold, AppKind, AppMeta};
 use crate::etw::{self, Source, Trace};
-use crate::model::{Level, ProcKey, A_FRAMES, A_FRAME_US, A_GPU, A_SLOW_US};
+use crate::model::{Level, ProcKey, A_FRAMES, A_FRAME_US, A_GPU, A_SLOW_US, S_GPU};
 use crate::pack;
-use crate::recorder::{lock, Shared, WriterMsg};
+use crate::recorder::{lock, Live as Now, Shared, WriterMsg};
 use crate::setup::plain;
+
+use known::Why;
 
 /// The frames of one second of one app.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -315,12 +318,20 @@ impl Source for Frames {
 
 // ----- What a game is -----
 
-/// GPU use from which on a full screen is taken for a game, in 0.01%, and for how many seconds.
+/// GPU use from which on a full screen is taken for a game, in 0.01%, and for how many of the last
+/// seconds. Not in a row: a limited or light game is below it now and then.
 const BUSY: u64 = 1500;
-const WARM: u32 = 5;
-/// Seconds without the front after which a game is over, or without a frame until it is given up.
+const WARM: usize = 5;
+const SPAN: usize = 10;
+/// How often it is asked again about a program in front of which nothing sure is known: Windows
+/// adds a game to its list only after it has started.
+const ASK: Duration = Duration::from_secs(5);
+/// Pixels that a window may leave free at an edge. Some games do, to stay a window for Windows.
+const SLACK: i32 = 2;
+/// Seconds without the front after which a game is over, or without a frame until it is given up. A
+/// known game is listened to from its start, and can load for long before its first picture.
 const AWAY: u32 = 10;
-const SILENT: u32 = 10;
+const SILENT: u32 = 60;
 /// Seconds after which the last figures are too old to be shown as those of now.
 const STALE: u32 = 3;
 
@@ -377,12 +388,13 @@ const NO_GAMES: [&str; 46] = [
     "zoom",
 ];
 
-/// Whether a full screen of it can be a game.
+/// Whether it can be a game when the user has not said so.
 fn may_be_game(meta: &AppMeta) -> bool {
     let file = meta.path.rsplit('\\').next().unwrap_or_default();
     let (stem, end) = file.rsplit_once('.').unwrap_or((file, ""));
     !end.eq_ignore_ascii_case("scr") // a screen saver
         && !NO_GAMES.iter().any(|n| n.eq_ignore_ascii_case(stem))
+        && !known::is_tool(&meta.path)
         && apps::kind(meta, false) != AppKind::Windows
 }
 
@@ -433,17 +445,19 @@ fn covers(hwnd: isize) -> bool {
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         GetWindowRect(hwnd, &mut r).is_ok()
             && GetMonitorInfoW(monitor, &mut m).as_bool()
-            && fills(r, m.rcMonitor, titled && IsZoomed(hwnd).as_bool())
+            && fills(r, m.rcMonitor, titled, IsZoomed(hwnd).as_bool())
     }
 }
 
-/// Where the taskbar hides itself, a maximized window covers the screen too, with its frame outside.
-fn fills(r: RECT, screen: RECT, maximized: bool) -> bool {
-    let over = r.left <= screen.left
-        && r.top <= screen.top
-        && r.right >= screen.right
-        && r.bottom >= screen.bottom;
-    r == screen || (over && !maximized)
+/// Where the taskbar hides itself, a maximized window covers the screen too, with its frame outside,
+/// or leaves it a pixel to come back.
+fn fills(r: RECT, screen: RECT, titled: bool, maximized: bool) -> bool {
+    let slack = if maximized { 0 } else { SLACK };
+    let over = r.left <= screen.left + slack
+        && r.top <= screen.top + slack
+        && r.right >= screen.right - slack
+        && r.bottom >= screen.bottom - slack;
+    r == screen || (over && !(titled && maximized))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -456,9 +470,34 @@ struct Game {
 #[derive(Clone, Copy, Debug)]
 struct Front {
     game: Game,
-    marked: Option<bool>,
-    /// It fills the screen, can be a game and keeps the graphics card busy.
-    likely: bool,
+    /// Whether it is a game, by the user or by `Why::sure`.
+    sure: Option<bool>,
+    /// It looks like one in this second. `None`: the use of the graphics card is not known.
+    likely: Option<bool>,
+}
+
+/// Whether what a program does looks like a game. `full`: it fills the screen. `gpu`: its use of the
+/// graphics card.
+fn likely(why: Option<Why>, full: bool, gpu: Option<u64>) -> Option<bool> {
+    let busy = gpu.map(|gpu| gpu >= BUSY);
+    match (why, full) {
+        (Some(_), true) => Some(true),
+        (Some(_), false) | (None, true) => busy,
+        (None, false) => Some(false),
+    }
+}
+
+/// Of a program whose use Windows does not tell us, as with some protected games, that of the whole
+/// graphics card.
+fn gpu_use(live: &Now, app: u32) -> Option<u64> {
+    if live.unknown.gpu {
+        return None;
+    }
+    if live.unknown.gpu_apps.contains(&app) {
+        return live.sys_now.v[S_GPU];
+    }
+    let e = live.now.iter().find(|e| e.id == app);
+    Some(e.map_or(0, |e| e.v[A_GPU]))
 }
 
 /// Decides which game is played now, and holds no system call.
@@ -466,9 +505,8 @@ struct Front {
 struct Rule {
     game: Option<Game>,
     away: u32,
-    /// The next one, and for how long it has looked like a game.
-    next: Option<ProcKey>,
-    warm: u32,
+    /// The app in front that looked like a game, for each of the last seconds in which that is known.
+    seen: VecDeque<Option<u32>>,
 }
 
 impl Rule {
@@ -482,13 +520,18 @@ impl Rule {
             }
             *self = Rule::default();
         }
-        let front = front.filter(|f| f.marked.unwrap_or(f.likely));
-        if self.next != front.map(|f| f.game.key) {
-            (self.next, self.warm) = (front.map(|f| f.game.key), 0);
+        let likely = front.map_or(Some(false), |f| f.sure.or(f.likely));
+        if let Some(likely) = likely {
+            self.seen
+                .push_back(front.filter(|_| likely).map(|f| f.game.app));
+            if self.seen.len() > SPAN {
+                self.seen.pop_front();
+            }
         }
-        let front = front?;
-        self.warm += 1;
-        if front.marked == Some(true) || self.warm >= WARM {
+        let front = front.filter(|_| likely == Some(true))?;
+        let app = Some(front.game.app);
+        let warm = self.seen.iter().filter(|s| **s == app).count() >= WARM;
+        if front.sure == Some(true) || warm {
             self.game = Some(front.game);
         }
         self.game
@@ -501,6 +544,8 @@ pub struct Watch {
     rule: Rule,
     /// Window and process in front.
     front: Option<(isize, u32)>,
+    /// When it was last asked about a program that has been in front: see `known::ask`.
+    asked: HashMap<ProcKey, Instant>,
     trace: Option<Trace<Frames>>,
     busiest: Option<(u32, Api, u64)>,
     /// A frame has come, and seconds since the last one.
@@ -516,6 +561,10 @@ impl Watch {
     pub fn tick(&mut self, s: &Shared, procs: &HashMap<ProcKey, u32>) -> Option<Sec> {
         self.front = hang::front(self.front);
         let front = self.front.and_then(|f| look(s, procs, f));
+        self.asked.retain(|key, _| procs.contains_key(key));
+        if let Some(f) = front {
+            self.ask(s, &f);
+        }
         let game = self.choose(s, front, |key, app| {
             !procs.contains_key(&key) || path(s, app).is_some_and(|p| marked(s, &p) == Some(false))
         });
@@ -559,6 +608,19 @@ impl Watch {
             tell(s, Live::Waiting(game.app));
         }
         sec
+    }
+
+    /// Asks what is known of the program in front, unless that is decided.
+    fn ask(&mut self, s: &Shared, front: &Front) {
+        let Game { key, app } = front.game;
+        let decided = front.sure.is_some() || self.rule.game.is_some_and(|g| g.app == app);
+        let last = self.asked.get(&key);
+        if decided || last.is_some_and(|t| t.elapsed() < ASK) {
+            return;
+        }
+        if known::ask(s, app, last.is_none()) {
+            self.asked.insert(key, Instant::now());
+        }
     }
 
     /// The game of this second, and what that means for the play. `over`: a game has ended or is none
@@ -664,21 +726,18 @@ fn look(s: &Shared, procs: &HashMap<ProcKey, u32>, (hwnd, pid): (isize, u32)) ->
         app: *app,
     };
     let marked = path(s, game.app).and_then(|p| marked(s, &p));
-    let gpu = |s: &Shared| {
-        let live = lock(&s.live);
-        let e = live.now.iter().find(|e| e.id == game.app);
-        e.map_or(0, |e| e.v[A_GPU])
+    let can = pid != std::process::id() && lock(&s.apps).meta(game.app).is_some_and(may_be_game);
+    let why = known::said(s, game.app).flatten();
+    let sure = match (marked, can) {
+        (Some(_), _) => marked,
+        (None, false) => Some(false),
+        (None, true) => why.filter(|w| w.sure()).map(|_| true),
     };
-    let likely = marked.is_none()
-        && pid != std::process::id()
-        && covers(hwnd)
-        && gpu(s) >= BUSY
-        && lock(&s.apps).meta(game.app).is_some_and(may_be_game);
-    Some(Front {
-        game,
-        marked,
-        likely,
-    })
+    let likely = match sure {
+        Some(_) => sure,
+        None => likely(why, covers(hwnd), gpu_use(&lock(&s.live), game.app)),
+    };
+    Some(Front { game, sure, likely })
 }
 
 // ----- What was recorded -----
