@@ -1,0 +1,10 @@
+src/ui/actions.rs
+src/ui/details.rs
+src/ui/details/auto.rs
+src/ui/details/frames.rs
+src/ui/details/freeze.rs
+src/ui/details/links.rs
+src/ui/details/totals.rs
+src/ui/overload.rs
+src/ui/run.rs
+src/ui/ways.rs

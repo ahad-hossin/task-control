@@ -4,11 +4,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyNameTextW, MapVirtualKeyW, MAPVK_VK_TO_VSC, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN,
 };
 
+use crate::lang;
+
 const MODS: [(u32, &str); 4] = [
-    (MOD_CONTROL.0, "Ctrl"),
-    (MOD_ALT.0, "Alt"),
-    (MOD_SHIFT.0, "Shift"),
-    (MOD_WIN.0, "Win"),
+    (MOD_CONTROL.0, n!("Ctrl")),
+    (MOD_ALT.0, n!("Alt")),
+    (MOD_SHIFT.0, n!("Shift")),
+    (MOD_WIN.0, n!("Win")),
 ];
 const ALL: u32 = MOD_CONTROL.0 | MOD_ALT.0 | MOD_SHIFT.0 | MOD_WIN.0;
 
@@ -37,7 +39,7 @@ pub fn show(c: Chord) -> String {
     let mut text: String = MODS
         .iter()
         .filter(|m| c.mods & m.0 != 0)
-        .map(|m| format!("{}+", m.1))
+        .map(|m| format!("{}+", lang::get(m.1)))
         .collect();
     text.push_str(&key_name(c.vk));
     text
@@ -45,28 +47,28 @@ pub fn show(c: Chord) -> String {
 
 fn key_name(vk: u16) -> String {
     const NAMED: [(u16, &str); 15] = [
-        (0x08, "Backspace"),
-        (0x09, "Tab"),
-        (0x0D, "Enter"),
-        (0x13, "Pause"),
-        (0x20, "Space"),
-        (0x21, "Page Up"),
-        (0x22, "Page Down"),
-        (0x23, "End"),
-        (0x24, "Home"),
-        (0x25, "Left"),
-        (0x26, "Up"),
-        (0x27, "Right"),
-        (0x28, "Down"),
-        (0x2D, "Insert"),
-        (0x2E, "Delete"),
+        (0x08, n!("Backspace")),
+        (0x09, n!("Tab")),
+        (0x0D, n!("Enter")),
+        (0x13, n!("Pause")),
+        (0x20, n!("Space")),
+        (0x21, n!("Page Up")),
+        (0x22, n!("Page Down")),
+        (0x23, n!("End")),
+        (0x24, n!("Home")),
+        (0x25, n!("Left")),
+        (0x26, n!("Up")),
+        (0x27, n!("Right")),
+        (0x28, n!("Down")),
+        (0x2D, n!("Insert")),
+        (0x2E, n!("Delete")),
     ];
     if let Some(n) = NAMED.iter().find(|n| n.0 == vk) {
-        return n.1.into();
+        return lang::get(n.1).into();
     }
     match vk {
         0x30..=0x39 | 0x41..=0x5A => char::from(vk as u8).into(),
-        0x60..=0x69 => format!("Num {}", vk - 0x60),
+        0x60..=0x69 => tf!("Num {digit}", digit = vk - 0x60),
         0x70..=0x87 => format!("F{}", vk - 0x6F),
         _ => {
             // Punctuation keys are named by the keyboard layout in use.
@@ -78,7 +80,7 @@ fn key_name(vk: u16) -> String {
             };
             match len {
                 1.. => String::from_utf16_lossy(&name[..len as usize]),
-                _ => format!("Key {vk}"),
+                _ => tf!("Key {number}", number = vk),
             }
         }
     }
@@ -93,23 +95,25 @@ pub fn allowed(c: Chord) -> Result<(), &'static str> {
     let held = (c.mods & ALL).count_ones();
     // Shift, Ctrl, Alt and the Windows keys, also in their left and right forms.
     if matches!(c.vk, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5) {
-        return Err("Add a key to Ctrl, Alt, Shift or Win.");
+        return Err(t!("Add a key to Ctrl, Alt, Shift or Win."));
     }
     if c.vk == F12 {
-        return Err("Windows keeps F12 for debuggers.");
+        return Err(t!("Windows keeps F12 for debuggers."));
     }
     if c.vk == F4 && c.mods & ALL == MOD_ALT.0 {
-        return Err("Alt+F4 closes windows.");
+        return Err(t!("Alt+F4 closes windows."));
     }
     let function = (F1..=F11).contains(&c.vk) && c.mods & (ALL & !MOD_SHIFT.0) != 0;
     if held < 2 && !function {
-        return Err(
-            "Use two of Ctrl, Alt, Shift and Win, or one of Ctrl, Alt and Win with F1 to F11.",
-        );
+        return Err(t!(
+            "Use two of Ctrl, Alt, Shift and Win, or one of Ctrl, Alt and Win with F1 to F11."
+        ));
     }
     let alt_gr = MOD_CONTROL.0 | MOD_ALT.0;
     if c.mods & alt_gr == alt_gr && c.mods & MOD_WIN.0 == 0 && (0x41..=0x5A).contains(&c.vk) {
-        return Err("Some keyboards type characters with Ctrl+Alt and a letter. Choose another.");
+        return Err(t!(
+            "Some keyboards type characters with Ctrl+Alt and a letter. Choose another."
+        ));
     }
     Ok(())
 }

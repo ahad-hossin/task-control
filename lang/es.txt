@@ -1,0 +1,245 @@
+# The Spanish of Task Control. "tú", neutral, with the words of Windows 11 in Spain.
+#
+# One block for each text: the English, which is the key and must stay as it is, and the Spanish under
+# it. A text with nothing behind "es:" is shown in English. What stands in {brackets} is filled in by
+# the program: the same names have to be there, in any order. \n is a new line. A line that begins
+# with # just before a block is a note about it.
+#
+# "en(verb):" says which meaning is meant, where the same English has two.
+# After a change in the program, the test lang::tests::add_missing_blocks adds what is new.
+
+[src/events/mod.rs]
+
+en: New app
+es: Aplicación nueva
+
+en: App updated
+es: Aplicación actualizada
+
+en: Camera used
+es: Cámara usada
+
+en: Microphone used
+es: Micrófono usado
+
+en: Location used
+es: Ubicación usada
+
+en: Startup item added
+es: Elemento de inicio añadido
+
+en: Startup item changed
+es: Elemento de inicio modificado
+
+en: Service added
+es: Servicio añadido
+
+en: Service removed
+es: Servicio eliminado
+
+en: Driver added
+es: Controlador añadido
+
+en: Driver removed
+es: Controlador eliminado
+
+en: Hosts file changed
+es: Archivo hosts modificado
+
+en: Browser extension added
+es: Extensión del navegador añadida
+
+en: Extension wants more permissions
+es: La extensión quiere más permisos
+
+en: Critical temperature
+es: Temperatura crítica
+
+en: Temperature back to normal
+es: Temperatura normal de nuevo
+
+en: Slowdown
+es: PC lento
+
+en: App crashed
+es: La aplicación se bloqueó
+
+en: App stopped responding
+es: La aplicación dejó de responder
+
+en: Windows started
+es: Windows se inició
+
+en: Windows shut down
+es: Windows se apagó
+
+en: PC went to sleep
+es: El PC entró en suspensión
+
+en: PC woke up
+es: El PC salió de la suspensión
+
+en: Unexpected shutdown
+es: Apagado inesperado
+
+en: Disk health warning
+es: Aviso sobre el estado del disco
+
+en: App uninstalled
+es: Aplicación desinstalada
+
+en: A rule acted
+es: Una regla actuó
+
+en: Stutter check
+es: Comprobación de tirones
+
+[src/lang/stored.rs]
+
+en: File: {path}
+es: Archivo: {path}
+
+en: From: {folder}
+es: De: {folder}
+
+en: To: {folder}
+es: A: {folder}
+
+en: Name: {name}
+es: Nombre: {name}
+
+en: Command: {command}
+es: Comando: {command}
+
+en: Old version: {version}
+es: Versión anterior: {version}
+
+en: New version: {version}
+es: Versión nueva: {version}
+
+en: Changed, too large to compare
+es: Modificado, demasiado grande para compararlo
+
+[src/ui/fmt.rs]
+
+en: Jan
+es: ene
+
+en: Feb
+es: feb
+
+en: Mar
+es: mar
+
+en: Apr
+es: abr
+
+en: May
+es: may
+
+en: Jun
+es: jun
+
+en: Jul
+es: jul
+
+en: Aug
+es: ago
+
+en: Sep
+es: sep
+
+en: Oct
+es: oct
+
+en: Nov
+es: nov
+
+en: Dec
+es: dic
+
+en: {month} {day} {time}
+es: {day} {month} {time}
+
+en: {month} {day}
+es: {day} {month}
+
+[src/ui/keys.rs]
+
+en: Ctrl
+es: Ctrl
+
+en: Alt
+es: Alt
+
+en: Shift
+es: Mayús
+
+en: Win
+es: Win
+
+en: Backspace
+es: Retroceso
+
+en: Tab
+es: Tab
+
+en: Enter
+es: Entrar
+
+en: Pause
+es: Pausa
+
+en: Space
+es: Espacio
+
+en: Page Up
+es: Re Pág
+
+en: Page Down
+es: Av Pág
+
+en: End
+es: Fin
+
+en: Home
+es: Inicio
+
+en: Left
+es: Izquierda
+
+en: Up
+es: Arriba
+
+en: Right
+es: Derecha
+
+en: Down
+es: Abajo
+
+en: Insert
+es: Insert
+
+en: Delete
+es: Supr
+
+en: Num {digit}
+es: Núm {digit}
+
+en: Key {number}
+es: Tecla {number}
+
+en: Add a key to Ctrl, Alt, Shift or Win.
+es: Añade una tecla a Ctrl, Alt, Mayús o Win.
+
+en: Windows keeps F12 for debuggers.
+es: Windows reserva F12 para los depuradores.
+
+en: Alt+F4 closes windows.
+es: Alt+F4 cierra ventanas.
+
+en: Use two of Ctrl, Alt, Shift and Win, or one of Ctrl, Alt and Win with F1 to F11.
+es: Usa dos de las teclas Ctrl, Alt, Mayús y Win, o una de Ctrl, Alt y Win con F1 a F11.
+
+en: Some keyboards type characters with Ctrl+Alt and a letter. Choose another.
+es: En algunos teclados, Ctrl+Alt con una letra escribe caracteres. Elige otra combinación.

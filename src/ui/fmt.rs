@@ -8,6 +8,25 @@ use windows::Win32::System::Time::{
     DYNAMIC_TIME_ZONE_INFORMATION,
 };
 
+use crate::lang;
+
+/// What stands before the decimals.
+fn point() -> char {
+    match lang::decimal_comma() {
+        true => ',',
+        false => '.',
+    }
+}
+
+/// With that many decimals: what `{:.1}` gives, but as the user's language writes it.
+pub fn decimal(v: f64, places: usize) -> String {
+    let text = format!("{v:.places$}");
+    match lang::decimal_comma() {
+        true => text.replace('.', ","),
+        false => text,
+    }
+}
+
 /// 0.01% units to text: 1234 gives `12.3%`.
 pub fn pct(v: u64) -> String {
     let tenths = (v + 5) / 10;
@@ -16,7 +35,7 @@ pub fn pct(v: u64) -> String {
     } else if tenths >= 1000 {
         format!("{}%", (v + 50) / 100)
     } else {
-        format!("{}.{}%", tenths / 10, tenths % 10)
+        format!("{}{}{}%", tenths / 10, point(), tenths % 10)
     }
 }
 
@@ -36,7 +55,8 @@ pub fn bytes(v: u64) -> String {
     loop {
         let tenths = (v * 10 + div / 2) / div;
         if tenths < 100 {
-            return format!("{}.{} {}", tenths / 10, tenths % 10, UNITS[unit]);
+            let (whole, tenth) = (tenths / 10, tenths % 10);
+            return format!("{whole}{}{tenth} {}", point(), UNITS[unit]);
         }
         let whole = (v + div / 2) / div;
         if whole < 1024 || unit == UNITS.len() - 1 {
@@ -48,13 +68,14 @@ pub fn bytes(v: u64) -> String {
     }
 }
 
-/// With a comma for each thousand: 128926 gives `128,926`.
+/// With a comma for each thousand, or a point: 128926 gives `128,926`.
 pub fn count(v: u64) -> String {
     let digits = v.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    let between = if lang::decimal_comma() { '.' } else { ',' };
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
+            out.push(between);
         }
         out.push(c);
     }
@@ -90,14 +111,25 @@ fn temp_in(v: u64, fahrenheit: bool) -> String {
 /// 0.1 W units to text: `8.4 W`, and from 100 W on `185 W`.
 pub fn watts(v: u64) -> String {
     if v < 1000 {
-        format!("{}.{} W", v / 10, v % 10)
+        format!("{}{}{} W", v / 10, point(), v % 10)
     } else {
         format!("{} W", (v + 5) / 10)
     }
 }
 
 const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    n!("Jan"),
+    n!("Feb"),
+    n!("Mar"),
+    n!("Apr"),
+    n!("May"),
+    n!("Jun"),
+    n!("Jul"),
+    n!("Aug"),
+    n!("Sep"),
+    n!("Oct"),
+    n!("Nov"),
+    n!("Dec"),
 ];
 
 /// Axis label for Unix time `t` in local time; `span` is the visible range in seconds.
@@ -108,15 +140,22 @@ pub fn axis_time(t: i64, span: i64) -> String {
     let Some(l) = to_local(t, None) else {
         return String::new();
     };
-    let month = MONTHS[(l.wMonth as usize).clamp(1, 12) - 1];
+    let month = lang::get(MONTHS[(l.wMonth as usize).clamp(1, 12) - 1]);
+    let day = l.wDay;
     if span <= 600 {
         format!("{:02}:{:02}:{:02}", l.wHour, l.wMinute, l.wSecond)
     } else if span <= 86_400 {
         format!("{:02}:{:02}", l.wHour, l.wMinute)
     } else if span <= 30 * 86_400 {
-        format!("{month} {} {:02}:{:02}", l.wDay, l.wHour, l.wMinute)
+        let time = format!("{:02}:{:02}", l.wHour, l.wMinute);
+        tf!(
+            "{month} {day} {time}",
+            month = month,
+            day = day,
+            time = time
+        )
     } else if span <= 366 * 86_400 {
-        format!("{month} {}", l.wDay)
+        tf!("{month} {day}", month = month, day = day)
     } else {
         format!("{:04}-{:02}-{:02}", l.wYear, l.wMonth, l.wDay)
     }
@@ -296,6 +335,27 @@ mod tests {
     fn counts_have_commas() {
         let all = [0, 999, 1000, 128_926, 1_234_567].map(count);
         assert_eq!(all, ["0", "999", "1,000", "128,926", "1,234,567"]);
+    }
+
+    #[test]
+    fn numbers_and_dates_of_other_languages() {
+        use crate::lang::{within, Lang};
+        let t = parse_local("2026-12-26 14:30").unwrap();
+        let all = || {
+            let numbers = [pct(1234), pct(10_000), bytes(1536), count(1_234_567)];
+            let more = [watts(84), watts(1854), rate(1536), decimal(0.25, 2)];
+            let dates = [axis_time(t, 3 * 86_400), axis_time(t, 90 * 86_400)];
+            [numbers.join(" "), more.join(" "), dates.join(" ")].join(" ")
+        };
+        let english = "12.3% 100% 1.5 KB 1,234,567 8.4 W 185 W 1.5 KB/s 0.25 Dec 26 14:30 Dec 26";
+        assert_eq!(all(), english);
+        let german = "12,3% 100% 1,5 KB 1.234.567 8,4 W 185 W 1,5 KB/s 0,25 26. Dez 14:30 26. Dez";
+        assert_eq!(within(Lang::German, all), german);
+        let spanish = "12,3% 100% 1,5 KB 1.234.567 8,4 W 185 W 1,5 KB/s 0,25 26 dic 14:30 26 dic";
+        assert_eq!(within(Lang::Spanish, all), spanish);
+        // What a program reads stays.
+        let year = || axis_time(t, 3 * 366 * 86_400);
+        assert_eq!(within(Lang::German, year), "2026-12-26");
     }
 
     #[test]

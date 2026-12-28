@@ -1,0 +1,8 @@
+src/ui/choices.rs
+src/ui/settings.rs
+src/ui/settings/draw.rs
+src/ui/settings/find.rs
+src/ui/settings/start.rs
+src/ui/settings/update.rs
+src/ui/welcome/draw.rs
+src/ui/welcome/work.rs

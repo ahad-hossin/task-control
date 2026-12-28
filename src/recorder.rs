@@ -30,6 +30,7 @@ use crate::events;
 use crate::facts::{self, Facts};
 use crate::frames;
 use crate::freeze;
+use crate::lang;
 use crate::links;
 use crate::model::{Entry, Level, Measure, ProcKey, ProcNow, Row, SysVals};
 use crate::place::Place;
@@ -375,8 +376,9 @@ impl Shared {
 
     /// The settings in `settings` are others than before.
     fn settings_changed(&self) {
-        let unit = lock(&self.settings).get("temp_unit").cloned();
-        fmt::set_fahrenheit(unit.as_deref() == Some("f"));
+        let of = |key| lock(&self.settings).get(key).cloned().unwrap_or_default();
+        fmt::set_fahrenheit(of("temp_unit") == "f");
+        lang::choose(&of(lang::SETTING));
         self.post(WM_SETTINGS);
     }
 }

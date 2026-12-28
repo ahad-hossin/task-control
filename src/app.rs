@@ -27,6 +27,7 @@ use windows::Win32::UI::HiDpi::{
 use crate::dump;
 use crate::etw;
 use crate::frames;
+use crate::lang;
 use crate::model::Level;
 use crate::place::{self, Place};
 use crate::recorder::{self, lock, Shared};
@@ -183,6 +184,8 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
     if mode != Mode::Tray {
         use_console(mode == Mode::Headless);
     }
+    // The setting is in the history, which is not open yet, and may never be.
+    lang::choose("");
     match mode {
         Mode::Install => return setup::install(quiet),
         Mode::Uninstall => return setup::uninstall(quiet, all),

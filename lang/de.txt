@@ -1,0 +1,245 @@
+# The German of Task Control. "Sie", and the words of Windows 11.
+#
+# One block for each text: the English, which is the key and must stay as it is, and the German under
+# it. A text with nothing behind "de:" is shown in English. What stands in {brackets} is filled in by
+# the program: the same names have to be there, in any order. \n is a new line. A line that begins
+# with # just before a block is a note about it.
+#
+# "en(verb):" says which meaning is meant, where the same English has two.
+# After a change in the program, the test lang::tests::add_missing_blocks adds what is new.
+
+[src/events/mod.rs]
+
+en: New app
+de: Neue App
+
+en: App updated
+de: App aktualisiert
+
+en: Camera used
+de: Kamera verwendet
+
+en: Microphone used
+de: Mikrofon verwendet
+
+en: Location used
+de: Standort verwendet
+
+en: Startup item added
+de: Autostart-Eintrag hinzugefügt
+
+en: Startup item changed
+de: Autostart-Eintrag geändert
+
+en: Service added
+de: Dienst hinzugefügt
+
+en: Service removed
+de: Dienst entfernt
+
+en: Driver added
+de: Treiber hinzugefügt
+
+en: Driver removed
+de: Treiber entfernt
+
+en: Hosts file changed
+de: Hosts-Datei geändert
+
+en: Browser extension added
+de: Browser-Erweiterung hinzugefügt
+
+en: Extension wants more permissions
+de: Erweiterung will mehr Berechtigungen
+
+en: Critical temperature
+de: Kritische Temperatur
+
+en: Temperature back to normal
+de: Temperatur wieder normal
+
+en: Slowdown
+de: PC war langsam
+
+en: App crashed
+de: App abgestürzt
+
+en: App stopped responding
+de: App reagierte nicht mehr
+
+en: Windows started
+de: Windows gestartet
+
+en: Windows shut down
+de: Windows heruntergefahren
+
+en: PC went to sleep
+de: PC in den Energiesparmodus gewechselt
+
+en: PC woke up
+de: PC aus dem Energiesparmodus aufgewacht
+
+en: Unexpected shutdown
+de: Unerwartetes Herunterfahren
+
+en: Disk health warning
+de: Warnung zum Datenträgerzustand
+
+en: App uninstalled
+de: App deinstalliert
+
+en: A rule acted
+de: Eine Regel hat gehandelt
+
+en: Stutter check
+de: Prüfung auf Ruckler
+
+[src/lang/stored.rs]
+
+en: File: {path}
+de: Datei: {path}
+
+en: From: {folder}
+de: Von: {folder}
+
+en: To: {folder}
+de: Nach: {folder}
+
+en: Name: {name}
+de: Name: {name}
+
+en: Command: {command}
+de: Befehl: {command}
+
+en: Old version: {version}
+de: Alte Version: {version}
+
+en: New version: {version}
+de: Neue Version: {version}
+
+en: Changed, too large to compare
+de: Geändert, aber zu groß für einen Vergleich
+
+[src/ui/fmt.rs]
+
+en: Jan
+de: Jan
+
+en: Feb
+de: Feb
+
+en: Mar
+de: Mär
+
+en: Apr
+de: Apr
+
+en: May
+de: Mai
+
+en: Jun
+de: Jun
+
+en: Jul
+de: Jul
+
+en: Aug
+de: Aug
+
+en: Sep
+de: Sep
+
+en: Oct
+de: Okt
+
+en: Nov
+de: Nov
+
+en: Dec
+de: Dez
+
+en: {month} {day} {time}
+de: {day}. {month} {time}
+
+en: {month} {day}
+de: {day}. {month}
+
+[src/ui/keys.rs]
+
+en: Ctrl
+de: Strg
+
+en: Alt
+de: Alt
+
+en: Shift
+de: Umschalt
+
+en: Win
+de: Win
+
+en: Backspace
+de: Rücktaste
+
+en: Tab
+de: Tab
+
+en: Enter
+de: Eingabe
+
+en: Pause
+de: Pause
+
+en: Space
+de: Leertaste
+
+en: Page Up
+de: Bild auf
+
+en: Page Down
+de: Bild ab
+
+en: End
+de: Ende
+
+en: Home
+de: Pos1
+
+en: Left
+de: Links
+
+en: Up
+de: Oben
+
+en: Right
+de: Rechts
+
+en: Down
+de: Unten
+
+en: Insert
+de: Einfg
+
+en: Delete
+de: Entf
+
+en: Num {digit}
+de: Num {digit}
+
+en: Key {number}
+de: Taste {number}
+
+en: Add a key to Ctrl, Alt, Shift or Win.
+de: Fügen Sie Strg, Alt, Umschalt oder Win eine Taste hinzu.
+
+en: Windows keeps F12 for debuggers.
+de: Windows reserviert F12 für Debugger.
+
+en: Alt+F4 closes windows.
+de: Alt+F4 schließt Fenster.
+
+en: Use two of Ctrl, Alt, Shift and Win, or one of Ctrl, Alt and Win with F1 to F11.
+de: Verwenden Sie zwei der Tasten Strg, Alt, Umschalt und Win, oder eine der Tasten Strg, Alt und Win mit F1 bis F11.
+
+en: Some keyboards type characters with Ctrl+Alt and a letter. Choose another.
+de: Auf manchen Tastaturen entstehen mit Strg+Alt und einem Buchstaben Zeichen. Wählen Sie eine andere Kombination.

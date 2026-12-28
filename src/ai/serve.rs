@@ -94,7 +94,8 @@ pub fn reply(
     } else {
         match caller().and_then(|caller| view.came(&client, caller)) {
             Some(ClientState::Allowed) => {
-                let answer = answer(view, client.id, ask);
+                // The user's language is no business of the AI, which reads what the history has.
+                let answer = crate::lang::english(|| answer(view, client.id, ask));
                 // The user may have changed their mind in the meantime.
                 match view.client(&key) {
                     _ if !view.on() => (Status::Refused, String::new()),

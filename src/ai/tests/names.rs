@@ -27,6 +27,7 @@ const SERVE: &str = "
     crate::ai::pipe: Caller Conn Server Stop
     crate::ai::view: View
     crate::ai::wire: Ask Status decode encode_answer
+    crate::lang: english
 ";
 const VIEW: &str = "
     crate::ai: About Client ClientState Flag FlagState Level NewFlag Subject Suggest
