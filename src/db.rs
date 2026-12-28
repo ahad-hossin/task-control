@@ -628,44 +628,58 @@ pub fn go_back(dir: &Path, before: Before) -> Result<Option<PathBuf>> {
     let sql = "SELECT value FROM meta WHERE key='recovered_from'";
     let first: Option<String> = conn.query_row(sql, [], |r| r.get(0)).optional()?;
     conn.close().map_err(|(_, e)| e)?;
-    let log = match fs::metadata(with(&path, "-wal")) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
-        log => log.map_err(io_err)?.len(),
-    };
-    if busy != 0 || log > 0 {
+    if busy != 0 || log_size(&path)? > 0 {
         return Err(io_err("another program is using the history"));
     }
     let copy = backup_path(&path, was, "bak");
     let made = modified(&copy)?.filter(|made| Some(*made) != before.copied);
-    if made.is_none() || version_of(&copy)? != was {
+    let back = if made.is_some() && version_of(&copy)? == was {
+        Some(copy)
+    } else {
         // It was not changed but began anew, because the newer program took it for damaged and kept it. The
         // older one had it open, so it gets it back and judges for itself.
         let first = first.as_deref().and_then(|f| Path::new(f).file_name());
-        let first = match first.map(|f| path.with_file_name(f)).filter(|f| taken(f)) {
+        match first.map(|f| path.with_file_name(f)).filter(|f| taken(f)) {
             Some(first) if version_or_damaged(&first)? == was => Some(first),
             _ => None,
-        };
-        let kept = set_aside(&path, &stamp(unix_now()))?;
-        if let Some(first) = first {
-            move_all(&first, &path).inspect_err(|_| {
-                let _ = move_all(&kept, &path);
-            })?;
         }
-        return Ok(Some(kept));
-    }
+    };
     let kept = free_name(&path, &stamp(unix_now()))?;
+    let back = match back {
+        Some(back) if log_size(&back)? == 0 => back,
+        // More than one file, or nothing to give back: here alone it is not done in one step.
+        back => {
+            move_all(&path, &kept)?;
+            if let Some(back) = back {
+                move_all(&back, &path).inspect_err(|_| {
+                    let _ = move_all(&kept, &path);
+                })?;
+            }
+            return Ok(Some(kept));
+        }
+    };
     // A second name for the same file. ReFS may not have that.
     fs::hard_link(&path, &kept)
         .or_else(|_| {
             fs::copy(&path, &kept)?;
             fs::OpenOptions::new().write(true).open(&kept)?.sync_all()
         })
-        .and_then(|()| fs::rename(&copy, &path))
+        .and_then(|()| fs::rename(&back, &path))
         .map_err(|e| {
             let _ = remove_if_there(&kept);
             io_err(e)
         })?;
+    for suffix in ["-wal", "-shm"] {
+        let _ = remove_if_there(&with(&back, suffix)); // empty
+    }
     Ok(Some(kept))
+}
+
+fn log_size(path: &Path) -> Result<u64> {
+    match fs::metadata(with(path, "-wal")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        log => log.map(|m| m.len()).map_err(io_err),
+    }
 }
 
 /// `YYYYMMDD-HHMMSS` in UTC.
@@ -3248,24 +3262,36 @@ pub(crate) mod tests {
     /// The new program found damage where the old one had seen none. The old one gets the same file back.
     #[test]
     fn a_history_that_only_the_new_program_refused_comes_back() {
-        let tmp = Temp::new("back-refused");
-        version_1(&tmp, true);
-        let conn = Connection::open(tmp.file()).unwrap();
-        conn.execute_batch("DROP TABLE device; PRAGMA wal_checkpoint(TRUNCATE)")
-            .unwrap();
-        drop(conn);
-        let old = fs::read(tmp.file()).unwrap();
-        let before = Before::look(&tmp.0).unwrap();
-        let (db, outcome) = tmp.open();
-        assert!(matches!(outcome, OpenOutcome::Recovered { .. }));
-        db.close_clean();
-        let kept = go_back(&tmp.0, before).unwrap().unwrap();
-        assert!(
-            fs::read(tmp.file()).unwrap() == old,
-            "it is another history"
-        );
-        assert_eq!(tmp.damaged(), std::slice::from_ref(&kept));
-        assert_eq!(version_of(&kept), VERSION);
+        for clean in [true, false] {
+            let tmp = Temp::new(&format!("back-refused-{clean}"));
+            version_1(&tmp, clean);
+            let conn = Connection::open(tmp.file()).unwrap();
+            conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+                .unwrap();
+            conn.execute_batch("DROP TABLE device").unwrap();
+            if clean {
+                conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+                    .unwrap();
+            }
+            drop(conn);
+            let old = fs::read(tmp.file()).unwrap();
+            let before = Before::look(&tmp.0).unwrap();
+            let (db, outcome) = tmp.open();
+            assert!(matches!(outcome, OpenOutcome::Recovered { .. }));
+            db.close_clean();
+            let kept = go_back(&tmp.0, before).unwrap().unwrap();
+            assert!(
+                fs::read(tmp.file()).unwrap() == old,
+                "it is another history"
+            );
+            assert_eq!(tmp.damaged(), std::slice::from_ref(&kept));
+            assert_eq!(version_of(&kept), VERSION);
+            // With what is only in its log.
+            let conn = Connection::open(tmp.file()).unwrap();
+            let sql = "SELECT count(*) FROM s1";
+            let rows = conn.query_row(sql, [], |r| r.get::<_, i64>(0));
+            assert_eq!(rows, Ok(600));
+        }
     }
 
     /// A history that cannot be read now is not a damaged one: see `Before::look`.
