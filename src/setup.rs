@@ -58,8 +58,8 @@ use windows::Win32::UI::Shell::{
     FOLDERID_CommonPrograms, IShellLinkW, SHGetKnownFolderPath, ShellLink, KF_FLAG_DEFAULT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetWindowThreadProcessId, MessageBoxW, PostMessageW, MB_ICONERROR,
-    MB_ICONINFORMATION, MB_SETFOREGROUND, WM_CLOSE,
+    FindWindowExW, FindWindowW, GetWindowThreadProcessId, MessageBoxW, PostMessageW, IDYES,
+    MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO, WM_CLOSE,
 };
 
 use crate::block;
@@ -471,6 +471,27 @@ pub(crate) fn start_by_task() -> bool {
     task::run().is_ok() && show_window(10)
 }
 
+/// Somebody has opened a newer file than the installed one, which would open the old copy. Asks
+/// whether to update, and returns the exit code when it was done. `None`: no such thing, or "No".
+pub(crate) fn offer_update() -> Option<i32> {
+    let old = reg::text(Root::Machine, ENTRY, "DisplayVersion").ok()??;
+    if installed() || !newer(VERSION, &old) || !Path::new(EXE).exists() {
+        return None;
+    }
+    let text = tf!(
+        "Task Control {old} is installed. Update it to {new}?\n\nYour history and settings stay.",
+        old = old,
+        new = VERSION
+    );
+    let (text, title) = (wide(text), wide("Task Control"));
+    // SAFETY: both texts end with NUL.
+    let said = unsafe {
+        let style = MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND;
+        MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), style)
+    };
+    (said == IDYES).then(|| install(false))
+}
+
 /// Marks the copy that `start_apart` starts.
 pub(crate) const APART: &str = "--apart";
 
@@ -517,7 +538,10 @@ fn system_dir() -> Option<PathBuf> {
 
 /// Runs this command again as administrator and passes its exit code on.
 fn with_rights() -> i32 {
-    let Some(process) = single::relaunch() else {
+    let args = std::env::args_os().skip(1);
+    // Without arguments it was a double click, and `offer_update` has asked already.
+    let install = (args.len() == 0).then(|| "--install".into());
+    let Some(process) = single::relaunch_with(args.chain(install)) else {
         return 2;
     };
     let mut code = 1;

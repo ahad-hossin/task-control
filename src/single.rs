@@ -702,6 +702,11 @@ fn our_event(name: &str, access: SYNCHRONIZATION_ACCESS_RIGHTS) -> Option<Owned<
 /// Asks Windows to start us elevated with the same arguments, and returns that process. `None`
 /// means there is none. Declining the prompt is not an error.
 pub(crate) fn relaunch() -> Option<Owned<HANDLE>> {
+    relaunch_with(std::env::args_os().skip(1))
+}
+
+/// The same with other arguments.
+pub(crate) fn relaunch_with(args: impl IntoIterator<Item = OsString>) -> Option<Owned<HANDLE>> {
     if cfg!(test) {
         panic!("a test must not ask for administrator rights");
     }
@@ -710,7 +715,7 @@ pub(crate) fn relaunch() -> Option<Owned<HANDLE>> {
         return None;
     };
     let exe = wide(exe);
-    let args = join_args(std::env::args_os().skip(1));
+    let args = join_args(args);
     unsafe {
         let mut run = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,

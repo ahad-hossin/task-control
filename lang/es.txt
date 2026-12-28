@@ -2291,6 +2291,9 @@ es: No se restauró todo.
 en: There was nothing to restore.
 es: No había nada que restaurar.
 
+en: Task Control {old} is installed. Update it to {new}?\n\nYour history and settings stay.
+es: Task Control {old} está instalado. ¿Actualizarlo a {new}?\n\nTu historial y tu configuración se conservan.
+
 en: Everything is as it was before.
 es: Todo está como antes.
 

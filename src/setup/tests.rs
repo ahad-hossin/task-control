@@ -1262,12 +1262,16 @@ fn child() {
             };
             assert!(read() == ours);
             let b = a.with_file_name("b.exe");
-            fs::rename(&a, &b).unwrap();
+            // As patient as the installer: a virus scanner may look at the file just now.
+            let moved = |from: &Path, to: &Path| {
+                for_5_s(|| fs::rename(from, to).map_err(|e| e.to_string())).unwrap()
+            };
+            moved(&a, &b);
             assert!(read() == ours, "after a rename");
             fs::write(&a, "another program").unwrap();
             assert!(read() == ours, "with another file in its place");
             fs::remove_file(&a).unwrap();
-            fs::rename(&b, &a).unwrap();
+            moved(&b, &a);
             let own = own_file().unwrap();
             assert!(fs::rename(&a, &b).is_err(), "can be moved while it is read");
             assert!(OpenOptions::new().write(true).open(&a).is_err());
