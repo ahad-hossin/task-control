@@ -232,7 +232,7 @@ fn record(copy: Copy) -> i32 {
         place::stop();
     };
     if let (true, Some(dir)) = (copy.measure, copy.guard.data_dir()) {
-        crate::measure::log(dir.join("measure.log"));
+        crate::measure::log(copy.shared.clone(), dir.join("measure.log"));
     }
     if copy.headless {
         wait_for_ctrl_c();
