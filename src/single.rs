@@ -869,6 +869,11 @@ impl Sd {
     }
 
     /// Valid only while `self` lives.
+    pub fn get(&self) -> PSECURITY_DESCRIPTOR {
+        self.0
+    }
+
+    /// Valid only while `self` lives.
     pub fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,

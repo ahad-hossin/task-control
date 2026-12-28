@@ -12,12 +12,12 @@ use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT,
 };
 use windows::Win32::Security::{
-    CreateRestrictedToken, CreateWellKnownSid, GetAce, GetSidSubAuthority, GetSidSubAuthorityCount,
-    GetTokenInformation, SetTokenInformation, TokenElevation, TokenIntegrityLevel,
-    WinMediumLabelSid, ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE,
-    LUA_TOKEN, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SID_AND_ATTRIBUTES,
-    TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION,
-    TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    CreateRestrictedToken, CreateWellKnownSid, GetAce, GetSecurityDescriptorDacl,
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, SetTokenInformation,
+    TokenDefaultDacl, TokenElevation, TokenIntegrityLevel, WinMediumLabelSid, ACCESS_ALLOWED_ACE,
+    ACL, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, LUA_TOKEN, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
+    TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, GetDriveTypeW, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_DELETE_CHILD,
@@ -44,7 +44,7 @@ use windows::Win32::UI::Shell::SHEvaluateSystemCommandTemplate;
 use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
 
 use crate::reg::{self, Root};
-use crate::single::{own_token, process_sid, token_value, user_name, wide};
+use crate::single::{own_token, process_sid, token_value, user_name, user_sid, wide, Sd};
 
 const NOT_A_PROGRAM: &str = "Type the name or path of a program";
 const HIGH_INTEGRITY: u32 = 0x3000;
@@ -599,6 +599,8 @@ pub(crate) fn start_restricted(
 ) -> windows::core::Result<PROCESS_INFORMATION> {
     let access = TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT;
     let token = own_token(access)?;
+    let rules = format!("D:(A;;GA;;;SY)(A;;GA;;;{})", user_sid()?);
+    let rules = Sd::parse(&rules).ok_or_else(windows::core::Error::from_thread)?;
     let mut low = HANDLE::default();
     let mut sid = [0u32; 17];
     let mut sid_len = size_of_val(&sid) as u32;
@@ -632,6 +634,17 @@ pub(crate) fn start_restricted(
             TokenIntegrityLevel,
             &label as *const _ as _,
             label_len,
+        )?;
+        // Ours lets only administrators use what the program makes. Without this it could not use its
+        // own console, and Windows would end it with 0xC0000142.
+        let (mut has, mut dacl, mut by_default) = (BOOL::default(), null_mut(), BOOL::default());
+        GetSecurityDescriptorDacl(rules.get(), &mut has, &mut dacl, &mut by_default)?;
+        let rules = TOKEN_DEFAULT_DACL { DefaultDacl: dacl };
+        SetTokenInformation(
+            *low,
+            TokenDefaultDacl,
+            &rules as *const _ as _,
+            size_of_val(&rules) as u32,
         )?;
         create_with(
             Some(*low),
