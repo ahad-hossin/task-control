@@ -1850,7 +1850,7 @@ fn draw_volume(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::ui::gfx::testutil::out_dir;
     use crate::ui::theme::{resolve, Accent, Color, Mode};
@@ -1870,6 +1870,47 @@ mod tests {
             publisher: by.into(),
             enabled,
             locked: None,
+        }
+    }
+
+    /// The page over made-up startup items, which answers itself: nothing of this PC is read or
+    /// changed.
+    struct Played(System, Vec<Item>);
+
+    /// For the film: name, publisher and whether it is on.
+    pub(in crate::ui) fn played(
+        shared: &Arc<Shared>,
+        items: &[(&str, &str, bool)],
+    ) -> Box<dyn Screen> {
+        let mut p = System::new(shared, Tab::Startup);
+        p.load();
+        let items = items.iter().map(|i| item(i.0, i.1, i.2)).collect();
+        Box::new(Played(p, items))
+    }
+
+    impl Screen for Played {
+        fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
+            self.0.draw(g, ui, r, t);
+        }
+
+        fn on_event(&mut self, ev: &Event) -> bool {
+            self.0.on_event(ev)
+        }
+
+        fn commands(&mut self) -> Vec<Cmd> {
+            for (id, ask) in self.0.asked.clone() {
+                let answer = match ask {
+                    Ask::Switch(n) => {
+                        let id = self.0.item(n).unwrap().id.clone();
+                        let mine = self.1.iter_mut().find(|i| i.id == id).unwrap();
+                        mine.enabled = !mine.enabled;
+                        Answer::Done(Ok(()))
+                    }
+                    _ => Answer::Startup(Ok(self.1.clone())),
+                };
+                self.0.on_reply(id, Reply::System(answer));
+            }
+            self.0.commands()
         }
     }
 
