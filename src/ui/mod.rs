@@ -54,7 +54,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use windows::core::{w, Owned, Result, BOOL, PCWSTR};
+use windows::core::{w, Owned, Result, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
     HANDLE, HWND, LPARAM, LRESULT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
 };
@@ -641,13 +641,18 @@ impl Controller {
         let chosen = unsafe {
             CreatePopupMenu().map_or(0, |menu| {
                 let menu = Owned::new(menu);
-                let _ = AppendMenuW(*menu, MF_STRING, CMD_OPEN, w!("&Open"));
+                let _ = AppendMenuW(*menu, MF_STRING, CMD_OPEN, &HSTRING::from(t!("&Open")));
                 let check = match self.paused.get() {
                     true => MF_CHECKED,
                     false => MF_UNCHECKED,
                 };
-                let _ = AppendMenuW(*menu, check, CMD_PAUSE, w!("&Pause recording"));
-                let _ = AppendMenuW(*menu, MF_STRING, CMD_EXIT, w!("E&xit"));
+                let _ = AppendMenuW(
+                    *menu,
+                    check,
+                    CMD_PAUSE,
+                    &HSTRING::from(t!("&Pause recording")),
+                );
+                let _ = AppendMenuW(*menu, MF_STRING, CMD_EXIT, &HSTRING::from(t!("E&xit")));
                 // The menu closes on a click elsewhere only if its window is in front, and it
                 // opens again properly only if that window gets one more message afterwards.
                 let _ = SetForegroundWindow(self.hwnd);
