@@ -2,8 +2,8 @@
 
 A light Windows 11 task manager with permanent history, written in Rust.
 
-**Status:** 0.1.0 is the first version that can be installed and used every day. It is in English.
-Spanish, German and updates from within the program come next.
+**Status:** 0.2.0 speaks English, German and Spanish and can update itself. A real update from one published
+version to the next has not been tried yet.
 
 ## What it does
 
@@ -15,7 +15,8 @@ Spanish, German and updates from within the program come next.
 
 It makes no network requests unless you turn on updates. History stays on your PC.
 
-Updates are not available yet.
+Updates are off until you turn them on in Settings. Only a version signed with one of the two keys of this
+project is installed.
 
 ## Targets
 
