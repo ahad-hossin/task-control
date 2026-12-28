@@ -1693,8 +1693,7 @@ fn draw_form(m: &Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     });
 }
 
-/// The nearest 1024th of a DIP. Computing with that is exact at all usual scales, so what is drawn
-/// there looks the same from whichever corner `Gfx` counts: see `Gfx::begin_over`.
+/// The nearest 1024th of a DIP. Computing with that is exact at all usual scales.
 fn exact(v: f32) -> f32 {
     (v * 1024.0).round() / 1024.0
 }
