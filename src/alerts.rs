@@ -10,7 +10,7 @@
 //! - `store` has the table, with everything about "again", "remembered" and "not too many".
 //! - `text` is what the user reads.
 
-mod hang;
+pub(crate) mod hang;
 mod news;
 mod rules;
 mod store;

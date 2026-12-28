@@ -61,7 +61,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::block;
-use crate::etw::{DiskTrace, NetTrace};
+use crate::etw;
 use crate::place;
 use crate::recorder::Shared;
 use crate::reg::{self, Root};
@@ -448,7 +448,7 @@ fn with_rights() -> i32 {
 }
 
 /// False when who reads the output is gone.
-fn tell(quiet: bool, good: bool, text: &str) -> bool {
+pub(crate) fn tell(quiet: bool, good: bool, text: &str) -> bool {
     // Not `eprintln!`, which would crash then.
     let heard = writeln!(io::stderr(), "{text}").is_ok();
     if quiet {
@@ -907,8 +907,7 @@ fn do_step(step: Step, everything: bool, waiting: &mut Vec<String>) -> Done<Opti
             // Again, as a copy may have switched it on until it was closed.
             redirect_off()?;
             // A copy that was ended by force leaves it running until the PC restarts.
-            let _ = NetTrace::stop_orphan();
-            let _ = DiskTrace::stop_orphan();
+            etw::stop_all();
         }
         Step::Rules => {
             let rules = block::remove_all().into_iter();

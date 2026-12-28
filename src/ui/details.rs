@@ -642,7 +642,6 @@ enum Part {
     #[allow(dead_code)] // for the automatic rule
     /// Values to choose, side by side and wrapped: ID, text and spoken name.
     Choices(Vec<(u32, String, String)>),
-    #[allow(dead_code)] // for the frame rate
     /// A small graph, and what a screen reader says of it.
     Chart(Vec<graph::Pt>, String),
 }
@@ -2318,6 +2317,31 @@ mod tests {
             });
             draw(&mut d, t, 100, Some(name));
             draw(&mut d, t, 150, Some(&format!("{name}-150")));
+
+            // A game, now and an hour before.
+            let shared = pc(r"D:\Games\Harbor Nights\harbor.exe", &[100]);
+            let sec = crate::frames::Sec {
+                app: 1,
+                frames: 143,
+                us: 1_000_000,
+                slow_us: 11_500,
+            };
+            for (state, live) in [
+                ("now", crate::frames::Live::Now(sec)),
+                ("before", crate::frames::Live::Off),
+                ("silent", crate::frames::Live::NoFrames(1)),
+            ] {
+                *lock(&shared.frames) = live;
+                let mut d = Details::new(&shared, 1);
+                if state != "silent" {
+                    d.extra[2] = Box::new(frames::pretend());
+                    d.tick_cards();
+                }
+                draw(&mut d, t, 100, Some(&format!("{name}-game-{state}")));
+                if state == "now" {
+                    draw(&mut d, t, 150, Some(&format!("{name}-game-150")));
+                }
+            }
 
             // Everything at once, unsigned.
             let shared = pc(PATH, &[100, 104]);
