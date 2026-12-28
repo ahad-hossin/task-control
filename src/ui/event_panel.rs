@@ -314,7 +314,7 @@ impl Screen for EventPanel {
                 text: s.ev.kind.title().into(),
             },
             _ => Title {
-                icon: TitleIcon::Icon("bell"),
+                icon: TitleIcon::Icon("history"),
                 text: "Event".into(),
             },
         }
