@@ -8,6 +8,650 @@
 # "en(verb):" says which meaning is meant, where the same English has two.
 # After a change in the program, the test lang::tests::add_missing_blocks adds what is new.
 
+[src/alerts/text.rs]
+
+en: The processor
+es:
+
+en: The game read a lot from the disk nearly the whole time.
+es:
+
+en: The graphics memory was full nearly the whole time.
+es:
+
+en: This PC was almost out of memory nearly the whole time.
+es:
+
+en: The processor was close to its heat limit nearly the whole time.
+es:
+
+en: The graphics card was close to its heat limit nearly the whole time.
+es:
+
+en: It was probably loading.
+es:
+
+en: Lower texture quality in the game often helps.
+es:
+
+en: Close other programs before you play.
+es:
+
+en: Check that air can get in and out.
+es:
+
+en: That is no proof, but it is worth playing once without it.
+es:
+
+en: {hits} of these came while {app} used the processor.
+es:
+
+en: {hits} of these came while {app} used the disk.
+es:
+
+en: {hits} of these came while {app} used the graphics card.
+es:
+
+en: {hits} of these came while the game read a lot from the disk.
+es:
+
+en: {hits} of these came while the graphics memory was full.
+es:
+
+en: {hits} of these came while this PC was almost out of memory.
+es:
+
+en: {hits} of these came while the processor was close to its heat limit.
+es:
+
+en: {hits} of these came while the graphics card was close to its heat limit.
+es:
+
+en: {hits} of them came while {app} used the processor.
+es:
+
+en: {hits} of them came while {app} used the disk.
+es:
+
+en: {hits} of them came while {app} used the graphics card.
+es:
+
+en: {hits} of them came while the game read a lot from the disk.
+es:
+
+en: {hits} of them came while the graphics memory was full.
+es:
+
+en: {hits} of them came while this PC was almost out of memory.
+es:
+
+en: {hits} of them came while the processor was close to its heat limit.
+es:
+
+en: {hits} of them came while the graphics card was close to its heat limit.
+es:
+
+en: {n} second
+es:
+
+en: {n} seconds
+es:
+
+en: {n} minute
+es:
+
+en: {n} minutes
+es:
+
+en: {n} hour
+es:
+
+en: {n} hours
+es:
+
+en: {n} day
+es:
+
+en: {n} days
+es:
+
+en: {name} stopped answering {n} times today
+es:
+
+en: {name} stopped answering {n} times in a day
+es:
+
+en: {name} stopped answering {n} times in {days} days
+es:
+
+en: Windows stopped by itself {n} times today
+es:
+
+en: Windows stopped by itself {n} times in a day
+es:
+
+en: Windows stopped by itself {n} times in {days} days
+es:
+
+en: {name} crashed {n} times today
+es:
+
+en: {name} crashed {n} times in a day
+es:
+
+en: {name} crashed {n} times in {days} days
+es:
+
+en: {name} crashed
+es:
+
+en: {name} is not answering
+es:
+
+en: {name} did not answer for a while
+es:
+
+en: {name} keeps the processor busy
+es:
+
+en: {name} kept the processor busy
+es:
+
+en: {name} takes more and more memory
+es:
+
+en: {name} took more and more memory
+es:
+
+en: This PC is almost out of memory
+es:
+
+en: This PC was almost out of memory
+es:
+
+en: {name} writes a lot to the disk
+es:
+
+en: {name} wrote a lot to the disk
+es:
+
+en: {name} sends a lot to the internet
+es:
+
+en: {name} sent a lot to the internet
+es:
+
+en: {name} is very hot
+es:
+
+en: {name} was very hot
+es:
+
+en: {name} will be full in {n} hours
+es:
+
+en: {name} will be full in {n} days
+es:
+
+en: {name} is almost full
+es:
+
+en: {name} reports a problem
+es:
+
+en: Windows stopped without shutting down
+es:
+
+en: The way to a web address was changed
+es:
+
+en: {name} is new, and nobody has signed it
+es:
+
+en: {name} stuttered again
+es:
+
+en: {name} stuttered
+es:
+
+en: some time
+es:
+
+en: It closed because of an error, again and again. An update, or installing it again, often helps.
+es:
+
+en: It closed because of an error. Once in a while this is nothing to worry about.
+es:
+
+en: Often it only needs more time. If you end it, what you have not saved in it is lost.
+es:
+
+en: It has ended since.
+es:
+
+en: It answers again, so there is nothing to do.
+es:
+
+en: It did not react for {time}.
+es:
+
+en: You were not working in it, so it may be stuck.
+es:
+
+en: It grew from {before} to {now} in {time} and gave nothing back. Opening it again frees that memory.
+es:
+
+en: {free} is free, so everything can become slow.
+es:
+
+en: Very little is free, so everything can become slow.
+es:
+
+en: {name} uses the most: {size}.
+es:
+
+en: You were not working in it.
+es:
+
+en: If you did not ask it to send or save something online, block its network.
+es:
+
+en: {temperature} for {time}; it should stay under {limit}.
+es:
+
+en: {app} uses it the most.
+es:
+
+en: Often dust or something in front of the air holes is the reason.
+es:
+
+en: {free} of {total} are free. Windows needs some room for its updates and for itself.
+es:
+
+en: It may stop working one day. Copy your important files to another disk now; after that there is time for everything else.
+es:
+
+en: This happens too often to be chance. The cable, the power supply, heat or a driver can be the reason.
+es:
+
+en: This happens after a power cut, or when Windows itself has an error. Once in a while it is nothing to worry about.
+es:
+
+en: {address} now leads to a place that was set on this PC. If you or your company did not do that, it can show you a false page.
+es:
+
+en: It starts together with Windows, and it does not say who made it.
+es:
+
+en: It runs from a folder where programs do not belong, and it does not say who made it.
+es:
+
+en: If you have just installed it, keep it. If you do not know it, stop it.
+es:
+
+en: The picture stood still for a moment {n} times.
+es:
+
+en: It uses {share} of the processor for {time}; usually under {most}.
+es:
+
+en: It uses {share} of the processor for {time}; it is new on this PC.
+es:
+
+en: It used {share} of the processor for {time}; usually under {most}.
+es:
+
+en: It used {share} of the processor for {time}; it is new on this PC.
+es:
+
+en: It writes {size} every second for {time}; usually under {most}.
+es:
+
+en: It writes {size} every second for {time}; it is new on this PC.
+es:
+
+en: It wrote {size} every second for {time}; usually under {most}.
+es:
+
+en: It wrote {size} every second for {time}; it is new on this PC.
+es:
+
+en: It sends {size} every second for {time}; usually under {most}.
+es:
+
+en: It sends {size} every second for {time}; it is new on this PC.
+es:
+
+en: It sent {size} every second for {time}; usually under {most}.
+es:
+
+en: It sent {size} every second for {time}; it is new on this PC.
+es:
+
+en: Nothing measured here fits. It can be the game itself or a driver. The driver check can tell more while you play.
+es:
+
+[src/apps.rs]
+
+en: Unsigned
+es:
+
+[src/block.rs]
+
+en: Disabled apps
+es:
+
+en: Blocked networks
+es:
+
+en: The service "Windows Defender Firewall" is not running, so its rules cannot be removed. Start the service and run this again.
+es:
+
+en: Programs in the Windows folder cannot be disabled
+es:
+
+en: Windows needs programs of this name to open Task Manager
+es:
+
+en: A newer version of Task Control made a rule for this file name
+es:
+
+en: Only a program with a full path can be disabled
+es:
+
+en: Windows did not keep the rule
+es:
+
+en: Another program has a setting for this file name that is not known
+es:
+
+en: Another program has already changed how Windows starts this app
+es:
+
+en: Windows is still busy with this file name. Try again
+es:
+
+en: Another program is changing how Windows starts this app. Try again
+es:
+
+en: To remove this rule, allow the network in Task Control.
+es:
+
+en: Windows Firewall did not keep the rule
+es:
+
+[src/control.rs]
+
+en: It was started by a program that is left alone
+es:
+
+en: Explorer did not start. Open Run and type explorer
+es:
+
+en: This is Task Control itself
+es:
+
+en: This is a core part of Windows
+es:
+
+en: Windows stops working without this
+es:
+
+en: This protects your PC
+es:
+
+en: This is part of Windows and has no file
+es:
+
+en: Windows does not allow this
+es:
+
+en: It started again
+es:
+
+en: It has not ended yet
+es:
+
+en: Not available on PCs with more than 64 logical processors
+es:
+
+en: Choose at least one core
+es:
+
+en: There is no safe folder to save it in
+es:
+
+en: Windows does not say how much space is free
+es:
+
+en: It has no details about its .NET code.
+es:
+
+en: This has no file
+es:
+
+en: It is in the folder of Task Control's data, which only administrators may open
+es:
+
+en: The file is not there any more
+es:
+
+en: Started with reduced rights of {account}
+es:
+
+en: Open this app from the Start menu
+es:
+
+en: Its file cannot be read. It may be gone or on another PC
+es:
+
+en: Its file has not been checked yet
+es:
+
+en: Its file has changed since it ran. Open it yourself if you trust it
+es:
+
+en: It could not be started: {why}
+es:
+
+en: It is suspended already
+es:
+
+en: It was not suspended
+es:
+
+en: It was not running any more
+es:
+
+en: It is not running
+es:
+
+en: Windows Firewall is off. The network is blocked once you turn it on.
+es:
+
+en: Windows Firewall is managed by your organization, so this may have no effect.
+es:
+
+en: There was nothing to turn off
+es:
+
+en: This waits for as long as efficiency mode is on.
+es:
+
+en: This waits for as long as its automatic rule is acting.
+es:
+
+en: {app} was updated and runs again: {why}
+es:
+
+en: {app} was updated. It stays disabled.
+es:
+
+en: {app} was updated. Its network stays blocked.
+es:
+
+en: App moved
+es:
+
+en: Explorer is being restarted already
+es:
+
+en: This could not be saved, so it may be different after a restart.
+es:
+
+en: Dumps of Windows' own processes are not saved
+es:
+
+en: It is not running any more
+es:
+
+en: This belongs to another app
+es:
+
+en: The taskbar is not Windows' Explorer
+es:
+
+en: Windows did not take the new priority
+es:
+
+en: Windows does not say whether it saves power
+es:
+
+en: Windows did not take efficiency mode
+es:
+
+en: Windows did not take the new cores
+es:
+
+[src/control/auto.rs]
+
+en: over {limit}
+es:
+
+en: for {n} hour
+es:
+
+en: for {n} hours
+es:
+
+en: for {n} minute
+es:
+
+en: for {n} minutes
+es:
+
+en: When {of} is over {limit} for {time}, tell me
+es:
+
+en: When {of} is over {limit} for {time}, lower its priority
+es:
+
+en: When {of} is over {limit} for {time}, use efficiency mode
+es:
+
+en: tell me
+es:
+
+en: lower its priority
+es:
+
+en: use efficiency mode
+es:
+
+en: memory
+es:
+
+en: disk use
+es:
+
+en: network use
+es:
+
+en: It has the priority Realtime and is left alone
+es:
+
+en: Its {of} is over {limit} for {time}. It is {now} now.
+es:
+
+en: {app} is over your limit
+es:
+
+en: Task Control cannot write to its history now. Without that it could not undo the change later, so nothing was changed.
+es:
+
+en: The rule for {app} did not act
+es:
+
+[src/db.rs]
+
+en: the new history file is not usable
+es:
+
+en: not enough disk space to copy the history before changing it
+es:
+
+en: unusable folder name
+es:
+
+en: no free name for the old history file
+es:
+
+en: another program is using the history
+es:
+
+[src/dump.rs]
+
+en: The data is being moved to another folder. Try again when that is done.
+es:
+
+en: A memory dump is already being saved
+es:
+
+en: Not enough free space: about {needed} GB and 1 GB to spare are needed, {free} GB are free
+es:
+
+en: Another program is using it, so it was not deleted. Close that program and try again.
+es:
+
+en: It is not there any more
+es:
+
+en: This is not a memory dump of Task Control
+es:
+
+en: It could not be deleted: {why}
+es:
+
+en: Task Control has not saved this file since it started
+es:
+
+en: Deleted {n} file.
+es:
+
+en: Deleted {n} files.
+es:
+
+en: {n} file left.
+es:
+
+en: {n} files left.
+es:
+
+en: Could not make the dumps folder: {why}
+es:
+
+en: Could not make the file: {why}
+es:
+
+en: Could not save it: {why}
+es:
+
+en: Not enough free space
+es:
+
+en: The program ended while it was being saved
+es:
+
 [src/events/mod.rs]
 
 en: New app
@@ -94,6 +738,190 @@ es: Una regla actuó
 en: Stutter check
 es: Comprobación de tirones
 
+en: This app ran for the first time since Task Control is on this PC. If you do not know it, look at who made it and where its file is.
+es:
+
+en: The file of this app is not the same as before. This is normal after an update.
+es:
+
+en: Windows noted that this app used the camera. You can choose which apps may do that in Windows Settings, under Privacy & security.
+es:
+
+en: Windows noted that this app used the microphone. You can choose which apps may do that in Windows Settings, under Privacy & security.
+es:
+
+en: Windows noted that this app asked where the PC is. You can choose which apps may do that in Windows Settings, under Privacy & security.
+es:
+
+en: This now starts by itself when you sign in. You can switch it off on the System page.
+es:
+
+en: What starts here when you sign in is not the same as before, or it was switched on again.
+es:
+
+en: A service runs in the background, also when nobody is signed in. Programs add them when they are installed.
+es:
+
+en: This service is gone. That is normal after a program was removed or updated.
+es:
+
+en: A driver lets Windows use a device and runs deep inside Windows. Drivers come with Windows updates, new devices and some programs.
+es:
+
+en: This driver is gone. That is normal after a program or a device was removed.
+es:
+
+en: This file decides where some web addresses lead. Ad blockers and some programs change it, and so can harmful ones.
+es:
+
+en: An extension can read and change the pages you visit, as far as its permissions go. Extensions a developer loads from a folder, and switching one on or off, are not seen here.
+es:
+
+en: A new version of this extension may do more than the one before. Remove it in the browser if you do not want that.
+es:
+
+en: This part was close to the highest temperature it should have for a minute. Check the fans, and whether dust blocks the air.
+es:
+
+en: This part has cooled down again.
+es:
+
+en: The PC was almost fully busy, so everything may have felt slow. The app named here used the most.
+es:
+
+en: This app ended because of an error. If it happens often, update the app or install it again.
+es:
+
+en: This app did not react for a while and was closed. If it happens often, update the app or install it again.
+es:
+
+en: Windows was started.
+es:
+
+en: Windows was shut down or restarted.
+es:
+
+en: Nothing is recorded while the PC sleeps.
+es:
+
+en: The PC runs again after it was asleep.
+es:
+
+en: Windows ended without shutting down first. The reason can be a power cut, a crash of Windows, or the power button.
+es:
+
+en: This drive reports a problem, or its errors have gone up. Make a copy of your important files now.
+es:
+
+en: You uninstalled this app with Task Control. What was moved to the Recycle Bin can be restored there.
+es:
+
+en: An app used more than your automatic rule allows, or is back under its limit.
+es:
+
+en: You had Task Control look for a driver that makes the PC stutter. This is what it found.
+es:
+
+en: Processor
+es:
+
+en: Memory
+es:
+
+en: Disk
+es:
+
+en: Files of Windows
+es:
+
+en: {n} extensions
+es:
+
+en: {n} startup items
+es:
+
+en: {n} services
+es:
+
+en: {n} drivers
+es:
+
+en: Many apps
+es:
+
+en: And {n} more
+es:
+
+[src/events/slow.rs]
+
+en: {part} is at {temp}.
+es:
+
+[src/frames.rs]
+
+en: Another program keeps ending the measurement.
+es:
+
+en: Task Control has to run as administrator for this.
+es:
+
+[src/frames/known.rs]
+
+en: Windows knows this as a game.
+es:
+
+en: Installed by Epic Games.
+es:
+
+en: Installed by GOG.
+es:
+
+en: Installed by Riot Games.
+es:
+
+en: Its files say that it is a game.
+es:
+
+en: Installed by Steam.
+es:
+
+en: Made with a game engine.
+es:
+
+[src/frames/probe.rs]
+
+en: Nothing was counted: Windows needs your Yes for this.
+es:
+
+en: Click OK, go back to your game within 15 seconds and play.\n\nA sound says that the count begins. After 20 seconds another sound says that it is over. Then come back here for the result.
+es:
+
+en: Nothing was counted. {why}
+es:
+
+en: Also saved as {file} in the data folder.
+es:
+
+en: It could not be saved in the data folder: {why}
+es:
+
+en: Press Ctrl+C to copy this.
+es:
+
+en: it is not there or not ours
+es:
+
+en: it cannot be named
+es:
+
+[src/freeze.rs]
+
+en: another program
+es:
+
+en: Windows has not answered the question before this one.
+es:
+
 [src/lang/stored.rs]
 
 en: File: {path}
@@ -108,17 +936,3879 @@ es: A: {folder}
 en: Name: {name}
 es: Nombre: {name}
 
-en: Command: {command}
-es: Comando: {command}
-
 en: Old version: {version}
 es: Versión anterior: {version}
 
 en: New version: {version}
 es: Versión nueva: {version}
 
+en: Version: {version}
+es:
+
+en: Publisher: {name}
+es:
+
 en: Changed, too large to compare
 es: Modificado, demasiado grande para compararlo
+
+en: Moved to the Recycle Bin: {count} ({size})
+es:
+
+en: Registry entries removed: {count}
+es:
+
+en: Backup: {file}
+es:
+
+en: Not removed: {count}
+es:
+
+en: Command: Shows a message or sends one
+es:
+
+en: Command: {command}
+es: Comando: {command}
+
+en: Place: Run key of this user
+es:
+
+en: Place: Run key of the PC
+es:
+
+en: Place: Startup folder of this user
+es:
+
+en: Place: Startup folder of all users
+es:
+
+en: Place: Task Scheduler
+es:
+
+en: Place: Store app
+es:
+
+en: Added: {line}
+es:
+
+en: Removed: {line}
+es:
+
+en: Browser: {name}
+es:
+
+en: Profile: {name}
+es:
+
+en: Permissions: could not be read
+es:
+
+en: Permissions: none the browser warns about
+es:
+
+en: New: Not seen before on this PC
+es:
+
+en: May: Read and change everything on all websites
+es:
+
+en: May: Control other pages and extensions like a developer tool
+es:
+
+en: May: Read and change your browsing history
+es:
+
+en: May: Read your browsing history
+es:
+
+en: May: See which websites you visit most
+es:
+
+en: May: Read the icons of the websites you visit
+es:
+
+en: May: See tabs you closed recently
+es:
+
+en: May: Block content on any page
+es:
+
+en: May: Replace the new tab page
+es:
+
+en: May: Change your home page
+es:
+
+en: May: Change your search engine
+es:
+
+en: May: Change the pages the browser starts with
+es:
+
+en: May: Change your accessibility settings
+es:
+
+en: May: Read your accessibility settings
+es:
+
+en: May: Use your microphone
+es:
+
+en: May: Use your camera
+es:
+
+en: May: Read and change your bookmarks
+es:
+
+en: May: Read and change browser settings
+es:
+
+en: May: Read what you copy
+es:
+
+en: May: Change what you copy and paste
+es:
+
+en: May: Change what websites may use, such as cookies and the camera
+es:
+
+en: May: See what is on your screen
+es:
+
+en: May: Reach your data in open tabs through developer tools
+es:
+
+en: May: Manage your downloads
+es:
+
+en: May: Open downloaded files
+es:
+
+en: May: Read the text of all open tabs
+es:
+
+en: May: Clear your history, cookies and other browsing data
+es:
+
+en: May: Run scripts of others on websites
+es:
+
+en: May: See where you are
+es:
+
+en: May: See your email address
+es:
+
+en: May: Manage your apps, extensions and themes
+es:
+
+en: May: Talk to other programs on this PC
+es:
+
+en: May: Show notifications
+es:
+
+en: May: Use security devices and certificates
+es:
+
+en: May: Change your privacy settings
+es:
+
+en: May: Read and change your reading list
+es:
+
+en: May: Store files in your online account
+es:
+
+en: May: See and eject storage devices
+es:
+
+en: May: See and manage your tab groups
+es:
+
+en: May: Hide and show tabs
+es:
+
+en: May: Read all text that is spoken aloud
+es:
+
+en: May: Use "{permission}"
+es:
+
+en: May: Read and change your data on all of {site}
+es:
+
+en: May: Read and change your data on {site}
+es:
+
+en: May: The same on {n} more websites
+es:
+
+en: New: Read and change everything on all websites
+es:
+
+en: New: Control other pages and extensions like a developer tool
+es:
+
+en: New: Read and change your browsing history
+es:
+
+en: New: Read your browsing history
+es:
+
+en: New: See which websites you visit most
+es:
+
+en: New: Read the icons of the websites you visit
+es:
+
+en: New: See tabs you closed recently
+es:
+
+en: New: Block content on any page
+es:
+
+en: New: Replace the new tab page
+es:
+
+en: New: Change your home page
+es:
+
+en: New: Change your search engine
+es:
+
+en: New: Change the pages the browser starts with
+es:
+
+en: New: Change your accessibility settings
+es:
+
+en: New: Read your accessibility settings
+es:
+
+en: New: Use your microphone
+es:
+
+en: New: Use your camera
+es:
+
+en: New: Read and change your bookmarks
+es:
+
+en: New: Read and change browser settings
+es:
+
+en: New: Read what you copy
+es:
+
+en: New: Change what you copy and paste
+es:
+
+en: New: Change what websites may use, such as cookies and the camera
+es:
+
+en: New: See what is on your screen
+es:
+
+en: New: Reach your data in open tabs through developer tools
+es:
+
+en: New: Manage your downloads
+es:
+
+en: New: Open downloaded files
+es:
+
+en: New: Read the text of all open tabs
+es:
+
+en: New: Clear your history, cookies and other browsing data
+es:
+
+en: New: Run scripts of others on websites
+es:
+
+en: New: See where you are
+es:
+
+en: New: See your email address
+es:
+
+en: New: Manage your apps, extensions and themes
+es:
+
+en: New: Talk to other programs on this PC
+es:
+
+en: New: Show notifications
+es:
+
+en: New: Use security devices and certificates
+es:
+
+en: New: Change your privacy settings
+es:
+
+en: New: Read and change your reading list
+es:
+
+en: New: Store files in your online account
+es:
+
+en: New: See and eject storage devices
+es:
+
+en: New: See and manage your tab groups
+es:
+
+en: New: Hide and show tabs
+es:
+
+en: New: Read all text that is spoken aloud
+es:
+
+en: New: Use "{permission}"
+es:
+
+en: New: Read and change your data on all of {site}
+es:
+
+en: New: Read and change your data on {site}
+es:
+
+en: New: The same on {n} more websites
+es:
+
+en: Measure: Processor
+es:
+
+en: Measure: Memory
+es:
+
+en: Measure: Disk
+es:
+
+en: Highest: {value}
+es:
+
+en: Average: {value}
+es:
+
+en: Most: Unknown app ({percent})
+es:
+
+en: Most: {app} ({percent})
+es:
+
+en: Also: {apps}
+es:
+
+en: Limit: {value}
+es:
+
+en: App: Unknown app
+es:
+
+en: App: {app}
+es:
+
+en: Rule: When CPU is over {limit} for 1 minute, tell me
+es:
+
+en: Rule: When CPU is over {limit} for 1 minute, lower its priority
+es:
+
+en: Rule: When CPU is over {limit} for 1 minute, use efficiency mode
+es:
+
+en: Rule: When CPU is over {limit} for {n} minutes, tell me
+es:
+
+en: Rule: When CPU is over {limit} for {n} minutes, lower its priority
+es:
+
+en: Rule: When CPU is over {limit} for {n} minutes, use efficiency mode
+es:
+
+en: Rule: When CPU is over {limit} for 1 hour, tell me
+es:
+
+en: Rule: When CPU is over {limit} for 1 hour, lower its priority
+es:
+
+en: Rule: When CPU is over {limit} for 1 hour, use efficiency mode
+es:
+
+en: Rule: When CPU is over {limit} for {n} hours, tell me
+es:
+
+en: Rule: When CPU is over {limit} for {n} hours, lower its priority
+es:
+
+en: Rule: When CPU is over {limit} for {n} hours, use efficiency mode
+es:
+
+en: Rule: When memory is over {limit} for 1 minute, tell me
+es:
+
+en: Rule: When memory is over {limit} for 1 minute, lower its priority
+es:
+
+en: Rule: When memory is over {limit} for 1 minute, use efficiency mode
+es:
+
+en: Rule: When memory is over {limit} for {n} minutes, tell me
+es:
+
+en: Rule: When memory is over {limit} for {n} minutes, lower its priority
+es:
+
+en: Rule: When memory is over {limit} for {n} minutes, use efficiency mode
+es:
+
+en: Rule: When memory is over {limit} for 1 hour, tell me
+es:
+
+en: Rule: When memory is over {limit} for 1 hour, lower its priority
+es:
+
+en: Rule: When memory is over {limit} for 1 hour, use efficiency mode
+es:
+
+en: Rule: When memory is over {limit} for {n} hours, tell me
+es:
+
+en: Rule: When memory is over {limit} for {n} hours, lower its priority
+es:
+
+en: Rule: When memory is over {limit} for {n} hours, use efficiency mode
+es:
+
+en: Rule: When disk use is over {limit} for 1 minute, tell me
+es:
+
+en: Rule: When disk use is over {limit} for 1 minute, lower its priority
+es:
+
+en: Rule: When disk use is over {limit} for 1 minute, use efficiency mode
+es:
+
+en: Rule: When disk use is over {limit} for {n} minutes, tell me
+es:
+
+en: Rule: When disk use is over {limit} for {n} minutes, lower its priority
+es:
+
+en: Rule: When disk use is over {limit} for {n} minutes, use efficiency mode
+es:
+
+en: Rule: When disk use is over {limit} for 1 hour, tell me
+es:
+
+en: Rule: When disk use is over {limit} for 1 hour, lower its priority
+es:
+
+en: Rule: When disk use is over {limit} for 1 hour, use efficiency mode
+es:
+
+en: Rule: When disk use is over {limit} for {n} hours, tell me
+es:
+
+en: Rule: When disk use is over {limit} for {n} hours, lower its priority
+es:
+
+en: Rule: When disk use is over {limit} for {n} hours, use efficiency mode
+es:
+
+en: Rule: When network use is over {limit} for 1 minute, tell me
+es:
+
+en: Rule: When network use is over {limit} for 1 minute, lower its priority
+es:
+
+en: Rule: When network use is over {limit} for 1 minute, use efficiency mode
+es:
+
+en: Rule: When network use is over {limit} for {n} minutes, tell me
+es:
+
+en: Rule: When network use is over {limit} for {n} minutes, lower its priority
+es:
+
+en: Rule: When network use is over {limit} for {n} minutes, use efficiency mode
+es:
+
+en: Rule: When network use is over {limit} for 1 hour, tell me
+es:
+
+en: Rule: When network use is over {limit} for 1 hour, lower its priority
+es:
+
+en: Rule: When network use is over {limit} for 1 hour, use efficiency mode
+es:
+
+en: Rule: When network use is over {limit} for {n} hours, tell me
+es:
+
+en: Rule: When network use is over {limit} for {n} hours, lower its priority
+es:
+
+en: Rule: When network use is over {limit} for {n} hours, use efficiency mode
+es:
+
+en: Measured: {value}
+es:
+
+en: Did: Told you
+es:
+
+en: Did: Nothing, it had a low priority already
+es:
+
+en: Did: Lowered the priority of 1 process
+es:
+
+en: Did: Lowered the priority of {n} processes
+es:
+
+en: Did: Turned on efficiency mode for 1 process
+es:
+
+en: Did: Turned on efficiency mode for {n} processes
+es:
+
+en: Did: Nothing. This is Task Control itself
+es:
+
+en: Did: Nothing. This is a core part of Windows
+es:
+
+en: Did: Nothing. Windows stops working without this
+es:
+
+en: Did: Nothing. This protects your PC
+es:
+
+en: Did: Nothing. This is part of Windows and has no file
+es:
+
+en: Did: Nothing. Windows does not allow this
+es:
+
+en: Did: Nothing. This belongs to another app
+es:
+
+en: Did: Nothing. It has the priority Realtime and is left alone
+es:
+
+en: Did: Nothing. Windows did not take the new priority
+es:
+
+en: Did: Nothing. Windows does not say whether it saves power
+es:
+
+en: Did: Nothing. Windows did not take efficiency mode
+es:
+
+en: Did: Nothing. {why}
+es:
+
+en: Ended: Task Control was closed
+es:
+
+en: Ended: Recording was paused
+es:
+
+en: Ended: You changed the rule
+es:
+
+en: Ended: You removed the rule
+es:
+
+en: Ended: It was back under the limit
+es:
+
+en: Undone: Not yet, efficiency mode is on for this app
+es:
+
+en: Undone: 1 process as before
+es:
+
+en: Undone: {n} processes as before
+es:
+
+en: Type: hibernation
+es:
+
+en: Type: {type}
+es:
+
+en: Failed in: {file}
+es:
+
+en: Error code: {code}
+es:
+
+en: Error code of Windows: {code}
+es:
+
+en: Asked for by: {program}
+es:
+
+en: Reason: {reason}
+es:
+
+en: Comment: {comment}
+es:
+
+en: Power button: was held down
+es:
+
+en: Meanwhile: the PC was falling asleep or waking up
+es:
+
+en: Noticed: when Windows started again
+es:
+
+en: A driver that could not be named held up a processor once, for {time}
+es:
+
+en: A driver that could not be named held up a processor {n} times, for up to {time}
+es:
+
+en: {driver} held up a processor once, for {time}
+es:
+
+en: {driver} held up a processor {n} times, for up to {time}
+es:
+
+en: No driver held up the PC in these {secs} seconds
+es:
+
+en: No driver was seen holding up the PC, but some moments are missing
+es:
+
+en: Driver: A driver that could not be named: once, up to {time}
+es:
+
+en: Driver: A driver that could not be named: {n} times, up to {time}
+es:
+
+en: Driver: {driver}: once, up to {time}
+es:
+
+en: Driver: {driver}: {n} times, up to {time}
+es:
+
+en: Longest turn: {time}
+es:
+
+en: Time: {secs} seconds
+es:
+
+en: Not counted: 1 event
+es:
+
+en: Not counted: {n} events
+es:
+
+en: The drive reports: It expects to fail soon. It no longer accepts changes. Copy your important files to another drive now.
+es:
+
+en: The drive reports: It expects to fail soon. It is no longer reliable. Copy your important files to another drive now.
+es:
+
+en: The drive reports: It expects to fail soon. Its spare memory is almost used up. Copy your important files to another drive now.
+es:
+
+en: The drive reports: It expects to fail soon. Its protection against power loss has failed. Copy your important files to another drive now.
+es:
+
+en: The drive reports: It expects to fail soon. Its errors went up from {old} to {now}. Copy your important files to another drive now.
+es:
+
+en: The drive reports: It no longer accepts changes. It is no longer reliable. Copy your important files to another drive now.
+es:
+
+en: The drive reports: It no longer accepts changes. Its spare memory is almost used up. Copy your important files to another drive now.
+es:
+
+en: The drive reports: It no longer accepts changes. Its protection against power loss has failed. Copy your important files to another drive now.
+es:
+
+en: The drive reports: It no longer accepts changes. Its errors went up from {old} to {now}. Copy your important files to another drive now.
+es:
+
+en: The drive reports: It is no longer reliable. Its spare memory is almost used up. Copy your important files to another drive now.
+es:
+
+en: The drive reports: It is no longer reliable. Its protection against power loss has failed. Copy your important files to another drive now.
+es:
+
+en: The drive reports: It is no longer reliable. Its errors went up from {old} to {now}. Copy your important files to another drive now.
+es:
+
+en: The drive reports: Its spare memory is almost used up. Its protection against power loss has failed. Copy your important files to another drive now.
+es:
+
+en: The drive reports: Its spare memory is almost used up. Its errors went up from {old} to {now}. Copy your important files to another drive now.
+es:
+
+en: The drive reports: Its protection against power loss has failed. Its errors went up from {old} to {now}. Copy your important files to another drive now.
+es:
+
+en: The drive reports: It expects to fail soon. Copy your important files to another drive now.
+es:
+
+en: The drive reports: It no longer accepts changes. Copy your important files to another drive now.
+es:
+
+en: The drive reports: It is no longer reliable. Copy your important files to another drive now.
+es:
+
+en: The drive reports: Its spare memory is almost used up. Copy your important files to another drive now.
+es:
+
+en: The drive reports: Its protection against power loss has failed. Copy your important files to another drive now.
+es:
+
+en: The drive reports: Its errors went up from {old} to {now}. Copy your important files to another drive now.
+es:
+
+en: The drive reports: {report}
+es:
+
+en: The disk says: It expects to fail soon. It no longer accepts changes. Copy your important files to another drive now.
+es:
+
+en: The disk says: It expects to fail soon. It is no longer reliable. Copy your important files to another drive now.
+es:
+
+en: The disk says: It expects to fail soon. Its spare memory is almost used up. Copy your important files to another drive now.
+es:
+
+en: The disk says: It expects to fail soon. Its protection against power loss has failed. Copy your important files to another drive now.
+es:
+
+en: The disk says: It expects to fail soon. Its errors went up from {old} to {now}. Copy your important files to another drive now.
+es:
+
+en: The disk says: It no longer accepts changes. It is no longer reliable. Copy your important files to another drive now.
+es:
+
+en: The disk says: It no longer accepts changes. Its spare memory is almost used up. Copy your important files to another drive now.
+es:
+
+en: The disk says: It no longer accepts changes. Its protection against power loss has failed. Copy your important files to another drive now.
+es:
+
+en: The disk says: It no longer accepts changes. Its errors went up from {old} to {now}. Copy your important files to another drive now.
+es:
+
+en: The disk says: It is no longer reliable. Its spare memory is almost used up. Copy your important files to another drive now.
+es:
+
+en: The disk says: It is no longer reliable. Its protection against power loss has failed. Copy your important files to another drive now.
+es:
+
+en: The disk says: It is no longer reliable. Its errors went up from {old} to {now}. Copy your important files to another drive now.
+es:
+
+en: The disk says: Its spare memory is almost used up. Its protection against power loss has failed. Copy your important files to another drive now.
+es:
+
+en: The disk says: Its spare memory is almost used up. Its errors went up from {old} to {now}. Copy your important files to another drive now.
+es:
+
+en: The disk says: Its protection against power loss has failed. Its errors went up from {old} to {now}. Copy your important files to another drive now.
+es:
+
+en: The disk says: It expects to fail soon. Copy your important files to another drive now.
+es:
+
+en: The disk says: It no longer accepts changes. Copy your important files to another drive now.
+es:
+
+en: The disk says: It is no longer reliable. Copy your important files to another drive now.
+es:
+
+en: The disk says: Its spare memory is almost used up. Copy your important files to another drive now.
+es:
+
+en: The disk says: Its protection against power loss has failed. Copy your important files to another drive now.
+es:
+
+en: The disk says: Its errors went up from {old} to {now}. Copy your important files to another drive now.
+es:
+
+en: The disk says: {report}
+es:
+
+en: Made by: Not known: it has no signature
+es:
+
+en: Made by: {name}
+es:
+
+en: For: 1 second
+es:
+
+en: For: {n} seconds
+es:
+
+en: For: {n} minutes
+es:
+
+en: For: {n} hours
+es:
+
+en: For: {n} days
+es:
+
+en: Full in: {n} hours
+es:
+
+en: Full in: {n} days
+es:
+
+en: Stutters: {n} in {time} seconds
+es:
+
+en: Stutters: {n} in {time} minutes
+es:
+
+en: Stutters: {n} in {time} hours
+es:
+
+en: Stutters: {n} in {time} days
+es:
+
+en: Longest: {time}
+es:
+
+en: Worst time: {start} to {end}
+es:
+
+en: At the same time: The game read a lot from the disk, {hits} of {n}
+es:
+
+en: At the same time: The graphics memory was full, {hits} of {n}
+es:
+
+en: At the same time: This PC was almost out of memory, {hits} of {n}
+es:
+
+en: At the same time: The processor was close to its heat limit, {hits} of {n}
+es:
+
+en: At the same time: The graphics card was close to its heat limit, {hits} of {n}
+es:
+
+en: At the same time: {app} used the processor, {hits} of {n}
+es:
+
+en: At the same time: {app} used the disk, {hits} of {n}
+es:
+
+en: At the same time: {app} used the graphics card, {hits} of {n}
+es:
+
+en: Nearly all the time: The game read a lot from the disk
+es:
+
+en: Nearly all the time: The graphics memory was full
+es:
+
+en: Nearly all the time: This PC was almost out of memory
+es:
+
+en: Nearly all the time: The processor was close to its heat limit
+es:
+
+en: Nearly all the time: The graphics card was close to its heat limit
+es:
+
+en: While it ran well: Never
+es:
+
+en: While it ran well: Under 1% of the time
+es:
+
+en: While it ran well: Only {percent} of the time
+es:
+
+en: While it ran well: {percent} of the time
+es:
+
+en: Share of the PC: {percent}
+es:
+
+en: Free: {percent}
+es:
+
+en: Used most by: {app}
+es:
+
+en: Runs: In the background, without a window
+es:
+
+en: Now: It answers again
+es:
+
+en: Now: It has ended
+es:
+
+en: Place: The folder for downloads
+es:
+
+en: Place: A folder for temporary files
+es:
+
+en: Place: The folder of Windows
+es:
+
+en: Leads to: Nowhere
+es:
+
+en: Leads to: {address}
+es:
+
+en: Changed in: The hosts file of Windows
+es:
+
+en: Starts: With Windows, as a service
+es:
+
+en: Starts: With Windows, as a driver
+es:
+
+en: Starts: When you sign in
+es:
+
+en: GitHub cannot be reached. Is this PC connected to the internet?
+es:
+
+en: GitHub sends downloads from a new place. Get this version by hand: {address}
+es:
+
+en: GitHub did not send the file. Try again later.
+es:
+
+en: What came is not the file that we have signed, so it was deleted.
+es:
+
+en: The file could not be written to the disk.
+es:
+
+en: The part of Task Control that asks GitHub did not work.
+es:
+
+en: What GitHub sent cannot be used. It is not signed by the maker of Task Control.
+es:
+
+en: What GitHub sent cannot be used. {why}
+es:
+
+[src/launch.rs]
+
+en: Type the name or path of a program
+es:
+
+en: Could not start it without administrator rights
+es:
+
+en: Could not start it as the user of this desktop
+es:
+
+en: Windows did not give the user's settings
+es:
+
+[src/links.rs]
+
+en: Windows cannot tell its connections now.
+es:
+
+[src/place.rs]
+
+en: The new place could not be stored.
+es:
+
+en: Old data is still being deleted. Try again in a moment.
+es:
+
+en: Old data is left
+es:
+
+en: An app
+es:
+
+en: {name} is suspended and would run again, because Task Control has to begin again for this. Resume it in Apps, then try again.
+es:
+
+en: {name} and {more} more are suspended and would run again, because Task Control has to begin again for this. Resume them in Apps, then try again.
+es:
+
+en: Cancelled. The data is where it was.
+es:
+
+en: The data is being moved already.
+es:
+
+en: This folder belongs to Task Control. Choose another one.
+es:
+
+en: The data is in this folder already.
+es:
+
+en: The name of this folder cannot be used. Choose another one.
+es:
+
+en: Windows still deletes old data in this folder at the next restart. Restart the PC first.
+es:
+
+en: There is already a folder "{name}" here that other programs can change. Choose another place.
+es:
+
+en: There is already a folder "{name}" with other files here. Choose another place.
+es:
+
+en: Windows does not say how much space is free on this drive.
+es:
+
+en: There is not enough space on this drive: {need} are needed and {free} are free.
+es:
+
+en: This is a folder in the network. Choose a folder on a drive of this PC.
+es:
+
+en: This folder is synchronised with a cloud. Choose one that stays on this PC only.
+es:
+
+en: This drive can be taken out, and the history with it. Choose a drive that stays in the PC.
+es:
+
+en: Choose a folder on a drive of this PC.
+es:
+
+en: {folder} is a link to another place. Choose the other place itself.
+es:
+
+en: This folder could not be opened. Choose another one.
+es:
+
+en: This folder could not be opened.
+es:
+
+en: Task Control cannot protect files on this drive. Choose one that is formatted with NTFS or ReFS.
+es:
+
+en: This folder belongs to Windows. Choose another one.
+es:
+
+en: This history is used now, and recording goes on.
+es:
+
+en: A new history begins here, and recording goes on.
+es:
+
+en: The history has moved, and recording goes on.
+es:
+
+en: A memory dump is being saved. Try again when it is finished.
+es:
+
+en: There is no such folder.
+es:
+
+en: The folder has changed. Choose it again.
+es:
+
+en: Another program is using the new folder.
+es:
+
+en: The new folder could not be made ({why}).
+es:
+
+en: {file} could not be copied.
+es:
+
+en: The history is not open, so it cannot be moved.
+es:
+
+en: The history could not be read.
+es:
+
+en: The name of the folder is not usable.
+es:
+
+en: {file} was added while the data was copied, so nothing was moved. Try again.
+es:
+
+en: The copy of the history is not usable.
+es:
+
+en: The history could not be copied.
+es:
+
+en: It did not start.
+es:
+
+en: It is still not there.
+es:
+
+en: Recording goes on.
+es:
+
+en: Restart the PC first: Windows still deletes old data in that folder.
+es:
+
+en: The standard folder is used now, and recording goes on.
+es:
+
+en: {app}: priority {level}
+es:
+
+en: {app}: efficiency mode
+es:
+
+en: {app}: automatic rule
+es:
+
+en: {app}: processor cores
+es:
+
+en: This folder is not repaired: {why}. Choose another one.
+es:
+
+en: The rules in the history could not be removed, so it is not used.
+es:
+
+en: Repaired. Only administrators can open the folder, and recording goes on.
+es:
+
+[src/sensors/driver.rs]
+
+en: Windows does not say which drivers are installed. {why}
+es:
+
+en: The note about the driver could not be deleted. {why}
+es:
+
+en: Only an administrator can install or remove a driver.
+es:
+
+en: Another program has installed PawnIO, but it does not run. Restart the PC, or install PawnIO again with that program.
+es:
+
+en: Another program is using the driver.
+es:
+
+en: Restart the PC, then try again.
+es:
+
+en: The registry cannot be written, so nothing was installed. {why}
+es:
+
+en: Nothing was installed.
+es:
+
+en: Restart the PC to remove what is left.
+es:
+
+en: The driver stays, because another program uses it.
+es:
+
+en: Something is left of the driver.
+es:
+
+en: Windows did not add the device. {why}
+es:
+
+en: Windows did not install the driver. {why}
+es:
+
+en: The driver was installed but does not run. {why}
+es:
+
+en: Windows does not accept the signature of the driver. {why}
+es:
+
+en: The driver is not signed by Microsoft.
+es:
+
+en: Windows did not remove the device. {why}
+es:
+
+en: Error {code}.
+es:
+
+en: Windows does not name the driver package.
+es:
+
+en: Windows does not say if it has the driver. {why}
+es:
+
+en: Windows did not remove the driver package. {why}
+es:
+
+en: Windows did not remove the service of the driver. {why}
+es:
+
+en: The folder {folder} is not safe for a driver, because it is a link or others may write to it ({why}).
+es:
+
+en: Delete it and try again.
+es:
+
+en: The driver files could not be written. {why}
+es:
+
+en: They were changed by another program.
+es:
+
+[src/sensors/mod.rs]
+
+en: The driver gives no temperature
+es:
+
+en: This processor is not supported
+es:
+
+en: The driver is not installed
+es:
+
+en: CPU temperature is off
+es:
+
+en: Not enough readings yet. Try again in a minute.
+es:
+
+en: Enter a reading from 1 to 5000 watts.
+es:
+
+[src/sensors/pawnio.rs]
+
+en: Another program keeps Task Control from taking turns.
+es:
+
+en: The PawnIO driver works, but it gives no temperature for this processor.
+es:
+
+en: Only an administrator may use the PawnIO driver.
+es:
+
+en: The PawnIO driver cannot be opened.
+es:
+
+en: The file that reads the temperature is damaged. Install Task Control again.
+es:
+
+en: The PawnIO driver refuses the module that reads the temperature.
+es:
+
+[src/setup.rs]
+
+en: Task Control is installed. It starts when you sign in.
+es:
+
+en: Task Control was not installed.
+es:
+
+en: The installation did not start.
+es:
+
+en: Task Control was not removed.
+es:
+
+en: Windows could not show the question.
+es:
+
+en: This asks nothing and keeps your history:
+es:
+
+en: Delete the folder {folder} yourself.
+es:
+
+en: Task Control has stored no data on this PC.
+es:
+
+en: Task Control has stored on this PC:
+es:
+
+en: Uninstall Task Control?
+es:
+
+en: Uninstall
+es:
+
+en: Keeps your history and settings.
+es:
+
+en: Uninstall and remove everything
+es:
+
+en: Deletes the data above too. It cannot be brought back.
+es:
+
+en: A part of it is missing.
+es:
+
+en: Task Control was removed.
+es:
+
+en: Task Control was removed, but this is left:
+es:
+
+en: Task Control was not removed. This failed:
+es:
+
+en: This is in use and goes when the PC restarts. Restart before you install Task Control again:
+es:
+
+en: The program is still there. You can run the uninstall again.
+es:
+
+en: Your history is still in {folder}.
+es:
+
+en: Startup apps that you switched off stay off. You can switch them on in the Settings of Windows.
+es:
+
+en: The history could not be told.
+es:
+
+en: Windows Task Manager
+es:
+
+en: These work as before again:
+es:
+
+en: Not everything was restored.
+es:
+
+en: There was nothing to restore.
+es:
+
+en: Everything is as it was before.
+es:
+
+en: Still to do:
+es:
+
+en: The old version is kept as {file}. To go back to it, copy that file to another folder and start it there.
+es:
+
+en: This is the installed copy already. To update, start the new file.
+es:
+
+en: Sign in with the administrator account that will use Task Control, and install it there.
+es:
+
+en: A newer version is installed. Uninstall it first.
+es:
+
+en: Restart the PC first. It still has to delete the old data of Task Control, and would delete the new data too.
+es:
+
+en: Delete the folder {folder}.
+es:
+
+en: The program could not be copied.
+es:
+
+en: The old version could not be kept.
+es:
+
+en: Start Task Control again.
+es:
+
+en: Task Control was running and was closed. Start it again.
+es:
+
+en: The scheduled task could not be put back.
+es:
+
+en: The scheduled task could not be made.
+es:
+
+en: The entry in Installed apps is wrong.
+es:
+
+en: The entry in Installed apps could not be made.
+es:
+
+en: The start menu entry could not be made.
+es:
+
+en: {file} could not be written.
+es:
+
+en: What the new version has recorded is kept in {file}. You can delete that file.
+es:
+
+en: The registry could not be written.
+es:
+
+en: The installed copy did not start.
+es:
+
+en: The installed copy started but did not answer.
+es:
+
+en: The installed copy could not take over the history.
+es:
+
+en: The installed copy started but did not get the history open in time.
+es:
+
+en: The installed copy started but was not ready in time.
+es:
+
+en: The installed copy ended again right after its start.
+es:
+
+en: Another program is using the data folder of Task Control.
+es:
+
+en: The data folder of Task Control cannot be opened now.
+es:
+
+en: The history cannot be read now. Try again later.
+es:
+
+en: The history is complete, but the old version cannot open it. Install the new version again to use it.
+es:
+
+en: The folder {folder} is a link to another place. Delete it and try again.
+es:
+
+en: The folder {folder} is a file. Delete it and try again.
+es:
+
+en: The folder {folder} could not be opened ({why}).
+es:
+
+en: The folder {folder} was not made by Task Control or has other rights. Delete it and try again.
+es:
+
+en: The program file could not be read.
+es:
+
+en: The program file was moved. Start it again.
+es:
+
+en: Windows did not say where the program file is.
+es:
+
+en: Windows or a virus scanner does not let it run.
+es:
+
+en: It did not answer.
+es:
+
+en: It ended with {code}.
+es:
+
+en: Windows did not say where the start menu is.
+es:
+
+en: It is not installed.
+es:
+
+en: {what} is still there.
+es:
+
+en: Windows made these files when a program with our name crashed. They belong to another user or do not say which program it was, so they were not deleted:
+es:
+
+en: Apps are still disabled or blocked.
+es:
+
+en: The scheduled task could not be removed.
+es:
+
+en: Windows Task Manager is still replaced.
+es:
+
+en: {what} was not removed.
+es:
+
+en: Another program is using it. Close that program.
+es:
+
+en: The registry key {key} could not be deleted.
+es:
+
+en: The entry in Installed apps could not be removed.
+es:
+
+en: The folder {folder} stays, because other files are in it.
+es:
+
+en: Windows did not say where it is.
+es:
+
+en: A running copy of Task Control does not close. End it and try again.
+es:
+
+en: {file} could not be deleted.
+es:
+
+en: {file} could not be replaced.
+es:
+
+en: Windows refused our rights.
+es:
+
+en: Task Control is being installed or removed already.
+es:
+
+[src/setup/leftovers.rs]
+
+en: History and settings
+es:
+
+en: Memory dumps
+es:
+
+en: Temporary files
+es:
+
+en: The replacement of Windows Task Manager
+es:
+
+en: The rule for {path}
+es:
+
+en: The scheduled task {name}
+es:
+
+en: Crash reports of Windows
+es:
+
+en: The entry in Installed apps
+es:
+
+en: The driver for the CPU temperature
+es:
+
+en: {file} could not be read.
+es:
+
+en: {file} is not from Task Control
+es:
+
+en: there is no history in it
+es:
+
+en: it could not be read ({why})
+es:
+
+en: The history in {folder} was not deleted, because its drive is missing. Delete that folder yourself.
+es:
+
+en: The history was not deleted. The folder {folder} is a link or has other rights ({why}). Look into it and delete what you do not need.
+es:
+
+en: Windows did not say where the history is.
+es:
+
+en: The old data in {folder} was not deleted: the folder is a link or has other rights ({why}).
+es:
+
+en: Windows did not say where the old data is.
+es:
+
+en: It is in use.
+es:
+
+en: It was changed just now.
+es:
+
+[src/setup/task.rs]
+
+en: Windows did not keep the rights of the task.
+es:
+
+en: The scheduled task "{name}" was not made by Task Control. Delete it in Task Scheduler and try again.
+es:
+
+[src/setup/taskmgr.rs]
+
+en: Antivirus programs may report this setting. The shortcut of Task Control works without it.
+es:
+
+en: Task Control opens in place of Task Manager while it runs.
+es:
+
+en: Install Task Control to use this.
+es:
+
+en: Another program has changed how Task Manager opens. Task Control leaves that as it is.
+es:
+
+en: Another program has changed how Task Manager opens
+es:
+
+en: Windows did not keep the setting
+es:
+
+en: Task Manager
+es:
+
+en: Task Control does not open in place of Task Manager.
+es:
+
+en: Another program switched off "Replace Task Manager". You can switch it on again in Settings.
+es:
+
+en: Windows Task Manager could not be opened.
+es:
+
+en: If it never opens, open this file to get it back:
+es:
+
+[src/single.rs]
+
+en: {folder} is not a folder of Task Control.
+es:
+
+en: {path} could not be opened. {why}
+es:
+
+en: {path} is a link to another place. Delete it and try again.
+es:
+
+en: {path} could not be read. {why}
+es:
+
+en: Another program is using {path}. Close it and try again.
+es:
+
+en: The rights of {path} could not be set. {why}
+es:
+
+[src/stutter.rs]
+
+en: This part of Windows handles power and temperature. The cause may be the BIOS of the PC.
+es:
+
+en: This is Windows itself. The cause may be a driver it worked for.
+es:
+
+en: This part of Windows handles disks. The cause may be the driver of a disk or its controller.
+es:
+
+en: This part of Windows handles disks. The cause may be a disk or its cable.
+es:
+
+en: This part of Windows handles disks. The cause may be a disk.
+es:
+
+en: Many drivers work through this part of Windows. The cause may be one of them.
+es:
+
+en: This part of Windows handles graphics. The cause may be the driver of the graphics card.
+es:
+
+en: This part of Windows handles sound. The cause may be the driver of a sound device.
+es:
+
+en: This part of Windows handles the network. The cause may be the driver of the network adapter.
+es:
+
+en: This part of Windows handles USB. The cause may be a USB device or its driver.
+es:
+
+en: A driver that could not be named
+es:
+
+en: {driver}: once, up to {time}
+es:
+
+en: {driver}: {n} times, up to {time}
+es:
+
+en: No driver held up the PC in these {secs} seconds.
+es:
+
+en: No driver was seen holding up the PC, but some moments are missing.
+es:
+
+en: The longest turn of a driver took {time}. It is felt from about 1 ms on. If the PC stutters at other times, check again while it does.
+es:
+
+en: That is rare, so it need not be what you notice. Check again while it stutters.
+es:
+
+en: Some moments are missing: there was too much to count.
+es:
+
+en: The check could not start. {why}
+es:
+
+en: Another program ended the check.
+es:
+
+en: The PC was asleep or stood still during the check.
+es:
+
+en: Windows reported nothing about its drivers.
+es:
+
+en: Too many programs measure Windows at the same time. Close one of them. These run now: {names}.
+es:
+
+[src/system/disks.rs]
+
+en: Problem with {drive}
+es:
+
+en: It expects to fail soon.
+es:
+
+en: It no longer accepts changes.
+es:
+
+en: It is no longer reliable.
+es:
+
+en: Its spare memory is almost used up.
+es:
+
+en: Its protection against power loss has failed.
+es:
+
+en: Its errors went up from {old} to {now}.
+es:
+
+en: Copy your important files to another drive now.
+es:
+
+[src/system/locks.rs]
+
+en: This is on another PC or a network drive. Task Control can only check drives of this PC.
+es:
+
+en: It can still be in use: Windows itself, drivers such as a virus scanner, other PCs, WSL and virtual machines are not shown here.
+es:
+
+en: No program was found that has it open.
+es:
+
+en: {n} program has it open.
+es:
+
+en: {n} programs have it open.
+es:
+
+en: Only {n} files were checked: there are too many, or some could not be read.
+es:
+
+en: This file or folder does not exist.
+es:
+
+en: Windows does not let Task Control look at this file or folder.
+es:
+
+en: There is no disk in this drive.
+es:
+
+en: This drive is locked. Unlock it first.
+es:
+
+en: Windows could not look at it: {why}
+es:
+
+en: Type the whole path, such as C:\\Folder\\File.txt.
+es:
+
+en: This is not a file or folder.
+es:
+
+en: Windows has no room for another thread. Try again.
+es:
+
+en: This drive does not answer. Try again later.
+es:
+
+en: Choose a folder
+es:
+
+en: Choose a file
+es:
+
+[src/system/pagefile.rs]
+
+en: Windows decides
+es:
+
+en: No page file
+es:
+
+en: {drive}: Windows chooses
+es:
+
+en: {drive}: {min} to {max} GB
+es:
+
+en: Windows did not answer: {why}
+es:
+
+en: Windows did not say when it started.
+es:
+
+en: Locked by BitLocker. Unlock it first.
+es:
+
+en: Cannot be read now.
+es:
+
+en: Not possible: it is formatted as {system}, not NTFS.
+es:
+
+en: Not possible: it can only be read.
+es:
+
+en: Not possible: it can be unplugged.
+es:
+
+en: Not possible: it is a file that Windows opens later.
+es:
+
+en: This drive is gone.
+es:
+
+en: How much is free is not known.
+es:
+
+en: There is room for {most} GB at most. 1 GB has to stay free.
+es:
+
+en: The least is {least} GB.
+es:
+
+en: The second number has to be at least as large as the first.
+es:
+
+en: The most on this PC is {most} GB.
+es:
+
+en: Without a page file, programs can crash when the memory is full.
+es:
+
+en: {drive}: is a hard disk. It is much slower than an SSD, and so is the PC when its memory is full.
+es:
+
+en: {drive}: has little free space, so the page file may stay too small.
+es:
+
+en: Without a page file on the Windows drive ({drive}:), Windows may not be able to save a report after a blue screen.
+es:
+
+en: The setting cannot be read: {why}
+es:
+
+en: Something else has changed the setting in the meantime. Nothing was saved: look at it again.
+es:
+
+en: Windows did not allow it. Nothing was changed.
+es:
+
+en: Nothing was changed: {why}
+es:
+
+en: Windows did not keep the new setting. Another program may watch over it.
+es:
+
+[src/system/services.rs]
+
+en: Windows cannot run without it
+es:
+
+en: Nobody can sign in without it
+es:
+
+en: Windows cannot check or install updates without it
+es:
+
+en: The firewall is off without it
+es:
+
+en: It protects this PC from harmful programs
+es:
+
+en: Windows protects it from being stopped
+es:
+
+en: Stopping a driver can crash Windows
+es:
+
+en: The network and the internet may stop working
+es:
+
+en: Shared folders and printers in your network may stop working
+es:
+
+en: There is no sound without it
+es:
+
+en: Windows may look different or get slower
+es:
+
+en: Windows does not download updates while it is stopped
+es:
+
+en: It belongs to a device, which may stop working
+es:
+
+en: It is part of Windows, and something in Windows may stop working
+es:
+
+en: Its file is in the Windows folder, so Windows may need it
+es:
+
+en: Windows does not say which file it runs
+es:
+
+en: It has the name of a part of Windows but is not one
+es:
+
+en: Many programs get facts about this PC from it
+es:
+
+en: Programs cannot ask for administrator rights without it
+es:
+
+en: No notifications arrive without it
+es:
+
+en: Remote Desktop ends, also if you are using it right now
+es:
+
+en: Nothing can be printed without it
+es:
+
+en: Backups and restore points fail without it
+es:
+
+en: {name} is a driver. Windows starts drivers itself
+es:
+
+en: {name} is still stopping. Try again later
+es:
+
+en: {name} is disabled, so Windows does not start it. You can change that in the Services window of Windows
+es:
+
+en: {name} did not start: {why}
+es:
+
+en: {name} started and ended by itself. Some services do that when there is nothing to do
+es:
+
+en: {name} started and ended with error {error}
+es:
+
+en: {name} is still starting. Look again later
+es:
+
+en: Already stopped: {names}
+es:
+
+en: It is still running
+es:
+
+en: It does not accept being stopped now
+es:
+
+en: {name} cannot be stopped. {why}
+es:
+
+en: {name} cannot be stopped, because {other} needs it and cannot be stopped. {why}
+es:
+
+en: These services need {name} and have to stop first: {names}
+es:
+
+en: {name} did not stop: {why}
+es:
+
+en: There was no time left to stop {name}
+es:
+
+en: {name} is still stopping. Look again later
+es:
+
+en: {name} is still being started or stopped
+es:
+
+en: Windows has no memory left for this
+es:
+
+en: {name} has not answered yet. Look again later
+es:
+
+en: {name} is gone
+es:
+
+en: Windows does not allow it
+es:
+
+en: It is gone
+es:
+
+en: It, or a service it needs, is disabled
+es:
+
+en: A service it needs did not start
+es:
+
+en: The account it runs as cannot sign in
+es:
+
+en: It did not answer in time
+es:
+
+en: Its file is missing
+es:
+
+en: Unnamed
+es:
+
+[src/system/startup.rs]
+
+en: Windows' on/off record of this entry cannot be read
+es:
+
+en: This entry cannot be read
+es:
+
+en: Set by your organization
+es:
+
+en: This entry is gone
+es:
+
+en: Windows did not keep the change
+es:
+
+en: Shows a message or sends one
+es:
+
+[src/ui/actions.rs]
+
+en: The file has changed since your AI looked at it.
+es:
+
+en: Low
+es:
+
+en: Below normal
+es:
+
+en: Normal
+es:
+
+en: Above normal
+es:
+
+en: High
+es:
+
+en(verb): End
+es:
+
+en: End with everything it started
+es:
+
+en: Suspend
+es:
+
+en: Resume
+es:
+
+en: Command line
+es:
+
+en: Save memory dump
+es:
+
+en: Cancel the memory dump
+es:
+
+en: Delete file
+es:
+
+en: Disable
+es:
+
+en: Enable
+es:
+
+en: Block network
+es:
+
+en: Allow network
+es:
+
+en: CPU priority
+es:
+
+en: Efficiency mode
+es:
+
+en: Add a rule…
+es:
+
+en: Change the rule…
+es:
+
+en: Details
+es:
+
+en: Events
+es:
+
+en: Restart
+es:
+
+en: Open again
+es:
+
+en: End and open again
+es:
+
+en: Storage
+es:
+
+en: {name} cannot be ended
+es:
+
+en: {name} could not be ended
+es:
+
+en: {name} was only partly ended
+es:
+
+en: A process of {name} cannot be ended
+es:
+
+en: A process of {name} could not be ended
+es:
+
+en: A process of {name} was only partly ended
+es:
+
+en: A process of {name} and what it started cannot be ended
+es:
+
+en: A process of {name} and what it started could not be ended
+es:
+
+en: A process of {name} and what it started was only partly ended
+es:
+
+en: {name} and what it started cannot be ended
+es:
+
+en: {name} and what it started could not be ended
+es:
+
+en: {name} and what it started was only partly ended
+es:
+
+en: {name} cannot be suspended
+es:
+
+en: {name} could not be suspended
+es:
+
+en: {name} was only partly suspended
+es:
+
+en: A process of {name} cannot be suspended
+es:
+
+en: A process of {name} could not be suspended
+es:
+
+en: A process of {name} was only partly suspended
+es:
+
+en: {name} cannot be resumed
+es:
+
+en: {name} could not be resumed
+es:
+
+en: {name} was only partly resumed
+es:
+
+en: A process of {name} cannot be resumed
+es:
+
+en: A process of {name} could not be resumed
+es:
+
+en: A process of {name} was only partly resumed
+es:
+
+en: The command line of {name} cannot be read
+es:
+
+en: The command line of {name} could not be read
+es:
+
+en: The command line of {name} was only partly read
+es:
+
+en: The memory of {name} cannot be saved
+es:
+
+en: The memory of {name} could not be saved
+es:
+
+en: The memory of {name} was only partly saved
+es:
+
+en: The memory dump cannot be cancelled
+es:
+
+en: The memory dump could not be cancelled
+es:
+
+en: The memory dump was only partly cancelled
+es:
+
+en: The memory dump cannot be deleted
+es:
+
+en: The memory dump could not be deleted
+es:
+
+en: The memory dump was only partly deleted
+es:
+
+en: {name} cannot be disabled
+es:
+
+en: {name} could not be disabled
+es:
+
+en: {name} was only partly disabled
+es:
+
+en: {name} cannot be enabled
+es:
+
+en: {name} could not be enabled
+es:
+
+en: {name} was only partly enabled
+es:
+
+en: The network of {name} cannot be blocked
+es:
+
+en: The network of {name} could not be blocked
+es:
+
+en: The network of {name} was only partly blocked
+es:
+
+en: The network of {name} cannot be allowed
+es:
+
+en: The network of {name} could not be allowed
+es:
+
+en: The network of {name} was only partly allowed
+es:
+
+en: The priority of {name} cannot be changed
+es:
+
+en: The priority of {name} could not be changed
+es:
+
+en: The priority of {name} was only partly changed
+es:
+
+en: The rule for {name} cannot be changed
+es:
+
+en: The rule for {name} could not be changed
+es:
+
+en: The rule for {name} was only partly changed
+es:
+
+en: Efficiency mode of {name} cannot be turned on
+es:
+
+en: Efficiency mode of {name} could not be turned on
+es:
+
+en: Efficiency mode of {name} was only partly turned on
+es:
+
+en: Efficiency mode of {name} cannot be turned off
+es:
+
+en: Efficiency mode of {name} could not be turned off
+es:
+
+en: Efficiency mode of {name} was only partly turned off
+es:
+
+en: {name} cannot be opened
+es:
+
+en: {name} could not be opened
+es:
+
+en: {name} was only partly opened
+es:
+
+en: The page of Windows about storage cannot be opened
+es:
+
+en: The page of Windows about storage could not be opened
+es:
+
+en: The page of Windows about storage was only partly opened
+es:
+
+en: Explorer cannot be restarted
+es:
+
+en: Explorer could not be restarted
+es:
+
+en: Explorer was only partly restarted
+es:
+
+en: {name} cannot be restarted
+es:
+
+en: {name} could not be restarted
+es:
+
+en: {name} was only partly restarted
+es:
+
+en: Its file is not known
+es:
+
+en: It is running
+es:
+
+en: There is no such page
+es:
+
+en: This process has ended already
+es:
+
+en: {n} process will be ended.
+es:
+
+en: {n} processes will be ended.
+es:
+
+en: Work that is not saved is lost.
+es:
+
+en: Protected and left alone: {list}.
+es:
+
+en: End {name}?
+es:
+
+en: End {name} and open it again?
+es:
+
+en: Process {pid} will be ended.
+es:
+
+en: End one process of {name}?
+es:
+
+en: End {name} and {n} process it started?
+es:
+
+en: End {name} and {n} processes it started?
+es:
+
+en: Process {pid} of {name} will be ended.
+es:
+
+en: Process {pid} of {name} will be ended, with what it started: {list}.
+es:
+
+en: End {n} program that {name} started?
+es:
+
+en: End {n} programs that {name} started?
+es:
+
+en: End {name} and {n} program it started?
+es:
+
+en: End {name} and {n} programs it started?
+es:
+
+en: {name} itself has ended.
+es:
+
+en: {name} itself has ended. It started: {list}.
+es:
+
+en: {n} process of {name} will be ended, with what it started: {list}.
+es:
+
+en: {n} processes of {name} will be ended, with what it started: {list}.
+es:
+
+en: What another program has started of it goes on.
+es:
+
+en: It cannot start until you enable it again.
+es:
+
+en: {n} process will be ended now.
+es:
+
+en: {n} processes will be ended now.
+es:
+
+en: If Windows starts it anyway, it is ended at once.
+es:
+
+en: Disable {name}?
+es:
+
+en: Block the network of {name}?
+es:
+
+en: It cannot use the network until you allow it again.
+es:
+
+en: Its file is not known. Its name is\n{path}
+es:
+
+en: This is part of Windows. Without it, Windows may not work as it should.\n{path}
+es:
+
+en: Its signature has not been checked yet. Its file is\n{path}
+es:
+
+en: It has no valid signature. Its file is\n{path}
+es:
+
+en: Don't ask again
+es:
+
+en: Cancel
+es:
+
+en: End all
+es:
+
+en: End and open
+es:
+
+en: {n} more
+es:
+
+en: {out} and {last}
+es:
+
+en: This app is not known
+es:
+
+en: Cannot be disabled, blocked or have a rule
+es:
+
+en: Not running
+es:
+
+en: Only {name}, not what it started
+es:
+
+en: {name}, ID {id}
+es:
+
+en: It has started nothing that runs
+es:
+
+en: Another one is being saved
+es:
+
+en: The Delete key ends it too
+es:
+
+en: Not set
+es:
+
+en: Only {name}
+es:
+
+en: Restart Explorer?
+es:
+
+en: The taskbar and the desktop disappear for a moment. Open folder windows close and do not come back.
+es:
+
+en: Another program is using the clipboard. Try again.
+es:
+
+en: It was not copied
+es:
+
+en: Nothing was done
+es:
+
+en: Task Control cannot do this now. Start it again and try once more.
+es:
+
+en: Close
+es:
+
+en: Command line of {name}, ID {id}
+es:
+
+en: Copy takes all of it.
+es:
+
+en: It was started without one.
+es:
+
+en: Copy
+es:
+
+en: Windows does not say how large it gets.
+es:
+
+en: The memory could not be saved
+es:
+
+en: The file for process {pid} gets about {needed}. {free} are free. The program stands still until it is saved.
+es:
+
+en: The file holds all that the program has in memory, which can include passwords. Only administrators can open it.
+es:
+
+en: Save the memory of {name}?
+es:
+
+en: Save
+es:
+
+en: Only programs that run as administrator can open it. Delete it when you no longer need it: it can hold passwords.
+es:
+
+en: The memory dump is saved
+es:
+
+en: Copy path
+es:
+
+en: The app
+es:
+
+en: It cannot start again, but some of it still runs.
+es:
+
+en: {name} is disabled, but not ended
+es:
+
+en: {name} was ended, but could not be opened again
+es:
+
+en(inside a sentence): the app
+es:
+
+en: It worked for {n} process, but not for {bad}.
+es:
+
+en: It worked for {n} processes, but not for {bad}.
+es:
+
+en: Process {pid}: {why}
+es:
+
+en: And {more} more.
+es:
+
+en: The network is blocked. Connections that are open now may stay open until {name} is started again.
+es:
+
+en: It is not known whether this worked
+es:
+
+en: The page of Windows could not be opened
+es:
+
+en: The memory dump is deleted
+es:
+
+en: The memory dump was not deleted
+es:
+
+en: It is not known whether this worked.
+es:
+
+en: The entry in Alerts stays as it was.
+es:
+
+[src/ui/ai_panel.rs]
+
+en: AI access does not work: another program uses the name that Task Control needs for it. Task Control keeps trying.
+es:
+
+en: AI access is not available: Task Control was started with the password of another account than the one you are signed in with.
+es:
+
+en: AI access does not work: Windows refused it. Task Control keeps trying.
+es:
+
+en: Overview of the PC
+es:
+
+en: List of apps
+es:
+
+en: One app
+es:
+
+en: What starts with Windows
+es:
+
+en: Services and drivers
+es:
+
+en: Open connections
+es:
+
+en: Its own flags
+es:
+
+en: Flagged something
+es:
+
+en: Waited for you
+es:
+
+en: Refused
+es:
+
+en: Too many at once
+es:
+
+en: Not answered
+es:
+
+en: Another AI
+es:
+
+en: In Claude Desktop, open Settings, Developer, Edit Config. Put this into the file, save it, and start Claude Desktop again. If the file has an "mcpServers" part already, add only what is inside it.
+es:
+
+en: Run this line once in a terminal.
+es:
+
+en: Most AI programs that know MCP take this form. Their help says where it belongs.
+es:
+
+en: It was not copied: another program is using the clipboard. Try again.
+es:
+
+en: Remove {name}?
+es:
+
+en: It cannot look at this PC any more, and its key stops working. To let it look again you have to add it again.\n\nWhat it has flagged stays in Alerts.
+es:
+
+en: Remove
+es:
+
+en: It could not be added. The history file cannot be used now.
+es:
+
+en: Has not come yet
+es:
+
+en: Waits for your answer
+es:
+
+en: May look
+es:
+
+en: Not allowed
+es:
+
+en: Decide
+es:
+
+en: Signed by {name}
+es:
+
+en: No valid signature
+es:
+
+en: Last time: {time}
+es:
+
+en: To allow it after all, remove it and add it again.
+es:
+
+en: Text to copy
+es:
+
+en: Copied
+es:
+
+en: Done
+es:
+
+en: The text has the key for this AI: it is shown only now, and stays out of the clipboard history. Then ask the AI to look at your PC. When it comes for the first time, Alerts asks you whether it may.
+es:
+
+en: This copy of Task Control is not installed. If you install or move it, the path in the text has to be changed too.
+es:
+
+en: Something else
+es:
+
+en: An AI you removed
+es:
+
+en: Show less
+es:
+
+en: Show more
+es:
+
+en: Claude or another AI can look at this PC through Task Control and flag what seems wrong. It can change nothing here. Only you decide what happens.
+es:
+
+en: What it can see
+es:
+
+en: Your apps, who made them, where they lie and what they use. What starts with Windows, services and drivers, events, and open connections with the addresses they lead to. When your hosts file changes: how many lines, and the names of the websites and computers in them.\nNothing else that is in your files, and never your windows or what you type. Your user name is taken out of paths.
+es:
+
+en: Good to know
+es:
+
+en: What it reads goes to the company that runs the AI.\nAn AI that can use a terminal can still change this PC there. Task Control cannot stop that.
+es:
+
+en: Let my AI look at this PC
+es:
+
+en: Show it command lines too
+es:
+
+en: How each program was started. That can hold passwords.
+es:
+
+en: Your AIs
+es:
+
+en: Add an AI
+es:
+
+en: Add {name}
+es:
+
+en: You get a short text to put into its settings.
+es:
+
+en: What it asked
+es:
+
+en: Which AIs are added cannot be read now: the history file cannot be used.
+es:
+
+en: Your AI
+es:
+
+[src/ui/apps.rs]
+
+en: Disabled
+es:
+
+en: Network blocked
+es:
+
+en: CPU priority set
+es:
+
+en: Has a rule
+es:
+
+en: Network
+es:
+
+en: Microphone
+es:
+
+en: Camera
+es:
+
+en: Location
+es:
+
+en: Not checked yet
+es:
+
+en: App packages
+es:
+
+en: Any app
+es:
+
+en: Any activity
+es:
+
+en: Expand all
+es:
+
+en: All groups are open
+es:
+
+en: Collapse all
+es:
+
+en: All groups are closed
+es:
+
+en: Show older apps
+es:
+
+en: Not seen in the last 30 days
+es:
+
+en: Filter
+es:
+
+en: Search
+es:
+
+en: Search apps
+es:
+
+en: No app matches “{query}”
+es:
+
+en: Clear search
+es:
+
+en: No app matches this filter
+es:
+
+en: Show all apps
+es:
+
+en: Waiting for values from Windows
+es:
+
+en: 1 process
+es:
+
+en: {n} processes
+es:
+
+en(state): open
+es:
+
+en: closed
+es:
+
+en: 1 app
+es:
+
+en: {n} apps
+es:
+
+en: Menu of {name}
+es:
+
+en: not running
+es:
+
+en: running
+es:
+
+en: running, {n} processes
+es:
+
+[src/ui/badges.rs]
+
+en: And {more} more
+es:
+
+en: All events
+es:
+
+en: {n} events
+es:
+
+[src/ui/choices.rs]
+
+en: Windows does not tell programs the CPU temperature. To read it, Task Control installs PawnIO, a small signed driver that comes with Task Control.\n\nIt is removed again when you switch this off or uninstall Task Control. If another program has installed PawnIO already, that one is used and stays.
+es:
+
+en: Enter a whole number from {min} to {max}.
+es:
+
+en: Enter a number from 0 to {max}.
+es:
+
+en: Enter up to {most} characters.
+es:
+
+en: Like Windows
+es:
+
+en: Theme: {name}
+es:
+
+en: Accent color: {name}
+es:
+
+en: What does this PC cost?
+es:
+
+en: Enter the price of one kWh, and you see it here.
+es:
+
+en: At this price the last hour cost about {cost}.
+es:
+
+en: At this price an hour like now costs about {cost}.
+es:
+
+en: A PC that takes 100 W costs about {cost} an hour.
+es:
+
+en: On for 8 hours a day, that is about {month} a month.
+es:
+
+en: Days
+es:
+
+en: Months
+es:
+
+en: {value} month
+es:
+
+en: {value} months
+es:
+
+en: {value} day
+es:
+
+en: {value} days
+es:
+
+[src/ui/compare.rs]
+
+en: the 5 minutes before
+es:
+
+en: the hour before
+es:
+
+en: the 3 hours before
+es:
+
+en: the day before
+es:
+
+en: the 3 days before
+es:
+
+en: the 30 days before
+es:
+
+en: the year before
+es:
+
+en: the time before
+es:
+
+en: now about the same
+es:
+
+en: now {size} more
+es:
+
+en: now {size} less
+es:
+
+en: then {then}, now {now}
+es:
+
+en: now {p}% more
+es:
+
+en: now {p}% less
+es:
+
+en: now more
+es:
+
+en: not enough recorded
+es:
+
+en: Compared with
+es:
+
+en: Dashed line:
+es:
+
+en: Gray line:
+es:
+
+en: Compare with the time before
+es:
+
+[src/ui/cost.rs]
+
+en: Today
+es:
+
+en: Yesterday
+es:
+
+en: This month
+es:
+
+en: Last 31 days
+es:
+
+en: Unknown app
+es:
+
+en: The CPU and NVIDIA graphics cards are measured. Memory, disks, motherboard, fans and the loss of the power supply are an estimate, and so is the share of each app. The monitor and other devices are not included.
+es:
+
+en: Idle and system
+es:
+
+en: Energy and cost (estimate)
+es:
+
+en: Reading the history…
+es:
+
+en: The history cannot be read now
+es:
+
+en: It is tried again by itself.
+es:
+
+en: No cost to show yet
+es:
+
+en: The watts of the CPU were not recorded in the last 31 days.
+es:
+
+en: Without an electricity price, only kWh are shown.
+es:
+
+en: Set price
+es:
+
+en: Recorded {have} of {all} hours. The rest is not counted.
+es:
+
+en: Without the graphics card: its watts are not known.
+es:
+
+en: Not known
+es:
+
+en: not recorded
+es:
+
+en: Per day
+es:
+
+en: Most: {value}
+es:
+
+en: Apps, last 31 days
+es:
+
+en: {n} other app
+es:
+
+en: {n} other apps
+es:
+
+[src/ui/details.rs]
+
+en: Reading
+es:
+
+en: {now} on {device}
+es:
+
+en: CPU priority: {prio}
+es:
+
+en: CPU cores: {cores}
+es:
+
+en: Unknown user
+es:
+
+en: {from} to {to}
+es:
+
+en: Not the same for all of its processes
+es:
+
+en: All {n}
+es:
+
+en: {count} of {n}: {cores}
+es:
+
+en: Download
+es:
+
+en: Upload
+es:
+
+en: In use now
+es:
+
+en: Verified
+es:
+
+en: Signature not valid
+es:
+
+en: Core {i}
+es:
+
+en: What this is
+es:
+
+en: Windows packs memory that has not been used for a while, so that more fits in. This is that memory, not a program.
+es:
+
+en: Uses now
+es:
+
+en: Windows writes many files a little later, from its own memory. That disk use counts here and not for the app that saved the file.
+es:
+
+en: Windows names no file for this, so nothing more is known about it.
+es:
+
+en: File
+es:
+
+en: Rules you have set
+es:
+
+en: Turn on again: {name}
+es:
+
+en: Turn on again
+es:
+
+en: Remove rule: {name}
+es:
+
+en: Not in force: another program has removed it from Windows.
+es:
+
+en: Waits until efficiency mode is off.
+es:
+
+en: Waits while the automatic rule acts.
+es:
+
+en: It runs slower and saves power. A program that it starts may keep a low priority.
+es:
+
+en: Taken over from {from}. Removing it here removes it there too.
+es:
+
+en: The file cannot be read now. It may have been moved or deleted.
+es:
+
+en: Not named. The app package is signed.
+es:
+
+en: Publisher
+es:
+
+en: Country
+es:
+
+en: Says it is from
+es:
+
+en: Description
+es:
+
+en: Product
+es:
+
+en: Copyright
+es:
+
+en: File name
+es:
+
+en: Version
+es:
+
+en: Created
+es:
+
+en: Modified
+es:
+
+en: First seen
+es:
+
+en: Reading the rest…
+es:
+
+en: More could not be read now.
+es:
+
+en: Open folder
+es:
+
+en: The folder was not opened: {why}
+es:
+
+en: SHA-256 hash
+es:
+
+en: Reading…
+es:
+
+en: Show fewer
+es:
+
+en: Show fewer: processes
+es:
+
+en: Show all
+es:
+
+en: Show all: processes
+es:
+
+en: {n} process
+es:
+
+en: Runs as
+es:
+
+en: CPU cores
+es:
+
+en: They could not be read now.
+es:
+
+en: They cannot be chosen on a PC with more than 64 logical processors.
+es:
+
+en: Choose at least one core.
+es:
+
+en: Choose the logical processors it may use. What it starts gets the same.
+es:
+
+en: Also each time it starts
+es:
+
+en: Apply
+es:
+
+en: Apply: CPU cores
+es:
+
+en: Choose all
+es:
+
+en: Choose all cores
+es:
+
+en: Cancel: CPU cores
+es:
+
+en: Change
+es:
+
+en: Change CPU cores
+es:
+
+en: {cores}. Set at each start.
+es:
+
+en: Task Control is not ready. Try again.
+es:
+
+en: Has used
+es:
+
+en: No use of the network, microphone, camera or location seen so far.
+es:
+
+en: Unblock
+es:
+
+en: Block
+es:
+
+en: More
+es:
+
+en: Running
+es:
+
+en: Unblock network
+es:
+
+en: More actions
+es:
+
+en: Show in Alerts: {text}
+es:
+
+en: {why}. It cannot be ended, disabled or blocked.
+es:
+
+en: {why}. It cannot be disabled or blocked.
+es:
+
+en: Some of its processes kept theirs. {why}.
+es:
+
+en: They were not changed. {why}.
+es:
+
+en: Windows gave no answer
+es:
+
+en: Task Control is not ready
+es:
+
+[src/ui/details/auto.rs]
+
+en: not known
+es:
+
+en: {time}, when it used {amount}
+es:
+
+en: Over the limit since {since}
+es:
+
+en: Acting since {since}
+es:
+
+en: Rests while recording is paused
+es:
+
+en: Waits until the app runs
+es:
+
+en: Watching, now {now}
+es:
+
+en: Events of this app
+es:
+
+en: Everything is as before once it has been under {under} {time} or more.
+es:
+
+en: You get a notification. Nothing about the app is changed.
+es:
+
+en: Efficiency mode is on for this app already, so this changes nothing until you turn it off.
+es:
+
+en: Other apps go first when the processor is busy.
+es:
+
+en: It runs slower and saves power.
+es:
+
+en: Another program that it starts meanwhile may keep a low priority.
+es:
+
+en: Remove the automatic rule
+es:
+
+en: New rule
+es:
+
+en: Automatic rule
+es:
+
+en(rule): When
+es:
+
+en: What is watched
+es:
+
+en(rule): is
+es:
+
+en: Limit
+es:
+
+en: For how long
+es:
+
+en(rule): then
+es:
+
+en: What happens
+es:
+
+en: Set rule
+es:
+
+en: Cancel the new rule
+es:
+
+en: The rule was not changed. {why}.
+es:
+
+[src/ui/details/frames.rs]
+
+en: Waiting for the next frames.
+es:
+
+en: {fps} FPS
+es:
+
+en: This game does not tell its frame rate.
+es:
+
+en: The frame rate cannot be read. {why}
+es:
+
+en: {day}, {from} to {to}
+es:
+
+en: Frame rate
+es:
+
+en: Slowest 1%
+es:
+
+en: Now
+es:
+
+en: Average
+es:
+
+en: Measured from the next time this is in front.
+es:
+
+en: {n} stutter in {time}, the longest {ms} ms.
+es:
+
+en: {n} stutters in {time}, the longest {ms} ms.
+es:
+
+en: Frame rate from {time}: {all}, slowest 1% {slow}
+es:
+
+en: {time}, up to {most} FPS. Generated frames count too.
+es:
+
+en: This is a game
+es:
+
+[src/ui/details/freeze.rs]
+
+en: What is it waiting for?
+es:
+
+en: Give it a moment. If it does not come back, End closes it.
+es:
+
+en: Two parts wait for each other. It will not recover by itself.
+es:
+
+en: End closes it. Work that is not saved there is lost.
+es:
+
+en: {name} waits for another part of itself
+es:
+
+en: {name} waits for {other}
+es:
+
+en: It sent a message to a window there and waits for the reply.
+es:
+
+en: The other has something locked that it needs.
+es:
+
+en: It asked for something there and waits for the reply.
+es:
+
+en: It goes on when the other program has ended.
+es:
+
+en: It goes on when the other has finished.
+es:
+
+en: It waits for the network.
+es:
+
+en: It waits for a file on another computer.
+es:
+
+en: {name} is working and not waiting for another program.
+es:
+
+en: Windows cannot tell what it waits for.
+es:
+
+en: That is common. Give it a moment. If it does not come back, End closes it.
+es:
+
+en: It responds again.
+es:
+
+en: It has ended.
+es:
+
+en: Not responding
+es:
+
+en: Ask again
+es:
+
+en: Details of {name}
+es:
+
+en: Windows gives no answer.
+es:
+
+en: Asking Windows…
+es:
+
+[src/ui/details/links.rs]
+
+en: this PC
+es:
+
+en: your network
+es:
+
+en: internet
+es:
+
+en: {what}, {n} times
+es:
+
+en: Waits for messages
+es:
+
+en: port {port} (UDP)
+es:
+
+en: Waits to be contacted
+es:
+
+en: port {port}
+es:
+
+en: web, {near}
+es:
+
+en: {near}, port {port}
+es:
+
+en: {what}, connecting
+es:
+
+en: {what}, closing
+es:
+
+en: Connections
+es:
+
+en: Looking…
+es:
+
+en: No connections.
+es:
+
+en: No connection now
+es:
+
+en: {n} connection
+es:
+
+en: {n} connections
+es:
+
+en: Hide
+es:
+
+en: Hide: connections
+es:
+
+en: Show
+es:
+
+en: Show: connections
+es:
+
+en: Show fewer: connections
+es:
+
+en: Show all {rows}
+es:
+
+en: Show all {rows}: connections
+es:
+
+en: UDP has no fixed other side.
+es:
+
+en: A port is a number for one service at an address. Only addresses are shown: no names are looked up and nothing is kept.
+es:
+
+[src/ui/details/totals.rs]
+
+en: Time running
+es:
+
+en: CPU time
+es:
+
+en: Received
+es:
+
+en: Sent
+es:
+
+en: Since {time}.
+es:
+
+en: Energy
+es:
+
+en: The energy cost about {price}.
+es:
+
+en: In total
+es:
+
+[src/ui/event_panel.rs]
+
+en: Show on graph
+es:
+
+en: What this means
+es:
+
+en: App
+es:
+
+en: This event was deleted.
+es:
+
+en: This event cannot be read now
+es:
+
+en: Reading the event…
+es:
+
+en: Event
+es:
+
+en: {n} times
+es:
+
+en: An unknown app
+es:
+
+en: {name} ran for the first time.
+es:
+
+en: {name} was updated.
+es:
+
+en: {name} used the camera.
+es:
+
+en: {name} used the microphone.
+es:
+
+en: {name} asked for the location of this PC.
+es:
+
+en: This starts with Windows from now on
+es:
+
+en: What starts with Windows was changed
+es:
+
+en: A service was added
+es:
+
+en: A service was removed
+es:
+
+en: A driver was added
+es:
+
+en: A driver was removed
+es:
+
+en: The hosts file of Windows was changed.
+es:
+
+en: A browser extension was added
+es:
+
+en: A browser extension asks for more permissions
+es:
+
+en: A part of this PC got too hot
+es:
+
+en: A part of this PC is cool enough again
+es:
+
+en: The PC was almost fully busy.
+es:
+
+en: The PC was almost fully busy, most of all with {name}.
+es:
+
+en: {name} ended because of an error.
+es:
+
+en: {name} did not react any more and was closed.
+es:
+
+en: The PC went to sleep.
+es:
+
+en: The PC woke up.
+es:
+
+en: Windows ended without shutting down.
+es:
+
+en: A drive reports a problem
+es:
+
+en: An app was uninstalled
+es:
+
+en: A rule of yours acted
+es:
+
+en: The PC was checked for stutter
+es:
+
+[src/ui/events.rs]
+
+en: New and updated apps
+es:
+
+en: Camera, microphone, location
+es:
+
+en: Startup and services
+es:
+
+en: Browser extensions
+es:
+
+en: Slowdowns
+es:
+
+en: Crashes and restarts
+es:
+
+en: Temperature and disks
+es:
+
+en: Unread only
+es:
+
+en: Mark all as read
+es:
+
+en: Every event is read
+es:
+
+en: Clear all…
+es:
+
+en: There are no events
+es:
+
+en: Clear all events?
+es:
+
+en: Every event is deleted, read or not, also those that a filter hides now. This cannot be undone.\nThe graphs and the history of your apps stay.
+es:
+
+en: Clear all
+es:
+
+en: Search events
+es:
+
+en: Filter: {group}
+es:
+
+en: Unread
+es:
+
+en: Events cannot be read now
+es:
+
+en: The history file cannot be used. This page tries again by itself.
+es:
+
+en: Reading events…
+es:
+
+en: No events yet
+es:
+
+en: New apps, use of the camera, crashes and other changes are listed here.
+es:
+
+en: No event matches
+es:
+
+en: Show all events
+es:
+
+en: This PC
+es:
+
+en: unread
+es:
 
 [src/ui/fmt.rs]
 
@@ -163,6 +4853,457 @@ es: {day} {month} {time}
 
 en: {month} {day}
 es: {day} {month}
+
+[src/ui/game.rs]
+
+en: In the background
+es:
+
+en: , {n} stutter
+es:
+
+en: , {n} stutters
+es:
+
+en: Just started
+es:
+
+en: Playing for {time}
+es:
+
+en: Now {now}, average {all}, slowest 1% {slow}. {since}{more}
+es:
+
+en: {behind}{more}. Average {all}, slowest 1% {slow}.
+es:
+
+en: {name}, open details
+es:
+
+[src/ui/installed.rs]
+
+en: Recent
+es:
+
+en: Installed
+es:
+
+en: Uninstalling {app}
+es:
+
+en: This did not work. Try again.
+es:
+
+en: The registry entries of {app} are back.
+es:
+
+[src/ui/installed/flow.rs]
+
+en: Look for leftovers
+es:
+
+en: You choose
+es:
+
+en: Back to the list
+es:
+
+en: Stop after this one
+es:
+
+en: Stop waiting
+es:
+
+en: Getting ready
+es:
+
+en: Task Control notes what belongs to {app}, to find it again later.
+es:
+
+en: Windows is removing {app}
+es:
+
+en: This takes a moment.
+es:
+
+en: Its window is open next to this one.
+es:
+
+en: Its window has been open for {n} min.
+es:
+
+en: Follow the steps of the uninstaller
+es:
+
+en: If Windows asks for permission, that is part of it. This page goes on by itself when it is through.
+es:
+
+en: Use it only if that window has closed and nothing happens here. Task Control then checks whether the app is gone.
+es:
+
+en: Try again
+es:
+
+en: Remove without uninstaller
+es:
+
+en: Without the uninstaller, Task Control looks for its files and settings and shows them to you. Nothing is removed before you have said yes.
+es:
+
+en: {app} is still installed
+es:
+
+en: This did not work
+es:
+
+en: Looking for what {app} left behind
+es:
+
+en: Files, settings and shortcuts, in the places where apps keep them. This only looks. Then you see what was found, and choose.
+es:
+
+en: Files go to the Recycle Bin. Registry entries were saved before.
+es:
+
+en: Removing what {app} left
+es:
+
+en: Try the rest again
+es:
+
+en: Put registry entries back
+es:
+
+en: {n} thing is still there
+es:
+
+en: {n} things are still there
+es:
+
+en: Restart the PC to finish. What goes with the restart is not listed here.
+es:
+
+en: Not everything was searched: {places}.
+es:
+
+en: Nothing of {app} was found
+es:
+
+en: {app} is gone and left nothing behind
+es:
+
+en: There is nothing more to do.
+es:
+
+en: {app}: {things} found
+es:
+
+en: {app} is gone. It left {things}.
+es:
+
+en: They do no harm if they stay. What you remove can be brought back: files from the Recycle Bin, registry entries from here.
+es:
+
+en: Show in Explorer
+es:
+
+en: Step {n} of {of}: {step}, done
+es:
+
+en: Step {n} of {of}: {step}, now
+es:
+
+en: Remove {n}
+es:
+
+en: Leave everything
+es:
+
+en: Nothing is ticked
+es:
+
+en: {n} of {of} ticked
+es:
+
+en: {n} of {of} ticked, {size}
+es:
+
+en: {done} of {of}
+es:
+
+en: {done} of {of} removed
+es:
+
+en: Surely its own
+es:
+
+en: They were in its folder or have exactly its name.
+es:
+
+en: Maybe not its own
+es:
+
+en: The name is only similar. Look at each one before you tick it.
+es:
+
+en: {things}, not ticked
+es:
+
+en: {things}, {n} ticked.
+es:
+
+en: Tick all: {name}
+es:
+
+en: Ticked
+es:
+
+en: Not ticked
+es:
+
+en: Remove {what}
+es:
+
+[src/ui/installed/list.rs]
+
+en: Files are in the Recycle Bin
+es:
+
+en: Its settings in the registry are then as they were before you removed them. This does not install the app again.
+es:
+
+en: Put the registry entries of {app} back?
+es:
+
+en: Put back
+es:
+
+en: Windows removes it together with its settings and what it saved on this PC. That does not go to the Recycle Bin.
+es:
+
+en: Save your work in it first. When it is ended, what is not saved is lost.
+es:
+
+en: Running now: {apps}.
+es:
+
+en: {app} is running
+es:
+
+en: Uninstall anyway
+es:
+
+en: End and uninstall
+es:
+
+en: Uninstall {app}?
+es:
+
+en: this did not work
+es:
+
+en: {app} could not be ended: {why}.
+es:
+
+en: Close it yourself, or choose "{button}".
+es:
+
+en: Removed earlier
+es:
+
+en: Read again
+es:
+
+en: Search {n} app
+es:
+
+en: Search {n} apps
+es:
+
+en: Search installed apps
+es:
+
+en: Click an app to uninstall it or to see more about it.
+es:
+
+en: Apps from the Store could not be read. Press F5 to try again.
+es:
+
+en: Nothing matches “{query}”
+es:
+
+en: Reading installed apps…
+es:
+
+en: Installed apps cannot be read now
+es:
+
+en: Windows lists no installed apps
+es:
+
+en: Sort by {column}, {order}
+es:
+
+en: Uninstaller gone
+es:
+
+en: It cannot be uninstalled here.
+es:
+
+en: Its uninstaller is gone, so Windows cannot remove it.
+es:
+
+en: Looks for its files and settings and shows them to you. Nothing is removed before you have seen it and said yes.
+es:
+
+en: Asks first. Then you see what is left of it, and decide what goes.
+es:
+
+en: Opens its own uninstaller; Windows may ask for permission. Then you see what it left behind, and decide what goes.
+es:
+
+en: Show folder
+es:
+
+en: Folder
+es:
+
+[src/ui/installed/words.rs]
+
+en: Name
+es:
+
+en(date): Installed
+es:
+
+en: Last used
+es:
+
+en: Size
+es:
+
+en: A to Z
+es:
+
+en: Z to A
+es:
+
+en: newest first
+es:
+
+en: oldest first
+es:
+
+en: longest ago first
+es:
+
+en: latest first
+es:
+
+en: largest first
+es:
+
+en: smallest first
+es:
+
+en: {n} day ago
+es:
+
+en: {n} days ago
+es:
+
+en: {n} month ago
+es:
+
+en: {n} months ago
+es:
+
+en: {n} year ago
+es:
+
+en: {n} years ago
+es:
+
+en: {month} {year}
+es:
+
+en: Not seen
+es:
+
+en: Not seen running since Task Control watches
+es:
+
+en: size not known
+es:
+
+en: more than {size}
+es:
+
+en: {n} thing
+es:
+
+en: {n} things
+es:
+
+en: Start menu
+es:
+
+en: Registry, {key}
+es:
+
+en: (Default)
+es:
+
+en: Value {name}
+es:
+
+en: Registry, {key}, {name}
+es:
+
+en: Service {name}
+es:
+
+en: {names} and {more} more
+es:
+
+en: One of them may belong to another app: {names}.
+es:
+
+en: {n} of them may belong to another app: {names}.
+es:
+
+en: {n} file or folder goes to the Recycle Bin ({size}).
+es:
+
+en: {n} files and folders go to the Recycle Bin ({size}).
+es:
+
+en: {n} registry entry is saved first and then removed. You can put it back.
+es:
+
+en: {n} registry entries are saved first and then removed. You can put them back.
+es:
+
+en: Remove {n} thing of {app}?
+es:
+
+en: Remove {n} things of {app}?
+es:
+
+en: Nothing was removed
+es:
+
+en: Removed {n} thing
+es:
+
+en: Removed {n} things
+es:
+
+en: Files are in the Recycle Bin. To bring one back, choose Restore there.
+es:
+
+en: The registry entries were saved. You can put them back here, or later under "{button}" above the list.
+es:
 
 [src/ui/keys.rs]
 
@@ -243,3 +5384,3277 @@ es: Usa dos de las teclas Ctrl, Alt, Mayús y Win, o una de Ctrl, Alt y Win con 
 
 en: Some keyboards type characters with Ctrl+Alt and a letter. Choose another.
 es: En algunos teclados, Ctrl+Alt con una letra escribe caracteres. Elige otra combinación.
+
+[src/ui/list.rs]
+
+en: Hide Windows programs
+es:
+
+en: Windows, {n} program
+es:
+
+en: Windows, {n} programs
+es:
+
+en: Net
+es:
+
+en: Processes
+es:
+
+en: Power
+es:
+
+en: App type
+es:
+
+en: Apps
+es:
+
+en: Background processes
+es:
+
+en: Reading history
+es:
+
+en: Its file cannot be used now. This tries again by itself.
+es:
+
+en: The history cannot be read
+es:
+
+en: The PC may have been off, or recording was paused.
+es:
+
+en: No apps were recorded at this time
+es:
+
+en: Columns
+es:
+
+en: Sort by: {name}
+es:
+
+en: Paused
+es:
+
+en: Search name, publisher or PID
+es:
+
+en: The list is paused
+es:
+
+en: Hold Ctrl to pause the list
+es:
+
+en: Priority
+es:
+
+en: Show all {n} processes
+es:
+
+en: Hide {n} quiet app
+es:
+
+en: Hide {n} quiet apps
+es:
+
+en: Show {n} quiet app
+es:
+
+en: Show {n} quiet apps
+es:
+
+en: unknown
+es:
+
+en: Low priority
+es:
+
+en: Below normal priority
+es:
+
+en: Normal priority
+es:
+
+en: Above normal priority
+es:
+
+en: High priority
+es:
+
+en: Partly suspended
+es:
+
+en: Suspended
+es:
+
+en: No network
+es:
+
+en: Rule removed
+es:
+
+en: uses the microphone
+es:
+
+en: used the microphone
+es:
+
+en: uses the camera
+es:
+
+en: used the camera
+es:
+
+en: uses your location
+es:
+
+en: used your location
+es:
+
+en: {out}, {what} now
+es:
+
+en: {out}, {what} in the last hour
+es:
+
+en: , part of Windows
+es:
+
+en: {out}, {n} process
+es:
+
+en: {out}, {n} processes
+es:
+
+en: , not running now
+es:
+
+[src/ui/list/own.rs]
+
+en: No app used this disk in this time
+es:
+
+en: No app used this graphics card in this time
+es:
+
+en: This is tried again every minute.
+es:
+
+en: Which app used this disk is not known for this time
+es:
+
+en: Which app uses this disk is not known now
+es:
+
+en: Windows has not said it yet. This is tried again by itself.
+es:
+
+en: Which app used this graphics card is not known for this time
+es:
+
+en: Which app uses this graphics card is not known now
+es:
+
+en: Too much disk activity to tell the apps apart
+es:
+
+en: this device
+es:
+
+en: Apps that used {name}
+es:
+
+en: Apps that use {name}
+es:
+
+en: at {time}
+es:
+
+en: now or in the last 5 minutes
+es:
+
+en: in all of the time shown
+es:
+
+en: on average in the time shown
+es:
+
+en: {more}, {part}% not assigned
+es:
+
+en: Show all disks
+es:
+
+en: Show all GPUs
+es:
+
+[src/ui/list/table.rs]
+
+en: Status
+es:
+
+en: Read
+es:
+
+en: Write
+es:
+
+en: GPU mem
+es:
+
+en: Threads
+es:
+
+en: Handles
+es:
+
+en: User
+es:
+
+en: Admin
+es:
+
+en: Since
+es:
+
+en: Path
+es:
+
+en: Disk read
+es:
+
+en: Disk write
+es:
+
+en: Graphics memory
+es:
+
+en: Process ID (PID)
+es:
+
+en: Administrator rights
+es:
+
+en: Running since
+es:
+
+en: Ended
+es:
+
+en: Efficiency
+es:
+
+[src/ui/list/table/draw.rs]
+
+en: Administrator
+es:
+
+en: Yes
+es:
+
+en: Dec 28 88:88
+es:
+
+en: Realtime
+es:
+
+en: No
+es:
+
+en: Choose the columns
+es:
+
+en: Fit {column}
+es:
+
+en: Standard columns
+es:
+
+en: Count what an app started as part of it
+es:
+
+en: highest first
+es:
+
+en: lowest first
+es:
+
+en: from A to Z
+es:
+
+en: from Z to A
+es:
+
+en: Sort by {column}
+es:
+
+en: Width of {column}
+es:
+
+en: Columns scrolled sideways
+es:
+
+en: Windows processes
+es:
+
+en: {n} processes, open
+es:
+
+en: {n} processes, closed
+es:
+
+en: , with {found}
+es:
+
+en: Hide the {count} processes of {app}
+es:
+
+en: Show the {count} processes of {app}
+es:
+
+en: {n} threads
+es:
+
+en: {n} handles
+es:
+
+en: Show the graph
+es:
+
+en: Hide the graph
+es:
+
+en: Select a row first
+es:
+
+en: It has ended
+es:
+
+en: A priority is for all processes of an app
+es:
+
+[src/ui/mod.rs]
+
+en: The window could not be opened
+es:
+
+en: Task Control keeps running in the tray. You can try to open it again.
+es:
+
+en: &Open
+es:
+
+en: &Pause recording
+es:
+
+en: E&xit
+es:
+
+en: History file was damaged
+es:
+
+en: A new history was started. The old file was kept as {name}.
+es:
+
+en: History is off
+es:
+
+en: The data folder is not safe to use, so nothing is saved. Live values still work. Folder: {folder}
+es:
+
+en: Its folder cannot be found: {folder}. Is the drive connected? Open Settings to try again.
+es:
+
+en: Other programs were let into the data folder, so nothing is saved. Open Settings to repair it.
+es:
+
+en: The history was made by a newer version of Task Control. Live values still work, but nothing is saved.
+es:
+
+en: The history file could not be opened. Live values still work, but nothing is saved.
+es:
+
+en: Some history is lost
+es:
+
+en: The history file could not be written for an hour. New values are lost until it can be written again.
+es:
+
+en: Disk almost full
+es:
+
+en: History is paused until there is more space.
+es:
+
+en: History is on again
+es:
+
+en: There is enough disk space, so values are saved again.
+es:
+
+en: Network use per app is missing
+es:
+
+en: Windows does not give these values right now. Task Control keeps trying. Everything else works.
+es:
+
+en: Some values are missing
+es:
+
+en: Windows does not give them right now. Everything else works.
+es:
+
+en: One flag is waiting in Alerts.
+es:
+
+en: {n} flags are waiting in Alerts.
+es:
+
+en: Your AI flagged something
+es:
+
+en: One more waits in Alerts.
+es:
+
+en: {n} more wait in Alerts.
+es:
+
+en: An AI wants to look at this PC
+es:
+
+en: {name} asks. Allow it or not in Alerts.
+es:
+
+en: A keyboard shortcut does not work
+es:
+
+en: It is already in use. Click the tray icon to open Task Control.
+es:
+
+[src/ui/monitor.rs]
+
+en: Temp
+es:
+
+en: on average from {from} to {to}
+es:
+
+en: Nothing recorded from {from} to {to}
+es:
+
+en: Sent {sent}, received {got}
+es:
+
+en: The list shows now. Click the graph for an earlier moment.
+es:
+
+en: No CPU values were recorded in this time
+es:
+
+en: No memory values were recorded in this time
+es:
+
+en: No disk values were recorded in this time
+es:
+
+en: No GPU values were recorded in this time
+es:
+
+en: No network values were recorded in this time
+es:
+
+en: No process values were recorded in this time
+es:
+
+en: No temperature values were recorded in this time
+es:
+
+en: No power values were recorded in this time
+es:
+
+en: CPU use
+es:
+
+en: Memory use
+es:
+
+en: Disk use
+es:
+
+en: GPU use
+es:
+
+en: Network use
+es:
+
+en: Temperature
+es:
+
+en: Power use
+es:
+
+en: {what} of {name}: {value}
+es:
+
+en: Use of each logical processor, last {seconds} seconds
+es:
+
+en: Use of each logical processor in percent, from processor 0
+es:
+
+en: Processor {number}
+es:
+
+en: {used} of {total}
+es:
+
+en: Page file –
+es:
+
+en: Page file {used} of {size}
+es:
+
+en: Whole CPU
+es:
+
+en: Show the whole CPU
+es:
+
+en: Per core
+es:
+
+en: Show each logical processor
+es:
+
+en: {text}. Open virtual memory
+es:
+
+en: Graphics card
+es:
+
+en: {kind}: {text}, choose another
+es:
+
+en: Up time
+es:
+
+en: Speed
+es:
+
+en: Promised to apps
+es:
+
+en: Cached
+es:
+
+en: Hardware reserved
+es:
+
+en: Active
+es:
+
+en: Response
+es:
+
+en: Driver
+es:
+
+en: Busiest of
+es:
+
+en: {n} GPUs
+es:
+
+en: All disks
+es:
+
+en: All GPUs
+es:
+
+en: on this disk
+es:
+
+en: on this graphics card
+es:
+
+en: on this device
+es:
+
+en: Nothing unusual
+es:
+
+en: of {memory}, {name} held the most
+es:
+
+en: of {memory}, {name} holds the most
+es:
+
+en: of {memory}, the largest app is not known
+es:
+
+en: {name} held the most
+es:
+
+en: {name} holds the most
+es:
+
+en: the largest app is not known
+es:
+
+en: Use by app is not known
+es:
+
+en: {name} used most of it
+es:
+
+en: {name} uses most of it
+es:
+
+en: Several apps used it, {name} the most
+es:
+
+en: Several apps use it, {name} the most
+es:
+
+en: Very hot
+es:
+
+en: Which part takes most is not known
+es:
+
+en: The graphics card
+es:
+
+en: The other parts
+es:
+
+en: The power supply
+es:
+
+en: {name} took most of it
+es:
+
+en: {name} takes most of it
+es:
+
+en: {m} min
+es:
+
+en: {h} h {m} min
+es:
+
+en: {d} d {h} h
+es:
+
+en: A new history was started. The damaged file is kept as {name}
+es:
+
+en: History is off: this folder is not safe to use: {folder}
+es:
+
+en: History is off: its folder cannot be found: {folder}
+es:
+
+en: History is off: other programs were let into its folder
+es:
+
+en: History is off: it was made by a newer version of Task Control
+es:
+
+en: History is off: its file could not be opened
+es:
+
+en: Some history is lost: its file could not be written
+es:
+
+en: History is paused: the disk is almost full
+es:
+
+en: Network use per app is missing: Windows does not give it now
+es:
+
+en: Some values are missing: Windows does not give them now
+es:
+
+en: Win+Ctrl+A does not work: another program uses it
+es:
+
+en: {more} more
+es:
+
+en: Settings
+es:
+
+en: Open Settings to repair the history
+es:
+
+en: Close: {text}
+es:
+
+[src/ui/notifications.rs]
+
+en: {n} flags of your AI wait for you
+es:
+
+en: {name} wants to look at this PC
+es:
+
+en: Your AI flagged {name}
+es:
+
+en: something without a name
+es:
+
+en: Another program has come with this key meanwhile, so nothing was allowed. Look at it again.
+es:
+
+en: One thing waits for your decision
+es:
+
+en: {n} things wait for your decision
+es:
+
+en: Put aside
+es:
+
+en: Undo
+es:
+
+en: Now, for {time}
+es:
+
+en: Over, {time}
+es:
+
+en: Serious
+es:
+
+en: Show all {n}
+es:
+
+en(for a decision): Waiting
+es:
+
+en: Later
+es:
+
+en: Decided
+es:
+
+en: Alerts cannot be read now
+es:
+
+en: This did not work, so nothing was allowed. Try again.
+es:
+
+en: The file could not be read, so nothing was done.
+es:
+
+[src/ui/notifications/alert.rs]
+
+en(verb): Lower priority
+es:
+
+en: Set the limit
+es:
+
+en: Show what is large
+es:
+
+en: Show the disk
+es:
+
+en(verb): Wait
+es:
+
+en(verb): Keep
+es:
+
+en: OK
+es:
+
+en: Don't tell me again
+es:
+
+en: It is normal
+es:
+
+en: It is closed and started again. Work that is not saved there is lost.
+es:
+
+en: It is started again, as from the Start menu.
+es:
+
+en: With a lower priority other programs go first.
+es:
+
+en: Disabled, it cannot start until you enable it again.
+es:
+
+en: Blocked, it cannot use the network until you allow it again.
+es:
+
+en: Windows shows what takes the space. Nothing is deleted.
+es:
+
+en: Wait gives it time: many programs come back by themselves.
+es:
+
+en: Later puts it aside, without another reminder.
+es:
+
+en: Keep leaves it alone and remembers that for this file.
+es:
+
+en: With "It is normal" you are not told about this again.
+es:
+
+en: Seen
+es:
+
+en: Kept
+es:
+
+en: Not told again
+es:
+
+en: Reopened
+es:
+
+en: Opened again
+es:
+
+en(state): Lower priority
+es:
+
+en: You give it time
+es:
+
+en: You will not be told again
+es:
+
+en: Find the driver
+es:
+
+en: Show {name}
+es:
+
+en: Over since {time}. Nothing needs to be done.
+es:
+
+en: It is running again.
+es:
+
+en: {n}, the first {time}
+es:
+
+en(how often): Times
+es:
+
+en: App details
+es:
+
+en: Its events
+es:
+
+en: That time on the graph
+es:
+
+en: The app is not known
+es:
+
+en: {button}, not possible: {why}
+es:
+
+en: Usual priority
+es:
+
+en: Decide again
+es:
+
+en: You are not asked about this file again.
+es:
+
+en: You are not told about this again for this app.
+es:
+
+[src/ui/notifications/flag.rs]
+
+en: It is started through {file}, a part of Windows that runs what others give it. So the signature of that file says nothing about this.
+es:
+
+en: This is Task Control itself.
+es:
+
+en: This is security software. It protects your PC.
+es:
+
+en: This is part of Windows and protects your PC.
+es:
+
+en: This is part of Windows, and Windows does not work without it.
+es:
+
+en: This is part of Windows, signed by {signer}.
+es:
+
+en: But it runs what other programs give it, so see what has started it.
+es:
+
+en: Microsoft has signed it for the company that made it. It is not part of Windows.
+es:
+
+en: Its app package has a valid signature.
+es:
+
+en: Signed by {signer}. That says who made it, not what it does.
+es:
+
+en: It lies in the folder of Windows, but nobody has signed it.
+es:
+
+en: Nobody has signed it, so its maker is not known. That is common for small tools.
+es:
+
+en: Its signature is not valid. The file may have been changed after it was signed.
+es:
+
+en: Its signature could not be checked.
+es:
+
+en: Worth a look
+es:
+
+en: Suspicious
+es:
+
+en: Dangerous
+es:
+
+en: It suggests: End.
+es:
+
+en: It suggests: Disable.
+es:
+
+en: It suggests: Block network.
+es:
+
+en: Dealt with
+es:
+
+en: Starts with Windows
+es:
+
+en: Service
+es:
+
+en: I have dealt with it
+es:
+
+en: Show in System
+es:
+
+en: Open event
+es:
+
+en: From your AI, {name}
+es:
+
+en: From your AI
+es:
+
+en: What Task Control knows
+es:
+
+en: Events of {name}
+es:
+
+en: Reading its file…
+es:
+
+en: The file is gone.
+es:
+
+en: Not now
+es:
+
+en: Yes, 1 process
+es:
+
+en: Yes, {n} processes
+es:
+
+en: Your rules
+es:
+
+en: Copy SHA-256 hash
+es:
+
+en: Changed since
+es:
+
+en: now
+es:
+
+en: No network, microphone, camera or location so far
+es:
+
+en: You kept this. Your AI can flag it again only when something about it has changed or cannot be checked.
+es:
+
+en: You ended this. That cannot be taken back; start it again if you need it.
+es:
+
+en: After you take it back, this waits again.
+es:
+
+en: Decide again puts it back to what waits.
+es:
+
+en: Keep leaves it alone and remembers that.
+es:
+
+en: Keep leaves it as it is and moves this to Decided.
+es:
+
+en: You can switch it off in System.
+es:
+
+en: In System you see what it does, and can stop it.
+es:
+
+en: Task Control removes no drivers, as that can keep Windows from starting. If you do not want it, uninstall the program it came with.
+es:
+
+en: An extension is removed in the browser itself.
+es:
+
+en: Task Control does not change the hosts file.
+es:
+
+en: It is disabled
+es:
+
+en: It is blocked
+es:
+
+en: Reading the file once more…
+es:
+
+en: Cannot be ended, disabled or blocked.
+es:
+
+en: The program is signed by {name}. But it runs what others give it, so that does not say who asks.
+es:
+
+en: The program is signed by {name}.
+es:
+
+en: The program has no valid signature.
+es:
+
+en: The program could not be checked.
+es:
+
+en: Program
+es:
+
+en: Allow
+es:
+
+en: Don't allow
+es:
+
+en: It could then read what runs here and flag things for you. It can change nothing. Allow it only if this is the AI you have set up.
+es:
+
+[src/ui/notifications/foot.rs]
+
+en: Crashes
+es:
+
+en: Hanging apps
+es:
+
+en: Uploads
+es:
+
+en: Heat
+es:
+
+en: Disk space, health
+es:
+
+en: Sudden restarts
+es:
+
+en: New programs
+es:
+
+en: {name} looked just now
+es:
+
+en: {name} looked {n} minute ago
+es:
+
+en: {name} looked {n} minutes ago
+es:
+
+en: {name} looked {n} hour ago
+es:
+
+en: {name} looked {n} hours ago
+es:
+
+en: {name} looked {n} day ago
+es:
+
+en: {name} looked {n} days ago
+es:
+
+en: Last 7 days
+es:
+
+en: So far
+es:
+
+en: {n} crash
+es:
+
+en: {n} crashes
+es:
+
+en: {n} app that hung
+es:
+
+en: {n} times an app hung
+es:
+
+en: {n} sudden restart
+es:
+
+en: {n} sudden restarts
+es:
+
+en: no crash, nothing hung
+es:
+
+en: Your AI is switched off
+es:
+
+en: Your AI cannot look at this PC now
+es:
+
+en: {name} may look, and has not yet
+es:
+
+en: {name} waits for your answer
+es:
+
+en: {name} is set up, and has not looked yet
+es:
+
+en: Your AI is not allowed to look
+es:
+
+en: All is well
+es:
+
+en: Nothing waits for your decision.
+es:
+
+en: Task Control has watched {n} apps since {day} and knows what is usual for them. When something is wrong or out of the ordinary, it tells you here and asks what to do.
+es:
+
+en: Task Control tells you here when something is wrong, and asks what to do. What is unusual for an app it can say after two days, when it knows what is usual.
+es:
+
+en: Watched for you
+es:
+
+en: Show in Events
+es:
+
+en: Also tell me with a Windows notification
+es:
+
+en: Let your own AI look too
+es:
+
+en: Claude or another AI can read what runs here and flag what seems wrong. It changes nothing: only you decide.
+es:
+
+en(verb): Set up
+es:
+
+en: Set up your AI
+es:
+
+[src/ui/notifications/part.rs]
+
+en: It saw:
+es:
+
+[src/ui/notifications/picture.rs]
+
+en: Written to disk
+es:
+
+en: Sent to the network
+es:
+
+en: Limit {value}
+es:
+
+en: Before {value}
+es:
+
+en: Usually up to {value}
+es:
+
+en: {name}, now {value}
+es:
+
+en: {name}, at most {value}
+es:
+
+en: From {start} to {end}
+es:
+
+[src/ui/overload.rs]
+
+en: Your PC is overloaded. Details are paused.
+es:
+
+en: End: {name}
+es:
+
+en: The cause is not known yet
+es:
+
+en: uses {text} of the processor
+es:
+
+en: uses {text} of memory
+es:
+
+en: reads and writes {text}
+es:
+
+[src/ui/pagefile.rs]
+
+en: A page file is space on a drive that Windows uses as extra memory when the real memory is full.
+es:
+
+en: Enter both sizes in GB.
+es:
+
+en: None
+es:
+
+en: No page file here
+es:
+
+en: Windows chooses
+es:
+
+en: Windows chooses the size
+es:
+
+en: Own size
+es:
+
+en(page file): None
+es:
+
+en: Set now\n{old}	After a restart\n{new}
+es:
+
+en: Change the virtual memory?
+es:
+
+en: Go back to the setting before?
+es:
+
+en: Go back
+es:
+
+en: The old setting could not be kept, so nothing was changed. The history file of Task Control cannot be written now.
+es:
+
+en: This drive is not there now.
+es:
+
+en: Hard disk
+es:
+
+en: {size} free
+es:
+
+en: Counts after a restart
+es:
+
+en: Choose Restart in the Start menu. Shut down may not be enough.
+es:
+
+en: Windows uses a temporary page file
+es:
+
+en: It could not make the one that is set. Choose another drive or size.
+es:
+
+en: What is set is not in use yet
+es:
+
+en: It counts after a restart. If you see this after one, Windows could not make the page file.
+es:
+
+en: As it was before
+es:
+
+en: Windows does not say what is in use.
+es:
+
+en: No page file.
+es:
+
+en: {used} of {size}
+es:
+
+en: At most {size} since Windows started
+es:
+
+en: Page file on {drive}: {label}
+es:
+
+en: From
+es:
+
+en(size range): to
+es:
+
+en: Smallest size on {drive}: in GB
+es:
+
+en: Largest size on {drive}: in GB
+es:
+
+en: This cannot be read now
+es:
+
+en: Drive and size
+es:
+
+en: Task Control does not know this setting and leaves it alone until you choose something else:\n{words}
+es:
+
+en: Recommended
+es:
+
+en: It chooses the drive and lets the page file grow when it has to.
+es:
+
+en: By hand
+es:
+
+en: You choose the drives and the sizes.
+es:
+
+en: Saving…
+es:
+
+en: Windows did not answer.
+es:
+
+en: Virtual memory
+es:
+
+[src/ui/parts.rs]
+
+en: Remove filter: {text}
+es:
+
+[src/ui/power.rs]
+
+en: Other parts
+es:
+
+en: Power supply
+es:
+
+en: Turn on CPU temperature?
+es:
+
+en: To read the CPU temperature, Task Control needs a driver (PawnIO, by namazso, signed by Microsoft). If it is not on this PC yet, it is installed now.\nIt can be removed at any time in Settings or by removing Task Control.
+es:
+
+en: Turn on
+es:
+
+en: Turning on…
+es:
+
+en: Sensor
+es:
+
+en: Cost
+es:
+
+en: Turn on CPU temperature
+es:
+
+[src/ui/procs.rs]
+
+en: Saving the memory of ID {id}
+es:
+
+en: {done} of about {all}
+es:
+
+en: ended
+es:
+
+en: CPU {cpu}, memory {mem}
+es:
+
+en: , of another app: opens its details
+es:
+
+[src/ui/run.rs]
+
+en: Type the name of a program, such as notepad, or its full path.
+es:
+
+en: No program has this name or path. Documents and web addresses cannot be opened here.
+es:
+
+en: Other programs could have changed this file, and they would get these rights too. Run it only if you trust it.
+es:
+
+en: Browse
+es:
+
+en: Program to run
+es:
+
+en(verb): Clear
+es:
+
+en: Will start
+es:
+
+en: Will start: {path}
+es:
+
+en: With {with}
+es:
+
+en: Run as administrator
+es:
+
+en: It can then change everything on this PC.
+es:
+
+en: Run
+es:
+
+en: Taskbar or desktop stuck?
+es:
+
+en: Explorer shows both. A restart usually brings them back.
+es:
+
+en: Restart Explorer
+es:
+
+en: Started with reduced rights of {account}.
+es:
+
+en: It was not started. {why}
+es:
+
+en: It is not known whether it was started.
+es:
+
+en: Run a program
+es:
+
+[src/ui/screens.rs]
+
+en: Monitor
+es:
+
+en: System
+es:
+
+en: Alerts
+es:
+
+[src/ui/scroll.rs]
+
+en: Scroll position
+es:
+
+[src/ui/settings.rs]
+
+en: Price of one kWh
+es:
+
+en: Currency
+es:
+
+en: Auto
+es:
+
+en: Power supply efficiency in percent
+es:
+
+en: Wall meter reading in watts
+es:
+
+en: Days or months that are kept
+es:
+
+en: Celsius
+es:
+
+en: Fahrenheit
+es:
+
+en: Show the window
+es:
+
+en: Pause recording
+es:
+
+en: Start with Windows
+es:
+
+en: Records from the moment you sign in, without opening the window.
+es:
+
+en: Install Task Control
+es:
+
+en: This copy does not start by itself. Installing puts it into Program Files and starts it with Windows.
+es:
+
+en: Look for updates
+es:
+
+en: Replace Task Manager
+es:
+
+en: Another program already replaces Task Manager. Switch it off there first.
+es:
+
+en: Ctrl+Shift+Esc opens Task Control while it is running.
+es:
+
+en: Theme
+es:
+
+en: Seen once Windows' contrast theme is switched off.
+es:
+
+en: Accent color
+es:
+
+en: Tabs on Monitor
+es:
+
+en: Click one to hide or show it. What is hidden is still recorded.
+es:
+
+en: Keyboard shortcuts
+es:
+
+en: They work in every program. Click one, then press the new keys. Esc keeps the old ones.
+es:
+
+en: On. It can look at this PC, but only you can act.
+es:
+
+en: Off. Lets Claude or another AI look at this PC.
+es:
+
+en: Ask before ending an app
+es:
+
+en: A wrong click then loses nothing.
+es:
+
+en: Ask before disabling an app
+es:
+
+en: A disabled app cannot start until you enable it again.
+es:
+
+en: CPU temperature
+es:
+
+en: Temperature unit
+es:
+
+en: Warn when it gets too hot
+es:
+
+en: You get a message, and it is noted in Events.
+es:
+
+en: Electricity price
+es:
+
+en: For one kWh, as on your electricity bill. Without it, only kWh are shown.
+es:
+
+en: Power supply efficiency
+es:
+
+en: The part that reaches the PC. Leave it empty if you do not know it.
+es:
+
+en: Wall meter reading
+es:
+
+en: If you have a power meter, enter what it shows now. It makes the estimate for the whole PC better.
+es:
+
+en: Keep app rules while paused
+es:
+
+en: Priorities and disabled apps stay in force while recording is paused.
+es:
+
+en: Closes the window. Opening it again ends the pause.
+es:
+
+en: Where the history is
+es:
+
+en: Nothing is deleted by itself. Enter how much shall be kept.
+es:
+
+en: What is older than {long} is deleted, every day. To keep all of it, leave the number empty.
+es:
+
+en: Delete old history
+es:
+
+en: Clear the history
+es:
+
+en: Asks first. What is cleared cannot be brought back.
+es:
+
+en: {n} file, {size}
+es:
+
+en: {n} files, {size}
+es:
+
+en: Opens the one that comes with Windows.
+es:
+
+en: About Task Control
+es:
+
+en: Exit Task Control
+es:
+
+en: Recording stops until you start it again.
+es:
+
+en: Installing…
+es:
+
+en: Install
+es:
+
+en(verb): Pause
+es:
+
+en: Almost done…
+es:
+
+en: Cancel the move
+es:
+
+en: Change…
+es:
+
+en: Change the folder of the history
+es:
+
+en: Clearing…
+es:
+
+en: Deleting…
+es:
+
+en: Delete all
+es:
+
+en: Delete all memory dumps
+es:
+
+en(verb): Open
+es:
+
+en: Open Windows Task Manager
+es:
+
+en: Install Task Control?
+es:
+
+en: The program is put into {folder} and starts with Windows from then on. This window closes and the installed copy opens. Your history stays.
+es:
+
+en: Replace Task Manager?
+es:
+
+en: Ctrl+Shift+Esc and every other way to Task Manager then open Task Control, while it is running.\n\nSome antivirus programs report this setting, because harmful programs use the same one. If yours does, switch this off again.\n\nYou do not need it: Win+Ctrl+A opens Task Control without it.
+es:
+
+en: Replace
+es:
+
+en: One tab has to stay.
+es:
+
+en: Trying…
+es:
+
+en: Use the standard folder?
+es:
+
+en: From now on the history is in {to}. If there is none, a new one begins.\n\nThe history in {from} stays there. To use it again, choose that place with "Change".
+es:
+
+en: Use it
+es:
+
+en: Clear the history?
+es:
+
+en: All graphs, app times and totals recorded until now are deleted, and the free space history of your disks. This cannot be undone.\n\nEvents, disk health, settings and app rules stay. Recording goes on.
+es:
+
+en: Delete all memory dumps?
+es:
+
+en: Every memory dump that Task Control has saved is deleted. This cannot be undone.
+es:
+
+en: Starting…
+es:
+
+en: The data was not moved
+es:
+
+en: Repairing…
+es:
+
+en: Working…
+es:
+
+en: Delete what is older than {long}?
+es:
+
+en: All graphs, app times and totals and the free space history of your disks that are older than {long} are deleted now, and from then on every day. This cannot be undone.\n\nEvents, disk health, settings and app rules stay.
+es:
+
+en: Copying to the new folder: {done} of {total}.
+es:
+
+en: {folder} is a link to another place, and other programs could change where it leads. So nothing is recorded. Use a folder without a link.
+es:
+
+en: This folder cannot be found, so nothing is recorded. Connect its drive and try again.
+es:
+
+en: Other programs can change this folder, and {why}. So nothing is recorded, and its rights are left as they are. Choose another folder.
+es:
+
+en: Other programs were let into this folder, so nothing is recorded until it is repaired.
+es:
+
+en: This folder is a link, belongs to somebody else or cannot be opened, so nothing is recorded.
+es:
+
+en: Reading its size…
+es:
+
+en: Its size could not be read.
+es:
+
+en: This folder was given with --data at the start, so it cannot be changed here.
+es:
+
+en: Choosing…
+es:
+
+en: Other programs were given rights to this folder, for example by "Continue" in Explorer. Since then they could have read or changed the history, and Task Control cannot tell whether they did.\n\nRepairing lets only administrators in again. Recording goes on with the history that is there.
+es:
+
+en: These rules are removed, as another program could have made them. You can set them again:
+es:
+
+en: and {n} more
+es:
+
+en: Repair the data folder?
+es:
+
+en: Repair
+es:
+
+en: {to} has a history of Task Control already.\n\nThe history in {from} stays there and is not shown any more. The window closes for a moment.
+es:
+
+en: Use the history that is there?
+es:
+
+en: A new history begins in {to}.\n\nThe folder {from} stays as it is and is not used any more. The window closes for a moment.
+es:
+
+en: Begin a new history?
+es:
+
+en: Begin
+es:
+
+en: From: {from}\nTo: {to}\nSize: {size}, with the memory dumps\n\nRecording pauses while the history is copied. Then the window closes for a moment, and the old files are deleted. Until then you can cancel.
+es:
+
+en: From: {from}\nTo: {to}\nSize: {size}\n\nRecording pauses while the history is copied. Then the window closes for a moment, and the old files are deleted. Until then you can cancel.
+es:
+
+en: Move the history?
+es:
+
+en: Move
+es:
+
+en: Motherboard and fans now count as {w} W.
+es:
+
+en: {name} already has these keys.
+es:
+
+en: The history could not be cleared. Try again later.
+es:
+
+en: Needs a small driver, because Windows does not tell programs this.
+es:
+
+en: Working on it…
+es:
+
+en: Read with PawnIO {version}, which goes when you switch this off.
+es:
+
+en: Read with PawnIO {version}, which another program has installed.
+es:
+
+en: Not available: the driver is not installed. Switch this off and on to install it.
+es:
+
+en: Not available: {why}
+es:
+
+en: Not available: this processor is not supported.
+es:
+
+en: What was older is deleted.
+es:
+
+en: Not everything could be deleted now. It is done bit by bit while recording.
+es:
+
+en: The history is cleared.
+es:
+
+[src/ui/settings/draw.rs]
+
+en: For a better estimate
+es:
+
+en: Hidden
+es:
+
+en: Show the tab {name}
+es:
+
+en: Disks
+es:
+
+en: No warning
+es:
+
+en: Warn when the CPU gets too hot
+es:
+
+en: Warn when the GPU gets too hot
+es:
+
+en: Warn when a disk gets too hot
+es:
+
+en: {temp} now
+es:
+
+en: Not measured now
+es:
+
+en: Warn when the CPU is hotter than
+es:
+
+en: Warn when the GPU is hotter than
+es:
+
+en: Warn when a disk is hotter than
+es:
+
+en: Press the new keys…
+es:
+
+en(shortcut): None
+es:
+
+en: Choose keys
+es:
+
+en: Deleting
+es:
+
+en: Choose another folder…
+es:
+
+en: Repair…
+es:
+
+en: Use the standard folder…
+es:
+
+en(kept): All
+es:
+
+[src/ui/settings/find.rs]
+
+en(appearance): Look
+es:
+
+en: Power and cost
+es:
+
+en: History
+es:
+
+en: Start and shortcuts
+es:
+
+en: Safety
+es:
+
+en: Windows' contrast colors
+es:
+
+en: Light, {name}
+es:
+
+en: Dark, {name}
+es:
+
+en: Like Windows, {name}
+es:
+
+en: {shown} of {all} tabs
+es:
+
+en: No warnings
+es:
+
+en: Warns when the CPU is above {v}
+es:
+
+en: Warns when the GPU is above {v}
+es:
+
+en: Warns when a disk is above {v}
+es:
+
+en: Warns about the CPU and the GPU
+es:
+
+en: Warns about the CPU and a disk
+es:
+
+en: Warns about the GPU and a disk
+es:
+
+en: Warns about CPU, GPU and disks
+es:
+
+en: {price} per kWh
+es:
+
+en: No electricity price yet
+es:
+
+en: Not installed yet
+es:
+
+en: Starts when you open it
+es:
+
+en: {keys} opens it
+es:
+
+en: Asks first, before ending or disabling an app
+es:
+
+en: Asks before ending an app
+es:
+
+en: Asks before disabling an app
+es:
+
+en: Does not ask first
+es:
+
+en: Moving, {percent}%
+es:
+
+en: Not recording. See why
+es:
+
+en: {size} on drive {letter}
+es:
+
+en: {size} on another PC
+es:
+
+en: Kept on drive {letter}
+es:
+
+en: Kept on another PC
+es:
+
+en: Then it starts with Windows and records from then on.
+es:
+
+en: Needs a small driver, which comes with Task Control.
+es:
+
+en: Read the CPU temperature
+es:
+
+en: Ctrl+Shift+Esc then opens Task Control.
+es:
+
+[src/ui/settings/start.rs]
+
+en: Search, for example "dark"
+es:
+
+en: Search settings
+es:
+
+en: Nothing found
+es:
+
+en: Try another word, such as color, price or delete.
+es:
+
+en: Worth doing first
+es:
+
+en: Put this away
+es:
+
+[src/ui/settings/update.rs]
+
+en: Off
+es:
+
+en: Once a day
+es:
+
+en: Copy address
+es:
+
+en: Looked today, {clock}.
+es:
+
+en: Looked yesterday, {clock}.
+es:
+
+en: Looked on {date}.
+es:
+
+en: Version {version} is ready
+es:
+
+en: Your history and settings stay. Task Control restarts once.
+es:
+
+en(verb): Update
+es:
+
+en: Version {version} has to be installed by hand
+es:
+
+en: It cannot continue your history by itself. Get it here:\n{address}
+es:
+
+en: Version {version} was not installed
+es:
+
+en: Installing the new version
+es:
+
+en: Task Control closes in a moment and opens again.
+es:
+
+en: Downloading the new version
+es:
+
+en: {done} of {total}
+es:
+
+en: What is new
+es:
+
+en: Install Task Control to get updates.
+es:
+
+en: Off. Task Control stays offline.
+es:
+
+en: Looking for a new version…
+es:
+
+en: Version {version} is the newest.
+es:
+
+en: GitHub sees your internet address, nothing else.
+es:
+
+en: Downloaded
+es:
+
+[src/ui/strip.rs]
+
+en: Disk temperature
+es:
+
+en: GPU temperature
+es:
+
+en: CPU temperature is off. Open the settings to turn it on
+es:
+
+en: {name} on the graph
+es:
+
+[src/ui/system.rs]
+
+en: Startup
+es:
+
+en: Services
+es:
+
+en: File locks
+es:
+
+en: On first
+es:
+
+en: Off first
+es:
+
+en: Running first
+es:
+
+en: Drivers
+es:
+
+en: 30 days
+es:
+
+en: 1 year
+es:
+
+en: All
+es:
+
+en: Registry, only you
+es:
+
+en: Registry, all users
+es:
+
+en: Registry, all users, 32-bit
+es:
+
+en: Startup folder, only you
+es:
+
+en: Startup folder, all users
+es:
+
+en: Scheduled task
+es:
+
+en: Store app
+es:
+
+en: Stopped
+es:
+
+en: Starting
+es:
+
+en: Stopping
+es:
+
+en: Starts with the system core
+es:
+
+en: Starts with the system
+es:
+
+en: Automatic
+es:
+
+en: Manual
+es:
+
+en: Start type unknown
+es:
+
+en: Start
+es:
+
+en: Stop
+es:
+
+en: This drive does not report its health
+es:
+
+en: Expects to fail soon
+es:
+
+en: Few spare blocks left
+es:
+
+en: Unreliable because of errors
+es:
+
+en: Can only be read
+es:
+
+en: Protection against power loss has failed
+es:
+
+en: Reports no problem
+es:
+
+en: Reports a problem
+es:
+
+en: Not reported
+es:
+
+en: Life used
+es:
+
+en: Hours on
+es:
+
+en: Written
+es:
+
+en: Errors
+es:
+
+en: Service {service}.
+es:
+
+en: Windows needs it to run.
+es:
+
+en: Process {pid}
+es:
+
+en: Needed by Windows
+es:
+
+en: This program is not known or has ended. Search again.
+es:
+
+en: These need it and stop first: {names}.
+es:
+
+en: Stop {name}?
+es:
+
+en: The history cannot be read now. It may still be opening: try again in a moment.
+es:
+
+en: A change counts from your next sign-in. Policies and other hidden places to start from are not listed.
+es:
+
+en: Windows starts an automatic service again when the PC restarts.
+es:
+
+en: Reading startup apps…
+es:
+
+en: Reading services…
+es:
+
+en: Startup apps cannot be read now
+es:
+
+en: Services cannot be read now
+es:
+
+en: Nothing starts when you sign in
+es:
+
+en: Windows lists no services
+es:
+
+en: Reading what is known about your disks…
+es:
+
+en: Disks cannot be read now
+es:
+
+en: Nothing is known yet
+es:
+
+en: Disks are read a minute after the start, then every hour.
+es:
+
+en: Searching…
+es:
+
+en: This can take half a minute for a large folder.
+es:
+
+en: What keeps a file in use?
+es:
+
+en: Choose a file or folder that cannot be deleted, moved or changed. You see which programs have it open.
+es:
+
+en: Filter and order
+es:
+
+en: Sort by: {order}
+es:
+
+en: Sort by, {order}
+es:
+
+en: Sort by
+es:
+
+en: Period of the graphs
+es:
+
+en: Graphs of used space
+es:
+
+en: Find
+es:
+
+en: File or folder
+es:
+
+en: Choose file
+es:
+
+en: Choose folder
+es:
+
+en: On
+es:
+
+en: Drives
+es:
+
+en: Volumes
+es:
+
+en: Show less of {name}
+es:
+
+en: Show more of {name}
+es:
+
+en: Checked {time}
+es:
+
+en: {free} free of {total}
+es:
+
+en: Size not known
+es:
+
+en: Nothing was recorded in this period
+es:
+
+en: Used space of {name}, {period}: from {from}% to {to}%
+es:
+
+en: Nothing recorded, {from} to {to}
+es:
+
+[src/ui/system/stutter.rs]
+
+en: Does the PC stutter? Find the driver.
+es:
+
+en: Watch for 30 seconds
+es:
+
+en: Adding up…
+es:
+
+en: Watching the drivers, 1 second left
+es:
+
+en: Watching the drivers, {n} seconds left
+es:
+
+en: Do now what makes the PC stutter. You can leave this page.
+es:
+
+en: Checked at {time}. The result is also in Events.
+es:
+
+en: Check again
+es:
+
+en: The check did not work
+es:
+
+en: Hide the result
+es:
+
+en: Progress: {said}
+es:
+
+[src/ui/timebar.rs]
+
+en: 5 minutes
+es:
+
+en: 1 hour
+es:
+
+en: 3 hours
+es:
+
+en: 1 day
+es:
+
+en: 3 days
+es:
+
+en: All time
+es:
+
+en: Custom
+es:
+
+en: History could not be read
+es:
+
+en: History is being opened
+es:
+
+en: This time is still to come
+es:
+
+en: The end must be later than the start
+es:
+
+en: Write it like 2026-12-26 14:30
+es:
+
+en: There is no such date
+es:
+
+en: There is no such time
+es:
+
+en: Clocks went forward and skipped this time
+es:
+
+en: all time
+es:
+
+en: last hour
+es:
+
+en: last day
+es:
+
+en: last 12 months
+es:
+
+en: last {period}
+es:
+
+en: {text}, pinned at {pinned}
+es:
+
+en: {text}. Nothing recorded, {range}
+es:
+
+en: 5 min
+es:
+
+en: 1 month
+es:
+
+en(time): All
+es:
+
+en: Zoom out
+es:
+
+en: Time period
+es:
+
+en: Return to live
+es:
+
+en: Range slider
+es:
+
+en: To
+es:
+
+en: YYYY-MM-DD HH:MM
+es:
+
+en: From, like 2026-12-26 14:30
+es:
+
+en: To, like 2026-12-26 14:30
+es:
+
+en: Show this range
+es:
+
+en: Pinned moment
+es:
+
+en: Not assigned
+es:
+
+en: No app used it
+es:
+
+en: Not known per app
+es:
+
+en: Apps by CPU use
+es:
+
+en: Nothing recorded
+es:
+
+en: Click graph to see {n} other
+es:
+
+en: Click graph to see {n} others
+es:
+
+[src/ui/tray.rs]
+
+en: Task Control - Paused
+es:
+
+[src/ui/ways.rs]
+
+[src/ui/welcome/draw.rs]
+
+en: Count with {price} per kWh
+es:
+
+en: Show no cost, only kWh
+es:
+
+en: Show alerts as Windows notifications
+es:
+
+en: Show alerts only in Task Control
+es:
+
+en: Keep all history
+es:
+
+en: Delete history older than {long} for good
+es:
+
+en: Use the history that is there
+es:
+
+en: In {to}. The one of now stays where it is.
+es:
+
+en: Begin a history in another folder
+es:
+
+en: In {to}.
+es:
+
+en: To {to}, {size}, with the memory dumps.
+es:
+
+en: To {to}, {size}.
+es:
+
+en: Move the history
+es:
+
+en: Installs the driver PawnIO.
+es:
+
+en: Stop reading the CPU temperature
+es:
+
+en: Removes the driver PawnIO, unless another program has installed it.
+es:
+
+en: Replace Windows Task Manager
+es:
+
+en: Also from the taskbar and with Ctrl+Shift+Esc.
+es:
+
+en: Use Windows Task Manager again
+es:
+
+en: Ctrl+Shift+Esc then opens it, as before.
+es:
+
+en: Starts with Windows from then on. This window closes and opens again.
+es:
+
+en: Later: Settings, Power and cost.
+es:
+
+en: Later: at the end of the page Alerts.
+es:
+
+en: Later: Settings, History.
+es:
+
+en: Later: Settings, Temperature.
+es:
+
+en: Later: Settings, Start and shortcuts.
+es:
+
+en: Step {step} of {steps}
+es:
+
+en: Set up Task Control
+es:
+
+en: Welcome to Task Control
+es:
+
+en: It shows which apps use your PC, now and earlier. First, choose how it looks.
+es:
+
+en: How do you want to use it?
+es:
+
+en: Nothing is changed on this PC until you click Start on the last step.
+es:
+
+en: What should it watch?
+es:
+
+en: Processor, memory, disks, network and graphics card are always recorded.
+es:
+
+en: What does your electricity cost?
+es:
+
+en: Then you see what your PC costs. Leave it empty if you do not know it.
+es:
+
+en: Everything stays as it is.
+es:
+
+en: Nothing is installed or changed on this PC. Recording has begun.
+es:
+
+en: None of this happens until you click Start.
+es:
+
+en: Ready
+es:
+
+en: Moving a large history can take some minutes.
+es:
+
+en: This takes a few seconds.
+es:
+
+en: Working on it
+es:
+
+en: All set
+es:
+
+en: You can change all of it in Settings.
+es:
+
+en: One thing did not work
+es:
+
+en: Everything else is done, and Task Control works without it.
+es:
+
+en: Some things did not work
+es:
+
+en: {n} of {all}. Task Control works without them.
+es:
+
+en: Skip setup
+es:
+
+en: Next
+es:
+
+en(verb): Start
+es:
+
+en: Back
+es:
+
+en: You can change all of this later in Settings.
+es:
+
+en: Task Control is installed
+es:
+
+en: To remove it, open Installed apps in the Settings of Windows.
+es:
+
+en: Install it
+es:
+
+en: Records from the start
+es:
+
+en: Is in the Start menu
+es:
+
+en: Just try it
+es:
+
+en: Installs nothing
+es:
+
+en: Records until you exit it
+es:
+
+en: Can be installed later
+es:
+
+en: Another program does this already. Switch it off there first.
+es:
+
+en: Choose "Install it" above to use this.
+es:
+
+en: In the taskbar menu too. Some antivirus programs report this.
+es:
+
+en: Delete history older than
+es:
+
+en: Empty: all of it is kept.
+es:
+
+en: There is a history here already. It is used then.
+es:
+
+en: Your history will be kept in
+es:
+
+en: Your history is not recorded now
+es:
+
+en: Your history is kept in
+es:
+
+en: Windows does not tell programs this, so it needs a small driver: PawnIO by namazso, signed by Microsoft. It comes with Task Control, and switching this off removes it.
+es:
+
+en: Recommended for temperatures. The rest works without it.
+es:
+
+en: Task Control cannot read the temperature of this processor yet. Those of disks and graphics card are shown.
+es:
+
+en: Windows notifications for alerts
+es:
+
+en: When an app crashes, hangs or uses far more than usual. At most one in 10 minutes.
+es:
+
+en: Without them, alerts still wait for you in Task Control.
+es:
+
+en: Price for one kWh
+es:
+
+en: It is on your electricity bill.
+es:
+
+en: Your own AI can look at this PC too, if you want: Settings, Your AI.
+es:
+
+en: This window closes and opens again.
+es:
+
+en(state): Done
+es:
+
+en: Waits
+es:
+
+en: Working on it. {text}
+es:
+
+en: Cancel the move of the history
+es:
+
+en: Try again: {name}
+es:
+
+en: Later in Settings
+es:
+
+en: Later in Settings: {name}
+es:
+
+[src/ui/welcome/work.rs]
+
+en: This could not be stored, so it holds only until Task Control ends.
+es:
+
+en: The history that is there did not take this over.
+es:
+
+en: This needs Task Control to be installed.
+es:
+
+[src/ui/window.rs]
+
+en: Light
+es:
+
+en: Dark
+es:
+
+en: Teal
+es:
+
+en: Purple
+es:
+
+en: Blue
+es:
+
+en: Green
+es:
+
+en: Orange
+es:
+
+en: Pink
+es:
+
+en: Accent
+es:
+
+en: About
+es:
+
+en: Exit
+es:
+
+en: History: off
+es:
+
+en: History: {size} MB
+es:
+
+en: Show in Alerts
+es:
+
+en: Back to Settings
+es:
+
+en: Close panel
+es:
+
+en: Minimize
+es:
+
+en: Restore
+es:
+
+en: Maximize
+es:
+
+en: {n} new
+es:
+
+en: Icons
+es:
+
+en: Font
+es:
+
+en: Database
+es:
+
+en: Motion and glass
+es:
+
+en: Version {version}
+es:
+
+en: Run the setup again
+es:
+
+[src/uninstall/find.rs]
+
+en: Has a similar name
+es:
+
+en: Not everything: the search took too long
+es:
+
+en: Has exactly the name of {app}
+es:
+
+en: Data of {app}, by maker and name
+es:
+
+en: what another installation of {app} uses too
+es:
+
+en: {app}'s entry in the list of apps
+es:
+
+en: Started a program of {app} that is gone
+es:
+
+en: {app} was installed here
+es:
+
+en: Its entry names this folder
+es:
+
+en: {file} could not be read
+es:
+
+en: Temporary files of {app}
+es:
+
+en: Made by the same company
+es:
+
+en: An empty folder of its maker
+es:
+
+en: Part of the registry could not be read
+es:
+
+en: An empty key of its maker
+es:
+
+en: Crash report of {app}
+es:
+
+en: Data of this Store app
+es:
+
+en: Some folders were not counted to the end: they are larger than shown
+es:
+
+en: The list of installed apps could not be read
+es:
+
+en: Startup entries could not be read
+es:
+
+en: Services could not be read
+es:
+
+[src/uninstall/guard.rs]
+
+en: Not everything on this PC could be read
+es:
+
+en: It is not a plain path
+es:
+
+en: It is not on a drive of this PC
+es:
+
+en: It is, or is in, a link or a synchronised folder
+es:
+
+en: It is not a folder of only one app
+es:
+
+en: It can belong to Windows
+es:
+
+en: Task Control needs it
+es:
+
+en: Your own files can be in it
+es:
+
+en: Another app uses it
+es:
+
+en: A running program or a service uses it
+es:
+
+en: An app of only one user has no say in it
+es:
+
+en: It could not be told whose it is
+es:
+
+en: Folders of the user
+es:
+
+en: User accounts
+es:
+
+en: Synchronised folders
+es:
+
+en: Installed apps
+es:
+
+en: Store apps
+es:
+
+en: Running programs and services
+es:
+
+en: A name in {text} is not known
+es:
+
+[src/uninstall/keys.rs]
+
+en: It has a link to another place in it
+es:
+
+en: It has a name that cannot be saved
+es:
+
+en: This part of the registry is not looked at
+es:
+
+en: It is too large to be saved first
+es:
+
+en: Windows removes it with the next restart
+es:
+
+en: The saved entries are damaged
+es:
+
+en: A service in it is not gone yet. Restart the PC first
+es:
+
+en: The user {user} is not signed in
+es:
+
+[src/uninstall/list.rs]
+
+en: Its maker does not allow this
+es:
+
+en: Its entry names no uninstaller
+es:
+
+en: Its uninstall command is too long
+es:
+
+en: Its uninstaller is on the network
+es:
+
+[src/uninstall/mod.rs]
+
+en: Another app is being uninstalled
+es:
+
+en: Its uninstaller may still be running. When it is not, restart Task Control and try again.
+es:
+
+en: This app can only be removed by its uninstaller
+es:
+
+en: Windows could not start it
+es:
+
+en: {app} is installed again.
+es:
+
+en: It could not be checked whether {app} is installed again.
+es:
+
+[src/uninstall/remove.rs]
+
+en: It does not fit in the Recycle Bin. Delete it yourself in Explorer.
+es:
+
+en: Windows deleted it for good instead of moving it to the Recycle Bin.
+es:
+
+en: You stopped before it.
+es:
+
+en: The folder of the app is still there.
+es:
+
+en: Open in {programs}.
+es:
+
+en: Windows did not move it.
+es:
+
+en: It changed while the rest was removed, so its backup is old.
+es:
+
+en: Windows did not remove it.
+es:
+
+en: It took too long.
+es:
+
+en: The registry entries could not be saved: the data folder is not safe
+es:
+
+en: The registry entries could not be saved.
+es:
+
+en: There is no such file.
+es:
+
+en: The saved entries could not be read.
+es:
+
+en: The saved entries are damaged.
+es:
+
+en: The folder it is in cannot be held in place
+es:
+
+en: The registry entries could not be saved: the file is not right
+es:
+
+[src/uninstall/run.rs]
+
+en: The user of this desktop could not be asked
+es:
+
+en: Our own path is not usable
+es:
+
+en: Its entry is damaged
+es:
+
+en: Its uninstaller is gone
+es:
+
+en: {app} is still installed.
+es:
+
+en: It was cancelled.
+es:
+
+en: Another installation is running. Try again when that is through.
+es:
+
+en: Windows Installer cannot find what it needs.
+es:
+
+en: The uninstaller of {app} could not be started.
+es:
+
+en: {app} is still installed. Its uninstaller ended without a word.
+es:
+
+en: {app} is still installed. Restart the PC and look again.
+es:
+
+en: {app} is still installed. Its uninstaller ended with code {code}.
+es:
+
+[src/update.rs]
+
+en: It is not signed by the maker of Task Control.
+es:
+
+[src/update/load.rs]
+
+en: Updates are off.
+es:
+
+en: There is no new version.
+es:
+
+en: Task Control is busy with updates already.
+es:
+
+en: Task Control is being updated and closes for that. Try again afterwards.
+es:
+
+en: An app is being uninstalled. Finish that first, then try again.
+es:
+
+en: Nothing was changed.
+es:
+
+en: Cancelled.
+es:
+
+[src/update/look.rs]
+
+en: Open Settings to install it.
+es:
+
+en: It has to be installed by hand. Settings says where to get it.
+es:
+
+en: Task Control {version} is available
+es:

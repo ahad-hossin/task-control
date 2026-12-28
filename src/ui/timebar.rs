@@ -1385,7 +1385,7 @@ fn range_text(m: &Monitor) -> String {
         Range::Live(_) => match m.timebar.period {
             Period::Hour1 => t!("last hour").into(),
             Period::Day1 => t!("last day").into(),
-            Period::Year1 => t!("last year").into(),
+            Period::Year1 => t!("last 12 months").into(),
             p => tf!("last {period}", period = p.label()),
         },
         Range::Fixed(..) => tf!(
