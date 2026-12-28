@@ -6,6 +6,7 @@ use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use super::{Part, Press, Seen, CARD_IDS, CARD_ID_STEP, OWNER};
+use crate::lang;
 use crate::links::{self, Link, State};
 use crate::recorder::{Reply, Shared};
 use crate::ui::gfx::Rect;
@@ -51,38 +52,42 @@ fn place(ip: IpAddr) -> &'static str {
         IpAddr::V6(a) => a.segments()[0] & 0xFE00 == 0xFC00 || a.segments()[0] & 0xFFC0 == 0xFE80,
     };
     match (ip.is_loopback(), near) {
-        (true, _) => "this PC",
-        (_, true) => "your network",
-        _ => "internet",
+        (true, _) => n!("this PC"),
+        (_, true) => n!("your network"),
+        _ => n!("internet"),
     }
 }
 
 /// Icon, what stands at the left and at the right.
 fn words(l: &Link) -> (&'static str, String, String) {
-    let times = |mut s: String| {
-        if l.n > 1 {
-            s += &format!(", {} times", l.n);
-        }
-        s
+    let times = |s: String| match l.n > 1 {
+        true => tf!("{what}, {n} times", what = s, n = l.n),
+        false => s,
     };
     let Some((ip, port)) = l.to else {
-        let (what, tail) = match l.udp {
-            true => ("Waits for messages", " (UDP)"),
-            false => ("Waits to be contacted", ""),
+        let (what, right) = match l.udp {
+            true => (
+                t!("Waits for messages"),
+                tf!("port {port} (UDP)", port = l.port),
+            ),
+            false => (
+                t!("Waits to be contacted"),
+                tf!("port {port}", port = l.port),
+            ),
         };
-        let right = times(format!("port {}{tail}", l.port));
-        return ("server_minimalistic", what.into(), right);
+        return ("server_minimalistic", what.into(), times(right));
     };
     let near = place(ip);
-    let mut right = match port {
-        80 | 443 => format!("web, {near}"),
-        port => format!("{near}, port {port}"),
+    let there = lang::get(near);
+    let right = match port {
+        80 | 443 => tf!("web, {near}", near = there),
+        port => tf!("{near}, port {port}", near = there, port = port),
     };
-    match l.state {
-        State::Established => {}
-        State::SynSent | State::SynReceived => right += ", connecting",
-        _ => right += ", closing",
-    }
+    let right = match l.state {
+        State::Established => right,
+        State::SynSent | State::SynReceived => tf!("{what}, connecting", what = right),
+        _ => tf!("{what}, closing", what = right),
+    };
     let icon = if near == "internet" {
         "global"
     } else {
@@ -110,11 +115,11 @@ impl super::Card for Card {
         if d.procs.is_empty() {
             return Vec::new();
         }
-        let mut out = vec![Part::Head("Connections".into(), None)];
+        let mut out = vec![Part::Head(t!("Connections").into(), None)];
         let gray = |s: &str| Part::Words(s.into(), true);
         let all = match &self.got {
             None => {
-                out.push(gray("Looking\u{2026}"));
+                out.push(gray(t!("Looking\u{2026}")));
                 return out;
             }
             Some(Err(why)) => {
@@ -124,25 +129,32 @@ impl super::Card for Card {
             Some(Ok(all)) => all,
         };
         if all.is_empty() {
-            out.push(gray("No connections."));
+            out.push(gray(t!("No connections.")));
             return out;
         }
         let n: u32 = all.iter().filter(|l| l.to.is_some()).map(|l| l.n).sum();
         let count = match n {
-            0 => "No connection now".into(),
-            1 => "1 connection".into(),
-            n => format!("{n} connections"),
+            0 => t!("No connection now").into(),
+            n => tn!(n, "{n} connection", "{n} connections"),
         };
-        let label = if self.open { "Hide" } else { "Show" };
-        let show = Press::new(SHOW, label, format!("{label}: connections"), true);
+        let (label, name) = match self.open {
+            true => (t!("Hide"), t!("Hide: connections")),
+            false => (t!("Show"), t!("Show: connections")),
+        };
+        let show = Press::new(SHOW, label, name, true);
         let rows = all.len().min(MOST);
         let mut buttons = vec![show];
         if self.open && rows > FIRST {
-            let label = match self.all {
-                true => "Show fewer".to_string(),
-                false => format!("Show all {rows}"),
+            let (label, name) = match self.all {
+                true => (
+                    t!("Show fewer").to_string(),
+                    t!("Show fewer: connections").to_string(),
+                ),
+                false => (
+                    tf!("Show all {rows}", rows = rows),
+                    tf!("Show all {rows}: connections", rows = rows),
+                ),
             };
-            let name = format!("{label}: connections");
             buttons.insert(0, Press::new(ALL, label, name, true));
         }
         out.push(Part::Line("global", count, Err(buttons)));
@@ -155,12 +167,12 @@ impl super::Card for Card {
             out.push(Part::Line(icon, text, Ok(right)));
         }
         if all.iter().any(|l| l.udp) {
-            out.push(gray("UDP has no fixed other side."));
+            out.push(gray(t!("UDP has no fixed other side.")));
         }
-        out.push(gray(
+        out.push(gray(t!(
             "A port is a number for one service at an address. Only addresses are shown: no \
-             names are looked up and nothing is kept.",
-        ));
+             names are looked up and nothing is kept."
+        )));
         out
     }
 
@@ -186,7 +198,7 @@ impl super::Card for Card {
         self.asked = None;
         self.got = Some(match r {
             Reply::Links(got) => got.clone(),
-            _ => Err("Windows cannot tell its connections now.".into()),
+            _ => Err(t!("Windows cannot tell its connections now.").into()),
         });
         true
     }

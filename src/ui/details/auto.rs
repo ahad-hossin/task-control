@@ -50,8 +50,8 @@ fn limits(of: Of) -> &'static [u32] {
 
 fn capital(text: &str) -> String {
     let mut all = text.chars();
-    let first = all.next().map(|c| c.to_ascii_uppercase());
-    first.into_iter().chain(all).collect()
+    let first = all.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(all).collect()
 }
 
 thread_local! {
@@ -87,7 +87,7 @@ impl Card {
 
     fn ask(&mut self, d: &Seen, rule: Option<Auto>) {
         self.asked = control::ask(d.shared, OWNER, Job::Auto(d.app, rule));
-        self.trouble = (self.asked.is_none()).then(|| "Task Control is not ready".into());
+        self.trouble = (self.asked.is_none()).then(|| t!("Task Control is not ready").into());
     }
 
     fn change(&mut self, d: &Seen, rule: Auto) {
@@ -99,7 +99,7 @@ impl Card {
 
     /// What the rule does now, and why.
     fn status(&self, d: &Seen, rule: Auto) -> Part {
-        let now = self.now.clone().unwrap_or("not known".into());
+        let now = self.now.clone().unwrap_or(t!("not known").into());
         let text = match d.state.acting {
             Some(a) => {
                 let long_ago = unix_now() - a.since > 43_200;
@@ -107,46 +107,55 @@ impl Card {
                     true => date(Some(a.since)),
                     false => {
                         let time = fmt::axis_time(a.since, 86_400);
-                        format!("{time}, when it used {}", rule.of.amount(a.value))
+                        let amount = rule.of.amount(a.value);
+                        tf!(
+                            "{time}, when it used {amount}",
+                            time = time,
+                            amount = amount
+                        )
                     }
                 };
-                let what = match rule.then {
-                    Then::Tell => "Over the limit",
-                    _ => "Acting",
-                };
-                format!("{what} since {since}")
+                match rule.then {
+                    Then::Tell => tf!("Over the limit since {since}", since = since),
+                    _ => tf!("Acting since {since}", since = since),
+                }
             }
-            None if self.resting => "Rests while recording is paused".into(),
-            None if d.procs.is_empty() => "Waits until the app runs".into(),
-            None => format!("Watching, now {now}"),
+            None if self.resting => t!("Rests while recording is paused").into(),
+            None if d.procs.is_empty() => t!("Waits until the app runs").into(),
+            None => tf!("Watching, now {now}", now = now),
         };
         let mut more = Vec::new();
         if ready(Page::Events) {
-            let name = "Events of this app";
-            more.push(Press::new(EVENTS, "Events", name, true));
+            let name = t!("Events of this app");
+            more.push(Press::new(EVENTS, t!("Events"), name, true));
         }
         Part::Line("pulse", text, Err(more))
     }
 
     /// What will happen, for whoever wonders about the choice.
     fn meaning(d: &Seen, rule: Auto) -> String {
-        let back = "Everything is as before";
-        let over = rule.over();
-        let under = over.strip_prefix("over ").unwrap_or(&over);
-        let end = format!(
-            "{back} once it has been under {under} {} or more.",
-            rule.time()
+        let under = rule.of.amount(rule.limit.into());
+        let end = tf!(
+            "Everything is as before once it has been under {under} {time} or more.",
+            under = under,
+            time = rule.time()
         );
         match rule.then {
-            Then::Tell => "You get a notification. Nothing about the app is changed.".into(),
-            _ if d.state.efficiency => "Efficiency mode is on for this app already, so this \
-                                        changes nothing until you turn it off."
-                .into(),
-            Then::Lower => format!("Other apps go first when the processor is busy. {end}"),
-            Then::Efficiency => format!(
-                "It runs slower and saves power. {end} Another program that it starts meanwhile \
-                 may keep a low priority."
-            ),
+            Then::Tell => t!("You get a notification. Nothing about the app is changed.").into(),
+            _ if d.state.efficiency => t!(
+                "Efficiency mode is on for this app already, so this changes nothing until you \
+                 turn it off."
+            )
+            .into(),
+            Then::Lower => {
+                let first = t!("Other apps go first when the processor is busy.");
+                format!("{first} {end}")
+            }
+            Then::Efficiency => {
+                let slower = t!("It runs slower and saves power.");
+                let low = t!("Another program that it starts meanwhile may keep a low priority.");
+                format!("{slower} {end} {low}")
+            }
         }
     }
 
@@ -244,28 +253,28 @@ impl super::Card for Card {
             let said = format!("{what}: {text}");
             (id, text, said)
         };
-        let remove = Press::new(REMOVE, "Remove", "Remove the automatic rule", true);
+        let remove = Press::new(REMOVE, t!("Remove"), t!("Remove the automatic rule"), true);
         let mut out = vec![
             match new {
-                true => Part::Head("New rule".into(), None),
-                false => Part::Head("Automatic rule".into(), Some(remove)),
+                true => Part::Head(t!("New rule").into(), None),
+                false => Part::Head(t!("Automatic rule").into(), Some(remove)),
             },
             Part::Choices(vec![
-                word("When"),
-                choice(OF, "What is watched", rule.of.name().into()),
-                word("is"),
-                choice(LIMIT, "Limit", rule.over()),
-                choice(TIME, "For how long", rule.time()),
-                word("then"),
-                choice(THEN, "What happens", rule.then.name().into()),
+                word(t!("When", "rule")),
+                choice(OF, t!("What is watched"), rule.of.name().into()),
+                word(t!("is", "rule")),
+                choice(LIMIT, t!("Limit"), rule.over()),
+                choice(TIME, t!("For how long"), rule.time()),
+                word(t!("then", "rule")),
+                choice(THEN, t!("What happens"), rule.then.name().into()),
             ]),
             Part::Words(Card::meaning(d, rule), true),
         ];
         if new {
             let ready = self.asked.is_none() && d.guards.1.is_none();
             out.push(Part::Buttons(vec![
-                Press::new(SET, "Set rule", "Set rule", ready),
-                Press::new(CANCEL, "Cancel", "Cancel the new rule", true),
+                Press::new(SET, t!("Set rule"), t!("Set rule"), ready),
+                Press::new(CANCEL, t!("Cancel"), t!("Cancel the new rule"), true),
             ]));
         } else {
             out.insert(2, self.status(d, rule));
@@ -316,9 +325,9 @@ impl super::Card for Card {
             }
             Reply::Action(r) => {
                 let why = r.failed[0].1.trim_end_matches('.');
-                Some(format!("The rule was not changed. {why}."))
+                Some(tf!("The rule was not changed. {why}.", why = why))
             }
-            _ => Some("It is not known whether this worked.".into()),
+            _ => Some(t!("It is not known whether this worked.").into()),
         };
         true
     }
