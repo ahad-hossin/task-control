@@ -58,7 +58,7 @@ use crate::ui::parts::{self, MARGIN};
 use crate::ui::screens::{Cmd, Page, Panel};
 use crate::ui::theme::{Color, Theme};
 use crate::ui::timebar::{app_value, from_ring, point_at, Range};
-use crate::ui::widgets::{Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID};
+use crate::ui::widgets::{high_contrast_theme, Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID};
 use crate::ui::{badges, compare, fmt, list, overload, power, settings, strip, timebar, ways};
 
 /// Widget IDs and action numbers of this file, and of each part.
@@ -247,7 +247,7 @@ impl Monitor {
             list: Default::default(),
             strip: Default::default(),
             badges: Default::default(),
-            compare: compare::State,
+            compare: Default::default(),
             power: Default::default(),
             ways: Default::default(),
             layout: layout(853.0, 843.0, 0, false),
@@ -338,6 +338,11 @@ impl Monitor {
         power::view_changed(self, &old);
         ways::view_changed(self, &old);
         true
+    }
+
+    /// Seconds per database row of `points`.
+    pub(super) fn step(&self) -> i64 {
+        self.picture().1
     }
 
     /// The visible time range asked for: from, and to, which is not part of it.
@@ -686,7 +691,7 @@ impl Monitor {
         }
     }
 
-    fn per_core(&self) -> bool {
+    pub(super) fn per_core(&self) -> bool {
         self.cores_on && self.view.measure == Measure::Cpu
     }
 
@@ -723,6 +728,7 @@ impl Monitor {
                 let (from, to) = self.visible();
                 if lost {
                     self.reload();
+                    compare::forget(self);
                     timebar::load(self);
                 } else if self.now < before && to.saturating_sub(from) <= 300 {
                     self.reload(); // what had slid out of the range may be in it again
@@ -1472,6 +1478,10 @@ impl Monitor {
             items.retain(|i| i.label != item.label);
             items.insert(0, item);
         }
+        // First, so that it is not pushed into the menu.
+        if let Some(item) = compare::item(self, high_contrast_theme(t)) {
+            items.insert(0, item);
+        }
         let all: Vec<String> = items
             .iter()
             .map(|i| format!("{} {}", i.label, i.value).trim().to_string())
@@ -2026,6 +2036,8 @@ fn end_of(p: &Pt) -> i64 {
 fn part_of(id: u32) -> Option<Part> {
     let list = [LIST_IDS, LIST_ROWS, LIST_PROCS, TWISTS];
     match id {
+        // Its number is among those of the time bar, whose menu it is in.
+        compare::MENU => Some(Part::Compare),
         _ if id == SEARCH_ID || list.iter().any(|ids| ids.contains(&id)) => Some(Part::List),
         _ if TIMEBAR_IDS.contains(&id) => Some(Part::Timebar),
         _ if BADGE_IDS.contains(&id) => Some(Part::Badges),
@@ -2133,7 +2145,7 @@ fn draw_way(g: &mut Gfx, at: (f32, f32), up: bool, color: Color) {
 }
 
 /// Up time: the two largest units.
-fn span_text(secs: u64) -> String {
+pub(crate) fn span_text(secs: u64) -> String {
     let (d, h, m) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60);
     match (d, h) {
         (0, 0) => format!("{m} min"),

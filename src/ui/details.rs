@@ -2194,16 +2194,19 @@ mod tests {
         let (tx, rx) = channel();
         shared.writer.set(tx).unwrap();
         let mut d = Details::new(&shared, 1);
+        // All that was asked: the cards ask for theirs too.
         let mut serve = |d: &mut Details, up: bool| {
-            let Ok(WriterMsg::Db(job, id)) = rx.try_recv() else {
-                panic!("nothing was asked");
-            };
-            let reply = if up {
-                job(&mut db).unwrap()
-            } else {
-                Reply::Failed
-            };
-            assert!(d.on_reply(id, reply));
+            let mut asked = 0;
+            while let Ok(WriterMsg::Db(job, id)) = rx.try_recv() {
+                let reply = if up {
+                    job(&mut db).unwrap()
+                } else {
+                    Reply::Failed
+                };
+                assert!(d.on_reply(id, reply));
+                asked += 1;
+            }
+            assert!(asked > 0, "nothing was asked");
         };
         assert!(said(&mut d).contains("Reading the rest"));
         serve(&mut d, false);

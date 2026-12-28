@@ -50,7 +50,7 @@ use crate::ui::theme::{Color, Theme};
 use crate::ui::widgets::{
     high_contrast_theme, inside, popup, Event, Menu, MenuItem, Role, TextBox, Ui, Widget,
 };
-use crate::ui::{badges, fmt, graph::plot_rect, power, strip, ways};
+use crate::ui::{badges, compare, fmt, graph::plot_rect, power, strip, ways};
 
 /// Visible time range. Times are Unix seconds UTC.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1486,6 +1486,11 @@ pub fn error_room(m: &Monitor) -> f32 {
     }
 }
 
+/// The period is all of the history.
+pub fn all_time(m: &Monitor) -> bool {
+    m.timebar.period == Period::AllTime
+}
+
 /// The range buttons at the right end of `r`, and the overview strip or the own dates in
 /// `Layout::overview`. Returns where the buttons start.
 pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
@@ -1561,7 +1566,11 @@ fn draw_ranges(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, zoomed: bool,
             ui.open_menu(Menu {
                 owner: PERIOD,
                 anchor: at,
-                items: all.filter(|p| !short(p.1 .0)).map(item).collect(),
+                items: all
+                    .filter(|p| !short(p.1 .0))
+                    .map(item)
+                    .chain(compare::menu_item(m))
+                    .collect(),
             });
         }
     }
