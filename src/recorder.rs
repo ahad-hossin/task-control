@@ -36,6 +36,7 @@ use crate::steady;
 use crate::system::{self, pagefile};
 use crate::ui::graph::Pt;
 use crate::ui::{fmt, WM_NOTICE, WM_QUERY_DONE, WM_SETTINGS};
+use crate::uninstall;
 
 /// Until a file that could not be read is tried again.
 const AGAIN: Duration = Duration::from_secs(600);
@@ -183,6 +184,8 @@ pub struct Shared {
     pub settings: Mutex<HashMap<String, String>>,
     /// The user has paused recording: detectors and sensors stand still.
     pub paused: AtomicBool,
+    /// The app that is being uninstalled. Changed by the thread "uninstall".
+    pub uninstall: Mutex<Option<uninstall::Flow>>,
     /// Set at the end, and what wakes those in `wait_stop`.
     ending: Mutex<bool>,
     ended: Condvar,
@@ -231,6 +234,7 @@ impl Shared {
             cpu_temp: Mutex::default(),
             settings: Mutex::default(),
             paused: AtomicBool::new(false),
+            uninstall: Mutex::default(),
             ending: Mutex::default(),
             ended: Condvar::new(),
             #[cfg(test)]

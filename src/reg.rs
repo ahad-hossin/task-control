@@ -11,10 +11,10 @@ use windows::Win32::Security::Authorization::SE_REGISTRY_KEY;
 use windows::Win32::System::Registry::{
     RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegFlushKey,
     RegGetValueW, RegOpenKeyExW, RegRenameKey, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-    HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, KEY_WRITE, REG_BINARY, REG_CREATED_NEW_KEY,
-    REG_DWORD, REG_MULTI_SZ, REG_OPTION_NON_VOLATILE, REG_OPTION_VOLATILE, REG_ROUTINE_FLAGS,
-    REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD,
-    RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
+    HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_WOW64_64KEY, KEY_WRITE, REG_BINARY,
+    REG_CREATED_NEW_KEY, REG_DWORD, REG_MULTI_SZ, REG_OPTION_NON_VOLATILE, REG_OPTION_VOLATILE,
+    REG_ROUTINE_FLAGS, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_BINARY,
+    RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
 };
 
 use crate::single::{describe_handle, wide, Sd};
@@ -27,6 +27,8 @@ pub const KEY_SDDL: &str = "O:BAD:P(A;OICI;KA;;;BA)(A;OICI;KA;;;SY)(A;OICI;KR;;;
 pub enum Root {
     Machine,
     User,
+    /// The hives of all users who are signed in. Keys begin with the SID of one.
+    Users,
 }
 
 impl Root {
@@ -34,6 +36,7 @@ impl Root {
         match self {
             Root::Machine => HKEY_LOCAL_MACHINE,
             Root::User => HKEY_CURRENT_USER,
+            Root::Users => HKEY_USERS,
         }
     }
 }

@@ -14,6 +14,10 @@ use std::path::PathBuf;
 /// Answers for the System screen, in `Reply::System`.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Answer {
+    /// From `uninstall::list::registry`.
+    Installed(Result<Vec<crate::uninstall::App>, String>),
+    /// From `uninstall::list::store`.
+    InstalledStore(Result<Vec<crate::uninstall::App>, String>),
     Startup(Result<Vec<startup::Item>, String>),
     Services(Result<Vec<services::Service>, String>),
     /// ID and name, as `services::dependents` gives them.
