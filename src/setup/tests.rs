@@ -661,7 +661,8 @@ fn install_old() {
 fn admin_install_update_remove() {
     let Some(_clean) = Clean::start() else { return };
     let _com = Com::new();
-    put_in(|_| Ok(())).unwrap();
+    assert!(first_install());
+    assert!(!first_install(), "only the first time");
     let new = seen();
     let own = fs::read(std::env::current_exe().unwrap()).unwrap();
     assert!(fs::read(EXE).unwrap() == own && new.link && new.running);
