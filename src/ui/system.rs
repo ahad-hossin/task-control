@@ -2079,6 +2079,15 @@ mod tests {
             assert_eq!((p.tab, p.search.text.as_str()), (tab, name));
             assert_eq!(p.kind == 1, matches!(about, About::Driver(_)));
         }
+        // The way from an alert about a game that stuttered: every driver, and the check above them,
+        // which waits for the user.
+        let mut p = filled(Tab::Services);
+        p.look_for(&About::Service(String::new()), "Audio");
+        p.look_for(&About::Driver(String::new()), "");
+        p.build();
+        assert!(p.search.text.is_empty() && p.has_check());
+        assert_eq!(names(&p), ["Disk Filter"]);
+        assert_eq!(*lock(&p.shared.stutter), crate::stutter::State::Idle);
     }
 
     #[test]

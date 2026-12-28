@@ -1,5 +1,7 @@
 //! What an open entry is made of, and how it is drawn.
 
+use std::borrow::Cow;
+
 use crate::ai::Level;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::kit::{self, edge, faded, rect, Look};
@@ -18,7 +20,7 @@ const APART: f32 = 24.0;
 #[derive(Clone, PartialEq, Debug)]
 pub(in crate::ui) struct Button {
     pub id: u32,
-    pub label: &'static str,
+    pub label: Cow<'static, str>,
     /// For a screen reader.
     pub name: String,
     pub enabled: bool,
@@ -185,7 +187,7 @@ impl Part {
             }
             Part::Fact(label, value, button) => {
                 let button_w = match button {
-                    Some(b) => parts::plain_width(g, b.label),
+                    Some(b) => parts::plain_width(g, &b.label),
                     None => 0.0,
                 };
                 let x = r.x + LABEL_W;
@@ -201,7 +203,7 @@ impl Part {
                     if let Some(b) = button {
                         let at = rect(r.x + r.w - button_w, r.y, button_w, 28.0);
                         let name = b.name.clone();
-                        parts::plain(g, ui, b.id, at, b.label, None, name, t);
+                        parts::plain(g, ui, b.id, at, &b.label, None, name, t);
                     }
                 }
                 match button {
@@ -211,8 +213,8 @@ impl Part {
             }
             Part::Buttons(groups, line) => {
                 let width = |g: &mut Gfx, b: &Button| match line {
-                    Line::Full => kit::button_width(g, b.label),
-                    Line::Quiet => parts::plain_width(g, b.label),
+                    Line::Full => kit::button_width(g, &b.label),
+                    Line::Quiet => parts::plain_width(g, &b.label),
                 };
                 let high = if *line == Line::Full { 32.0 } else { 28.0 };
                 let sizes: Vec<Vec<f32>> = groups
@@ -244,14 +246,14 @@ impl Part {
                             match line {
                                 Line::Full => {
                                     let look = if b.main { Look::Main } else { Look::Plain };
-                                    kit::button(g, ui, b.id, at, b.label, look, b.enabled, t);
+                                    kit::button(g, ui, b.id, at, &b.label, look, b.enabled, t);
                                     if let Some(w) = ui.widgets.last_mut() {
                                         w.name.clone_from(&b.name);
                                     }
                                 }
                                 Line::Quiet => {
                                     let name = b.name.clone();
-                                    parts::plain(g, ui, b.id, at, b.label, None, name, t);
+                                    parts::plain(g, ui, b.id, at, &b.label, None, name, t);
                                 }
                             }
                         }

@@ -1,5 +1,5 @@
-//! Alerts that come from what is known already: events, new startup items, services and drivers, and
-//! the free space of the drives.
+//! Alerts that come from what is known already: events, new startup items, services and drivers, the
+//! free space of the drives, and a play that has ended.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -17,8 +17,10 @@ use crate::apps::{clean, windows_dir, AppMeta};
 use crate::db::Db;
 use crate::events::{Event, Kind};
 use crate::facts::{self, Facts};
+use crate::hitch::Summary;
 use crate::recorder::{lock, Reply, Shared};
 use crate::system::{disks, startup};
+use crate::ui::fmt;
 
 /// Crashes in a day of a program that nobody sees, until it is told.
 const OFTEN: u32 = 3;
@@ -314,6 +316,70 @@ fn unsafe_item(
         f.fact("Place", place_name(path));
     }
     file_facts(&mut f, &meta);
+    Some(f)
+}
+
+// ----- A play that stuttered -----
+
+/// The game was closed, or has been left for a while. Call it once for each play. Few stutters are not
+/// told.
+pub(crate) fn stutter(shared: &Arc<Shared>, game: u32, play: &Summary) {
+    let found = {
+        let apps = lock(&shared.apps);
+        stuttered(game, play, |app| apps.meta(app).cloned())
+    };
+    let Some(found) = found else {
+        return;
+    };
+    let to = shared.clone();
+    shared.write_db(Box::new(move |db: &mut Db| {
+        put(&to, db.conn(), &[found], unix_now())?;
+        Ok(Reply::Done)
+    }));
+}
+
+pub(super) fn stuttered(
+    game: u32,
+    play: &Summary,
+    meta: impl Fn(u32) -> Option<AppMeta>,
+) -> Option<Found> {
+    let worst = play.worst.filter(|_| play.tells())?;
+    let meta_of_game = meta(game)?;
+    let (path, name) = (meta_of_game.path, meta_of_game.name);
+    let mut f = Found::new(Cause::Stutter, &path, &name, worst.from);
+    // "That time on the graph" shows the worst of it.
+    (f.app, f.path, f.last) = (Some(game), Some(path), worst.to);
+    f.value = Some(play.count.into());
+    let time = |t| fmt::axis_time(t, DAY);
+    let (n, secs) = (play.count, i64::from(play.secs));
+    f.fact("Stutters", format!("{n} in {}", text::span(secs)));
+    f.fact("Longest", format!("{} ms", play.longest_ms));
+    f.fact(
+        "Worst time",
+        format!("{} to {}", time(worst.from), time(worst.to)),
+    );
+    let Some(blame) = play.blame else {
+        if let Some(what) = play.lasting {
+            f.fact(text::LASTING, text::busy(what, ""));
+        }
+        return Some(f);
+    };
+    let app = blame.what.app();
+    let name = match app {
+        Some(app) => meta(app)?.name,
+        None => String::new(),
+    };
+    f.usual = app.map(u64::from);
+    let busy = text::busy(blame.what, &name);
+    f.fact(text::BESIDE, format!("{busy}, {} of {n}", blame.hits));
+    // A third of the time can be enough for a name. That is not "only".
+    let calm = match blame.calm {
+        0 => "Never".into(),
+        1..=99 => "Under 1% of the time".into(),
+        v @ ..=999 => format!("Only {} of the time", text::percent(v.into())),
+        v => format!("{} of the time", text::percent(v.into())),
+    };
+    f.fact("While it ran well", calm);
     Some(f)
 }
 

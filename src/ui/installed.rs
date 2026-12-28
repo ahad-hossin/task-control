@@ -738,7 +738,7 @@ fn find_of(id: u32) -> Option<usize> {
 fn button(id: u32, label: &'static str, main: bool) -> Button {
     Button {
         id,
-        label,
+        label: label.into(),
         name: label.into(),
         enabled: true,
         main,
