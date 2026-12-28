@@ -1577,6 +1577,55 @@ impl Details {
     }
 }
 
+/// The parts no card uses yet, for the gallery.
+#[cfg(test)]
+pub(super) struct SampleParts;
+
+#[cfg(test)]
+impl Screen for SampleParts {
+    fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
+        let choice =
+            |i: u32, text: &str| (CARD_IDS + i, text.to_string(), format!("Choose {text}"));
+        let choices = [
+            "CPU",
+            "25%",
+            "10 minutes",
+            "Turn on efficiency mode",
+            "Tell me",
+        ];
+        let choices = (0..).zip(choices).map(|(i, text)| choice(i, text));
+        // A second without a value in the middle breaks the line.
+        let pts = (0..60).map(|i| graph::Pt {
+            t: i,
+            avg: 60.0 + f64::from((i % 7) as u8),
+            peak: 70.0,
+            n: u32::from(!(30..35).contains(&i)),
+        });
+        let parts = [
+            Part::Head("Choices and a chart".into(), None),
+            Part::Choices(choices.collect()),
+            Part::Chart(pts.collect(), "Frames in the last minute".into()),
+        ];
+        let mut y = r.y;
+        for (i, part) in (0..).zip(&parts) {
+            let h = part.height(g, r.w);
+            part.draw(g, ui, TEXTS + i * 8, rect(r.x, y, r.w, h), t);
+            y += h;
+        }
+    }
+
+    fn on_event(&mut self, _ev: &Event) -> bool {
+        false
+    }
+
+    fn title(&self) -> Title {
+        Title {
+            icon: TitleIcon::None,
+            text: "Parts".into(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

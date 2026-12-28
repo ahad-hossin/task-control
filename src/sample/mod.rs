@@ -1280,6 +1280,7 @@ mod tests {
         mono: f64,
         wall: f64,
         snap_time: i64,
+        frames: Option<frames::Sec>,
     }
 
     impl Rig {
@@ -1292,6 +1293,7 @@ mod tests {
                 mono: 50.0,
                 wall: 1_000_000.0,
                 snap_time: 0,
+                frames: None,
             }
         }
 
@@ -1335,9 +1337,31 @@ mod tests {
                 probe: None,
                 net,
                 sensors: None,
-                frames: None,
+                frames: self.frames,
             })
         }
+    }
+
+    #[test]
+    fn the_frames_of_a_game_are_written_to_its_app() {
+        let mut rig = Rig::new();
+        let procs = [(proc(100, 1, 10), 7)];
+        rig.tick(Some(&procs), None);
+        let sec = |app| frames::Sec {
+            app,
+            frames: 60,
+            us: 500_000,
+            slow_us: 30_000,
+        };
+        rig.frames = Some(sec(7));
+        let row = rig.tick(Some(&procs), None).unwrap();
+        assert_eq!(field(&row, 7, A_FRAMES), Some(60));
+        assert_eq!(field(&row, 7, A_FRAME_US), Some(500_000));
+        assert_eq!(field(&row, 7, A_SLOW_US), Some(15_000));
+        // Of an app without a process: dropped. Not measured is left out, not 0.
+        rig.frames = Some(sec(8));
+        let row = rig.tick(Some(&procs), None).unwrap();
+        assert_eq!(field(&row, 7, A_FRAMES), None);
     }
 
     fn apps(row: &Row) -> (bool, Vec<Entry>) {

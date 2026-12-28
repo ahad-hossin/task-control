@@ -581,6 +581,35 @@ fn columns_leave_and_come_back() {
 }
 
 #[test]
+fn a_name_gets_the_room_that_no_status_needs() {
+    let shared = crowd(300);
+    let mut d = Desk::new(&shared, DEFAULT);
+    d.m.list.table_turn(&shared, CLAUDE, true);
+    d.draw();
+    let (wide, cpu) = (d.table().name_w, d.widget(HEAD + Cpu as u32).unwrap().rect);
+    // One of the row is unsigned nine times: it is said once.
+    let said = |d: &Desk| {
+        let t = d.table();
+        let lines = d.m.list.procs.lines.iter();
+        lines
+            .filter(|p| t.line_text(Status, p, t.at(p.key)).contains("Unsigned"))
+            .count()
+    };
+    assert_eq!(said(&d), 1);
+    lock(&shared.windows).clear();
+    lock(&shared.rules).apps.clear();
+    shared
+        .rules_gen
+        .fetch_add(1, std::sync::atomic::Ordering::Release);
+    d.m.list.resort = true;
+    d.tick();
+    d.tick();
+    assert!(d.table().name_w > wide + 10.0);
+    let now = d.widget(HEAD + Cpu as u32).unwrap().rect;
+    assert_eq!(now, cpu, "the values stay where they are");
+}
+
+#[test]
 fn columns_and_widths_are_remembered() {
     let shared = crowd(60);
     let mut d = Desk::new(&shared, DEFAULT);
@@ -711,11 +740,13 @@ fn works_with_the_keyboard_alone() {
 fn a_click_selects_and_a_second_one_opens_the_details() {
     let shared = crowd(300);
     let mut d = Desk::new(&shared, DEFAULT);
-    assert!(d.widget(super::super::END).is_none(), "nothing is selected");
+    let end = d.widget(super::super::END).unwrap();
+    assert!(!end.enabled && end.name == "End", "nothing is selected");
     d.click(LIST_ROWS.start + GAME);
     assert_eq!(d.m.list.selected, Some(GAME));
     assert_eq!(d.m.commands(), []);
     let at = d.widget(super::super::END).unwrap().rect;
+    assert_eq!(at, end.rect);
     d.click(LIST_ROWS.start + CLAUDE);
     assert_eq!(d.m.commands(), [], "a click on another one");
     assert_eq!(

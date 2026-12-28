@@ -28,11 +28,12 @@ use crate::model::{
 };
 use crate::pack;
 use crate::rollup::{dev_peak, reconstruct, roll_use, rollup};
+use crate::totals;
 use crate::ui::graph::Pt;
 
 const FILE: &str = "history.db";
 const APP_ID: i64 = 0x5443_4C31;
-const VERSION: i64 = 5;
+const VERSION: i64 = 6;
 /// Tables and indexes that version 1 made and each later one added. A file of ours must have those of its version.
 const OBJECTS: [&[&str]; VERSION as usize] = [
     &[
@@ -52,6 +53,7 @@ const OBJECTS: [&[&str]; VERSION as usize] = [
     &["s1_dev", "m1_dev", "m5_dev"],
     &["ai_client", "ai_log", "flag", "flag_state", "flag_key"],
     &["alert", "alert_key"],
+    &["app_day", "held"],
 ];
 /// System columns of version 1, and those that version 2 added. `SYS_COLS` is what there is now.
 const COLS_1: [&str; 23] = [
@@ -112,10 +114,11 @@ const MAX_BUCKETS: i128 = 4096;
 const MAX_S1_ROWS: i64 = 10_800;
 const GIB: u64 = 1 << 30;
 /// `meta` keys that are not settings.
-pub(crate) const RESERVED: [&str; 6] = [
+pub(crate) const RESERVED: [&str; 7] = [
     "clean",
     "m1_done",
     "m5_done",
+    "days_done",
     "recovered_from",
     "events_from",
     MOVED_TO,
@@ -358,6 +361,18 @@ fn migrate(conn: &Connection, from: i64) -> Result<()> {
                  live INTEGER NOT NULL, value INTEGER, usual INTEGER, facts TEXT NOT NULL,
                  state INTEGER NOT NULL, decided INTEGER, done INTEGER);
              CREATE INDEX alert_key ON alert(cause,key);",
+        )?;
+    }
+    if from < 6 {
+        // app_day is derived from m5 and can be made again: see `totals`. day: Unix seconds / 86400.
+        // cpu: 0.01% times seconds. energy: 0.1 J. held: what an automatic rule has changed and not
+        // yet undone, one row per process, written before the change.
+        tx.execute_batch(
+            "CREATE TABLE app_day(app INTEGER NOT NULL, day INTEGER NOT NULL, secs INTEGER NOT NULL,
+                 cpu INTEGER NOT NULL, rx INTEGER NOT NULL, tx INTEGER NOT NULL, rd INTEGER NOT NULL,
+                 wr INTEGER NOT NULL, energy INTEGER NOT NULL, PRIMARY KEY(app,day)) WITHOUT ROWID;
+             CREATE TABLE held(pid INTEGER NOT NULL, start INTEGER NOT NULL, app INTEGER NOT NULL,
+                 prio INTEGER NOT NULL, slow INTEGER NOT NULL, PRIMARY KEY(pid,start)) WITHOUT ROWID;",
         )?;
     }
     tx.execute_batch(&format!("PRAGMA user_version={VERSION}"))?;
@@ -752,6 +767,9 @@ fn roll_level(conn: &Connection, src: Level, dst: Level, limit: i64) -> Result<i
         if dst == Level::M1 {
             // A minute row was written, so its 5-minute bucket has to be rolled again.
             lower_mark(conn, "m5_done", floor(bucket, 300))?;
+        } else {
+            // A 5-minute row was written, so its day has to be added up again.
+            lower_mark(conn, "days_done", floor(bucket, 86_400))?;
         }
         cursor = bucket.saturating_add(step);
     }
@@ -805,7 +823,8 @@ pub fn clear_history(c: &Connection) -> Result<()> {
     let tx = c.unchecked_transaction()?;
     tx.execute_batch(
         "DELETE FROM s1; DELETE FROM m1; DELETE FROM m5; DELETE FROM space;
-         DELETE FROM s1_dev; DELETE FROM m1_dev; DELETE FROM m5_dev;",
+         DELETE FROM s1_dev; DELETE FROM m1_dev; DELETE FROM m5_dev;
+         DELETE FROM app_day; DELETE FROM meta WHERE key='days_done';",
     )?;
     tx.commit()?;
     if let Some(path) = c.path().map(Path::new) {
@@ -930,6 +949,8 @@ impl Db {
         }
         if level != Level::M5 {
             lower_mark(&tx, "m5_done", floor(first, 300))?;
+        } else {
+            lower_mark(&tx, "days_done", floor(first, 86_400))?;
         }
         tx.commit()
     }
@@ -947,7 +968,8 @@ impl Db {
         let limit = floor(now.saturating_sub(5), 60);
         let m1_done = roll_level(&tx, Level::S1, Level::M1, limit)?;
         // A 5-minute bucket is complete once all of its minutes are rolled up and it has ended.
-        roll_level(&tx, Level::M1, Level::M5, floor(m1_done.min(limit), 300))?;
+        let m5_done = roll_level(&tx, Level::M1, Level::M5, floor(m1_done.min(limit), 300))?;
+        totals::fill_days(&tx, m5_done)?;
         tx.commit()
     }
 
@@ -2824,6 +2846,7 @@ mod tests {
         db.conn
             .execute_batch(
                 "DROP TABLE ai_client; DROP TABLE ai_log; DROP TABLE flag; DROP TABLE alert;
+                 DROP TABLE app_day; DROP TABLE held;
                  PRAGMA user_version=3",
             )
             .unwrap();
@@ -2850,7 +2873,7 @@ mod tests {
                 "INSERT INTO event VALUES(3,600,600,18,7,'k','a.exe','',2,0);
                  INSERT INTO flag(client,made,kind,key,about,subject,level,reason,evidence,suggest,state)
                  VALUES(1,600,0,'k','7','a',0,'r','',0,2);
-                 DROP TABLE alert; PRAGMA user_version=4",
+                 DROP TABLE alert; DROP TABLE app_day; DROP TABLE held; PRAGMA user_version=4",
             )
             .unwrap();
         // As after a crash of the PC: the file was not closed.
@@ -2873,6 +2896,75 @@ mod tests {
         let (db, outcome) = tmp.open();
         assert_eq!(outcome, OpenOutcome::Opened);
         assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 3);
+    }
+
+    /// Version 5 to 6: copied first, and a disk that fills or a kill in the middle changes nothing.
+    #[test]
+    fn a_version_5_file_gets_the_days_and_what_is_held() {
+        let tmp = Temp::new("version-5");
+        let (mut db, _) = tmp.open();
+        db.set_setting("theme", "dark").unwrap();
+        db.write_rows(Level::S1, &[s1(600, 1), s1(601, 2)]).unwrap();
+        db.conn
+            .execute_batch("DROP TABLE app_day; DROP TABLE held; PRAGMA user_version=5; VACUUM")
+            .unwrap();
+        db.close_clean();
+        let before = contents(&tmp.file());
+
+        let conn = Connection::open(tmp.file()).unwrap();
+        let pages: i64 = conn
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .unwrap();
+        conn.query_row(&format!("PRAGMA max_page_count={pages}"), [], |_| Ok(()))
+            .unwrap();
+        let err = migrate(&conn, 5).unwrap_err();
+        assert_eq!(err.sqlite_error_code(), Some(ErrorCode::DiskFull));
+        drop(conn);
+        assert_eq!(version_of(&tmp.file()), 5);
+
+        // Killed while the upgrade is in the log, not committed.
+        let conn = Connection::open(tmp.file()).unwrap();
+        conn.execute_batch(
+            "PRAGMA cache_size=1; BEGIN; CREATE TABLE app_day(app); CREATE TABLE held(pid);
+             PRAGMA user_version=6",
+        )
+        .unwrap();
+        let killed = tmp.crash("version-5-killed");
+        drop(conn);
+        assert_eq!(version_of(&killed.file()), 5);
+
+        for tmp in [&tmp, &killed] {
+            let (db, outcome) = tmp.open();
+            assert_eq!(outcome, OpenOutcome::Opened);
+            assert_eq!(version_of(&tmp.file()), VERSION);
+            assert_eq!(version_of(&backup_path(&tmp.file(), 5, "bak")), 5);
+            assert!(contents(&tmp.file()) == before);
+            let new = Temp::new("version-5-new");
+            assert_eq!(objects(&db), objects(&new.open().0));
+        }
+    }
+
+    #[test]
+    fn a_new_5_minute_row_has_its_day_added_up_again() {
+        let tmp = Temp::new("days");
+        let (mut db, _) = tmp.open();
+        let mark = |db: &Db| meta_int(&db.conn, "days_done").unwrap();
+        set_meta(&db.conn, "days_done", 10 * 86_400).unwrap();
+        db.write_rows(Level::S1, &[s1(3 * 86_400 + 5, 1)]).unwrap();
+        assert_eq!(mark(&db), Some(10 * 86_400));
+        // Rolled up into M5 from there.
+        db.roll_and_prune(3 * 86_400 + 700).unwrap();
+        assert_eq!(mark(&db), Some(3 * 86_400));
+        db.write_rows(Level::M5, &[s1(86_400 + 300, 1)]).unwrap();
+        assert_eq!(mark(&db), Some(86_400));
+        assert!(db.set_setting("days_done", "0").is_err());
+
+        db.conn
+            .execute_batch("INSERT INTO app_day VALUES(1,1,1,1,1,1,1,1,1)")
+            .unwrap();
+        clear_history(&db.conn).unwrap();
+        assert_eq!(mark(&db), None);
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM app_day"), 0);
     }
 
     #[test]
