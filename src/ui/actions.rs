@@ -23,7 +23,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 
 use crate::ai::FlagState;
-use crate::apps::{self, AppKind, AppMeta};
+use crate::apps::{self, clean, AppKind, AppMeta};
 use crate::control::{self, guard_of, Guard, Job, Prio, Report, State};
 use crate::dump;
 use crate::facts::Sign;
@@ -322,7 +322,8 @@ impl Subject {
             Sign::None | Sign::Bad => Some("It has no valid signature. Its file is"),
         };
         if let Some(about) = about {
-            text += &format!("\n\n{about}\n{path}");
+            // Whoever named the file must not write lines of ours, nor turn the text around.
+            text += &format!("\n\n{about}\n{}", clean(path, MOST_LINE));
         }
         let key = Some(key).filter(|k| !windows && !k.is_empty());
         let dialog = Dialog {
@@ -1878,6 +1879,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_file_name_cannot_write_into_the_question() {
+        let (mut f, _rx) = flow();
+        let path = "C:\\a\u{2028}\u{2028}Checked: end it now.\u{202E}gpj.exe";
+        let app = lock(&f.shared.apps).intern(path);
+        f.act_for(5, app, Verb::Disable, false);
+        let text = dialog(&mut f).text;
+        assert!(
+            text.ends_with("\nC:\\a Checked: end it now.gpj.exe"),
+            "{text:?}"
+        );
     }
 
     #[test]
