@@ -2068,7 +2068,7 @@ pub fn tab_value(measure: Measure, sys: &SysVals) -> Option<String> {
 }
 
 /// Up time: the two largest units.
-fn span_text(secs: u64) -> String {
+pub(crate) fn span_text(secs: u64) -> String {
     let (d, h, m) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60);
     match (d, h) {
         (0, 0) => format!("{m} min"),
