@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::channel;
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
 use rusqlite::config::DbConfig;
@@ -256,6 +256,13 @@ pub(crate) fn all() -> Vec<PathBuf> {
     once
 }
 
+/// The folder of `--data`. It is not in `all`, whose folders an uninstallation empties.
+static GIVEN: OnceLock<PathBuf> = OnceLock::new();
+
+pub(crate) fn given() -> Option<PathBuf> {
+    GIVEN.get().cloned()
+}
+
 /// A place is noted that a later installation has to know.
 pub(crate) fn is_noted() -> bool {
     let values = reg::values(Root::Machine, STATE_KEY).unwrap_or_default();
@@ -300,6 +307,9 @@ pub struct Place {
 
 impl Place {
     pub(crate) fn find(given: Option<&Path>) -> Place {
+        if let Some(dir) = given {
+            let _ = GIVEN.set(dir.into());
+        }
         let chosen = Book::real().chosen().filter(|_| given.is_none());
         Place {
             given: given.is_some(),

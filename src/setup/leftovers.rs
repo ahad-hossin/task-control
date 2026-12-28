@@ -117,7 +117,14 @@ pub(super) const TRACES: &[Trace] = &[
     Trace {
         name: HISTORY,
         step: Step::History,
-        writers: &["db.rs", "app.rs", "single.rs", "measure.rs", "place.rs"],
+        writers: &[
+            "db.rs",
+            "app.rs",
+            "single.rs",
+            "measure.rs",
+            "place.rs",
+            "uninstall/remove.rs",
+        ],
         look: || data(HISTORY),
     },
     Trace {
@@ -235,6 +242,8 @@ fn data(kind: &str) -> Vec<Found> {
 /// The folders that we make in the data folder.
 const DUMP_DIR: &str = "dumps";
 const DRIVER_DIR: &str = "driver";
+/// Registry entries of apps that were uninstalled: see `uninstall::remove`.
+pub(crate) const REMOVED_DIR: &str = "removed";
 
 /// The kind of a file with this name, if the name is one of ours.
 type KindOf = fn(&str) -> Option<&'static str>;
@@ -242,12 +251,15 @@ type KindOf = fn(&str) -> Option<&'static str>;
 /// Our files in the data folder, by their names. Goes through no link.
 pub(crate) fn data_files(dir: &Path) -> Done<Vec<DataFile>> {
     let mut files = Vec::new();
-    let places: [(PathBuf, KindOf); 3] = [
+    let places: [(PathBuf, KindOf); 4] = [
         (dir.into(), kind_of_history),
         (dir.join(DUMP_DIR), kind_of_dump),
         (dir.join(DRIVER_DIR), |name| {
             let known = driver::FILES.iter().any(|(f, _)| *f == name);
             known.then_some(TEMPORARY)
+        }),
+        (dir.join(REMOVED_DIR), |name| {
+            crate::uninstall::remove::is_backup(name).then_some(HISTORY)
         }),
     ];
     for (place, kind) in places {
@@ -276,7 +288,7 @@ pub(crate) fn data_files(dir: &Path) -> Done<Vec<DataFile>> {
 pub(crate) fn not_ours(dir: &Path, needs_history: bool) -> Option<String> {
     let look = || -> Done<Option<String>> {
         let known = data_files(dir)?;
-        let subs = [dir.join(DUMP_DIR), dir.join(DRIVER_DIR)];
+        let subs = [DUMP_DIR, DRIVER_DIR, REMOVED_DIR].map(|d| dir.join(d));
         for folder in subs.iter().map(PathBuf::as_path).chain([dir]) {
             if !fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir()) {
                 continue; // if it is there, it is found below as something else
@@ -421,7 +433,7 @@ fn delete_files(dir: &Path, later: &mut dyn FnMut(&Path) -> Done) -> Vec<String>
 /// Removes the folder and ours in it if nothing is in them, or at the restart if only things of
 /// `waiting` are. False: something else is in it.
 fn remove_folder(dir: &Path, waiting: &mut Vec<String>, later: &dyn Fn(&Path) -> Done) -> bool {
-    let subs = [dir.join(DUMP_DIR), dir.join(DRIVER_DIR)];
+    let subs = [DUMP_DIR, DRIVER_DIR, REMOVED_DIR].map(|d| dir.join(d));
     for folder in subs.iter().map(PathBuf::as_path).chain([dir]) {
         let there = fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir());
         if !there || fs::remove_dir(folder).is_ok() {

@@ -89,6 +89,9 @@ fn every_place_that_is_written_is_in_the_table() {
         ("single.rs", 3),
         ("system/pagefile.rs", 1),
         ("system/startup.rs", 3),
+        ("uninstall/keys.rs", 2),
+        ("uninstall/remove.rs", 2),
+        ("uninstall/run.rs", 1),
     ];
     // These leave nothing of ours.
     const NOT_OURS: &[&str] = &[
@@ -96,6 +99,8 @@ fn every_place_that_is_written_is_in_the_table() {
         "system/startup.rs",  // the user's choice for other programs, in the settings of Windows
         "system/pagefile.rs", // the user's choice for Windows, which stays
         "setup/leftovers.rs", // asks Windows to delete at the restart
+        "uninstall/keys.rs",  // puts back what other programs had
+        "uninstall/run.rs",   // only asks where Temp is
     ];
     fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
         for entry in fs::read_dir(dir).unwrap() {
@@ -188,6 +193,24 @@ fn only_our_own_names_are_ours() {
     ] {
         assert_eq!(kind_of_dump(name), None, "{name}");
     }
+}
+
+/// The registry entries of apps that were uninstalled go with the data, and nothing else there.
+#[test]
+fn saved_entries_belong_to_the_data() {
+    let dir = Temp::new("removed");
+    dir.put("history.db");
+    dir.put(r"removed\1700000000 1.reg");
+    assert_eq!(data_files(&dir.0).unwrap().len(), 2);
+    assert_eq!(not_ours(&dir.0, true), None);
+    dir.put(r"removed\mine.reg");
+    assert!(not_ours(&dir.0, true).is_some_and(|why| why.contains("mine.reg")));
+    assert!(delete_files(&dir.0, &mut |p| panic!("{p:?} is in use")).is_empty());
+    let left: Vec<_> = fs::read_dir(dir.0.join("removed"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert!(left.len() == 1 && left[0].file_name() == "mine.reg");
 }
 
 /// The names come from `db` itself here, so that a new one cannot be forgotten above.

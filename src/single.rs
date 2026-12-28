@@ -771,10 +771,17 @@ pub(crate) fn can_elevate() -> bool {
 
 /// The SID of the user this process runs as, as text.
 pub(crate) fn user_sid() -> Result<String> {
+    // SAFETY: the pseudo handle of this process is always valid.
+    process_sid(unsafe { GetCurrentProcess() })
+}
+
+/// The same for another process, which needs `PROCESS_QUERY_LIMITED_INFORMATION`.
+pub(crate) fn process_sid(process: HANDLE) -> Result<String> {
     let mut text = PWSTR::null();
+    let token = token(process, TOKEN_QUERY)?;
     // SAFETY: `text` is freed once.
     unsafe {
-        with_user(|sid| ConvertSidToStringSidW(sid, &mut text))?;
+        with_user(&token, |sid| ConvertSidToStringSidW(sid, &mut text))?;
         let sid = String::from_utf16_lossy(text.as_wide());
         LocalFree(Some(HLOCAL(text.0 as _)));
         Ok(sid)
@@ -788,7 +795,7 @@ pub(crate) fn user_name() -> Result<(String, String)> {
     let (to_name, to_domain) = (PWSTR(name.as_mut_ptr()), PWSTR(domain.as_mut_ptr()));
     let mut kind = Default::default();
     // SAFETY: `n` and `d` are the sizes of the buffers.
-    with_user(|sid| unsafe {
+    with_user(&*own_token(TOKEN_QUERY)?, |sid| unsafe {
         LookupAccountSidW(
             None,
             sid,
@@ -803,8 +810,7 @@ pub(crate) fn user_name() -> Result<(String, String)> {
     Ok((text(&domain, d), text(&name, n)))
 }
 
-fn with_user(f: impl FnOnce(PSID) -> Result<()>) -> Result<()> {
-    let token = own_token(TOKEN_QUERY)?;
+fn with_user(token: &HANDLE, f: impl FnOnce(PSID) -> Result<()>) -> Result<()> {
     // Room for the structure and the SID it points to, which lies behind it: never moved.
     let mut buf = [0u64; 16];
     let (size, mut len) = (size_of_val(&buf) as u32, 0);

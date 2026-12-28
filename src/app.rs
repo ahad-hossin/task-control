@@ -32,6 +32,7 @@ use crate::setup;
 use crate::single::{self, Guard, Start};
 use crate::system::locks;
 use crate::ui;
+use crate::uninstall;
 
 /// `crash.log` starts again from empty before it would pass this size.
 const CRASH_MAX: u64 = 256 * 1024;
@@ -138,6 +139,10 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
             Some("--mcp") => return crate::ai::mcp::run(),
             // Our own copy asks for a file or folder: see `system::locks::pick`.
             Some("--pick") => return locks::pick_child(args.next().is_some_and(|k| k == "folder")),
+            // Our own copy does something for an uninstallation: see `uninstall::run`.
+            Some(kind) if uninstall::run::is_job(kind) => {
+                return uninstall::run::job(kind, args.next(), args.next());
+            }
             // Our own copy saves a memory dump: see `dump::start_writer`.
             Some(dump::CHILD) => return dump::write_child(),
             // Ends here: what follows `--taskmgr` comes from any program and is never read.
