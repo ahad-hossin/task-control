@@ -517,7 +517,7 @@ impl Notifications {
             _ => Some(format!(
                 "{}: {}",
                 lang::get(name),
-                self.clock.day_of(last).to_lowercase()
+                super::alert::lower(&self.clock.day_of(last))
             )),
         });
         let all: Vec<String> = all.collect();

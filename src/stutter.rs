@@ -212,7 +212,8 @@ impl Found {
         detail.push(format!("Longest turn: {}", ms(self.longest_us)));
         detail.push(format!("Time: {} seconds", self.secs));
         if self.lost > 0 {
-            detail.push(format!("Not counted: {} events", self.lost));
+            let events = if self.lost == 1 { "event" } else { "events" };
+            detail.push(format!("Not counted: {} {events}", self.lost));
         }
         Event {
             t: self.t,

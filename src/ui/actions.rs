@@ -127,7 +127,7 @@ impl Verb {
     /// As in the menu.
     fn label(self) -> &'static str {
         match self {
-            Verb::Kill | Verb::KillOne(_) | Verb::EndRow | Verb::EndOwn => t!("End"),
+            Verb::Kill | Verb::KillOne(_) | Verb::EndRow | Verb::EndOwn => t!("End", "verb"),
             Verb::KillTree(_) => t!("End with everything it started"),
             Verb::Suspend | Verb::SuspendOne(_) => t!("Suspend"),
             Verb::Resume | Verb::ResumeOne(_) => t!("Resume"),
@@ -494,6 +494,8 @@ impl Subject {
                     ),
                 };
                 let mut text = match self.procs.is_empty() {
+                    // All that it started is protected: there is no list.
+                    true if end.is_empty() => tf!("{name} itself has ended.", name = name),
                     true => tf!(
                         "{name} itself has ended. It started: {list}.",
                         name = name,
@@ -629,6 +631,12 @@ fn named(shared: &Shared, apps: &[u32]) -> Vec<Started> {
 }
 
 /// "Notes, Paint (3) and 2 more".
+fn capital(text: String) -> String {
+    let mut rest = text.chars();
+    let first = rest.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(rest).collect()
+}
+
 fn names(of: &[&Started]) -> String {
     let mut all: Vec<(&str, usize)> = Vec::new();
     for s in of {
@@ -1388,7 +1396,12 @@ impl Flow {
                 Verb::Unblock => state.is_some_and(|s| s.blocked.is_none()),
                 _ => r.done > 0,
             };
-            verb.failed(name, if part { Went::Partly } else { Went::Not })
+            let went = if part { Went::Partly } else { Went::Not };
+            match s.is_none() && verb != Verb::RestartShell {
+                // Most titles have the name in the middle, where "The" would be wrong.
+                true => capital(verb.failed(t!("the app", "inside a sentence"), went)),
+                false => verb.failed(name, went),
+            }
         };
         if r.done > 0 && !each.is_empty() {
             lines.push(tn!(

@@ -239,6 +239,7 @@ pub(super) const LINES: &[&str] = &[
     n!("Driver: {driver}: {n} times, up to {time}"),
     n!("Longest turn: {time}"),
     n!("Time: {secs} seconds"),
+    n!("Not counted: 1 event"),
     n!("Not counted: {n} events"),
     // The health of a drive, as `disks::judge` joins it.
     // shortcut: with three things at once only the label is translated, more lines if a drive says that.

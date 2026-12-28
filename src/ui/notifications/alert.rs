@@ -532,13 +532,14 @@ fn blamed(a: &Alert) -> Option<u32> {
     u32::try_from(app).ok()
 }
 
-/// `today, 14:30` for what `when` has given, inside a sentence. Names of months stay as they are:
-/// only a date has a number in it.
+/// `today, 14:30` for what `when` has given, or `today` for a day, inside a sentence. Names of months
+/// stay as they are: only a date has a number in it.
 pub(super) fn lower(when: &str) -> String {
     match when.split_once(", ") {
         Some((day, time)) if !day.contains(char::is_numeric) => {
             format!("{}, {time}", day.to_lowercase())
         }
+        None if !when.contains(char::is_numeric) => when.to_lowercase(),
         _ => when.into(),
     }
 }

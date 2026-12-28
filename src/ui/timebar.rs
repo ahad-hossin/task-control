@@ -1382,7 +1382,12 @@ fn range_text(m: &Monitor) -> String {
     let secs = to - from <= 600;
     let text = match m.view.range {
         Range::Live(_) if m.timebar.period == Period::AllTime => t!("all time").into(),
-        Range::Live(_) => tf!("last {period}", period = m.timebar.period.label()),
+        Range::Live(_) => match m.timebar.period {
+            Period::Hour1 => t!("last hour").into(),
+            Period::Day1 => t!("last day").into(),
+            Period::Year1 => t!("last year").into(),
+            p => tf!("last {period}", period = p.label()),
+        },
         Range::Fixed(..) => tf!(
             "{from} to {to}",
             from = when(m, from, secs),

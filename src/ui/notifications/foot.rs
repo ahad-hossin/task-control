@@ -150,7 +150,7 @@ impl Notifications {
                  When something is wrong or out of the ordinary, it tells you here and asks what \
                  to do.",
                 n = q.apps,
-                day = self.clock.day_of(since)
+                day = super::alert::lower(&self.clock.day_of(since))
             ),
             _ => t!(
                 "Task Control tells you here when something is wrong, and asks what to do. What is \

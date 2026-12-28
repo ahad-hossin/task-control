@@ -168,7 +168,7 @@ impl Picture {
         let times = tf!(
             "From {start} to {end}",
             start = self.times.0,
-            end = self.times.1.to_lowercase()
+            end = super::alert::lower(&self.times.1)
         );
         format!("{all}. {times}")
     }

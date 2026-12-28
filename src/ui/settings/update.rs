@@ -168,7 +168,7 @@ impl Settings {
                     "Version {version} is the newest.",
                     version = Version::ours()
                 );
-                format!("{newest} {}", looked())
+                format!("{newest} {}", looked()).trim_end().to_string()
             }
             Some(Shown::Failed { why, news: None }) => why.clone(),
             Some(_) => match self.offer() {
