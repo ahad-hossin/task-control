@@ -100,7 +100,8 @@ pub fn stop() {
     }
 }
 
-const MOVING: &str = "The data is being moved to another folder. Try again when that is done.";
+pub(crate) const MOVING: &str =
+    "The data is being moved to another folder. Try again when that is done.";
 
 /// Holds the one place for a dump until it is dropped.
 struct Claim;

@@ -939,7 +939,10 @@ impl Settings {
     /// Lets the user choose a folder and looks at it.
     fn choose(&mut self) {
         let from = self.place().dir;
-        self.placing("Choosing\u{2026}", move |_| {
+        self.placing("Choosing\u{2026}", move |shared| {
+            if let Err(why) = place::nothing_suspended(shared) {
+                return vec![Got::Note(Row::History, why)];
+            }
             let plan = locks::pick(true).map(|dir| place::plan(&dir, &from));
             vec![match plan.transpose() {
                 Ok(plan) => Got::Plan(plan),

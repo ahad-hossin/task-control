@@ -428,6 +428,47 @@ fn the_check_of_the_copy_can_be_cancelled() {
     assert!(check(&file).unwrap_err().contains("not usable"));
 }
 
+/// Two at once would write the lists over each other, and one deletes where the other copies.
+#[test]
+fn a_move_waits_for_the_end_of_the_last_one() {
+    let lab = Lab::new("alone");
+    let shared = Shared::new(Some(lab.old()));
+    let held = alone().unwrap();
+    let place = Place::find(Some(&lab.old()));
+    for said in [go(&shared, &lab.plan()), use_standard(&shared, &place)] {
+        assert!(said.unwrap_err().contains("still being deleted"));
+    }
+    drop(held);
+    assert!(alone().is_ok());
+}
+
+/// To begin again would let it run without a word.
+#[test]
+fn nothing_begins_again_while_an_app_is_suspended() {
+    let lab = Lab::new("suspended");
+    let shared = Shared::new(Some(lab.old()));
+    let key = crate::model::ProcKey { pid: 1, start: 1 };
+    let state = crate::control::State {
+        frozen: vec![key],
+        ..Default::default()
+    };
+    lock(&shared.rules).apps.insert(7, state);
+    let place = Place::find(Some(&lab.old()));
+    for said in [
+        go(&shared, &lab.plan()),
+        use_standard(&shared, &place),
+        try_again(&shared, &place),
+        repair(&shared, &place),
+    ] {
+        let said = said.unwrap_err();
+        assert!(
+            said.contains("is suspended") && said.contains("Resume it in Apps"),
+            "{said}"
+        );
+    }
+    assert!(!again() && !has_news());
+}
+
 /// The old files go only when the new history is known to be the good copy.
 #[test]
 fn nothing_is_deleted_without_a_good_copy() {

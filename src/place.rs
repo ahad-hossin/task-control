@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::channel;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use rusqlite::{ffi, Connection};
@@ -334,6 +334,19 @@ impl Place {
     }
 }
 
+/// Held by the one that changes the noted lists and what is in those folders.
+static LISTS: Mutex<()> = Mutex::new(());
+
+fn alone() -> Done<MutexGuard<'static, ()>> {
+    match LISTS.try_lock() {
+        Ok(one) => Ok(one),
+        Err(TryLockError::Poisoned(e)) => Ok(e.into_inner()),
+        Err(TryLockError::WouldBlock) => {
+            Err("Old data is still being deleted. Try again in a moment.".into())
+        }
+    }
+}
+
 /// This history was copied to `dir` and checked there.
 fn was_moved(db: &Db, dir: &Path) -> rusqlite::Result<bool> {
     let mark = db.get_setting(db::MOVED_TO)?;
@@ -355,6 +368,8 @@ pub(crate) fn tidy(shared: &Arc<Shared>) {
     shared.write_db(Box::new(move |db| {
         let moved = was_moved(db, &dir)?;
         let run = move || {
+            // If a move was faster, the next start does it.
+            let Ok(_one) = alone() else { return };
             let left = Book::real().tidy(&dir, moved, &leftovers::delete_left);
             if !left.is_empty() {
                 told.notify(Notice::Say {
@@ -375,6 +390,27 @@ pub(crate) fn tidy(shared: &Arc<Shared>) {
 static AGAIN: AtomicBool = AtomicBool::new(false);
 static WINDOW: AtomicBool = AtomicBool::new(false);
 static NEWS: Mutex<Option<String>> = Mutex::new(None);
+
+/// To begin again ends the control thread, and what is suspended would run.
+pub(crate) fn nothing_suspended(shared: &Shared) -> Done {
+    let held: Vec<u32> = {
+        let rules = lock(&shared.rules);
+        let held = rules.apps.iter().filter(|(_, s)| !s.frozen.is_empty());
+        held.map(|(app, _)| *app).collect()
+    };
+    let Some(first) = held.first() else {
+        return Ok(());
+    };
+    let apps = lock(&shared.apps);
+    let name = apps.meta(*first).map_or("An app", |m| m.name.as_str());
+    let (who, them) = match held.len() {
+        1 => (format!("{name} is suspended"), "it"),
+        n => (format!("{name} and {} more are suspended", n - 1), "them"),
+    };
+    Err(format!(
+        "{who} and would run again, because Task Control has to begin again for this. Resume {them} in Apps, then try again."
+    ))
+}
 
 /// Ends the running copy in good order and starts it once more, without a new process: that would
 /// need its own rights. `news` is said in Settings afterwards.
@@ -725,6 +761,8 @@ type Held = Option<(PathBuf, Owned<HANDLE>, Owned<HANDLE>)>;
 /// Does what the user agreed to. It may take minutes. If all goes well the program begins again and
 /// uses the new folder; an error means that everything is as before.
 pub(crate) fn go(shared: &Arc<Shared>, agreed: &Plan) -> Done {
+    nothing_suspended(shared)?;
+    let _one = alone()?;
     let claim = Claim::take(agreed.bytes)?;
     // The other way round `dump` looks here, so only one of the two goes on.
     if dump::now().is_some() {
@@ -981,6 +1019,7 @@ fn copy_pages(way: &Way, from: &Connection, to: &Path) -> Done {
 
 /// "Try again": begins again if the folder is there now.
 pub(crate) fn try_again(shared: &Shared, place: &Place) -> Done {
+    nothing_suspended(shared)?;
     if place.trouble == Some(Trouble::Missing) {
         single::hold(&place.dir).map_err(|_| "It is still not there.".to_string())?;
     }
@@ -990,6 +1029,8 @@ pub(crate) fn try_again(shared: &Shared, place: &Place) -> Done {
 
 /// Begins again with the standard folder. The chosen one is left as it is, wherever it is.
 pub(crate) fn use_standard(shared: &Shared, place: &Place) -> Done {
+    nothing_suspended(shared)?;
+    let _one = alone()?;
     let book = Book::real();
     if leftovers::waits(&book.standard).unwrap_or(true) {
         return Err("Restart the PC first: Windows still deletes old data in that folder.".into());
@@ -1004,6 +1045,7 @@ pub(crate) fn use_standard(shared: &Shared, place: &Place) -> Done {
 
 /// Sets the rights of the folder again and begins again.
 pub(crate) fn repair(shared: &Shared, place: &Place) -> Done {
+    nothing_suspended(shared)?;
     single::repair(&place.dir)?;
     begin_again(
         shared,

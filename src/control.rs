@@ -39,9 +39,11 @@ use windows::Win32::UI::Shell::{
 use crate::apps::{fold, is_file_path, under, wide, windows_dir, AppMeta};
 use crate::block::{self, Firewall};
 use crate::db::{self, Db};
+use crate::dump;
 use crate::facts::{self, Sign};
 use crate::launch::{self, Rights};
 use crate::model::{self, Entry, ProcKey, A_NET_RX, A_NET_TX};
+use crate::place;
 use crate::recorder::{lock, Notice, Reply, Shared};
 use crate::sample::nt::{ProcRaw, Snapshot};
 use target::{Frozen, No, Target};
@@ -858,6 +860,10 @@ impl Worker {
         let report = match job {
             Job::Kill { app, only } => self.kill(app, only),
             Job::KillTree { app, root } => self.kill_tree(app, root),
+            // The program begins again after it, and they would run.
+            Job::Suspend(app) | Job::SuspendOne(app, _) if place::shown().is_some() => {
+                Report::failed(app, dump::MOVING)
+            }
             Job::SuspendOne(app, key) => self.suspend_one(app, key),
             Job::ResumeOne(app, key) => self.resume_one(app, key),
             Job::CommandLine(app, key) => self.command_line(app, key),
@@ -3122,6 +3128,16 @@ mod tests {
         assert!(!state(&w.shared, a).paused);
         let r = do_job(&mut w, Job::Suspend(a));
         assert_eq!((r.done, r.note.as_deref()), (0, Some("It is not running")));
+        // Not while the data moves: the program begins again then.
+        place::pretend(Some(place::Progress {
+            done: 0,
+            total: 1,
+            last: false,
+        }));
+        for job in [Job::Suspend(a), Job::SuspendOne(a, one)] {
+            assert_eq!(do_job(&mut w, job), Report::failed(a, dump::MOVING));
+        }
+        place::pretend(None);
     }
 
     #[test]
