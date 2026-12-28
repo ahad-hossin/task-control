@@ -117,7 +117,14 @@ pub(super) const TRACES: &[Trace] = &[
     Trace {
         name: HISTORY,
         step: Step::History,
-        writers: &["db.rs", "app.rs", "single.rs", "measure.rs", "place.rs"],
+        writers: &[
+            "db.rs",
+            "app.rs",
+            "single.rs",
+            "measure.rs",
+            "frames/probe.rs",
+            "place.rs",
+        ],
         look: || data(HISTORY),
     },
     Trace {

@@ -230,6 +230,7 @@ fn only_a_driver_that_took_long_is_named() {
             ("nvlddmkm", 2000, &[1200, 3200, 1500, 20]),
             ("odd", 3000, &[2000, 2000]),
             ("", 9000, &[1100]),
+            ("short", 5000, &[900]),
         ],
         0,
     );
@@ -239,7 +240,6 @@ fn only_a_driver_that_took_long_is_named() {
         "nvlddmkm.sys (NVIDIA Corporation)",
         "odd.sys",
         "A driver that could not be named",
-        "ndis.sys (Somebody)",
     ];
     assert_eq!(names, want);
     assert_eq!(
@@ -251,11 +251,13 @@ fn only_a_driver_that_took_long_is_named() {
         .path
         .ends_with(r"\System32\drivers\nvlddmkm.sys"));
     assert!(!f.drivers[0].path.contains("SystemRoot"));
+    assert!(f.more()[0].starts_with("odd.sys: 2 times, up to 2.0 ms"));
+    let one = result(&[("ndis", 1000, &[1000])], 0).drivers.remove(0);
     assert_eq!(
-        f.drivers[3].words(),
+        one.words(),
         "ndis.sys (Somebody) held up a processor once, for 1.0 ms"
     );
-    assert!(f.drivers[3].note().contains("network adapter"));
+    assert!(one.note().contains("network adapter"));
     assert_eq!(f.drivers[0].note(), "");
 }
 

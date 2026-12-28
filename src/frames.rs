@@ -150,7 +150,7 @@ fn enable(
             FilterDescCount: filters.len() as u32,
             ..Default::default()
         };
-        let on = EVENT_CONTROL_CODE_ENABLE_PROVIDER.0 as u32;
+        let on = EVENT_CONTROL_CODE_ENABLE_PROVIDER.0;
         let level = TRACE_LEVEL_VERBOSE as u8;
         // SAFETY: `params` and all it leads to outlive the call.
         let rc =

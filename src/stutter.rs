@@ -36,7 +36,7 @@ pub const SECS: u32 = 30;
 /// From this time on in one go, in us, a driver is named. A picture at 144 Hz has 7 ms.
 const LONG: u32 = 1000;
 /// Drivers in the result.
-const MOST: usize = 5;
+const MOST: usize = 3;
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub enum State {
@@ -132,6 +132,15 @@ impl Driver {
         }
     }
 
+    /// The same for a list.
+    fn line(&self) -> String {
+        let times = match self.long {
+            1 => "once".into(),
+            n => format!("{n} times"),
+        };
+        format!("{}: {times}, up to {}", self.name(), ms(self.longest_us))
+    }
+
     /// What has to be known before this driver is taken for the cause. Empty: nothing.
     pub fn note(&self) -> &'static str {
         let stem = self.file.rsplit_once('.').map_or(&*self.file, |f| f.0);
@@ -157,12 +166,8 @@ impl Found {
         if !note.is_empty() {
             out.push(note.into());
         }
-        out.extend(
-            self.drivers
-                .iter()
-                .skip(1)
-                .map(|d| format!("{}.", d.words())),
-        );
+        let others = self.drivers.iter().skip(1);
+        out.extend(others.map(Driver::line));
         if self.drivers.is_empty() {
             let longest = ms(self.longest_us);
             out.push(format!(
@@ -190,11 +195,10 @@ impl Found {
         let mut detail: Vec<String> = drivers
             .flat_map(|d| {
                 let path = (!d.path.is_empty()).then(|| format!("File: {}", d.path));
-                let line = format!("{}: {} times, up to {}", d.name(), d.long, ms(d.longest_us));
-                std::iter::once(line).chain(path)
+                std::iter::once(format!("Driver: {}", d.line())).chain(path)
             })
             .collect();
-        detail.push(format!("Longest turn of a driver: {}", ms(self.longest_us)));
+        detail.push(format!("Longest turn: {}", ms(self.longest_us)));
         detail.push(format!("Time: {} seconds", self.secs));
         if self.lost > 0 {
             detail.push(format!("Not counted: {} events", self.lost));

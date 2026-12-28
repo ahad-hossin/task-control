@@ -7,6 +7,8 @@
 //! and an answer for a tab that is not open any more is dropped. The rows show what was read last,
 //! never what was wished for.
 
+mod stutter;
+
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::mem::take;
@@ -220,6 +222,8 @@ struct System {
     menu: Option<u32>,
     /// The service that a dialog asks about, and whether others have to stop before it.
     stopping: Option<(u32, bool)>,
+    /// The stutter check as it was last drawn.
+    check: crate::stutter::State,
     /// Seconds since the last frame.
     unseen: u32,
     out: Vec<Cmd>,
@@ -418,6 +422,7 @@ impl System {
             reveal: false,
             menu: None,
             stopping: None,
+            check: Default::default(),
             unseen: 0,
             out: Vec::new(),
         }
@@ -869,6 +874,7 @@ impl System {
                     });
                 }
             }
+            _ if stutter::IDS.contains(&a) => return self.act_on_check(a),
             _ if a >= BUTTONS => self.use_row(a - BUTTONS),
             _ if (CARDS..ROWS).contains(&a) && a % 16 == UNFOLD => {
                 let i = ((a - CARDS) / 16) as usize;
@@ -1058,8 +1064,12 @@ impl Screen for System {
             Tab::Disks => self.draw_period(g, ui, rect(x, y, w, 28.0), t),
             Tab::Locks => self.draw_path(g, ui, line, t),
         } + 8.0;
+        if self.has_check() {
+            y = self.draw_check(g, ui, (x, y + 4.0, w), t) + 12.0;
+        }
         let help = match self.tab {
             Tab::Startup => "A change counts from your next sign-in. Policies and other hidden places to start from are not listed.",
+            Tab::Services if self.has_check() => "",
             Tab::Services => "Windows starts an automatic service again when the PC restarts.",
             Tab::Disks => "",
             Tab::Locks => "",
@@ -1101,7 +1111,8 @@ impl Screen for System {
         match *ev {
             Event::Tick => {
                 self.unseen += 1;
-                self.ended()
+                let check = self.check_changed();
+                self.ended() || check
             }
             Event::Action(a) => self.act(a),
             Event::Answer { tag, button, .. } => {
@@ -2015,7 +2026,7 @@ mod tests {
     }
 
     /// A page with its tab read and its lines made.
-    fn filled(tab: Tab) -> System {
+    pub(super) fn filled(tab: Tab) -> System {
         let mut p = page(tab);
         match tab {
             Tab::Startup => p.startup = Some(Ok(startup())),
@@ -2319,11 +2330,11 @@ mod tests {
         );
     }
 
-    const SIZE: (f32, f32) = (853.0, 959.0);
-    const SMALLEST: (f32, f32) = (640.0, 600.0);
+    pub(super) const SIZE: (f32, f32) = (853.0, 959.0);
+    pub(super) const SMALLEST: (f32, f32) = (640.0, 600.0);
 
     /// Draws the page as the window does and checks its widgets.
-    fn draw(p: &mut System, size: (f32, f32), zoom: u32, t: &Theme) -> (Gfx, Ui) {
+    pub(super) fn draw(p: &mut System, size: (f32, f32), zoom: u32, t: &Theme) -> (Gfx, Ui) {
         let s = zoom as f32 / 100.0;
         let px = |v: f32| (v * s) as u32;
         let mut g = Gfx::offscreen(px(size.0), px(size.1), 96.0 * s).expect("gfx");
@@ -2368,7 +2379,7 @@ mod tests {
         (g, ui)
     }
 
-    fn light() -> Theme {
+    pub(super) fn light() -> Theme {
         resolve(Mode::Light, Accent::Teal)
     }
 

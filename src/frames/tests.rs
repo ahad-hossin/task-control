@@ -543,6 +543,28 @@ fn without_a_game_nothing_runs() {
     assert_eq!(*lock(&s.frames), Live::Off);
 }
 
+#[test]
+#[ignore = "speed measurement"]
+fn bench_second_without_a_game() {
+    let s = Shared::new(None);
+    let mut w = Watch::default();
+    let procs = (0..400).map(|i| {
+        (
+            ProcKey {
+                pid: i * 4,
+                start: 1,
+            },
+            i,
+        )
+    });
+    let procs: HashMap<_, _> = procs.collect();
+    let begin = Instant::now();
+    for _ in 0..1000 {
+        assert_eq!(w.tick(&s, &procs), None);
+    }
+    println!("{:?} a second", begin.elapsed() / 1000);
+}
+
 /// Without rights there is no session: the reason is told, once, until the game starts again.
 #[test]
 fn a_session_that_cannot_start_is_said() {
@@ -744,7 +766,7 @@ impl<const FILTER: bool> Source for Every<FILTER> {
         if FILTER {
             return listen(session, &[std::process::id()]);
         }
-        let on = EVENT_CONTROL_CODE_ENABLE_PROVIDER.0 as u32;
+        let on = EVENT_CONTROL_CODE_ENABLE_PROVIDER.0;
         for (provider, keyword, _) in WANTED {
             unsafe { EnableTraceEx2(session, &provider, on, 5, keyword, 0, 0, None) }.ok()?;
         }
