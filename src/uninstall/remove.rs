@@ -39,6 +39,7 @@ use super::guard::{is_gone, World};
 use super::keys;
 use super::run::{self, hex, own_args, start_helper, Desk, FORGET, RECYCLE};
 use super::{App, Hive, Outcome, What};
+use crate::lang;
 use crate::place;
 use crate::reg::{self, Root};
 use crate::setup::leftovers;
@@ -77,9 +78,9 @@ pub fn remove(
     job.run(ticked, progress)
 }
 
-const NOT_TO_BIN: &str = "It does not fit in the Recycle Bin. Delete it yourself in Explorer.";
-const LOST: &str = "Windows deleted it for good instead of moving it to the Recycle Bin.";
-const STOPPED: &str = "You stopped before it.";
+const NOT_TO_BIN: &str = n!("It does not fit in the Recycle Bin. Delete it yourself in Explorer.");
+const LOST: &str = n!("Windows deleted it for good instead of moving it to the Recycle Bin.");
+const STOPPED: &str = n!("You stopped before it.");
 /// What was read about the PC is good for this long.
 const FRESH: Duration = Duration::from_secs(10);
 /// One item, with looking at how large it is.
@@ -136,7 +137,7 @@ impl Job<'_> {
         let mut again = Ok(());
         for (i, what) in all.into_iter().enumerate() {
             if !progress(i as u32, of) {
-                out.kept.push((what.clone(), STOPPED.into()));
+                out.kept.push((what.clone(), lang::get(STOPPED).into()));
                 continue;
             }
             if read.elapsed() > FRESH {
@@ -150,7 +151,7 @@ impl Job<'_> {
             let done = match what {
                 What::Folder(path) | What::File(path) => self.file(what, path, &world, &mut out),
                 _ if is_entry(what) && self.app.folder.as_deref().is_some_and(is_there) => {
-                    Err("The folder of the app is still there.".into())
+                    Err(t!("The folder of the app is still there.").into())
                 }
                 _ => saved.clone().and_then(|parts| {
                     let part = entries.iter().position(|w| *w == what).map(|i| &parts[i]);
@@ -175,7 +176,7 @@ impl Job<'_> {
         let (bytes, _) = size(path, 200_000, Duration::from_secs(10));
         // Held before the last look, so that what is looked at is what goes.
         let held = ours.then(|| hold_above(path)).transpose()?;
-        world.may_remove(what)?;
+        world.may_remove(what).map_err(lang::get)?;
         let code = (self.bin)(path, ours);
         drop(held);
         // Only this counts, not what the other process says.
@@ -183,22 +184,22 @@ impl Job<'_> {
             out.files += 1;
             out.bytes += bytes;
             return if code == GONE_FOR_GOOD {
-                Err(LOST.into())
+                Err(lang::get(LOST).into())
             } else {
                 Ok(())
             };
         }
         if code == NO_BIN {
-            return Err(NOT_TO_BIN.into());
+            return Err(lang::get(NOT_TO_BIN).into());
         }
         Err(match locks::find(path) {
             Ok(found) if !found.holders.is_empty() => {
                 let mut names: Vec<_> = found.holders.iter().map(|h| h.name.as_str()).collect();
                 names.dedup();
                 names.truncate(3);
-                format!("Open in {}.", names.join(", "))
+                tf!("Open in {programs}.", programs = names.join(", "))
             }
-            _ => "Windows did not move it.".into(),
+            _ => t!("Windows did not move it.").into(),
         })
     }
 
@@ -218,16 +219,16 @@ impl Job<'_> {
         if !there()? {
             return Ok(false);
         }
-        world.may_remove(what)?;
+        world.may_remove(what).map_err(lang::get)?;
         if keys::part(what)? != saved {
-            return Err("It changed while the rest was removed, so its backup is old.".into());
+            return Err(t!("It changed while the rest was removed, so its backup is old.").into());
         }
         match what {
             What::Service(id) => {
                 services::delete(id)?;
                 // Somebody has it open still.
                 if there()? {
-                    return Err(format!("{}.", keys::RESTART));
+                    return Err(format!("{}.", lang::get(keys::RESTART)));
                 }
             }
             What::Key(Hive::Machine, key) => keys::delete(&Hive::Machine, key)?,
@@ -240,7 +241,7 @@ impl Job<'_> {
             What::Folder(_) | What::File(_) => {}
         }
         if there()? {
-            return Err("Windows did not remove it.".into());
+            return Err(t!("Windows did not remove it.").into());
         }
         Ok(true)
     }
@@ -250,7 +251,7 @@ impl Job<'_> {
             .chain(what.iter().copied())
             .collect();
         let (_, helper) = start_helper(self.desk, &job)?;
-        run::wait(&helper, Duration::from_secs(30)).ok_or("It took too long.")?;
+        run::wait(&helper, Duration::from_secs(30)).ok_or(t!("It took too long."))?;
         Ok(())
     }
 }
@@ -294,7 +295,7 @@ pub(super) fn size(path: &Path, most: u32, longest: Duration) -> (u64, bool) {
 
 /// Only administrators can use it: what is in it is written to the registry again with our rights.
 fn backup_folder() -> Done<PathBuf> {
-    let failed = |_| "The registry entries could not be saved: the data folder is not safe";
+    let failed = |_| t!("The registry entries could not be saved: the data folder is not safe");
     let data = place::given().unwrap_or_else(place::current);
     let _held = single::ours(&data).map_err(failed)?;
     let dir = data.join(leftovers::REMOVED_DIR);
@@ -316,11 +317,11 @@ fn time_of(name: &str) -> Option<i64> {
 fn save_in(dir: &Path, text: &str) -> Done<String> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let now = now.map_or(0, |d| d.as_secs());
-    let name = (1..1000).map(|n| format!("{now} {n}.reg"));
+    let name = (1..1000).map(|n| format!("{now} {n}.reg")); // lang: no
     let name = name
         .into_iter()
         .find(|n| dir.join(n).try_exists().is_ok_and(|there| !there));
-    let name = name.ok_or("The registry entries could not be saved.")?;
+    let name = name.ok_or(t!("The registry entries could not be saved."))?;
     write_new(&dir.join(&name), text)?;
     Ok(name)
 }
@@ -364,14 +365,15 @@ fn from_units(bytes: &[u8]) -> Option<String> {
 /// Imports the entries again. A service works after the next restart.
 pub fn put_back(b: &Backup) -> Result<(), String> {
     if !is_backup(&b.file) {
-        return Err("There is no such file.".into());
+        return Err(t!("There is no such file.").into());
     }
     put_back_from(&backup_folder()?.join(&b.file))
 }
 
 fn put_back_from(file: &Path) -> Done {
-    let bytes = fs::read(file).map_err(|e| format!("The saved entries could not be read. {e}"))?;
-    let text = from_units(&bytes).ok_or("The saved entries are damaged.")?;
+    let bytes = fs::read(file)
+        .map_err(|e| format!("{} {e}", t!("The saved entries could not be read.")))?;
+    let text = from_units(&bytes).ok_or(t!("The saved entries are damaged."))?;
     keys::restore(&text)
 }
 
@@ -386,7 +388,7 @@ const HELD_SDDL: &str = "D:P(A;;FA;;;BA)(A;;FA;;;SY)";
 
 fn hold_above(path: &Path) -> Done<Held> {
     static COUNT: AtomicU32 = AtomicU32::new(0);
-    let failed = "The folder it is in cannot be held in place";
+    let failed = t!("The folder it is in cannot be held in place");
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
     let name = format!("~taskcontrol-{}-{count}.tmp", std::process::id());
     let file = path.parent().ok_or(failed)?.join(name);
@@ -725,7 +727,8 @@ impl IFileOperationProgressSink_Impl for OnlyToBin_Impl {
 
 /// Writes it as `reg.exe` wants it, and reads it back.
 pub(super) fn write_new(file: &Path, text: &str) -> Done {
-    let failed = |e: std::io::Error| format!("The registry entries could not be saved. {e}");
+    let failed =
+        |e: std::io::Error| format!("{} {e}", t!("The registry entries could not be saved."));
     let units = std::iter::once(0xfeff).chain(text.encode_utf16());
     let bytes: Vec<u8> = units.flat_map(u16::to_le_bytes).collect();
     let mut f = OpenOptions::new();
@@ -734,7 +737,7 @@ pub(super) fn write_new(file: &Path, text: &str) -> Done {
     f.sync_all().map_err(failed)?;
     drop(f);
     if fs::read(file).map_err(failed)? != bytes {
-        return Err("The registry entries could not be saved: the file is not right".into());
+        return Err(t!("The registry entries could not be saved: the file is not right").into());
     }
     Ok(())
 }

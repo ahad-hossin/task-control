@@ -30,6 +30,7 @@ use super::command::Env;
 use super::guard::{packages, uninstaller_gone};
 use super::{keys, list, remove, App, Hive, How, Origin, What};
 use crate::apps;
+use crate::lang;
 use crate::launch::{self, Found};
 use crate::model::ProcKey;
 use crate::reg::{self, Root};
@@ -94,7 +95,7 @@ impl Desk {
         });
         token
             .map(Some)
-            .ok_or("The user of this desktop could not be asked".into())
+            .ok_or(t!("The user of this desktop could not be asked").into())
     }
 }
 
@@ -306,7 +307,7 @@ fn remove_package(name: &str) -> i32 {
 fn helper(job: &[&str]) -> Result<Found, String> {
     let path = std::env::current_exe().map_err(|e| e.to_string())?;
     let path = path.into_os_string().into_string();
-    let path = path.map_err(|_| "Our own path is not usable")?;
+    let path = path.map_err(|_| t!("Our own path is not usable"))?;
     let line = format!("\"{path}\" {}", own_args(job).join(" "));
     Ok(Found {
         path,
@@ -439,25 +440,25 @@ pub fn uninstall(desk: &Desk, app: &App, stop: &AtomicBool) -> Result<Ended, Str
         How::Command(command) => start_helper(desk, &[RUN, from, &hex(command)])?,
         How::Msi(code) => {
             if !is_guid(code) {
-                return Err("Its entry is damaged".into());
+                return Err(t!("Its entry is damaged").into());
             }
             let msi = format!(
-                r#""{}\System32\msiexec.exe" /x {code}"#,
+                r#""{}\System32\msiexec.exe" /x {code}"#, // lang: no
                 apps::windows_dir()
             );
             // Its service asks for rights by itself.
             start_helper(desk, &[RUN, "u", &hex(&msi)])?
         }
         How::Package(name) => start_helper(desk, &[PACKAGE, &hex(name)])?,
-        How::Missing => return Err("Its uninstaller is gone".into()),
-        How::Refused(why) => return Err((*why).into()),
+        How::Missing => return Err(t!("Its uninstaller is gone").into()),
+        How::Refused(why) => return Err(lang::get(why).into()),
     };
     // So that the first window of the uninstaller, or Windows' question, comes to the front.
     // SAFETY: plain call; without it that only blinks in the taskbar.
     let _ = unsafe { AllowSetForegroundWindow(pid) };
 
     let mut folders = vec![
-        lower(&PathBuf::from(apps::windows_dir()).join("Temp")),
+        lower(&PathBuf::from(apps::windows_dir()).join("Temp")), // lang: no
         lower(&std::env::temp_dir()),
     ];
     folders.extend(temp_of(desk).map(|t| lower(&t)));
@@ -523,7 +524,7 @@ pub(super) fn is_guid(text: &str) -> bool {
 fn temp_of(desk: &Desk) -> Option<PathBuf> {
     let key = format!(r"{}\Volatile Environment", desk.sid);
     let local = reg::text(Root::Users, &key, "LOCALAPPDATA").ok()??;
-    Some(Path::new(&local).join("Temp"))
+    Some(Path::new(&local).join("Temp")) // lang: no
 }
 
 // ---- The result ----
@@ -538,7 +539,7 @@ fn is_listed(desk: &Desk, app: &App) -> Result<bool, String> {
         return reg::exists(root, &key).map_err(|e| e.message());
     }
     let How::Package(name) = &app.how else {
-        return Err("Its entry is damaged".into());
+        return Err(t!("Its entry is damaged").into());
     };
     let find = || -> windows::core::Result<bool> {
         let all = packages()?.FindPackagesByUserSecurityId(&HSTRING::from(&desk.sid))?;
@@ -634,18 +635,32 @@ fn judge(name: &str, there: bool, waits: bool, ended: Ended) -> Verdict {
     let error = if started { code } else { code & 0xffff };
     let cancelled = ended.stopped || matches!(error, 1602) || error == ERROR_CANCELLED.0;
     let why = match error {
-        _ if ended.stopped => format!("{name} is still installed."),
-        _ if cancelled => "It was cancelled.".into(),
-        1618 => "Another installation is running. Try again when that is through.".into(),
-        1605 | 1612 => "Windows Installer cannot find what it needs.".into(),
-        _ if !started => format!("The uninstaller of {name} could not be started."),
-        0 => format!("{name} is still installed. Its uninstaller ended without a word."),
-        3010 | 1641 => format!("{name} is still installed. Restart the PC and look again."),
+        _ if ended.stopped => tf!("{app} is still installed.", app = name),
+        _ if cancelled => t!("It was cancelled.").into(),
+        1618 => t!("Another installation is running. Try again when that is through.").into(),
+        1605 | 1612 => t!("Windows Installer cannot find what it needs.").into(),
+        _ if !started => tf!("The uninstaller of {app} could not be started.", app = name),
+        0 => tf!(
+            "{app} is still installed. Its uninstaller ended without a word.",
+            app = name
+        ),
+        3010 | 1641 => tf!(
+            "{app} is still installed. Restart the PC and look again.",
+            app = name
+        ),
         // An error of Windows, which is known by its other form.
         code if code > 0xffff => {
-            format!("{name} is still installed. Its uninstaller ended with code 0x{code:08X}.")
+            tf!(
+                "{app} is still installed. Its uninstaller ended with code {code}.",
+                app = name,
+                code = format!("0x{code:08X}")
+            )
         }
-        code => format!("{name} is still installed. Its uninstaller ended with code {code}."),
+        code => tf!(
+            "{app} is still installed. Its uninstaller ended with code {code}.",
+            app = name,
+            code = code
+        ),
     };
     Verdict::Still { why, cancelled }
 }

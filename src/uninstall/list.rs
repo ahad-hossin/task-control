@@ -25,10 +25,11 @@ const NAME: usize = 200;
 /// Longer commands are not run: what starts them takes less than 8,191 characters.
 const COMMAND: usize = 7_000;
 
-const NO_REMOVE: &str = "Its maker does not allow this";
-pub(super) const NO_COMMAND: &str = "Its entry names no uninstaller";
-const TOO_LONG: &str = "Its uninstall command is too long";
-const NETWORK: &str = "Its uninstaller is on the network";
+// `How::Refused` is told apart by its English, and shown by `lang::get`.
+const NO_REMOVE: &str = n!("Its maker does not allow this");
+pub(super) const NO_COMMAND: &str = n!("Its entry names no uninstaller");
+const TOO_LONG: &str = n!("Its uninstall command is too long");
+const NETWORK: &str = n!("Its uninstaller is on the network");
 
 /// An entry as the registry has it.
 #[derive(Default)]
@@ -98,7 +99,7 @@ fn read(root: Root, key: &str) -> Raw {
     }
     Raw {
         name,
-        publisher: text("Publisher"),
+        publisher: text("Publisher"), // lang: no
         version: text("DisplayVersion"),
         size_kb: number("EstimatedSize"),
         date: text("InstallDate"),
@@ -296,7 +297,7 @@ fn passing(path: &Path) -> bool {
     let parts = [
         r"\temp",
         r"\package cache",
-        r"\installshield installation information",
+        r"\installshield installation information", // lang: no
     ];
     parts
         .iter()

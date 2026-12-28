@@ -17,12 +17,13 @@ use windows::Win32::System::Registry::{
 };
 
 use super::{Hive, What};
+use crate::lang;
 use crate::single::wide;
 
 /// More than this is not backed up, and so not removed.
 const MOST: usize = 50 << 20;
-const LINK: &str = "It has a link to another place in it";
-const ODD: &str = "It has a name that cannot be saved";
+const LINK: &str = n!("It has a link to another place in it");
+const ODD: &str = n!("It has a name that cannot be saved");
 const DELETE: REG_SAM_FLAGS = REG_SAM_FLAGS(0x1_0000);
 /// These are reached as Windows gives them; the last of them is a link by design.
 const MACHINE: [&str; 2] = ["SOFTWARE", r"SYSTEM\CurrentControlSet\Services"];
@@ -99,11 +100,11 @@ fn open(hive: &Hive, path: &str, rights: REG_SAM_FLAGS) -> Done<Option<Key>> {
         Hive::Machine => MACHINE
             .iter()
             .find_map(|m| Some((HKEY_LOCAL_MACHINE, *m, below(path, m)?)))
-            .ok_or("This part of the registry is not looked at")?,
+            .ok_or(t!("This part of the registry is not looked at"))?,
         Hive::User(sid) => (HKEY_USERS, sid.as_str(), path),
     };
     if rest.is_empty() || !is_plain(path) {
-        return Err(ODD.into());
+        return Err(lang::get(ODD).into());
     }
     let Some(mut key) = step(root, first, KEY_READ, false)? else {
         return Ok(None);
@@ -119,7 +120,7 @@ fn open(hive: &Hive, path: &str, rights: REG_SAM_FLAGS) -> Done<Option<Key>> {
             return Ok(None);
         };
         if is_link(*next) {
-            return Err(LINK.into());
+            return Err(lang::get(LINK).into());
         }
         key = next;
     }
@@ -158,7 +159,7 @@ fn names(key: HKEY) -> Done<Vec<String>> {
         } {
             ERROR_SUCCESS => {
                 let name = String::from_utf16(&buf[..len as usize]).ok();
-                names.push(name.filter(|n| is_name(n)).ok_or(ODD)?);
+                names.push(name.filter(|n| is_name(n)).ok_or_else(|| lang::get(ODD))?);
             }
             ERROR_NO_MORE_ITEMS => return Ok(names),
             e => return Err(plain(e.into())),
@@ -188,16 +189,16 @@ fn values(key: HKEY, room: &mut usize) -> Done<Vec<(String, u32, Vec<u8>)>> {
         match e {
             ERROR_SUCCESS => {
                 let name = String::from_utf16(&buf[..len as usize]).ok();
-                let name = name.filter(|n| is_name(n)).ok_or(ODD)?;
+                let name = name.filter(|n| is_name(n)).ok_or_else(|| lang::get(ODD))?;
                 *room = room
                     .checked_sub(size as usize + name.len() + 64)
-                    .ok_or("It is too large to be saved first")?;
+                    .ok_or_else(|| t!("It is too large to be saved first"))?;
                 all.push((name, kind, data[..size as usize].to_vec()));
             }
             ERROR_MORE_DATA if size as usize <= MOST => {
                 data = vec![0; (size as usize).max(data.len() * 2)];
             }
-            ERROR_MORE_DATA => return Err("It is too large to be saved first".into()),
+            ERROR_MORE_DATA => return Err(t!("It is too large to be saved first").into()),
             ERROR_NO_MORE_ITEMS => return Ok(all),
             e => return Err(plain(e.into())),
         }
@@ -210,13 +211,13 @@ fn node(key: HKEY, path: &str, room: &mut usize) -> Done<Node> {
     for name in names(key)? {
         *room = room
             .checked_sub(path.len() + 64)
-            .ok_or("It is too large to be saved first")?;
+            .ok_or_else(|| t!("It is too large to be saved first"))?;
         // One that is gone by now needs no saving.
         let Some(next) = step(key, &name, KEY_READ, true)? else {
             continue;
         };
         if is_link(*next) {
-            return Err(LINK.into());
+            return Err(lang::get(LINK).into());
         }
         keys.push(node(*next, &format!(r"{path}\{name}"), room)?);
     }
@@ -290,13 +291,14 @@ pub(super) fn delete_value(hive: &Hive, path: &str, name: &str) -> Done {
 
 // ---- The file ----
 
+// lang: no
 const HEAD: &str = "Windows Registry Editor Version 5.00";
 const NOTE: &str = "; Removed by Task Control with ";
 
 /// What `reg.exe import` reads, with the name of the app in the first comment. `parts`: of `part`.
 pub(super) fn file(app: &str, parts: &[String]) -> Done<String> {
     if parts.iter().map(String::len).sum::<usize>() > MOST * 4 {
-        return Err("It is too large to be saved first".into());
+        return Err(t!("It is too large to be saved first").into());
     }
     let app: String = app.chars().filter(|c| !c.is_control()).collect();
     Ok(format!("{HEAD}\r\n\r\n{NOTE}{app}\r\n{}", parts.concat()))
@@ -313,7 +315,7 @@ pub(super) fn part(what: &What) -> Done<String> {
         }
         What::Value(hive, path, name) => {
             if !is_name(name) {
-                return Err(ODD.into());
+                return Err(lang::get(ODD).into());
             }
             if let Some((kind, data)) = read_value(hive, path, name)? {
                 write_head(&mut out, hive, path);
@@ -341,14 +343,14 @@ pub(super) fn saved_app(text: &str) -> Option<&str> {
 
 pub(super) fn service_key(id: &str) -> Done<String> {
     if id.is_empty() || id.contains('\\') || !is_name(id) {
-        return Err(ODD.into());
+        return Err(lang::get(ODD).into());
     }
     Ok(format!(r"{}\{id}", MACHINE[1]))
 }
 
 /// Set on a service that is deleted as soon as nobody has it open any more, or with the restart.
 const DELETED: &str = "DeleteFlag";
-pub(super) const RESTART: &str = "Windows removes it with the next restart";
+pub(super) const RESTART: &str = n!("Windows removes it with the next restart");
 
 /// Whether the key is that of a service which only waits for its end.
 pub(super) fn is_deleted(hive: &Hive, path: &str) -> Done<bool> {
@@ -361,8 +363,8 @@ type Saved = Vec<(Hive, String, Vec<(String, u32, Vec<u8>)>)>;
 
 /// Reads what `file` wrote, and nothing else.
 fn parse(text: &str) -> Done<Saved> {
-    const BAD: &str = "The saved entries are damaged";
-    let text = text.strip_prefix(HEAD).ok_or(BAD)?;
+    let bad = t!("The saved entries are damaged");
+    let text = text.strip_prefix(HEAD).ok_or(bad)?;
     let mut all = Saved::new();
     // A long value goes on in the next line.
     for line in text.replace(",\\\r\n  ", ",").split("\r\n") {
@@ -370,28 +372,28 @@ fn parse(text: &str) -> Done<Saved> {
             continue;
         }
         if let Some(key) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            let (hive, path) = match key.split_once('\\').ok_or(BAD)? {
+            let (hive, path) = match key.split_once('\\').ok_or(bad)? {
                 ("HKEY_LOCAL_MACHINE", path) => (Hive::Machine, path),
                 ("HKEY_USERS", rest) => {
-                    let (sid, path) = rest.split_once('\\').ok_or(BAD)?;
+                    let (sid, path) = rest.split_once('\\').ok_or(bad)?;
                     (Hive::User(sid.into()), path)
                 }
-                _ => return Err(BAD.into()),
+                _ => return Err(bad.into()),
             };
             all.push((hive, path.into(), Vec::new()));
             continue;
         }
         let (name, value) = match line.strip_prefix('@') {
             Some(rest) => (String::new(), rest),
-            None => unquote(line).ok_or(BAD)?,
+            None => unquote(line).ok_or(bad)?,
         };
         let value = value.strip_prefix("=hex(").and_then(|v| v.split_once("):"));
-        let (kind, data) = value.ok_or(BAD)?;
-        let kind = u32::from_str_radix(kind, 16).map_err(|_| BAD)?;
+        let (kind, data) = value.ok_or(bad)?;
+        let kind = u32::from_str_radix(kind, 16).map_err(|_| bad)?;
         let bytes = data.split(',').filter(|b| !b.is_empty());
         let data: Result<_, _> = bytes.map(|b| u8::from_str_radix(b, 16)).collect();
-        let (.., values) = all.last_mut().ok_or(BAD)?;
-        values.push((name, kind, data.map_err(|_| BAD)?));
+        let (.., values) = all.last_mut().ok_or(bad)?;
+        values.push((name, kind, data.map_err(|_| bad)?));
     }
     Ok(all)
 }
@@ -418,7 +420,7 @@ pub(super) fn restore(text: &str) -> Done {
     for (hive, path, _) in &all {
         // What is written to such a one goes with it.
         if *hive == Hive::Machine && below(path, MACHINE[1]).is_some() && is_deleted(hive, path)? {
-            return Err("A service in it is not gone yet. Restart the PC first".into());
+            return Err(t!("A service in it is not gone yet. Restart the PC first").into());
         }
     }
     for (hive, path, values) in all {
@@ -446,14 +448,15 @@ fn make(hive: &Hive, path: &str) -> Done<Key> {
     if let Some(key) = open(hive, path, rights)? {
         return Ok(key);
     }
-    let (above, name) = path.rsplit_once('\\').ok_or(ODD)?;
+    let (above, name) = path.rsplit_once('\\').ok_or_else(|| lang::get(ODD))?;
     let above = match hive {
         Hive::Machine if MACHINE.iter().any(|m| m.eq_ignore_ascii_case(above)) => {
-            step(HKEY_LOCAL_MACHINE, above, KEY_READ, false)?.ok_or(ODD)?
+            step(HKEY_LOCAL_MACHINE, above, KEY_READ, false)?.ok_or_else(|| lang::get(ODD))?
         }
         Hive::User(sid) if !above.contains('\\') => {
             // The first key of a hive is there, or the user is not signed in.
-            open(hive, above, KEY_READ)?.ok_or(format!("The user {sid} is not signed in"))?
+            open(hive, above, KEY_READ)?
+                .ok_or_else(|| tf!("The user {user} is not signed in", user = sid))?
         }
         _ => make(hive, above)?,
     };
@@ -483,7 +486,7 @@ fn create(above: HKEY, name: &str, rights: REG_SAM_FLAGS) -> Done<Key> {
         Owned::new(key)
     };
     if how != REG_CREATED_NEW_KEY {
-        return Err(LINK.into());
+        return Err(lang::get(LINK).into());
     }
     Ok(key)
 }

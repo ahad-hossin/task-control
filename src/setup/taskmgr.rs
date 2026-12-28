@@ -28,6 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{image, installed, is_exe, name, plain, start_by_task, tell, EXE, RESTORE, STATE_KEY};
+use crate::lang;
 use crate::recorder::{Notice, Shared};
 use crate::reg::{self, Root::Machine};
 use crate::single::{self, wide, SHOW_EVENT};
@@ -48,29 +49,33 @@ impl Redirect {
     pub fn note(&self) -> &'static str {
         match self {
             Redirect::Off => {
-                "Antivirus programs may report this setting. The shortcut of Task Control works \
-                 without it."
+                t!(
+                    "Antivirus programs may report this setting. The shortcut of Task Control works \
+                     without it."
+                )
             }
-            Redirect::On => "Task Control opens in place of Task Manager while it runs.",
-            Redirect::NotInstalled => "Install Task Control to use this.",
+            Redirect::On => t!("Task Control opens in place of Task Manager while it runs."),
+            Redirect::NotInstalled => t!("Install Task Control to use this."),
             Redirect::Other => {
-                "Another program has changed how Task Manager opens. Task Control leaves that as \
-                 it is."
+                t!(
+                    "Another program has changed how Task Manager opens. Task Control leaves that as \
+                     it is."
+                )
             }
         }
     }
 }
 
-const PLACE: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options";
+const PLACE: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"; // lang: no
 /// The file name that Windows looks up. Tests have their own, never the real one.
 const TARGET: &str = if cfg!(test) {
     "taskcontrol-test-taskmgr.exe"
 } else {
     "taskmgr.exe"
 };
-const DEBUGGER: &str = "Debugger";
+const DEBUGGER: &str = "Debugger"; // lang: no
 /// In `STATE_KEY`: what the user chose, as the numbers below.
-const STORED: &str = "Redirect";
+const STORED: &str = "Redirect"; // lang: no
 const OFF: u32 = 0;
 const ON: u32 = 1;
 /// Someone took our key away while we ran. Off, and said once at the next start.
@@ -88,7 +93,7 @@ fn key() -> String {
 }
 
 fn debugger() -> String {
-    format!("\"{EXE}\" --taskmgr")
+    format!("\"{EXE}\" --taskmgr") // lang: no
 }
 
 /// Exactly what we write, in any case. Anything else may be meant by someone.
@@ -137,11 +142,11 @@ fn look() -> Result<Key> {
 }
 
 fn on() -> Result<()> {
-    const OTHER: &str = "Another program has changed how Task Manager opens";
+    const OTHER: &str = n!("Another program has changed how Task Manager opens");
     let key = key();
     match look()? {
         Key::Shared => return Ok(()),
-        Key::Other => return fail(OTHER),
+        Key::Other => return fail(lang::get(OTHER)),
         // Made again, so that it is volatile whoever made it.
         // shortcut: what another program writes between the look and this is lost, a moment of
         // microseconds; rename it away first, as `block.rs` does, if that is ever seen.
@@ -149,13 +154,13 @@ fn on() -> Result<()> {
         Key::None => {}
     }
     if !reg::create(Machine, &key, true)? {
-        return fail(OTHER); // made by another program just now
+        return fail(lang::get(OTHER)); // made by another program just now
     }
     reg::set_text(Machine, &key, DEBUGGER, &debugger())?;
     // Users must not be able to change what starts in place of Task Manager.
     if look()? != Key::Ours || !reg::is_protected(&key)? {
         let _ = off();
-        return fail("Windows did not keep the setting");
+        return fail(t!("Windows did not keep the setting"));
     }
     Ok(())
 }
@@ -230,7 +235,7 @@ pub fn started(shared: &Arc<Shared>) {
     }
     let say = |text: String| {
         shared.notify(Notice::Say {
-            title: "Task Manager".into(),
+            title: t!("Task Manager").into(), // lang: max 63
             text,
             warning: true,
         })
@@ -239,15 +244,17 @@ pub fn started(shared: &Arc<Shared>) {
         Ok(Some(ON)) => match on() {
             Ok(()) => MADE.store(true, Relaxed),
             Err(e) => say(format!(
-                "Task Control does not open in place of Task Manager. {}",
+                "{} {}",
+                t!("Task Control does not open in place of Task Manager."),
                 plain(e)
             )),
         },
         Ok(Some(TAKEN)) => {
             let _ = store(OFF);
-            say("Another program switched off \"Replace Task Manager\". \
-                 You can switch it on again in Settings."
-                .into());
+            // lang: max 255
+            say(t!("Another program switched off \"Replace Task Manager\". \
+                 You can switch it on again in Settings.")
+            .into());
         }
         _ => {}
     }
@@ -335,9 +342,10 @@ pub fn answer_redirect() -> i32 {
         }
         Err(e) => {
             let text = format!(
-                "Windows Task Manager could not be opened. {}\n\n\
-                 If it never opens, open this file to get it back:\n{RESTORE}",
-                plain(e)
+                "{} {}\n\n{}\n{RESTORE}",
+                t!("Windows Task Manager could not be opened."),
+                plain(e),
+                t!("If it never opens, open this file to get it back:")
             );
             tell(cfg!(test), false, &text);
             1
