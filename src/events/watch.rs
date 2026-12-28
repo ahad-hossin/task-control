@@ -29,6 +29,7 @@ use windows::Win32::System::Threading::{
 };
 
 use super::{browsers, consent, store, system, winlog, Event, Kind, Who};
+use crate::alerts;
 use crate::recorder::{join_within, Reply, Shared};
 
 /// Everything is armed and scanned again this often: new browser profiles, and what failed.
@@ -600,6 +601,7 @@ impl Run {
             if !evs.is_empty() {
                 // It is stored, whether or not it can be counted.
                 let _ = store::refresh(&shared, conn);
+                alerts::on_events(&shared, conn, &evs);
             }
             Ok(())
         })

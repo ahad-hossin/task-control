@@ -21,6 +21,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::ai;
+use crate::alerts;
 use crate::apps::{self, Registry};
 use crate::block;
 use crate::control;
@@ -172,6 +173,7 @@ pub struct Shared {
     /// The same for the alerts of Task Control itself.
     pub alerts_waiting: AtomicU32,
     pub alerts_gen: AtomicU32,
+    pub alerts: alerts::State,
     /// How AI access is doing. Set by `ai::follow` and its thread, which then raise `flags_gen`.
     pub ai_access: Mutex<ai::Access>,
     pub cpu_temp: Mutex<sensors::pawnio::State>,
@@ -224,6 +226,7 @@ impl Shared {
             flags_gen: AtomicU32::new(0),
             alerts_waiting: AtomicU32::new(0),
             alerts_gen: AtomicU32::new(0),
+            alerts: alerts::State::default(),
             ai_access: Mutex::default(),
             cpu_temp: Mutex::default(),
             settings: Mutex::default(),
@@ -849,9 +852,11 @@ impl Writer {
             all.map(|a| first_seen(a, &reg)).collect()
         };
         let known = lock(&self.shared.live).details.devices.clone();
-        let Store::Ready(db) = &self.store else {
+        let Store::Ready(db) = &mut self.store else {
             return false;
         };
+        // Without them there are only no alerts.
+        let _ = alerts::adopt(&self.shared, db.conn());
         let now = unix_now();
         for (id, path, first) in apps.iter().filter(|a| a.0 > from) {
             let first = if *first == 0 { now } else { *first };

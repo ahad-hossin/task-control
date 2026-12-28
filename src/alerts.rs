@@ -3,12 +3,53 @@
 //!
 //! The events are the diary, this is the short list. Nothing here acts: the page "Alerts" asks,
 //! and what the user chooses goes through `control` like every other action.
+//!
+//! - `watch` is the sampler's part: it adds up a minute, keeps who works in what, and finds windows
+//!   that hang. It asks `rules`, which decide on numbers alone.
+//! - `news` turns events, new startup items and the free space of the drives into alerts.
+//! - `store` has the table, with everything about "again", "remembered" and "not too many".
+//! - `text` is what the user reads.
 
-use std::sync::Arc;
+mod hang;
+mod news;
+mod rules;
+mod store;
+#[cfg(test)]
+mod tests;
+mod text;
+mod watch;
+
+use std::collections::HashMap;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::ai::FlagState;
 use crate::ai::Level;
-use crate::recorder::Shared;
+use crate::recorder::{Reply, Shared};
+
+pub(crate) use news::{on_events, space};
+pub(crate) use store::adopt;
+pub(crate) use watch::{Now, Watch};
+
+/// The setting that is "0" when a new alert is not to be told in the tray.
+pub const NOTICES: &str = "alert_notices";
+
+const DAY: i64 = 86_400;
+
+/// What the threads tell each other. In `Shared::alerts`.
+#[derive(Default)]
+pub struct State {
+    /// When each app was last in front, in Unix seconds. Of this run.
+    front: Mutex<HashMap<u32, i64>>,
+    /// The last notice in the tray.
+    told: Mutex<Option<Instant>>,
+}
+
+fn unix_now() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
 
 /// The numbers are stored and never change.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -53,7 +94,7 @@ impl Cause {
 }
 
 /// What can be offered, the recommended one first. All but the last three go through
-/// `actions::Flow` with its questions and guards.
+/// `actions::Flow` with its questions and guards. The numbers are stored and never change.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Act {
     End,
@@ -74,6 +115,23 @@ pub enum Act {
     Normal,
 }
 
+impl Act {
+    /// In the order of their numbers, which begin at 0 and have no gaps.
+    pub const ALL: [Act; 11] = [
+        Act::End,
+        Act::Restart,
+        Act::Open,
+        Act::LowerPriority,
+        Act::Disable,
+        Act::Block,
+        Act::SetLimit,
+        Act::Storage,
+        Act::Details,
+        Act::Later,
+        Act::Normal,
+    ];
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Alert {
     pub id: i64,
@@ -91,7 +149,9 @@ pub struct Alert {
     /// It goes on now. False once it is over by itself.
     pub live: bool,
     /// What was measured, for the sentence: now, and what is usual for it. In the unit of the
-    /// cause: 0.01% of the PC, KB, KB/s, 0.1 °C.
+    /// cause: 0.01% of the PC, KB, KB/s, 0.1 °C. `usual` is the most there was in 14 days, but:
+    /// memory: before it began to grow, `None` when the PC is out of memory; a disk that is full:
+    /// its size; heat: the limit.
     pub value: Option<u64>,
     pub usual: Option<u64>,
     /// Further facts, name and text, cleaned and ready to be shown.
@@ -101,32 +161,29 @@ pub struct Alert {
     pub done: Option<Act>,
 }
 
-impl Alert {
-    /// One sentence that says what happened: "Photo Editor crashed 3 times today".
-    pub fn title(&self) -> String {
-        todo!("engine")
-    }
-
-    /// Why this is told, and what it means for the user, in one or two plain sentences.
-    pub fn why(&self) -> String {
-        todo!("engine")
-    }
-
-    /// What can be done about it now, the recommended one first.
-    pub fn acts(&self) -> Vec<Act> {
-        todo!("engine")
-    }
-}
-
 /// Those that wait first, then those put aside, then what is decided; the newest first in each.
-pub fn list(_db: &rusqlite::Connection) -> rusqlite::Result<Vec<Alert>> {
-    todo!("engine")
+pub fn list(db: &rusqlite::Connection) -> rusqlite::Result<Vec<Alert>> {
+    store::list(db, unix_now())
 }
 
 /// Stores what the user decided. `Kept` means "It is normal". `Shared::alerts_gen` goes up once
 /// it is stored.
-pub fn decide(_shared: &Arc<Shared>, _id: i64, _state: FlagState, _done: Option<Act>) {
-    todo!("engine")
+pub fn decide(shared: &Arc<Shared>, id: i64, state: FlagState, done: Option<Act>) {
+    let to = shared.clone();
+    shared.write_db(Box::new(move |db| {
+        store::decide(db.conn(), id, state, done, unix_now())?;
+        refresh(&to, db.conn())?;
+        Ok(Reply::Done)
+    }));
+}
+
+/// Counts what waits and says that alerts have changed. For the writer thread, after every change.
+fn refresh(shared: &Shared, db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    shared
+        .alerts_waiting
+        .store(store::count_waiting(db)?, Relaxed);
+    shared.alerts_gen.fetch_add(1, Relaxed);
+    Ok(())
 }
 
 /// What is watched and since when, and what happened lately, for the page when nothing waits.
@@ -143,6 +200,6 @@ pub struct Quiet {
     pub decided: u32,
 }
 
-pub fn quiet(_db: &rusqlite::Connection) -> rusqlite::Result<Quiet> {
-    todo!("engine")
+pub fn quiet(db: &rusqlite::Connection) -> rusqlite::Result<Quiet> {
+    store::quiet(db, unix_now())
 }

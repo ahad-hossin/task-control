@@ -32,7 +32,7 @@ use crate::ui::graph::Pt;
 
 const FILE: &str = "history.db";
 const APP_ID: i64 = 0x5443_4C31;
-const VERSION: i64 = 4;
+const VERSION: i64 = 5;
 /// Tables and indexes that version 1 made and each later one added. A file of ours must have those of its version.
 const OBJECTS: [&[&str]; VERSION as usize] = [
     &[
@@ -51,6 +51,7 @@ const OBJECTS: [&[&str]; VERSION as usize] = [
     ],
     &["s1_dev", "m1_dev", "m5_dev"],
     &["ai_client", "ai_log", "flag", "flag_state", "flag_key"],
+    &["alert", "alert_key"],
 ];
 /// System columns of version 1, and those that version 2 added. `SYS_COLS` is what there is now.
 const COLS_1: [&str; 23] = [
@@ -345,6 +346,18 @@ fn migrate(conn: &Connection, from: i64) -> Result<()> {
                  verb INTEGER);
              CREATE INDEX flag_state ON flag(state);
              CREATE INDEX flag_key ON flag(kind,key);",
+        )?;
+    }
+    if from < 5 {
+        // See `alerts`. cause, level, state and done are enums there and in `ai`. key: what makes two the
+        // same, as the path. facts: lines 'Name: text'. first, last, decided: Unix seconds.
+        tx.execute_batch(
+            "CREATE TABLE alert(id INTEGER PRIMARY KEY, cause INTEGER NOT NULL, key TEXT NOT NULL,
+                 level INTEGER NOT NULL, app INTEGER, event INTEGER, name TEXT NOT NULL, path TEXT,
+                 sha256 BLOB, first INTEGER NOT NULL, last INTEGER NOT NULL, count INTEGER NOT NULL,
+                 live INTEGER NOT NULL, value INTEGER, usual INTEGER, facts TEXT NOT NULL,
+                 state INTEGER NOT NULL, decided INTEGER, done INTEGER);
+             CREATE INDEX alert_key ON alert(cause,key);",
         )?;
     }
     tx.execute_batch(&format!("PRAGMA user_version={VERSION}"))?;
@@ -2810,7 +2823,8 @@ mod tests {
         db.set_setting("theme", "dark").unwrap();
         db.conn
             .execute_batch(
-                "DROP TABLE ai_client; DROP TABLE ai_log; DROP TABLE flag; PRAGMA user_version=3",
+                "DROP TABLE ai_client; DROP TABLE ai_log; DROP TABLE flag; DROP TABLE alert;
+                 PRAGMA user_version=3",
             )
             .unwrap();
         db.close_clean();
@@ -2822,6 +2836,43 @@ mod tests {
         assert_eq!(db.get_setting("theme").unwrap().as_deref(), Some("dark"));
         let new = Temp::new("version-3-new");
         assert_eq!(objects(&db), objects(&new.open().0));
+    }
+
+    #[test]
+    fn a_version_4_file_gets_the_alerts_and_keeps_everything() {
+        let tmp = Temp::new("version-4");
+        let (mut db, _) = tmp.open();
+        db.insert_app(7, r"C:\a.exe", 5).unwrap();
+        db.set_setting("theme", "dark").unwrap();
+        db.write_rows(Level::S1, &[s1(600, 1), s1(601, 2)]).unwrap();
+        db.conn
+            .execute_batch(
+                "INSERT INTO event VALUES(3,600,600,18,7,'k','a.exe','',2,0);
+                 INSERT INTO flag(client,made,kind,key,about,subject,level,reason,evidence,suggest,state)
+                 VALUES(1,600,0,'k','7','a',0,'r','',0,2);
+                 DROP TABLE alert; PRAGMA user_version=4",
+            )
+            .unwrap();
+        // As after a crash of the PC: the file was not closed.
+        drop(db);
+        let before = contents(&tmp.file());
+
+        let (mut db, outcome) = tmp.open();
+        assert_eq!(outcome, OpenOutcome::Opened);
+        assert_eq!(version_of(&tmp.file()), VERSION);
+        assert_eq!(version_of(&backup_path(&tmp.file(), 4, "bak")), 4);
+        assert!(contents(&tmp.file()) == before);
+        let kept =
+            "SELECT (SELECT count(*) FROM event) + (SELECT count(*) FROM flag WHERE state=2)";
+        assert_eq!(one::<i64>(&db, kept), 2);
+        let new = Temp::new("version-4-new");
+        assert_eq!(objects(&db), objects(&new.open().0));
+        // It records on, and opens again.
+        db.write_rows(Level::S1, &[s1(602, 3)]).unwrap();
+        db.close_clean();
+        let (db, outcome) = tmp.open();
+        assert_eq!(outcome, OpenOutcome::Opened);
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM s1"), 3);
     }
 
     #[test]
