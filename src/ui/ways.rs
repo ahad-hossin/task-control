@@ -6,6 +6,7 @@
 
 use std::mem::take;
 
+use crate::lang;
 use crate::model::{Level, Measure, Row, S_NET_RX, S_NET_TX};
 use crate::recorder::Reply;
 use crate::ui::fmt;
@@ -18,7 +19,7 @@ use crate::ui::theme::{Color, Theme};
 use crate::ui::timebar::{point_at, Range};
 
 /// In the order of `split`.
-pub const NAMES: [&str; 2] = ["Sent", "Received"];
+pub const NAMES: [&str; 2] = [n!("Sent"), n!("Received")];
 
 #[derive(Default)]
 pub struct State {
@@ -176,7 +177,7 @@ pub fn lines(m: &Monitor, t: i64) -> Vec<(&'static str, String)> {
     let track = &m.ways.track;
     let at = |i: usize| point_at(&track.pts[i], track.step, t);
     let all = NAMES.into_iter().enumerate();
-    all.filter_map(|(i, name)| Some((name, fmt::rate(at(i)?.avg.round() as u64))))
+    all.filter_map(|(i, name)| Some((lang::get(name), fmt::rate(at(i)?.avg.round() as u64))))
         .collect()
 }
 

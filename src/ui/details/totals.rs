@@ -51,20 +51,22 @@ impl super::Card for Card {
         };
         let mut all = vec![
             // Counted in steps of 5 minutes.
-            ("Time running", format!("~{}", time(t.secs))),
-            ("CPU time", time(cpu)),
-            ("Received", fmt::bytes(t.rx)),
-            ("Sent", fmt::bytes(t.tx)),
+            (t!("Time running"), format!("~{}", time(t.secs))),
+            (t!("CPU time"), time(cpu)),
+            (t!("Received"), fmt::bytes(t.rx)),
+            (t!("Sent"), fmt::bytes(t.tx)),
         ];
-        let mut since = format!("Since {}.", fmt::axis_time(t.since, i64::MAX));
+        let time = fmt::axis_time(t.since, i64::MAX);
+        let mut since = tf!("Since {time}.", time = time);
         if t.energy > 0 {
-            all.push(("Energy", cost::kwh(t.energy)));
+            all.push((t!("Energy"), cost::kwh(t.energy)));
             if let Some(price) = &self.price {
-                since = format!("{since} The energy cost about {}.", price.of(t.energy));
+                let cost = tf!("The energy cost about {price}.", price = price.of(t.energy));
+                since = format!("{since} {cost}");
             }
         }
         vec![
-            Part::Head("In total".into(), None),
+            Part::Head(t!("In total").into(), None),
             Part::Numbers(all),
             Part::Words(since, true),
         ]

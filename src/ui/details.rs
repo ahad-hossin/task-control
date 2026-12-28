@@ -35,6 +35,7 @@ use crate::control::{self, guard_of, Guard, Job, Look as FileLook, RuleKind, Sta
 use crate::db::Db;
 use crate::dump::{self, Status};
 use crate::facts::{More, Sign};
+use crate::lang;
 use crate::model::*;
 use crate::pack;
 use crate::recorder::{lock, DeviceInfo, Reply, Shared, DEV_DISK};
@@ -132,7 +133,7 @@ macro_rules! seen {
 /// The database is asked again this long after it gave no answer.
 const RETRY: Duration = Duration::from_secs(3);
 pub(super) const DASH: &str = "\u{2013}";
-const READING: &str = "Reading";
+const READING: &str = n!("Reading");
 
 /// What the database has of the file.
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -335,12 +336,13 @@ impl Details {
         let one = |dev: &u32| {
             let info = devices.iter().find(|d| d.id == *dev)?;
             let (name, measure) = match info.kind {
-                DEV_DISK => ("Disk", Measure::Disk),
+                DEV_DISK => (t!("Disk"), Measure::Disk),
                 _ => ("GPU", Measure::Gpu),
             };
             let now = all.iter().find(|d| d.0 == *dev);
-            let now = now.map_or("Not known".into(), |d| app_text(measure, d.1));
-            Some((name, format!("{now} on {}", info.name)))
+            let now = now.map_or(t!("Not known").into(), |d| app_text(measure, d.1));
+            let text = tf!("{now} on {device}", now = now, device = info.name);
+            Some((name, text))
         };
         self.devs.iter().filter_map(one).collect()
     }
@@ -454,22 +456,25 @@ impl Details {
         };
         let prio = s.prio.map(prio_name).unwrap_or_default();
         self.rules = [
-            kept(RuleKind::Disable, s.disabled, "Disabled".into()),
-            kept(RuleKind::Network, s.blocked, "Network blocked".into()),
+            kept(RuleKind::Disable, s.disabled, t!("Disabled").into()),
+            kept(RuleKind::Network, s.blocked, t!("Network blocked").into()),
             kept(
                 RuleKind::Priority,
                 s.prio.map(|_| true),
-                format!("CPU priority: {prio}"),
+                tf!("CPU priority: {prio}", prio = prio),
             ),
             kept(
                 RuleKind::Efficiency,
                 s.efficiency.then_some(true),
-                "Efficiency mode".into(),
+                t!("Efficiency mode").into(),
             ),
             kept(
                 RuleKind::Cores,
                 s.cores.map(|_| true),
-                format!("CPU cores: {}", core_numbers(s.cores.unwrap_or_default())),
+                tf!(
+                    "CPU cores: {cores}",
+                    cores = core_numbers(s.cores.unwrap_or_default())
+                ),
             ),
         ]
         .into_iter()
@@ -525,8 +530,8 @@ impl Details {
         let known = look.and_then(|l| l.procs.iter().find(|p| p.key == *key));
         match known {
             Some(p) if !p.user.is_empty() => &p.user,
-            None if self.asked.is_some() => READING,
-            _ => "Unknown user",
+            None if self.asked.is_some() => lang::get(READING),
+            _ => t!("Unknown user"),
         }
     }
 }
@@ -547,7 +552,7 @@ fn core_numbers(mask: u64) -> String {
             0 => i += 1,
             1 => out.push(from.to_string()),
             2 => out.extend([from.to_string(), (i - 1).to_string()]),
-            _ => out.push(format!("{from} to {}", i - 1)),
+            _ => out.push(tf!("{from} to {to}", from = from, to = i - 1)),
         }
     }
     out.join(", ")
@@ -556,9 +561,14 @@ fn core_numbers(mask: u64) -> String {
 /// The cores in use of those of the PC, in words.
 fn cores_text(mask: u64, all: u64) -> String {
     match (mask & all, all.count_ones()) {
-        (0, _) => "Not the same for all of its processes".into(),
-        (m, n) if m == all => format!("All {n}"),
-        (m, n) => format!("{} of {n}: {}", m.count_ones(), core_numbers(m)),
+        (0, _) => t!("Not the same for all of its processes").into(),
+        (m, n) if m == all => tf!("All {n}", n = n),
+        (m, n) => tf!(
+            "{count} of {n}: {cores}",
+            count = m.count_ones(),
+            n = n,
+            cores = core_numbers(m)
+        ),
     }
 }
 
@@ -574,10 +584,10 @@ fn usage(
     let of = |m: Measure| move |e: &Entry| app_text(m, app_value(e, m, 1));
     let mut out = vec![
         ("CPU", text(true, &of(Measure::Cpu))),
-        ("Memory", text(true, &of(Measure::Mem))),
-        ("Disk", text(true, &of(Measure::Disk))),
-        ("Download", text(!no_net, &|e| fmt::rate(e.v[A_NET_RX]))),
-        ("Upload", text(!no_net, &|e| fmt::rate(e.v[A_NET_TX]))),
+        (t!("Memory"), text(true, &of(Measure::Mem))),
+        (t!("Disk"), text(true, &of(Measure::Disk))),
+        (t!("Download"), text(!no_net, &|e| fmt::rate(e.v[A_NET_RX]))),
+        (t!("Upload"), text(!no_net, &|e| fmt::rate(e.v[A_NET_TX]))),
     ];
     // Not known is not zero: then the tile is there too.
     let unknown = no_gpu && e.is_some();
@@ -608,7 +618,7 @@ fn date(t: Option<i64>) -> String {
 fn last_use(last: i64) -> Option<String> {
     match used(last, unix_now()) {
         Used::Never => None,
-        Used::Now => Some("In use now".into()),
+        Used::Now => Some(t!("In use now").into()),
         _ => Some(date(Some(last))),
     }
 }
@@ -681,9 +691,9 @@ const CORE_H: f32 = 34.0;
 impl Tag {
     fn text(self) -> &'static str {
         match self {
-            Tag::Verified => "Verified",
-            Tag::Unsigned => "Unsigned",
-            Tag::NotValid => "Signature not valid",
+            Tag::Verified => t!("Verified"),
+            Tag::Unsigned => t!("Unsigned"),
+            Tag::NotValid => t!("Signature not valid"),
         }
     }
 }
@@ -851,7 +861,7 @@ impl Part {
                     g.text(name, line, font(12, 400), t.text_secondary, Align::Left);
                     let line = rect(at.x, at.y + 16.0, at.w, 22.0);
                     let (said, ink) = if value == DASH {
-                        ("Not known", t.text_secondary)
+                        (t!("Not known"), t.text_secondary)
                     } else {
                         (value.as_str(), t.text)
                     };
@@ -917,7 +927,7 @@ fn draw_cores(g: &mut Gfx, ui: &mut Ui, r: Rect, (all, chosen, stop): (u64, u64,
             action: id,
             selected: on,
             tab: i == stop,
-            ..Widget::new(id, Role::Switch, at, format!("Core {i}"))
+            ..Widget::new(id, Role::Switch, at, tf!("Core {i}", i = i))
         });
     }
 }
@@ -966,18 +976,21 @@ impl Details {
         let [freeze, auto, frames, links, totals] = [0, 1, 2, 3, 4].map(slot);
         out.extend(freeze);
         if self.meta.path == COMPRESSED {
-            let head = Part::Head("What this is".into(), None);
-            let text = "Windows packs memory that has not been used for a while, so that more fits in. This is that memory, not a program.";
+            let head = Part::Head(t!("What this is").into(), None);
+            let text = t!("Windows packs memory that has not been used for a while, so that more fits in. This is that memory, not a program.");
             out.push((7, vec![head, Part::Words(text.into(), false)]));
         }
         if !self.procs.is_empty() {
-            let head = Part::Head("Uses now".into(), None);
+            let head = Part::Head(t!("Uses now").into(), None);
             let mut card = vec![head, Part::Numbers(self.usage.clone())];
             let split = self.split.iter().cloned();
             card.extend(split.map(|(name, text)| Part::Field(name, text, None)));
-            if self.meta.path == "System" {
-                let text = "Windows writes many files a little later, from its own memory. That \
-                            disk use counts here and not for the app that saved the file.";
+            let system = self.meta.path == "System"; // lang: no
+            if system {
+                let text = t!(
+                    "Windows writes many files a little later, from its own memory. That disk \
+                     use counts here and not for the app that saved the file."
+                );
                 card.push(Part::Words(text.into(), true));
             }
             out.push((0, card));
@@ -1002,15 +1015,15 @@ impl Details {
             out.push((3, self.file_card()));
             out.push((4, self.path_card()));
         } else {
-            let text = "Windows names no file for this, so nothing more is known about it.";
-            let head = Part::Head("File".into(), None);
+            let text = t!("Windows names no file for this, so nothing more is known about it.");
+            let head = Part::Head(t!("File").into(), None);
             out.push((3, vec![head, Part::Words(text.into(), true)]));
         }
         out
     }
 
     fn rules_card(&self) -> Vec<Part> {
-        let mut out = vec![Part::Head("Rules you have set".into(), None)];
+        let mut out = vec![Part::Head(t!("Rules you have set").into(), None)];
         let guarded = self.guards().1.is_some();
         for rule in &self.rules {
             let icon = match rule.kind {
@@ -1024,31 +1037,35 @@ impl Details {
             let mut buttons = Vec::new();
             let (kind, name) = (rule.kind as u32, &rule.text);
             if !rule.holds {
-                let say = format!("Turn on again: {name}");
-                buttons.push(Press::new(AGAIN + kind, "Turn on again", say, !guarded));
+                let say = tf!("Turn on again: {name}", name = name);
+                buttons.push(Press::new(AGAIN + kind, t!("Turn on again"), say, !guarded));
             }
-            let say = format!("Remove rule: {name}");
-            buttons.push(Press::new(REMOVE + kind, "Remove", say, true));
+            let say = tf!("Remove rule: {name}", name = name);
+            buttons.push(Press::new(REMOVE + kind, t!("Remove"), say, true));
             out.push(Part::Line(icon, rule.text.clone(), Err(buttons)));
             if !rule.holds {
-                let text = "Not in force: another program has removed it from Windows.";
+                let text = t!("Not in force: another program has removed it from Windows.");
                 out.push(Part::Words(text.into(), true));
             }
             if rule.kind == RuleKind::Priority && self.state.want().changes() {
                 let text = match self.state.efficiency {
-                    true => "Waits until efficiency mode is off.",
-                    false => "Waits while the automatic rule acts.",
+                    true => t!("Waits until efficiency mode is off."),
+                    false => t!("Waits while the automatic rule acts."),
                 };
                 out.push(Part::Words(text.into(), true));
             }
             if rule.kind == RuleKind::Efficiency {
-                let text = "It runs slower and saves power. A program that it starts may keep a \
-                            low priority.";
+                let text = t!(
+                    "It runs slower and saves power. A program that it starts may keep a low \
+                     priority."
+                );
                 out.push(Part::Words(text.into(), true));
             }
             if let Some(from) = &rule.from {
-                let text =
-                    format!("Taken over from {from}. Removing it here removes it there too.");
+                let text = tf!(
+                    "Taken over from {from}. Removing it here removes it there too.",
+                    from = from
+                );
                 out.push(Part::Words(text, true));
             }
         }
@@ -1057,21 +1074,21 @@ impl Details {
 
     /// What is known of the file. What is not known has no line.
     fn file_card(&self) -> Vec<Part> {
-        let mut out = vec![Part::Head("File".into(), None)];
+        let mut out = vec![Part::Head(t!("File").into(), None)];
         if self.look.as_ref().is_some_and(|l| l.more.created.is_none()) {
-            let text = "The file cannot be read now. It may have been moved or deleted.";
+            let text = t!("The file cannot be read now. It may have been moved or deleted.");
             out.push(Part::Words(text.into(), true));
         }
         let (publisher, tag) = match self.meta.sign {
             Sign::Valid if self.meta.signer.is_empty() => {
-                ("Not named. The app package is signed.".into(), None)
+                (t!("Not named. The app package is signed.").into(), None)
             }
             Sign::Valid => (self.meta.signer.clone(), Some(Tag::Verified)),
             Sign::None => (String::new(), Some(Tag::Unsigned)),
             Sign::Bad => (String::new(), Some(Tag::NotValid)),
-            Sign::Unknown => ("Not checked yet".into(), None),
+            Sign::Unknown => (t!("Not checked yet").into(), None),
         };
-        out.push(Part::Field("Publisher", publisher, tag));
+        out.push(Part::Field(t!("Publisher"), publisher, tag));
         let none = String::new();
         let more = self.look.as_ref().map(|l| &l.more);
         let own = |f: fn(&More) -> &String| more.map_or(none.clone(), |m| f(m).clone());
@@ -1083,63 +1100,70 @@ impl Details {
             _ => self.meta.publisher.clone(),
         };
         let all = [
-            ("Country", stored(|s| s.country.clone())),
-            ("Says it is from", company),
-            ("Description", own(|m| &m.description)),
-            ("Product", own(|m| &m.product)),
-            ("Copyright", own(|m| &m.copyright)),
-            ("File name", name.to_string()),
-            ("Version", stored(|s| s.version.clone())),
-            ("Created", date(more.and_then(|m| m.created))),
-            ("Modified", stored(|s| date(s.mtime))),
-            ("First seen", date(Some(self.meta.first_seen))),
+            (t!("Country"), stored(|s| s.country.clone())),
+            (t!("Says it is from"), company),
+            (t!("Description"), own(|m| &m.description)),
+            (t!("Product"), own(|m| &m.product)),
+            (t!("Copyright"), own(|m| &m.copyright)),
+            (t!("File name"), name.to_string()),
+            (t!("Version"), stored(|s| s.version.clone())),
+            (t!("Created"), date(more.and_then(|m| m.created))),
+            (t!("Modified"), stored(|s| date(s.mtime))),
+            (t!("First seen"), date(Some(self.meta.first_seen))),
         ];
         let known = all.into_iter().filter(|a| !a.1.is_empty());
         out.extend(known.map(|(name, text)| Part::Field(name, text, None)));
         if self.look.is_none() && self.asked.is_some() || self.reading_stored() {
-            out.push(Part::Words("Reading the rest\u{2026}".into(), true));
+            out.push(Part::Words(t!("Reading the rest\u{2026}").into(), true));
         } else if self.look.is_none() {
-            out.push(Part::Words("More could not be read now.".into(), true));
+            out.push(Part::Words(t!("More could not be read now.").into(), true));
         }
         out
     }
 
     fn path_card(&self) -> Vec<Part> {
-        let open = Press::new(FOLDER, "Open folder", "Open folder", self.reveal.is_none());
+        let open = Press::new(
+            FOLDER,
+            t!("Open folder"),
+            t!("Open folder"),
+            self.reveal.is_none(),
+        );
         let mut out = vec![
-            Part::Head("Location".into(), Some(open)),
+            Part::Head(t!("Location").into(), Some(open)),
             Part::Words(self.meta.path.clone(), false),
         ];
         if let Some(why) = &self.trouble {
             out.push(Part::Words(
-                format!("The folder was not opened: {why}"),
+                tf!("The folder was not opened: {why}", why = why),
                 true,
             ));
         }
-        out.push(Part::Head("SHA-256 hash".into(), None));
+        out.push(Part::Head(t!("SHA-256 hash").into(), None));
         out.push(match &self.stored {
             Some(s) if !s.sha256.is_empty() => {
                 // A word this long is cut off and not broken.
                 let (a, b) = s.sha256.split_at(s.sha256.len() / 2);
                 Part::Words(format!("{a}\n{b}"), false)
             }
-            None if self.reading_stored() => Part::Words("Reading\u{2026}".into(), true),
-            _ => Part::Words("Not checked yet".into(), true),
+            None if self.reading_stored() => Part::Words(t!("Reading\u{2026}").into(), true),
+            _ => Part::Words(t!("Not checked yet").into(), true),
         });
         out
     }
 
     fn procs_card(&self) -> Vec<Part> {
         let n = self.procs.len();
-        let many = |n: usize| match n {
-            1 => "1 process".to_string(),
-            n => format!("{n} processes"),
+        let (label, name) = match self.all {
+            true => (t!("Show fewer"), t!("Show fewer: processes")),
+            false => (t!("Show all"), t!("Show all: processes")),
         };
-        let label = if self.all { "Show fewer" } else { "Show all" };
-        let press = Press::new(SEE_ALL, label, format!("{label}: processes"), true);
+        let press = Press::new(SEE_ALL, label, name, true);
         // Those of other apps, which they have started, count for the button.
         let more = self.tree.shown(false).len() > FEW;
-        let mut out = vec![Part::Head(many(n), more.then_some(press))];
+        let mut out = vec![Part::Head(
+            tn!(n, "{n} process", "{n} processes"),
+            more.then_some(press),
+        )];
         out.extend(self.tree.dump.map(Part::Dump));
         let shown = self.tree.shown(self.all).into_iter();
         for (i, depth) in shown.take(if self.all { usize::MAX } else { FEW }) {
@@ -1157,7 +1181,7 @@ impl Details {
             false => format!("{user} ({n})"),
         };
         let users: Vec<String> = users.into_iter().map(one).collect();
-        out.push(Part::Field("Runs as", users.join(", "), None));
+        out.push(Part::Field(t!("Runs as"), users.join(", "), None));
         out
     }
 
@@ -1167,17 +1191,17 @@ impl Details {
         if !running && !is_file_path(&self.meta.path) {
             return None;
         }
-        let head = |press| Part::Head("CPU cores".into(), press);
+        let head = |press| Part::Head(t!("CPU cores").into(), press);
         let gray = |text: &str| Part::Words(text.into(), true);
         let Some(look) = &self.look else {
             let text = match self.asked {
-                Some(_) => "Reading\u{2026}",
-                None => "They could not be read now.",
+                Some(_) => t!("Reading\u{2026}"),
+                None => t!("They could not be read now."),
             };
             return Some(vec![head(None), gray(text)]);
         };
         let Some((mask, all)) = look.cores else {
-            let text = "They cannot be chosen on a PC with more than 64 logical processors.";
+            let text = t!("They cannot be chosen on a PC with more than 64 logical processors.");
             return Some(vec![head(None), gray(text)]);
         };
         let mut out = Vec::new();
@@ -1185,27 +1209,29 @@ impl Details {
             out.push(head(None));
             // In the same place, so that nothing below it moves.
             out.push(gray(match chosen {
-                0 => "Choose at least one core.",
-                _ => "Choose the logical processors it may use. What it starts gets the same.",
+                0 => t!("Choose at least one core."),
+                _ => {
+                    t!("Choose the logical processors it may use. What it starts gets the same.")
+                }
             }));
             out.push(Part::Cores(all, chosen, self.core_at));
             let whole = chosen == all;
-            let text = "Also each time it starts";
+            let text = t!("Also each time it starts");
             // All of them is what every program gets anyway.
             out.push(Part::Switch(KEEP, text, keep && !whole, running && !whole));
             let ready = chosen != 0 && self.setting.is_none();
             out.push(Part::Buttons(vec![
-                Press::new(APPLY, "Apply", "Apply: CPU cores", ready),
-                Press::new(ALL_CORES, "Choose all", "Choose all cores", !whole),
-                Press::new(CANCEL, "Cancel", "Cancel: CPU cores", true),
+                Press::new(APPLY, t!("Apply"), t!("Apply: CPU cores"), ready),
+                Press::new(ALL_CORES, t!("Choose all"), t!("Choose all cores"), !whole),
+                Press::new(CANCEL, t!("Cancel"), t!("Cancel: CPU cores"), true),
             ]));
         } else {
             let free = self.guards().0.is_none();
-            let press = Press::new(CHANGE, "Change", "Change CPU cores", true);
+            let press = Press::new(CHANGE, t!("Change"), t!("Change CPU cores"), true);
             out.push(head(free.then_some(press)));
             let mut text = cores_text(mask, all);
             if self.state.cores.is_some() {
-                text += ". Set at each start.";
+                text = tf!("{cores}. Set at each start.", cores = text);
             }
             out.push(Part::Words(text, false));
         }
@@ -1222,7 +1248,7 @@ impl Details {
         self.setting = control::ask(&self.shared, OWNER, Job::Cores { app, mask, keep });
         self.cores_note = match self.setting {
             Some(_) => None,
-            None => Some("Task Control is not ready. Try again.".into()),
+            None => Some(t!("Task Control is not ready. Try again.").into()),
         };
     }
 
@@ -1251,14 +1277,14 @@ impl Details {
     }
 
     fn activity_card(&self) -> Vec<Part> {
-        let mut out = vec![Part::Head("Has used".into(), None)];
+        let mut out = vec![Part::Head(t!("Has used").into(), None)];
         for (last, (icon, name)) in self.activity.iter().zip(ACTIVITIES) {
             if let Some(text) = last_use(*last) {
-                out.push(Part::Line(icon, name.into(), Ok(text)));
+                out.push(Part::Line(icon, lang::get(name).into(), Ok(text)));
             }
         }
         if out.len() == 1 {
-            let text = "No use of the network, microphone, camera or location seen so far.";
+            let text = t!("No use of the network, microphone, camera or location seen so far.");
             out.push(Part::Words(text.into(), true));
         }
         out
@@ -1272,23 +1298,32 @@ impl Details {
         let (disabled, blocked) = (s.disabled == Some(true), s.blocked == Some(true));
         let w = (r.w - 24.0) / 4.0;
         let tiles = [
-            (KILL, "close_square", "End", running && guard.is_none()),
+            (KILL, "close_square", t!("End"), running && guard.is_none()),
             if disabled {
-                (DISABLE, "power", "Enable", true)
+                (DISABLE, "power", t!("Enable"), true)
             } else {
-                (DISABLE, "forbidden_circle", "Disable", no_rule.is_none())
+                (
+                    DISABLE,
+                    "forbidden_circle",
+                    t!("Disable"),
+                    no_rule.is_none(),
+                )
             },
             if blocked {
-                (BLOCK, "global", "Unblock", true)
+                (BLOCK, "global", t!("Unblock"), true)
             } else {
-                (BLOCK, "wi_fi_off", "Block", no_rule.is_none())
+                (BLOCK, "wi_fi_off", t!("Block"), no_rule.is_none())
             },
-            (MORE, "menu_dots", "More", true),
+            (MORE, "menu_dots", t!("More"), true),
         ];
         // The state, in words.
         let mut y = r.y + 8.0;
         let marks = state_marks(&self.state);
-        let text = if running { "Running" } else { "Not running" };
+        let text = if running {
+            t!("Running")
+        } else {
+            t!("Not running")
+        };
         let text_w = g.text_width(text, NAME).ceil() + 1.0;
         let at = rect(r.x, y, r.w, 28.0);
         let ink = if running { t.text } else { t.text_secondary };
@@ -1305,9 +1340,15 @@ impl Details {
             kit::tile(g, ui, id, at, icon, text, enabled, t);
             if let Some(w) = ui.widgets.last_mut() {
                 match id {
-                    BLOCK => w.name = format!("{text} network"),
+                    BLOCK => {
+                        let name = match blocked {
+                            true => t!("Unblock network"),
+                            false => t!("Block network"),
+                        };
+                        w.name = name.into();
+                    }
                     MORE => {
-                        w.name = "More actions".into();
+                        w.name = t!("More actions").into();
                         w.expanded = Some(ui.menu.as_ref().is_some_and(|m| m.owner == MORE));
                         self.more = at;
                     }
@@ -1328,14 +1369,22 @@ impl Details {
             g.icon("alt_arrow_right", go, t.text_secondary);
             ui.add(Widget {
                 action: ALERT,
-                ..Widget::new(ALERT, Role::Button, at, format!("Show in Alerts: {text}"))
+                ..Widget::new(
+                    ALERT,
+                    Role::Button,
+                    at,
+                    tf!("Show in Alerts: {text}", text = text),
+                )
             });
             y += 44.0;
         }
 
         let why = match (guard, no_rule) {
-            (Some(why), _) => Some(format!("{why}. It cannot be ended, disabled or blocked.")),
-            (None, Some(why)) => Some(format!("{why}. It cannot be disabled or blocked.")),
+            (Some(why), _) => Some(tf!(
+                "{why}. It cannot be ended, disabled or blocked.",
+                why = why
+            )),
+            (None, Some(why)) => Some(tf!("{why}. It cannot be disabled or blocked.", why = why)),
             _ => None,
         };
         if let Some(why) = why {
@@ -1450,22 +1499,24 @@ impl Screen for Details {
                 Reply::Action(r) => {
                     let failed = r.failed.first().map(|(pid, why)| match pid {
                         0 => why.clone(),
-                        pid => format!("Process {pid}: {why}"),
+                        pid => tf!("Process {pid}: {why}", pid = pid, why = why),
                     });
                     if r.done > 0 || failed.is_none() {
                         self.cores = None;
                         self.grab = Some(CHANGE);
                     }
-                    let what = if r.done > 0 {
-                        "Some of its processes kept theirs"
-                    } else {
-                        "They were not changed"
-                    };
+                    let some = r.done > 0;
                     failed
-                        .map(|why| format!("{what}. {}.", why.trim_end_matches('.')))
+                        .map(|why| {
+                            let why = why.trim_end_matches('.');
+                            match some {
+                                true => tf!("Some of its processes kept theirs. {why}.", why = why),
+                                false => tf!("They were not changed. {why}.", why = why),
+                            }
+                        })
                         .or(r.note)
                 }
-                _ => Some("It is not known whether this worked.".into()),
+                _ => Some(t!("It is not known whether this worked.").into()),
             };
             self.ask_look();
             return true;
@@ -1474,7 +1525,7 @@ impl Screen for Details {
             self.reveal = None;
             self.trouble = match reply {
                 Reply::Action(r) => r.failed.into_iter().next().map(|f| f.1),
-                _ => Some("Windows gave no answer".into()),
+                _ => Some(t!("Windows gave no answer").into()),
             };
             return true;
         }
@@ -1550,7 +1601,7 @@ impl Details {
                 self.trouble = self
                     .reveal
                     .is_none()
-                    .then(|| "Task Control is not ready".into());
+                    .then(|| t!("Task Control is not ready").into());
             }
             SEE_ALL => self.all = !self.all,
             ALERT => {

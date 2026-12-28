@@ -29,6 +29,7 @@ use crate::apps::{self, clean, AppKind, AppMeta};
 use crate::control::{self, guard_of, Guard, Job, Prio, Report, State};
 use crate::dump;
 use crate::facts::Sign;
+use crate::lang;
 use crate::launch;
 use crate::model::{self, ProcKey};
 use crate::recorder::{lock, Reply, Shared, WriterMsg};
@@ -50,14 +51,14 @@ const PICK: u32 = (OWNER as u32) << 28;
 /// Most reasons a dialog lists.
 const REASONS: usize = 6;
 /// What `dump.rs` says after a cancel.
-const CANCELLED: &str = "Cancelled";
+const CANCELLED: &str = "Cancelled"; // lang: no
 /// Most characters of a command line that are shown.
 const MOST_LINE: usize = 900;
 /// Settings that are "0" once the user does not want to be asked again.
 const CONFIRM_KILL: &str = "confirm_kill";
 const CONFIRM_DISABLE: &str = "confirm_disable";
 /// Said on the page and in the question.
-pub(super) const CHANGED: &str = "The file has changed since your AI looked at it.";
+pub(super) const CHANGED: &str = n!("The file has changed since your AI looked at it.");
 
 const PRIOS: [Prio; 5] = [
     Prio::Low,
@@ -69,11 +70,11 @@ const PRIOS: [Prio; 5] = [
 
 pub fn prio_name(p: Prio) -> &'static str {
     match p {
-        Prio::Low => "Low",
-        Prio::BelowNormal => "Below normal",
-        Prio::Normal => "Normal",
-        Prio::AboveNormal => "Above normal",
-        Prio::High => "High",
+        Prio::Low => t!("Low"),
+        Prio::BelowNormal => t!("Below normal"),
+        Prio::Normal => t!("Normal"),
+        Prio::AboveNormal => t!("Above normal"),
+        Prio::High => t!("High"),
     }
 }
 
@@ -126,28 +127,28 @@ impl Verb {
     /// As in the menu.
     fn label(self) -> &'static str {
         match self {
-            Verb::Kill | Verb::KillOne(_) | Verb::EndRow | Verb::EndOwn => "End",
-            Verb::KillTree(_) => "End with everything it started",
-            Verb::Suspend | Verb::SuspendOne(_) => "Suspend",
-            Verb::Resume | Verb::ResumeOne(_) => "Resume",
-            Verb::CommandLine(_) => "Command line",
-            Verb::Dump(_) | Verb::SaveDump(_) => "Save memory dump",
-            Verb::CancelDump => "Cancel the memory dump",
-            Verb::DeleteDump => "Delete file",
-            Verb::Disable => "Disable",
-            Verb::Enable => "Enable",
-            Verb::Block => "Block network",
-            Verb::Unblock => "Allow network",
-            Verb::Priority(_) => "CPU priority",
-            Verb::Efficiency(_) => "Efficiency mode",
-            Verb::Rule(false) => "Add a rule\u{2026}",
-            Verb::Rule(true) => "Change the rule\u{2026}",
-            Verb::Details => "Details",
-            Verb::Events => "Events",
-            Verb::RestartShell => "Restart",
-            Verb::Start => "Open again",
-            Verb::Restart => "End and open again",
-            Verb::Storage => "Storage",
+            Verb::Kill | Verb::KillOne(_) | Verb::EndRow | Verb::EndOwn => t!("End"),
+            Verb::KillTree(_) => t!("End with everything it started"),
+            Verb::Suspend | Verb::SuspendOne(_) => t!("Suspend"),
+            Verb::Resume | Verb::ResumeOne(_) => t!("Resume"),
+            Verb::CommandLine(_) => t!("Command line"),
+            Verb::Dump(_) | Verb::SaveDump(_) => t!("Save memory dump"),
+            Verb::CancelDump => t!("Cancel the memory dump"),
+            Verb::DeleteDump => t!("Delete file"),
+            Verb::Disable => t!("Disable"),
+            Verb::Enable => t!("Enable"),
+            Verb::Block => t!("Block network"),
+            Verb::Unblock => t!("Allow network"),
+            Verb::Priority(_) => t!("CPU priority"),
+            Verb::Efficiency(_) => t!("Efficiency mode"),
+            Verb::Rule(false) => t!("Add a rule\u{2026}"),
+            Verb::Rule(true) => t!("Change the rule\u{2026}"),
+            Verb::Details => t!("Details"),
+            Verb::Events => t!("Events"),
+            Verb::RestartShell => t!("Restart"),
+            Verb::Start => t!("Open again"),
+            Verb::Restart => t!("End and open again"),
+            Verb::Storage => t!("Storage"),
         }
     }
 
@@ -175,47 +176,141 @@ impl Verb {
         }
     }
 
-    /// What it is done to, and what that then is: "Notes", "ended".
-    fn outcome(self, name: &str) -> (String, &'static str) {
-        let what = match self {
-            Verb::KillOne(_) | Verb::SuspendOne(_) | Verb::ResumeOne(_) => {
-                format!("A process of {name}")
-            }
-            Verb::KillTree(_) => format!("A process of {name} and what it started"),
-            Verb::EndRow => format!("{name} and what it started"),
-            Verb::CommandLine(_) => format!("The command line of {name}"),
-            Verb::Dump(_) | Verb::SaveDump(_) => format!("The memory of {name}"),
-            Verb::CancelDump => "The memory dump".into(),
-            Verb::DeleteDump => "The memory dump".into(),
-            Verb::Block | Verb::Unblock => format!("The network of {name}"),
-            Verb::Priority(_) => format!("The priority of {name}"),
-            Verb::Efficiency(_) => format!("Efficiency mode of {name}"),
-            Verb::Rule(_) => format!("The rule for {name}"),
-            Verb::RestartShell => "Explorer".into(),
-            Verb::Storage => "The page of Windows about storage".into(),
-            _ => name.to_string(),
+    /// That it did not work, as `went` says. A whole sentence for each, as other languages have
+    /// other endings.
+    fn failed(self, name: &str, went: Went) -> String {
+        let all = match self {
+            Verb::Kill | Verb::EndOwn => [
+                n!("{name} cannot be ended"),
+                n!("{name} could not be ended"),
+                n!("{name} was only partly ended"),
+            ],
+            Verb::KillOne(_) => [
+                n!("A process of {name} cannot be ended"),
+                n!("A process of {name} could not be ended"),
+                n!("A process of {name} was only partly ended"),
+            ],
+            Verb::KillTree(_) => [
+                n!("A process of {name} and what it started cannot be ended"),
+                n!("A process of {name} and what it started could not be ended"),
+                n!("A process of {name} and what it started was only partly ended"),
+            ],
+            Verb::EndRow => [
+                n!("{name} and what it started cannot be ended"),
+                n!("{name} and what it started could not be ended"),
+                n!("{name} and what it started was only partly ended"),
+            ],
+            Verb::Suspend => [
+                n!("{name} cannot be suspended"),
+                n!("{name} could not be suspended"),
+                n!("{name} was only partly suspended"),
+            ],
+            Verb::SuspendOne(_) => [
+                n!("A process of {name} cannot be suspended"),
+                n!("A process of {name} could not be suspended"),
+                n!("A process of {name} was only partly suspended"),
+            ],
+            Verb::Resume => [
+                n!("{name} cannot be resumed"),
+                n!("{name} could not be resumed"),
+                n!("{name} was only partly resumed"),
+            ],
+            Verb::ResumeOne(_) => [
+                n!("A process of {name} cannot be resumed"),
+                n!("A process of {name} could not be resumed"),
+                n!("A process of {name} was only partly resumed"),
+            ],
+            Verb::CommandLine(_) => [
+                n!("The command line of {name} cannot be read"),
+                n!("The command line of {name} could not be read"),
+                n!("The command line of {name} was only partly read"),
+            ],
+            Verb::Dump(_) | Verb::SaveDump(_) => [
+                n!("The memory of {name} cannot be saved"),
+                n!("The memory of {name} could not be saved"),
+                n!("The memory of {name} was only partly saved"),
+            ],
+            Verb::CancelDump => [
+                n!("The memory dump cannot be cancelled"),
+                n!("The memory dump could not be cancelled"),
+                n!("The memory dump was only partly cancelled"),
+            ],
+            Verb::DeleteDump => [
+                n!("The memory dump cannot be deleted"),
+                n!("The memory dump could not be deleted"),
+                n!("The memory dump was only partly deleted"),
+            ],
+            Verb::Disable => [
+                n!("{name} cannot be disabled"),
+                n!("{name} could not be disabled"),
+                n!("{name} was only partly disabled"),
+            ],
+            Verb::Enable => [
+                n!("{name} cannot be enabled"),
+                n!("{name} could not be enabled"),
+                n!("{name} was only partly enabled"),
+            ],
+            Verb::Block => [
+                n!("The network of {name} cannot be blocked"),
+                n!("The network of {name} could not be blocked"),
+                n!("The network of {name} was only partly blocked"),
+            ],
+            Verb::Unblock => [
+                n!("The network of {name} cannot be allowed"),
+                n!("The network of {name} could not be allowed"),
+                n!("The network of {name} was only partly allowed"),
+            ],
+            Verb::Priority(_) => [
+                n!("The priority of {name} cannot be changed"),
+                n!("The priority of {name} could not be changed"),
+                n!("The priority of {name} was only partly changed"),
+            ],
+            Verb::Rule(_) => [
+                n!("The rule for {name} cannot be changed"),
+                n!("The rule for {name} could not be changed"),
+                n!("The rule for {name} was only partly changed"),
+            ],
+            Verb::Efficiency(true) => [
+                n!("Efficiency mode of {name} cannot be turned on"),
+                n!("Efficiency mode of {name} could not be turned on"),
+                n!("Efficiency mode of {name} was only partly turned on"),
+            ],
+            Verb::Efficiency(false) => [
+                n!("Efficiency mode of {name} cannot be turned off"),
+                n!("Efficiency mode of {name} could not be turned off"),
+                n!("Efficiency mode of {name} was only partly turned off"),
+            ],
+            Verb::Details | Verb::Events | Verb::Start => [
+                n!("{name} cannot be opened"),
+                n!("{name} could not be opened"),
+                n!("{name} was only partly opened"),
+            ],
+            Verb::Storage => [
+                n!("The page of Windows about storage cannot be opened"),
+                n!("The page of Windows about storage could not be opened"),
+                n!("The page of Windows about storage was only partly opened"),
+            ],
+            Verb::RestartShell => [
+                n!("Explorer cannot be restarted"),
+                n!("Explorer could not be restarted"),
+                n!("Explorer was only partly restarted"),
+            ],
+            Verb::Restart => [
+                n!("{name} cannot be restarted"),
+                n!("{name} could not be restarted"),
+                n!("{name} was only partly restarted"),
+            ],
         };
-        let done = match self {
-            Verb::Kill | Verb::KillOne(_) | Verb::KillTree(_) => "ended",
-            Verb::EndRow | Verb::EndOwn => "ended",
-            Verb::Suspend | Verb::SuspendOne(_) => "suspended",
-            Verb::Resume | Verb::ResumeOne(_) => "resumed",
-            Verb::CommandLine(_) => "read",
-            Verb::Dump(_) | Verb::SaveDump(_) => "saved",
-            Verb::CancelDump => "cancelled",
-            Verb::DeleteDump => "deleted",
-            Verb::Disable => "disabled",
-            Verb::Enable => "enabled",
-            Verb::Block => "blocked",
-            Verb::Unblock => "allowed",
-            Verb::Priority(_) | Verb::Rule(_) => "changed",
-            Verb::Efficiency(true) => "turned on",
-            Verb::Efficiency(false) => "turned off",
-            Verb::Details | Verb::Events | Verb::Start | Verb::Storage => "opened",
-            Verb::RestartShell | Verb::Restart => "restarted",
-        };
-        (what, done)
+        lang::get(all[went as usize]).replace("{name}", name)
     }
+}
+
+/// How something did not work: the place of its sentence in `Verb::failed`.
+#[derive(Clone, Copy)]
+enum Went {
+    Cannot,
+    Not,
+    Partly,
 }
 
 /// An app as it is now.
@@ -249,19 +344,23 @@ impl Subject {
         let guard = guard_of(&self.meta, lasting).or(self.state.guard)?;
         // Not everything that is known by its name only is part of Windows.
         if guard == Guard::NoPath && self.meta.path.contains('.') {
-            return Some("Its file is not known".into());
+            return Some(t!("Its file is not known").into());
         }
         Some(guard.to_string())
     }
 
     fn why_not(&self, verb: Verb) -> Option<String> {
-        let idle = || self.procs.is_empty().then(|| "It is not running".into());
+        let idle = || {
+            self.procs
+                .is_empty()
+                .then(|| t!("It is not running").into())
+        };
         match verb {
             Verb::Kill | Verb::Suspend => self.guard(false).or_else(idle),
             // The app itself may have ended while what it started runs: see `begin_row`.
             Verb::EndRow | Verb::EndOwn => self.guard(false),
             Verb::Restart => self.guard(false).or_else(idle).or_else(|| self.no_file()),
-            Verb::Start if !self.procs.is_empty() => Some("It is running".into()),
+            Verb::Start if !self.procs.is_empty() => Some(t!("It is running").into()),
             Verb::Start => self.no_file(),
             Verb::KillOne(key) | Verb::KillTree(key) | Verb::SuspendOne(key) => {
                 self.guard(false).or_else(|| self.gone(key))
@@ -285,7 +384,7 @@ impl Subject {
             | Verb::Efficiency(false)
             | Verb::Rule(true)
             | Verb::Priority(None) => None,
-            Verb::Events => (!ready(Page::Events)).then(|| "There is no such page".into()),
+            Verb::Events => (!ready(Page::Events)).then(|| t!("There is no such page").into()),
             Verb::Details
             | Verb::RestartShell
             | Verb::Storage
@@ -296,12 +395,12 @@ impl Subject {
 
     fn no_file(&self) -> Option<String> {
         let known = self.meta.path.contains('\\') && apps::is_file_path(&self.meta.path);
-        (!known).then(|| "Its file is not known".into())
+        (!known).then(|| t!("Its file is not known").into())
     }
 
     fn gone(&self, key: ProcKey) -> Option<String> {
         let gone = !self.procs.contains(&key);
-        gone.then(|| "This process has ended already".into())
+        gone.then(|| t!("This process has ended already").into())
     }
 
     /// True for what may belong to Windows: that is always asked about.
@@ -320,99 +419,159 @@ impl Subject {
     ) -> Option<(Dialog, Option<&'static str>)> {
         let name = &self.meta.name;
         let windows = self.windows();
-        let ends = format!("{} will be ended", count(self.procs.len()));
-        let lost = "Work that is not saved is lost.";
+        let procs = self.procs.len();
+        let ends = tn!(
+            n = procs,
+            "{n} process will be ended.",
+            "{n} processes will be ended."
+        );
+        let lost = t!("Work that is not saved is lost.");
+        let left_alone = |left: &[&Started]| {
+            let list = names(left);
+            tf!("Protected and left alone: {list}.", list = list)
+        };
         let (title, mut text, key) = match verb {
             Verb::Kill => (
-                format!("End {name}?"),
-                format!("{ends}. {lost}"),
+                tf!("End {name}?", name = name),
+                format!("{ends} {lost}"),
                 CONFIRM_KILL,
             ),
             Verb::Restart => (
-                format!("End {name} and open it again?"),
-                format!("{ends}. {lost}"),
+                tf!("End {name} and open it again?", name = name),
+                format!("{ends} {lost}"),
                 CONFIRM_KILL,
             ),
-            Verb::KillOne(key) => (
-                format!("End one process of {name}?"),
-                format!("Process {} will be ended. {lost}", key.pid),
-                CONFIRM_KILL,
-            ),
+            Verb::KillOne(key) => {
+                let one = tf!("Process {pid} will be ended.", pid = key.pid);
+                (
+                    tf!("End one process of {name}?", name = name),
+                    format!("{one} {lost}"),
+                    CONFIRM_KILL,
+                )
+            }
             Verb::KillTree(key) => {
                 let (left, end): (Vec<_>, Vec<_>) = started.iter().partition(|s| s.guarded);
-                let title = format!("End {name} and {} it started?", count(end.len()));
-                let mut text = format!("Process {} of {name} will be ended", key.pid);
-                if !end.is_empty() {
-                    text += &format!(", with what it started: {}", names(&end));
-                }
-                text += &format!(". {lost}");
+                let title = tn!(
+                    n = end.len(),
+                    "End {name} and {n} process it started?",
+                    "End {name} and {n} processes it started?",
+                    name = name
+                );
+                let mut text = match end.is_empty() {
+                    true => tf!(
+                        "Process {pid} of {name} will be ended.",
+                        pid = key.pid,
+                        name = name
+                    ),
+                    false => tf!(
+                        "Process {pid} of {name} will be ended, with what it started: {list}.",
+                        pid = key.pid,
+                        name = name,
+                        list = names(&end)
+                    ),
+                };
+                text = format!("{text} {lost}");
                 if !left.is_empty() {
-                    text += &format!(" Protected and left alone: {}.", names(&left));
+                    text = format!("{text} {}", left_alone(&left));
                 }
                 (title, text, "")
             }
             Verb::EndRow if !started.is_empty() => {
                 let (left, end): (Vec<_>, Vec<_>) = started.iter().partition(|s| s.guarded);
-                let many = if end.len() == 1 { "" } else { "s" };
-                let programs = format!("{} program{many}", end.len());
                 let title = match (self.procs.is_empty(), end.is_empty()) {
-                    (_, true) => format!("End {name}?"),
-                    (true, _) => format!("End {programs} that {name} started?"),
-                    _ => format!("End {name} and {programs} it started?"),
+                    (_, true) => tf!("End {name}?", name = name),
+                    (true, _) => tn!(
+                        n = end.len(),
+                        "End {n} program that {name} started?",
+                        "End {n} programs that {name} started?",
+                        name = name
+                    ),
+                    _ => tn!(
+                        n = end.len(),
+                        "End {name} and {n} program it started?",
+                        "End {name} and {n} programs it started?",
+                        name = name
+                    ),
                 };
                 let mut text = match self.procs.is_empty() {
-                    true => format!("{name} itself has ended. It started: {}", names(&end)),
+                    true => tf!(
+                        "{name} itself has ended. It started: {list}.",
+                        name = name,
+                        list = names(&end)
+                    ),
                     false => ends.clone(),
                 };
                 if !self.procs.is_empty() && !end.is_empty() {
-                    text = format!(
-                        "{} of {name} will be ended, with what it started: {}",
-                        count(self.procs.len()),
-                        names(&end)
+                    text = tn!(
+                        n = procs,
+                        "{n} process of {name} will be ended, with what it started: {list}.",
+                        "{n} processes of {name} will be ended, with what it started: {list}.",
+                        name = name,
+                        list = names(&end)
                     );
                 }
-                text += &format!(". {lost}");
+                text = format!("{text} {lost}");
                 if !left.is_empty() {
-                    text += &format!(" Protected and left alone: {}.", names(&left));
+                    text = format!("{text} {}", left_alone(&left));
                 }
                 (title, text, "")
             }
             // The app runs elsewhere too, started by another one.
-            Verb::EndRow => (
-                format!("End {name}?"),
-                format!("{ends}. {lost} What another program has started of it goes on."),
-                CONFIRM_KILL,
-            ),
+            Verb::EndRow => {
+                let goes_on = t!("What another program has started of it goes on.");
+                (
+                    tf!("End {name}?", name = name),
+                    format!("{ends} {lost} {goes_on}"),
+                    CONFIRM_KILL,
+                )
+            }
             Verb::Disable => {
-                let mut text = "It cannot start until you enable it again.".to_string();
+                let mut text = t!("It cannot start until you enable it again.").to_string();
                 if !self.procs.is_empty() {
-                    text += &format!(" {ends} now. {lost}");
+                    let now = tn!(
+                        n = procs,
+                        "{n} process will be ended now.",
+                        "{n} processes will be ended now."
+                    );
+                    text = format!("{text} {now} {lost}");
                 }
                 if !self.meta.package.is_empty() {
-                    text += " If Windows starts it anyway, it is ended at once.";
+                    let anyway = t!("If Windows starts it anyway, it is ended at once.");
+                    text = format!("{text} {anyway}");
                 }
-                (format!("Disable {name}?"), text, CONFIRM_DISABLE)
+                (tf!("Disable {name}?", name = name), text, CONFIRM_DISABLE)
             }
             Verb::Block if windows => (
-                format!("Block the network of {name}?"),
-                "It cannot use the network until you allow it again.".into(),
+                tf!("Block the network of {name}?", name = name),
+                t!("It cannot use the network until you allow it again.").into(),
                 "",
             ),
             _ => return None,
         };
         let path = &self.meta.path;
+        // Whoever named the file must not write lines of ours, nor turn the text around.
+        let file = clean(path, MOST_LINE);
         let about = match self.meta.sign {
-            _ if !path.contains('\\') => Some("Its file is not known. Its name is"),
-            _ if self.part => {
-                Some("This is part of Windows. Without it, Windows may not work as it should.")
-            }
+            _ if !path.contains('\\') => Some(tf!(
+                "Its file is not known. Its name is\n{path}",
+                path = file
+            )),
+            _ if self.part => Some(tf!(
+                "This is part of Windows. Without it, Windows may not work as it should.\n{path}",
+                path = file
+            )),
             Sign::Valid => None,
-            Sign::Unknown => Some("Its signature has not been checked yet. Its file is"),
-            Sign::None | Sign::Bad => Some("It has no valid signature. Its file is"),
+            Sign::Unknown => Some(tf!(
+                "Its signature has not been checked yet. Its file is\n{path}",
+                path = file
+            )),
+            Sign::None | Sign::Bad => Some(tf!(
+                "It has no valid signature. Its file is\n{path}",
+                path = file
+            )),
         };
         if let Some(about) = about {
-            // Whoever named the file must not write lines of ours, nor turn the text around.
-            text += &format!("\n\n{about}\n{}", clean(path, MOST_LINE));
+            text += &format!("\n\n{about}");
         }
         let key = Some(key).filter(|k| !windows && !k.is_empty());
         let dialog = Dialog {
@@ -420,14 +579,14 @@ impl Subject {
             tag,
             title,
             text,
-            check: key.map(|_| "Don't ask again"),
+            check: key.map(|_| t!("Don't ask again")),
             buttons: vec![
-                ("Cancel".into(), Look::Plain),
+                (t!("Cancel").into(), Look::Plain),
                 (
                     match verb {
-                        Verb::KillTree(_) => "End all".into(),
-                        Verb::EndRow if !started.is_empty() => "End all".into(),
-                        Verb::Restart => "End and open".into(),
+                        Verb::KillTree(_) => t!("End all").into(),
+                        Verb::EndRow if !started.is_empty() => t!("End all").into(),
+                        Verb::Restart => t!("End and open").into(),
                         _ => verb.label().into(),
                     },
                     Look::Danger,
@@ -491,23 +650,20 @@ fn names(of: &[&Started]) -> String {
     let last = match more {
         0 if out.len() > 1 => out.pop(),
         0 => None,
-        n => Some(format!("{n} more")),
+        n => Some(tf!("{n} more", n = n)),
     };
     let out = out.join(", ");
-    last.map_or(out.clone(), |last| format!("{out} and {last}"))
+    last.map_or(out.clone(), |last| {
+        tf!("{out} and {last}", out = out, last = last)
+    })
 }
 
 /// Why `verb` cannot be done with `app` now, for a button that is gray then.
 pub fn why_not(shared: &Shared, app: u32, verb: Verb) -> Option<String> {
     match Subject::of(shared, app) {
         Some(s) => s.why_not(verb),
-        None => Some("This app is not known".into()),
+        None => Some(t!("This app is not known").into()),
     }
-}
-
-fn count(n: usize) -> String {
-    let many = if n == 1 { "" } else { "es" };
-    format!("{n} process{many}")
 }
 
 /// Leaves room for the rest of a menu.
@@ -622,11 +778,13 @@ impl Flow {
             items.push(MenuItem::note(why));
         } else {
             if let Some(why) = s.guard(true) {
-                items.push(MenuItem::note("Cannot be disabled, blocked or have a rule"));
+                items.push(MenuItem::note(t!(
+                    "Cannot be disabled, blocked or have a rule"
+                )));
                 items.push(MenuItem::note(why));
             }
             if s.procs.is_empty() {
-                items.push(MenuItem::note("Not running"));
+                items.push(MenuItem::note(t!("Not running")));
             }
         }
         let either = |on: bool, back: Verb, forth: Verb| Pick::Do(if on { back } else { forth });
@@ -656,11 +814,12 @@ impl Flow {
             if i == 1 && others {
                 items.push(MenuItem::separator());
                 let name = short(&s.meta.name);
-                items.push(MenuItem::note(format!("Only {name}, not what it started")));
+                let only = tf!("Only {name}, not what it started", name = name);
+                items.push(MenuItem::note(only));
             }
             let (verb, why) = match pick {
                 Pick::Do(Verb::EndRow) if members.is_empty() => {
-                    (Verb::EndRow, Some("It is not running".into()))
+                    (Verb::EndRow, Some(t!("It is not running").into()))
                 }
                 Pick::Do(verb) => (verb, s.why_not(verb)),
                 Pick::Priorities => {
@@ -696,7 +855,7 @@ impl Flow {
         anchor: Rect,
     ) -> Option<Menu> {
         let s = Subject::of(&self.shared, app)?;
-        let title = format!("{}, ID {}", short(&s.meta.name), key.pid);
+        let title = tf!("{name}, ID {id}", name = short(&s.meta.name), id = key.pid);
         let mut items = vec![MenuItem::note(title)];
         let guard = s.guard(false);
         let free = guard.is_none();
@@ -721,10 +880,10 @@ impl Flow {
             }
             let alone = matches!(verb, Verb::KillTree(_)) && started(&self.shared, key).is_empty();
             let why = s.why_not(verb);
-            let why = why.or_else(|| alone.then(|| "It has started nothing that runs".into()));
+            let why = why.or_else(|| alone.then(|| t!("It has started nothing that runs").into()));
             // The control thread refuses it too.
             let busy = matches!(verb, Verb::Dump(_)) && dump::now().is_some();
-            let why = why.or_else(|| busy.then(|| "Another one is being saved".into()));
+            let why = why.or_else(|| busy.then(|| t!("Another one is being saved").into()));
             let item = MenuItem::new(verb.label(), action).icon(verb.icon());
             items.push(match why {
                 Some(why) => item.disabled(why),
@@ -732,7 +891,7 @@ impl Flow {
             });
         }
         if free {
-            items.push(MenuItem::note("The Delete key ends it too"));
+            items.push(MenuItem::note(t!("The Delete key ends it too")));
         }
         Some(Menu {
             owner,
@@ -749,10 +908,10 @@ impl Flow {
         let first = self.open(app, owner, anchor, picks.collect());
         let mut items = vec![
             MenuItem::note(short(&s.meta.name)),
-            MenuItem::note("CPU priority"),
+            MenuItem::note(t!("CPU priority")),
         ];
         for (prio, action) in verbs.zip(first..) {
-            let item = MenuItem::new(prio.map_or("Not set", prio_name), action);
+            let item = MenuItem::new(prio.map_or(t!("Not set"), prio_name), action);
             let item = item.checked(prio == s.state.prio);
             items.push(match s.why_not(Verb::Priority(prio)) {
                 Some(why) => item.disabled(why),
@@ -824,12 +983,11 @@ impl Flow {
             _ => {}
         }
         let Some(s) = Subject::of(&self.shared, app) else {
-            return self.tell(verb.label().into(), "This app is not known".into());
+            return self.tell(verb.label().into(), t!("This app is not known").into());
         };
         // It can have changed since the menu was opened.
         if let Some(why) = s.why_not(verb) {
-            let (what, done) = verb.outcome(&s.meta.name);
-            return self.tell(format!("{what} cannot be {done}"), why);
+            return self.tell(verb.failed(&s.meta.name, Went::Cannot), why);
         }
         if verb == Verb::Priority(None) && s.state.prio.is_none() {
             return;
@@ -857,7 +1015,7 @@ impl Flow {
         if let (Some((dialog, key)), Some((Key::Flag(_), changed))) = (&mut question, entry) {
             (dialog.check, *key) = (None, None);
             if changed {
-                dialog.text = format!("{CHANGED}\n\n{}", dialog.text);
+                dialog.text = format!("{}\n\n{}", lang::get(CHANGED), dialog.text);
             }
         }
         let entry = entry.map(|e| e.0);
@@ -881,16 +1039,15 @@ impl Flow {
     /// was just answered with yes. Without it, or if the row has got others since, it asks.
     fn begin_row(&mut self, app: u32, verb: Verb, named_before: Option<&[u32]>) {
         let Some(mut s) = Subject::of(&self.shared, app) else {
-            return self.tell(verb.label().into(), "This app is not known".into());
+            return self.tell(verb.label().into(), t!("This app is not known").into());
         };
         let mut row = group::members(&self.shared, app);
         if verb == Verb::EndOwn {
             row.retain(|m| m.1 == app);
         }
-        let idle = || row.is_empty().then(|| "It is not running".into());
+        let idle = || row.is_empty().then(|| t!("It is not running").into());
         if let Some(why) = s.why_not(verb).or_else(idle) {
-            let (what, done) = verb.outcome(&s.meta.name);
-            return self.tell(format!("{what} cannot be {done}"), why);
+            return self.tell(verb.failed(&s.meta.name, Went::Cannot), why);
         }
         let others: Vec<u32> = row.iter().map(|m| m.1).filter(|a| *a != app).collect();
         let started = named(&self.shared, &others);
@@ -919,7 +1076,7 @@ impl Flow {
             return self.begin_row(app, verb, Some(&[]));
         }
         if own > 0 && started.iter().any(|s| !s.guarded) {
-            let only = format!("Only {}", short(&s.meta.name));
+            let only = tf!("Only {name}", name = short(&s.meta.name));
             dialog.buttons.push((only, Look::Danger));
         }
         self.asked.push(Asked {
@@ -946,14 +1103,16 @@ impl Flow {
         self.out.push(Cmd::Ask(Dialog {
             owner: OWNER,
             tag,
-            title: "Restart Explorer?".into(),
-            text: "The taskbar and the desktop disappear for a moment. Open folder windows close \
-                   and do not come back."
-                .into(),
+            title: t!("Restart Explorer?").into(),
+            text: t!(
+                "The taskbar and the desktop disappear for a moment. Open folder windows close \
+                 and do not come back."
+            )
+            .into(),
             check: None,
             buttons: vec![
-                ("Cancel".into(), Look::Plain),
-                ("Restart".into(), Look::Main),
+                (t!("Cancel").into(), Look::Plain),
+                (t!("Restart").into(), Look::Main),
             ],
         }));
     }
@@ -967,8 +1126,8 @@ impl Flow {
                 After::Dump(path) if yes => self.delete_dump(path),
                 After::Copy(text) | After::Dump(text) => {
                     if !copy(&text) {
-                        let why = "Another program is using the clipboard. Try again.";
-                        self.tell("It was not copied".into(), why.into());
+                        let why = t!("Another program is using the clipboard. Try again.");
+                        self.tell(t!("It was not copied").into(), why.into());
                     }
                 }
             }
@@ -1005,8 +1164,8 @@ impl Flow {
         match control::ask(&self.shared, OWNER, job) {
             Some(id) => self.sent.push((id, 0, Verb::DeleteDump, None)),
             None => self.tell(
-                "Nothing was done".into(),
-                "Task Control cannot do this now. Start it again and try once more.".into(),
+                t!("Nothing was done").into(),
+                t!("Task Control cannot do this now. Start it again and try once more.").into(),
             ),
         }
     }
@@ -1017,7 +1176,7 @@ impl Flow {
         let (start, donors) = (self.start, donors(&self.shared));
         self.starting.push((id, rx));
         self.shared.work(id, move || {
-            let _ = tx.send(start("explorer.exe ms-settings:storagesense", &donors));
+            let _ = tx.send(start("explorer.exe ms-settings:storagesense", &donors)); // lang: no
             Reply::Done
         });
     }
@@ -1081,8 +1240,8 @@ impl Flow {
         match control::ask(&self.shared, OWNER, job) {
             Some(id) => self.sent.push((id, app, verb, entry)),
             None => self.tell(
-                "Nothing was done".into(),
-                "Task Control cannot do this now. Start it again and try once more.".into(),
+                t!("Nothing was done").into(),
+                t!("Task Control cannot do this now. Start it again and try once more.").into(),
             ),
         }
     }
@@ -1095,7 +1254,7 @@ impl Flow {
             title,
             text,
             check: None,
-            buttons: vec![("Close".into(), Look::Plain)],
+            buttons: vec![(t!("Close").into(), Look::Plain)],
         }));
     }
 
@@ -1104,13 +1263,13 @@ impl Flow {
         let name = lock(&self.shared.apps)
             .meta(app)
             .map_or(String::new(), |m| short(&m.name));
-        let title = format!("Command line of {name}, ID {}", key.pid);
+        let title = tf!("Command line of {name}, ID {id}", name = name, id = key.pid);
         let mut text: String = line.chars().take(MOST_LINE).collect();
         if text.len() < line.len() {
-            text += "\u{2026}\n\nCopy takes all of it.";
+            text = format!("{text}\u{2026}\n\n{}", t!("Copy takes all of it."));
         }
         if line.trim().is_empty() {
-            return self.tell(title, "It was started without one.".into());
+            return self.tell(title, t!("It was started without one.").into());
         }
         let tag = self.next();
         self.after.push((tag, After::Copy(line)));
@@ -1120,7 +1279,10 @@ impl Flow {
             title,
             text,
             check: None,
-            buttons: vec![("Close".into(), Look::Plain), ("Copy".into(), Look::Main)],
+            buttons: vec![
+                (t!("Close").into(), Look::Plain),
+                (t!("Copy").into(), Look::Main),
+            ],
         }));
     }
 
@@ -1129,8 +1291,8 @@ impl Flow {
         let sizes = sizes.split_once('|');
         let sizes = sizes.and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)));
         let Some((needed, free)) = sizes else {
-            let why = "Windows does not say how large it gets.";
-            return self.tell("The memory could not be saved".into(), why.into());
+            let why = t!("Windows does not say how large it gets.");
+            return self.tell(t!("The memory could not be saved").into(), why.into());
         };
         let name = lock(&self.shared.apps)
             .meta(app)
@@ -1145,18 +1307,27 @@ impl Flow {
             key: None,
             row: Vec::new(),
         });
+        let size = tf!(
+            "The file for process {pid} gets about {needed}. {free} are free. The program stands \
+             still until it is saved.",
+            pid = key.pid,
+            needed = needed,
+            free = free
+        );
+        let holds = t!(
+            "The file holds all that the program has in memory, which can include passwords. Only \
+             administrators can open it."
+        );
         self.out.push(Cmd::Ask(Dialog {
             owner: OWNER,
             tag,
-            title: format!("Save the memory of {name}?"),
-            text: format!(
-                "The file for process {} gets about {needed}. {free} are free. The program stands \
-                 still until it is saved.\n\nThe file holds all that the program has in memory, \
-                 which can include passwords. Only administrators can open it.",
-                key.pid
-            ),
+            title: tf!("Save the memory of {name}?", name = name),
+            text: format!("{size}\n\n{holds}"),
             check: None,
-            buttons: vec![("Cancel".into(), Look::Plain), ("Save".into(), Look::Main)],
+            buttons: vec![
+                (t!("Cancel").into(), Look::Plain),
+                (t!("Save").into(), Look::Main),
+            ],
         }));
     }
 
@@ -1167,20 +1338,23 @@ impl Flow {
         if !more.is_empty() {
             text += &format!("\n\n{more}");
         }
-        text += "\n\nOnly programs that run as administrator can open it. Delete it when you no \
-                 longer need it: it can hold passwords.";
+        let only = t!(
+            "Only programs that run as administrator can open it. Delete it when you no longer \
+             need it: it can hold passwords."
+        );
+        text = format!("{text}\n\n{only}");
         let tag = self.next();
         self.after.push((tag, After::Dump(path.into())));
         self.out.push(Cmd::Ask(Dialog {
             owner: OWNER,
             tag,
-            title: "The memory dump is saved".into(),
+            title: t!("The memory dump is saved").into(),
             text,
             check: None,
             buttons: vec![
-                ("Close".into(), Look::Plain),
+                (t!("Close").into(), Look::Plain),
                 (Verb::DeleteDump.label().into(), Look::Danger),
-                ("Copy path".into(), Look::Main),
+                (t!("Copy path").into(), Look::Main),
             ],
         }));
     }
@@ -1190,20 +1364,22 @@ impl Flow {
         let s = Subject::of(&self.shared, app);
         let name = match &s {
             Some(s) => s.meta.name.as_str(),
-            None if verb == Verb::RestartShell => "Explorer",
-            None => "The app",
+            None if verb == Verb::RestartShell => "Explorer", // lang: no
+            None => t!("The app"),
         };
-        let (what, done) = verb.outcome(name);
         let (whole, each): (Vec<_>, Vec<_>) = r.failed.iter().partition(|f| f.0 == 0);
         let mut lines = Vec::new();
         let title = if r.failed.is_empty() {
             format!("{}: {name}", verb.label())
         } else if verb == Verb::Disable && whole.is_empty() {
             // The rule was made. Only ending what runs did not work.
-            lines.push("It cannot start again, but some of it still runs.".to_string());
-            format!("{name} is disabled, but not ended")
+            lines.push(t!("It cannot start again, but some of it still runs.").to_string());
+            tf!("{name} is disabled, but not ended", name = name)
         } else if verb == Verb::Restart && r.done > 0 && !whole.is_empty() {
-            format!("{name} was ended, but could not be opened again")
+            tf!(
+                "{name} was ended, but could not be opened again",
+                name = name
+            )
         } else {
             let state = s.as_ref().map(|s| &s.state);
             let part = match verb {
@@ -1212,30 +1388,31 @@ impl Flow {
                 Verb::Unblock => state.is_some_and(|s| s.blocked.is_none()),
                 _ => r.done > 0,
             };
-            if part {
-                format!("{what} was only partly {done}")
-            } else {
-                format!("{what} could not be {done}")
-            }
+            verb.failed(name, if part { Went::Partly } else { Went::Not })
         };
         if r.done > 0 && !each.is_empty() {
-            let (good, bad) = (count(r.done as usize), each.len());
-            lines.push(format!("It worked for {good}, but not for {bad}."));
+            lines.push(tn!(
+                n = r.done,
+                "It worked for {n} process, but not for {bad}.",
+                "It worked for {n} processes, but not for {bad}.",
+                bad = each.len()
+            ));
         }
         lines.extend(whole.iter().take(REASONS).map(|f| f.1.clone()));
         let reasons = each.iter().take(REASONS);
-        lines.extend(reasons.map(|(pid, why)| format!("Process {pid}: {why}")));
+        lines.extend(reasons.map(|(pid, why)| tf!("Process {pid}: {why}", pid = pid, why = why)));
         let more = each.len().max(whole.len()).saturating_sub(REASONS);
         if more > 0 {
-            lines.push(format!("And {more} more."));
+            lines.push(tf!("And {more} more.", more = more));
         }
         let runs = s.as_ref().is_some_and(|s| !s.procs.is_empty());
         if let Some(note) = r.note {
             lines.push(note);
         } else if verb == Verb::Block && r.failed.is_empty() && runs {
-            lines.push(format!(
+            lines.push(tf!(
                 "The network is blocked. Connections that are open now may stay open until {name} \
-                 is started again."
+                 is started again.",
+                name = name
             ));
         }
         if !lines.is_empty() {
@@ -1355,9 +1532,9 @@ impl Screen for Flow {
     fn on_reply(&mut self, id: u64, reply: Reply) -> bool {
         if let Some(at) = self.starting.iter().position(|s| s.0 == id) {
             let (_, rx) = self.starting.swap_remove(at);
-            let gone = |_| Err("It is not known whether this worked".into());
+            let gone = |_| Err(t!("It is not known whether this worked").into());
             if let Err(why) = rx.try_recv().unwrap_or_else(gone) {
-                self.tell("The page of Windows could not be opened".into(), why);
+                self.tell(t!("The page of Windows could not be opened").into(), why);
             }
             return true;
         }
@@ -1380,8 +1557,8 @@ impl Screen for Flow {
                 (Verb::SaveDump(_), Some(note)) => self.show_dump(&note),
                 (Verb::DeleteDump, _) => {
                     let (title, text) = match report.failed.first() {
-                        None => ("The memory dump is deleted", String::new()),
-                        Some(f) => ("The memory dump was not deleted", f.1.clone()),
+                        None => (t!("The memory dump is deleted"), String::new()),
+                        Some(f) => (t!("The memory dump was not deleted"), f.1.clone()),
                     };
                     self.tell(title.into(), text);
                 }
@@ -1391,11 +1568,12 @@ impl Screen for Flow {
             },
             _ => self.tell(
                 verb.label().into(),
-                "It is not known whether this worked.".into(),
+                t!("It is not known whether this worked.").into(),
             ),
         }
         if let Some(Cmd::Ask(dialog)) = self.out.get_mut(said).filter(|_| stays) {
-            dialog.text += "\n\nThe entry in Alerts stays as it was.";
+            let stays = t!("The entry in Alerts stays as it was.");
+            dialog.text = format!("{}\n\n{stays}", dialog.text);
         }
         true
     }
