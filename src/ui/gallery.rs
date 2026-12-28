@@ -213,42 +213,50 @@ fn look(shared: &Shared) -> Look {
     }
 }
 
-/// Plain colored icons for the apps that Windows has none for.
-fn icons(ui: &mut Ui, zoom: u32) {
+/// Plain colored icons for the apps that Windows has none for, and for `more`.
+fn icons(ui: &mut Ui, zoom: u32, more: &[u32]) {
     let px = (ICON * zoom as f32 / 100.0).round() as u32;
+    for (i, id) in more.iter().enumerate() {
+        ui.icons.fill(*id, px, Some(plain_icon(i, px)));
+    }
     for (i, a) in APPS.iter().enumerate() {
         let real = match a.2 {
             "" => None,
             exe => crate::apps::icon_bgra(&format!(r"C:\Windows\{exe}"), px),
         };
-        let made = || {
-            let c = [i * 90 % 170 + 50, i * 50 % 150 + 60, i * 140 % 180 + 40];
-            let edge = px as i32 / 10;
-            let mut out = Vec::new();
-            for y in 0..px as i32 {
-                for x in 0..px as i32 {
-                    let round = |v: i32| (v - edge * 3).min(px as i32 - 1 - v - edge * 3).min(0);
-                    let on = round(x).pow(2) + round(y).pow(2) <= (edge * 3).pow(2);
-                    let a = if on { 255 } else { 0 };
-                    out.extend([
-                        c[0] as u8 * on as u8,
-                        c[1] as u8 * on as u8,
-                        c[2] as u8 * on as u8,
-                        a,
-                    ]);
-                }
-            }
-            out
-        };
+        let made = || plain_icon(i, px);
         let plain = a.1 == "Microsoft Windows" || a.1.is_empty();
         ui.icons
             .fill(i as u32 + 1, px, real.or((!plain).then(made)));
     }
 }
 
+/// A square with round corners in the color with the number `i`.
+fn plain_icon(i: usize, px: u32) -> Vec<u8> {
+    let c = [i * 90 % 170 + 50, i * 50 % 150 + 60, i * 140 % 180 + 40];
+    let edge = px as i32 / 10;
+    let mut out = Vec::new();
+    for y in 0..px as i32 {
+        for x in 0..px as i32 {
+            let round = |v: i32| (v - edge * 3).min(px as i32 - 1 - v - edge * 3).min(0);
+            let on = round(x).pow(2) + round(y).pow(2) <= (edge * 3).pow(2);
+            let a = if on { 255 } else { 0 };
+            out.extend([
+                c[0] as u8 * on as u8,
+                c[1] as u8 * on as u8,
+                c[2] as u8 * on as u8,
+                a,
+            ]);
+        }
+    }
+    out
+}
+
 /// What is under the pointer or in front of the rest.
 #[derive(Default)]
 pub struct Front {
+    /// Icons that get a plain picture.
+    pub icons: Vec<u32>,
     pub hot: Option<u32>,
     pub menu: Option<Menu>,
     pub dialog: Option<Dialog>,
@@ -279,11 +287,11 @@ pub fn frame_with(
     zoom: u32,
     t: &Theme,
     front: Front,
-) {
+) -> Ui {
     let s = zoom as f32 / 100.0;
     let mut g = Gfx::offscreen((w * s) as u32, (h * s) as u32, 96.0 * s).expect("gfx");
     let mut ui = Ui::default();
-    icons(&mut ui, zoom);
+    icons(&mut ui, zoom, &front.icons);
     (ui.hot, ui.menu) = (front.hot, front.menu);
     let r = rect(RAIL_W, 44.0, w - RAIL_W, h - 44.0);
     for _ in 0..3 {
@@ -378,6 +386,7 @@ pub fn frame_with(
     let path = out_dir().join(format!("gallery-{name}.bmp"));
     g.save_bmp(&path);
     println!("{}", path.display());
+    ui
 }
 
 pub const DEFAULT: (f32, f32) = (853.0, 959.0);

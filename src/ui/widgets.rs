@@ -179,8 +179,9 @@ pub struct Ui {
     pub icons: AppIcons,
     /// Title and text of the dialog in front, for the screen reader; else empty.
     pub dialog: String,
-    /// What the strip over the page says, for the screen reader; else empty. It stays while the
-    /// strip is behind a menu or dialog, so that it is read once.
+    /// What the strip over the page says, or what a page has to tell by itself, for the screen
+    /// reader; else empty. It is read once, when it changes. It stays while it is behind a menu or
+    /// dialog.
     pub strip: String,
     /// Widgets before this one are behind a menu or card and take no input.
     modal: usize,
@@ -245,6 +246,7 @@ impl Ui {
         self.widgets.clear();
         self.icons.begin();
         self.dialog.clear();
+        self.strip.clear();
         self.modal = 0;
     }
 

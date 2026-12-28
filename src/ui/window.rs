@@ -1461,7 +1461,6 @@ impl Window {
 
     /// Over the lower edge of the page `r`, behind every menu and question.
     fn draw_strip(&mut self, g: &mut Gfx, r: Rect, t: &Theme) {
-        self.ui.strip.clear();
         let Some(strip) = &self.strip else { return };
         let (text, act) = (&strip.text, strip.act.map(|a| a.0));
         self.ui.strip.clone_from(text);

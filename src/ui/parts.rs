@@ -150,6 +150,37 @@ pub fn chip(
     x + w
 }
 
+/// A tab of a page, 32 high, whose text begins at `x`. Returns where that of the next one begins.
+pub fn tab(
+    g: &mut Gfx,
+    ui: &mut Ui,
+    id: u32,
+    (x, y): (f32, f32),
+    (name, on): (&str, bool),
+    t: &Theme,
+) -> f32 {
+    let w = g.text_width(name, font(14, 600)).ceil() + 1.0;
+    let at = rect(x - 8.0, y, w + 16.0, 32.0);
+    let heat = ui.heat(id).min(1.0);
+    if heat > 0.0 && !on {
+        g.rrect(at, 8.0, Some(faded(t.text, 0.06 * heat)), edge(t));
+    }
+    let ink = match on || ui.hot == Some(id) {
+        true => t.text,
+        false => t.text_secondary,
+    };
+    g.text(name, rect(x, y, w, 32.0), font(14, 600), ink, Align::Left);
+    if on {
+        g.rrect(rect(x, y + 30.0, w, 2.0), 1.0, Some(t.accent), None);
+    }
+    ui.add(Widget {
+        action: id,
+        selected: on,
+        ..Widget::new(id, Role::Tab, at, name)
+    });
+    x + w + 16.0
+}
+
 /// The name of a group of rows, and how many there are.
 pub fn group(g: &mut Gfx, r: Rect, name: &str, count: &str, t: &Theme) {
     let count_w = g.text_width(count, COUNT).ceil() + 1.0;

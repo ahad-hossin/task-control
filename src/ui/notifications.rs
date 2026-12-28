@@ -9,7 +9,7 @@
 mod alert;
 mod flag;
 mod foot;
-mod part;
+pub(super) mod part;
 mod picture;
 
 use std::mem::take;

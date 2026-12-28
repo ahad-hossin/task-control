@@ -45,7 +45,7 @@ fn text(measure: Measure, v: u64) -> String {
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub(super) struct Picture {
+pub(in crate::ui) struct Picture {
     measure: Measure,
     /// In the unit of the cause, like `usual`. `None` until the history has answered.
     pts: Option<Vec<Pt>>,

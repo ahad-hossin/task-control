@@ -247,19 +247,28 @@ pub fn switch(
     });
 }
 
-/// A check box with its text, at the left of `r`.
-pub fn check(g: &mut Gfx, ui: &mut Ui, id: u32, r: Rect, text: &str, on: bool, t: &Theme) {
-    let at = rect(r.x, r.y + (r.h - 18.0) / 2.0, 18.0, 18.0);
-    let part = ui.eased(id, f32::from(u8::from(on))).clamp(0.0, 1.0);
+/// The box of a check box, 18 wide and high. `None`: only some of what it stands for is on. The
+/// widget is up to the caller.
+pub fn tick(g: &mut Gfx, ui: &mut Ui, id: u32, (x, y): (f32, f32), on: Option<bool>, t: &Theme) {
+    let at = rect(x, y, 18.0, 18.0);
+    let full = on != Some(false);
+    let part = ui.eased(id, f32::from(u8::from(full))).clamp(0.0, 1.0);
     let line = mix(t.text_secondary, t.text, ui.heat(id).min(1.0));
     let inner = rect(at.x + 0.75, at.y + 0.75, 16.5, 16.5);
     g.rrect(inner, 4.0, lit(ui, id, t), Some((line, 1.5)));
     if part > 0.0 {
         g.rrect(at, 4.0, Some(faded(t.accent, part)), None);
-        let (x, y) = (at.x, at.y);
         let tick = [(x + 4.5, y + 9.5), (x + 7.7, y + 12.7), (x + 13.5, y + 5.7)];
-        g.polyline(&tick, faded(t.on_accent, part), 1.8);
+        let dash = [(x + 5.0, y + 9.0), (x + 13.0, y + 9.0)];
+        let shape = if on.is_none() { &dash[..] } else { &tick };
+        g.polyline(shape, faded(t.on_accent, part), 1.8);
     }
+}
+
+/// A check box with its text, at the left of `r`.
+pub fn check(g: &mut Gfx, ui: &mut Ui, id: u32, r: Rect, text: &str, on: bool, t: &Theme) {
+    let y = r.y + (r.h - 18.0) / 2.0;
+    tick(g, ui, id, (r.x, y), Some(on), t);
     let w = (g.text_width(text, TEXT).ceil() + 1.0).min((r.w - 28.0).max(0.0));
     let at = rect(r.x + 28.0, r.y, w, r.h);
     g.text(text, at, TEXT, t.text, Align::Left);

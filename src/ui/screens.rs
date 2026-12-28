@@ -31,8 +31,8 @@ use crate::ui::notifications::Key;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{Event, Menu, Ui};
 use crate::ui::{
-    ai_panel, apps, cost, details, event_panel, events, notifications, pagefile, run, settings,
-    system,
+    ai_panel, apps, cost, details, event_panel, events, installed, notifications, pagefile, run,
+    settings, system,
 };
 
 /// What fills the area between the title bar and the navigation bar, or the panel in it.
@@ -261,7 +261,7 @@ pub fn ready(p: Page) -> bool {
 pub fn page(p: Page, shared: &Arc<Shared>) -> Option<Box<dyn Screen>> {
     match p {
         Page::Monitor => Some(Box::new(Monitor::new(shared.clone()))),
-        Page::Apps => apps::open(shared),
+        Page::Apps => installed::open(shared),
         Page::System => system::open(shared),
         Page::Events => events::open(shared),
         Page::Notifications => notifications::open(shared),

@@ -16,7 +16,7 @@ const LABEL_W: f32 = 132.0;
 const APART: f32 = 24.0;
 
 #[derive(Clone, PartialEq, Debug)]
-pub(super) struct Button {
+pub(in crate::ui) struct Button {
     pub id: u32,
     pub label: &'static str,
     /// For a screen reader.
@@ -28,7 +28,7 @@ pub(super) struct Button {
 
 /// One thing in an entry. All of them are measured before the ground is drawn.
 #[derive(Clone, PartialEq, Debug)]
-pub(super) enum Part {
+pub(in crate::ui) enum Part {
     /// Everything that comes from the AI: who, how bad, why, what it saw, what it would do.
     Ai {
         who: String,
@@ -54,14 +54,14 @@ pub(super) enum Part {
 
 /// How a line of buttons looks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Line {
+pub(in crate::ui) enum Line {
     /// Decisions.
     Full,
     /// What only shows something.
     Quiet,
 }
 
-pub(super) type Card = Vec<(Part, f32)>;
+pub(in crate::ui) type Card = Vec<(Part, f32)>;
 
 const REASON: Font = TEXT;
 const AI_PAD: f32 = 12.0;
@@ -291,6 +291,6 @@ pub(super) fn draw_level(g: &mut Gfx, at: (f32, f32), level: Level, name: &str, 
     }
 }
 
-pub(super) fn fact(label: &str, value: impl Into<String>, button: Option<Button>) -> Part {
+pub(in crate::ui) fn fact(label: &str, value: impl Into<String>, button: Option<Button>) -> Part {
     Part::Fact(label.into(), value.into(), button)
 }

@@ -18,6 +18,8 @@ pub enum Answer {
     Installed(Result<Vec<crate::uninstall::App>, String>),
     /// From `uninstall::list::store`.
     InstalledStore(Result<Vec<crate::uninstall::App>, String>),
+    /// From `uninstall::backups`.
+    Backups(Vec<crate::uninstall::Backup>),
     Startup(Result<Vec<startup::Item>, String>),
     Services(Result<Vec<services::Service>, String>),
     /// ID and name, as `services::dependents` gives them.

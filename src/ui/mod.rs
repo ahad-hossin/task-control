@@ -17,6 +17,7 @@ mod gallery;
 pub mod gfx;
 pub mod graph;
 pub mod icons;
+pub mod installed;
 pub mod keys;
 pub mod kit;
 pub mod list;
