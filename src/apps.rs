@@ -32,6 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, InternalGetWindowText, IsWindowVisible, GW_OWNER, HICON, ICONINFO,
 };
 
+use crate::control::defender;
 use crate::db::{AppRow, StoredFacts};
 use crate::facts::{Facts, Sign};
 
@@ -702,15 +703,109 @@ pub(crate) fn under(path: &str, dir: &str) -> bool {
         && !path.split(['\\', '/']).any(|part| part == "..")
 }
 
-/// `Windows` for a bare name (System, Registry, Memory Compression) or a file under the Windows folder, else
-/// `App` with a window and `Background` without. Only groups the list: the folder is no proof of who made a file.
-pub fn kind(path: &str, has_window: bool) -> AppKind {
-    if !is_file_path(path) || under(path, windows_dir()) {
-        AppKind::Windows
-    } else if has_window {
-        AppKind::App
+/// What Windows signs its own programs with. `Microsoft Corporation` is also on Office and the like, and
+/// the publisher of "Hardware Compatibility" only passes on the drivers of others.
+const SIGNERS: [&str; 2] = ["Microsoft Windows", "Microsoft Windows Publisher"];
+/// The parts of the kernel, which have no file.
+const KERNEL: [&str; 4] = ["System", "Registry", "Secure System", COMPRESSED];
+/// The folders in that of Windows that its programs start from. Any other is no proof: users can write to
+/// `Temp`, `Tasks`, `tracing` and more.
+const FOLDERS: [&str; 9] = [
+    "System32",
+    "SysWOW64",
+    "SystemApps",
+    "ImmersiveControlPanel",
+    "WinSxS",
+    "servicing",
+    "Microsoft.NET",
+    "PrintDialog",
+    "UUS",
+];
+/// Folders in System32 and SysWOW64 that users can write to, or to a folder in them.
+const WRITABLE: [&str; 6] = [
+    "Com",
+    "FxsTmp",
+    "Microsoft",
+    "spool",
+    "Tasks",
+    "Tasks_Migrated",
+];
+/// The desktop, the taskbar and what belongs to them. Nobody has opened their windows.
+const SHELL: [&str; 11] = [
+    "ApplicationFrameHost",
+    "explorer",
+    "LockApp",
+    "SearchApp",
+    "SearchHost",
+    "ShellExperienceHost",
+    "ShellHost",
+    "sihost",
+    "StartMenuExperienceHost",
+    "TextInputHost",
+    "WidgetBoard",
+];
+/// These run what somebody else has written, which is a usual way to hide.
+const HOSTS: [&str; 7] = [
+    "cmd",
+    "cscript",
+    "mshta",
+    "powershell",
+    "regsvr32",
+    "rundll32",
+    "wscript",
+];
+
+/// Whether users cannot put a program where this one is. Without case for ASCII only: a path that is
+/// written in another way is not known.
+fn windows_place(meta: &AppMeta) -> bool {
+    let below = |dir: &str| {
+        let (start, rest) = meta.path.split_at_checked(dir.len())?;
+        let rest = rest.strip_prefix('\\')?;
+        // A colon is a stream of another file, or of a folder.
+        let odd = rest.contains(['/', ':']) || rest.split('\\').any(|part| part == "..");
+        (!dir.is_empty() && !odd && start.eq_ignore_ascii_case(dir)).then_some(rest)
+    };
+    let one_of = |all: &[&str], name: &str| all.iter().any(|a| a.eq_ignore_ascii_case(name));
+    if let Some(rest) = below(windows_dir()) {
+        let mut parts = rest.split('\\');
+        let (first, second, third) = (parts.next(), parts.next(), parts.next());
+        return match (first, second) {
+            (_, None) => true, // in the folder of Windows itself
+            (Some(folder), Some(name)) => {
+                one_of(&FOLDERS, folder) && !(third.is_some() && one_of(&WRITABLE, name))
+            }
+            _ => false,
+        };
+    }
+    // `facts` gives a package only to a file in the `WindowsApps` of Windows.
+    !meta.package.is_empty() || defender().iter().any(|dir| below(dir).is_some())
+}
+
+/// `Windows` for the own work of Windows, which the lists can leave out: a part of the kernel, or a program
+/// with a valid signature of Windows in a place where users cannot write. Else `App` with a window and
+/// `Background` without. A window that the user has opened makes a program of Windows an `App` too.
+///
+/// This is the one rule for what the user is told to be Windows. Neither a folder, a name nor a claimed
+/// company is enough, so what only looks like Windows stays in sight.
+pub fn kind(meta: &AppMeta, has_window: bool) -> AppKind {
+    let windows = if meta.path.contains('\\') {
+        let file = meta.path.rsplit('\\').next().unwrap_or_default();
+        let is = |names: &[&str]| {
+            let stem = file.rsplit_once('.').map_or(file, |f| f.0);
+            names.iter().any(|n| n.eq_ignore_ascii_case(stem))
+        };
+        meta.sign == Sign::Valid
+            && SIGNERS.contains(&meta.signer.as_str())
+            && !is(&HOSTS)
+            && (!has_window || is(&SHELL))
+            && windows_place(meta)
     } else {
-        AppKind::Background
+        KERNEL.contains(&meta.path.as_str())
+    };
+    match (windows, has_window) {
+        (true, _) => AppKind::Windows,
+        (false, true) => AppKind::App,
+        (false, false) => AppKind::Background,
     }
 }
 
@@ -930,36 +1025,147 @@ mod tests {
         assert_eq!((m.sign, m.first_seen, m.last_seen), (Sign::Bad, 7, 500));
     }
 
-    #[test]
-    fn kinds() {
-        let win = windows_dir();
-        assert!(!win.is_empty());
-        assert_eq!(
-            kind(&format!(r"{win}\explorer.exe"), true),
-            AppKind::Windows
-        );
-        assert_eq!(
-            kind(&format!(r"{}\SYSTEM32\cmd.exe", win.to_lowercase()), false),
-            AppKind::Windows
-        );
-        assert_eq!(kind(r"C:\Program Files\x\y.exe", true), AppKind::App);
-        assert_eq!(
-            kind(r"C:\Program Files\x\y.exe", false),
-            AppKind::Background
-        );
-        for name in ["System", "Registry", "Memory Compression"] {
-            assert_eq!(kind(name, false), AppKind::Windows);
+    /// A program with the signature of Windows. `{win}` in the path is the folder of Windows.
+    fn own(path: &str) -> AppMeta {
+        AppMeta {
+            path: path.replace("{win}", windows_dir()),
+            sign: Sign::Valid,
+            signer: "Microsoft Windows".into(),
+            ..AppMeta::default()
         }
-        // Not the Windows folder: a sibling with the same start, and a path that climbs out of it.
-        assert_eq!(kind(&format!(r"{win}Apps\y.exe"), true), AppKind::App);
+    }
+
+    #[test]
+    fn programs_of_windows() {
+        assert!(!windows_dir().is_empty());
+        let is = |meta: &AppMeta| kind(meta, false) == AppKind::Windows;
+        for path in [
+            r"{win}\explorer.exe",
+            r"{win}\System32\svchost.exe",
+            r"{win}\SYSTEM32\wbem\WmiPrvSE.exe",
+            r"{win}\SysWOW64\dllhost.exe",
+            r"{win}\SystemApps\Some.Part_cw5n1h2txyewy\SearchHost.exe",
+            r"{win}\ImmersiveControlPanel\SystemSettings.exe",
+        ] {
+            assert!(is(&own(path)), "{path}");
+        }
+        let lower = windows_dir().to_lowercase();
+        assert!(is(&own(&format!(r"{lower}\system32\lsass.exe"))));
+        for name in ["System", "Registry", "Secure System", COMPRESSED] {
+            let bare = AppMeta {
+                path: name.into(),
+                ..AppMeta::default()
+            };
+            assert!(is(&bare), "{name}");
+        }
+        // Defender is updated outside of the folder of Windows, by another signer of Windows.
+        let mut defender = own(&format!(r"{}\Platform\1\MsMpEng.exe", defender()[0]));
+        defender.signer = "Microsoft Windows Publisher".into();
+        assert!(is(&defender));
+        let mut widgets =
+            own(r"C:\Program Files\WindowsApps\W_1_x64__cw5n1h2txyewy\WidgetBoard.exe");
+        assert!(!is(&widgets), "nobody has checked that folder");
+        widgets.package = "W_cw5n1h2txyewy".into();
+        assert!(is(&widgets));
+    }
+
+    #[test]
+    fn what_only_looks_like_windows_stays_in_sight() {
+        let seen = |meta: &AppMeta| kind(meta, false) == AppKind::Background;
+        let svchost = own(r"{win}\System32\svchost.exe");
+        // Not signed, not checked yet, changed since, or signed by somebody else.
+        for sign in [Sign::None, Sign::Unknown, Sign::Bad] {
+            let fake = AppMeta {
+                sign,
+                publisher: "Microsoft Windows".into(),
+                ..svchost.clone()
+            };
+            assert!(seen(&fake), "{sign:?}");
+        }
+        for signer in [
+            "",
+            "Skutta Software GmbH",
+            "Microsoft Corporation",
+            "Microsoft Windows Hardware Compatibility Publisher",
+            "Microsoft Windows LLC",
+            "microsoft windows",
+        ] {
+            let fake = AppMeta {
+                signer: signer.into(),
+                publisher: "Microsoft Corporation".into(),
+                ..svchost.clone()
+            };
+            assert!(seen(&fake), "{signer}");
+        }
+        // A copy keeps its signature. These are places where users can write, or that nobody knows.
+        for path in [
+            r"C:\Users\Me\AppData\Local\Temp\svchost.exe",
+            r"D:\svchost.exe",
+            r"\\server\share\Windows\System32\svchost.exe",
+            r"{win}\Temp\svchost.exe",
+            r"{win}\Tasks\svchost.exe",
+            r"{win}\tracing\svchost.exe",
+            r"{win}\Tasks:svchost.exe",
+            r"{win}\System32\Tasks\svchost.exe",
+            r"{win}\System32\spool\drivers\color\svchost.exe",
+            r"{win}\System32\Microsoft\Crypto\RSA\MachineKeys\svchost.exe",
+            r"{win}\SysWOW64\Tasks\svchost.exe",
+            r"{win}\New Folder\svchost.exe",
+            r"{win}Apps\svchost.exe",
+            r"{win} \System32\svchost.exe",
+            r"{win}\System32\..\..\Users\Me\svchost.exe",
+            r"{win}\System32/../../Users/Me/svchost.exe",
+            r"\\?\{win}\System32\svchost.exe",
+        ] {
+            assert!(seen(&own(path)), "{path}");
+        }
+        // A name without a folder is that of a file whose path could not be read.
+        for path in ["svchost.exe", "System.exe", "system", "", "<unknown>"] {
+            assert!(seen(&own(path)), "{path}");
+        }
+        // They run what others have written.
+        for file in ["wscript.exe", r"WindowsPowerShell\v1.0\PowerShell.exe"] {
+            assert!(seen(&own(&format!(r"{{win}}\System32\{file}"))), "{file}");
+        }
+    }
+
+    #[test]
+    fn a_window_of_its_own_shows_a_program() {
+        let app = |path: &str| kind(&own(path), true);
+        assert_eq!(app(r"{win}\System32\notepad.exe"), AppKind::App);
+        assert_eq!(app(r"{win}\System32\cmd.exe"), AppKind::App);
+        let settings = r"{win}\ImmersiveControlPanel\SystemSettings.exe";
+        assert_eq!(app(settings), AppKind::App);
+        assert_eq!(app(r"C:\Program Files\x\y.exe"), AppKind::App);
+        // The desktop and the taskbar have windows that nobody has opened.
+        assert_eq!(app(r"{win}\explorer.exe"), AppKind::Windows);
+        let mut fake = own(r"{win}\explorer.exe");
+        fake.sign = Sign::None;
+        assert_eq!(kind(&fake, true), AppKind::App);
+    }
+
+    /// The same rule on real files, with the signature as it is read for the lists.
+    #[test]
+    fn real_files() {
+        let of = |path: &str| {
+            let facts = crate::facts::read(path);
+            AppMeta {
+                path: path.into(),
+                publisher: facts.company,
+                sign: facts.sign,
+                signer: facts.signer,
+                ..AppMeta::default()
+            }
+        };
+        let real = format!(r"{}\System32\svchost.exe", windows_dir());
+        assert_eq!(kind(&of(&real), false), AppKind::Windows);
+        let copy = temp_file("svchost.exe", &std::fs::read(&real).unwrap());
+        let meta = of(&copy);
         assert_eq!(
-            kind(&format!(r"{win}\..\Users\x\y.exe"), true),
-            AppKind::App
+            (meta.sign, SIGNERS.contains(&meta.signer.as_str())),
+            (Sign::Valid, true)
         );
-        assert_eq!(
-            kind(&format!(r"{win}/../Users/x/y.exe"), true),
-            AppKind::App
-        );
+        assert_eq!(kind(&meta, false), AppKind::Background);
     }
 
     #[test]

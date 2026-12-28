@@ -18,17 +18,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_UP,
 };
 
-use crate::apps::{self, AppMeta};
+use crate::apps::{self, AppKind, AppMeta};
 use crate::control::State;
 use crate::facts::Sign;
 use crate::recorder::{lock, Shared};
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::kit::{self, edge, faded, rect};
 use crate::ui::list::{
-    activity_icons, activity_width, draw_activity, draw_marks, filter, marks_width, spoken_marks,
-    state_marks, RowVm, Use, ROW_H,
+    activity_icons, activity_width, draw_activity, draw_hide, draw_marks, filter, hide_windows,
+    hides_windows, marks_width, spoken_marks, state_marks, windows_text, Looker, RowVm, Use, ROW_H,
 };
-use crate::ui::parts::{self, BLEED, INDENT, MARGIN, NAME, SMALL};
+use crate::ui::parts::{self, BLEED, INDENT, MARGIN, NAME, SMALL, TEXT};
 use crate::ui::screens::{Cmd, Panel, Screen};
 use crate::ui::scroll::Scroll;
 use crate::ui::theme::Theme;
@@ -55,6 +55,8 @@ const COLLAPSE: u32 = CLEAR + 0x21;
 /// The button in place of the rows when nothing is found.
 const RESET: u32 = CLEAR + 0x23;
 const OLDER: u32 = CLEAR + 0x22;
+/// The check box that puts the programs of Windows into a card of their own, which is closed.
+const HIDE: u32 = CLEAR + 0x24;
 /// Chips of the filters that are on: the activity, then those of `ONLY`.
 const CHIPS: u32 = CLEAR + 0x30;
 /// Cards, in the order in which they were first shown.
@@ -119,6 +121,8 @@ enum Group {
     Package,
     /// Lower case for the order, then the name.
     By(String, String),
+    /// By `apps::kind`, while they are hidden.
+    Windows,
 }
 
 impl Group {
@@ -137,6 +141,7 @@ impl Group {
             Group::Unknown => "Not checked yet",
             Group::Package => "App packages",
             Group::By(_, name) => name,
+            Group::Windows => "Windows",
         }
     }
 }
@@ -199,6 +204,12 @@ pub struct Apps {
     /// `Shared::activity` as it was last seen.
     last: HashMap<u32, [i64; 4]>,
     used: HashMap<u32, [Used; 4]>,
+    /// As `Shared::windowed`, and the setting of `list::hides_windows`.
+    windowed: Option<HashSet<u32>>,
+    hide: bool,
+    looker: Looker,
+    /// A frame was drawn since the last tick.
+    drawn: bool,
     /// The rows have to be made again.
     changed: bool,
 
@@ -237,6 +248,10 @@ impl Apps {
             states: HashMap::new(),
             last: HashMap::new(),
             used: HashMap::new(),
+            windowed: None,
+            hide: false,
+            looker: Looker::default(),
+            drawn: false,
             changed: true,
             scroll: Scroll::default(),
             list: Rect::default(),
@@ -248,6 +263,7 @@ impl Apps {
             commands: Vec::new(),
         };
         s.look();
+        s.take_hide();
         s
     }
 
@@ -271,8 +287,10 @@ impl Apps {
             self.states.clone_from(&lock(&self.shared.rules).apps);
         }
         let new_use = used != self.used;
+        let windowed = lock(&self.shared.windowed).clone();
         self.changed |= !same_apps
             || new_rules
+            || windowed != self.windowed
             || changes != self.changes
             || new_use && self.activity.is_some();
         let new_counts = procs != self.procs;
@@ -283,8 +301,18 @@ impl Apps {
             }
         }
         (self.procs, self.used, self.last) = (procs, used, activity);
-        (self.changes, self.rules_gen) = (changes, gen);
+        (self.changes, self.rules_gen, self.windowed) = (changes, gen, windowed);
         self.changed || new_counts || new_use
+    }
+
+    /// Takes the setting, which another list may have changed.
+    fn take_hide(&mut self) {
+        let hide = hides_windows(&self.shared);
+        if hide != self.hide {
+            (self.hide, self.changed) = (hide, true);
+            // Opened for a look only.
+            self.closed.insert(Group::Windows);
+        }
     }
 
     /// Whether the filters leave an app that is shown at all. Each one takes away more.
@@ -320,19 +348,25 @@ impl Apps {
                 if !shown || !self.passes(app) {
                     continue;
                 }
-                let group = Group::of(meta);
+                let by = Group::of(meta);
+                let window = self.windowed.as_ref().is_some_and(|w| w.contains(&app));
+                let kind = apps::kind(meta, window);
                 let row = RowVm {
                     app,
                     name: meta.name.clone(),
-                    publisher: group.name().into(),
-                    unsigned: group == Group::Unsigned,
-                    kind: apps::kind(&path, false),
+                    publisher: by.name().into(),
+                    unsigned: by == Group::Unsigned,
+                    kind,
                     path,
                     state: state.cloned().unwrap_or_default(),
                     activity: self.last.get(&app).copied().unwrap_or_default(),
                     value: None,
                     procs,
                     running: procs > 0,
+                };
+                let group = match kind {
+                    AppKind::Windows if self.hide => Group::Windows,
+                    _ => by,
                 };
                 all.push((group, row.name.to_lowercase(), row));
             }
@@ -577,6 +611,7 @@ impl Apps {
                 self.scroll.y = 0.0;
                 self.relist();
             }
+            HIDE => hide_windows(&self.shared, !hides_windows(&self.shared)),
             OLDER => {
                 self.older = !self.older;
                 self.changed = true;
@@ -635,6 +670,11 @@ fn menu_button(r: Rect) -> Rect {
 
 impl Screen for Apps {
     fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
+        self.drawn = true;
+        if !self.looker.started() {
+            self.looker.look(&self.shared); // the first frame does not wait for a tick
+        }
+        self.take_hide();
         if take(&mut self.changed) {
             self.build();
         }
@@ -644,8 +684,10 @@ impl Screen for Apps {
         }
         let (x, w) = (r.x + MARGIN, (r.w - 2.0 * MARGIN).max(0.0));
         let filter = kit::choice_width(g, "Filter");
-        let search = (w - filter - parts::GAP).max(0.0);
-        let field = rect(x, r.y + parts::TOP, search, parts::SEARCH_H);
+        let y = r.y + parts::TOP;
+        let at = (x + w - filter - 12.0, y + 2.0);
+        let end = draw_hide(g, ui, HIDE, at, self.hide, t) - 12.0;
+        let field = rect(x, y, (end - x).max(0.0), parts::SEARCH_H);
         let words = ("magnifier", "Search", "Search apps");
         parts::field(g, ui, SEARCH_ID, field, &self.search, words, CLEAR, t);
         self.anchor = rect(x + w - filter, field.y + 2.0, filter, 28.0);
@@ -684,7 +726,13 @@ impl Screen for Apps {
 
     fn on_event(&mut self, ev: &Event) -> bool {
         match *ev {
-            Event::Tick | Event::QueryDone => self.look(),
+            Event::Tick => {
+                if take(&mut self.drawn) {
+                    self.looker.look(&self.shared);
+                }
+                self.look()
+            }
+            Event::QueryDone => self.look(),
             Event::Action(a) => self.action(a),
             Event::Focus(id) => {
                 self.focus = id;
@@ -787,12 +835,24 @@ impl Apps {
             match line.what {
                 What::Head => {
                     let c = &self.cards[line.card];
-                    draw_head(g, all, c, t);
+                    let windows = (c.group == Group::Windows).then(|| {
+                        let hits = filter(&self.rows, self.search.text.trim()).into_iter();
+                        let own = hits.filter(|r| r.kind == AppKind::Windows);
+                        match own.map(|r| r.procs).sum() {
+                            1 => "1 process".to_string(),
+                            n => format!("{n} processes"),
+                        }
+                    });
+                    draw_head(g, all, c, windows.as_deref(), t);
                     let many = if c.count == 1 { "" } else { "s" };
                     let open = if c.open { "open" } else { "closed" };
+                    let (name, value) = match windows {
+                        Some(procs) => (windows_text(c.count), procs),
+                        None => (c.group.name().into(), format!("{} app{many}", c.count)),
+                    };
                     ui.add(Widget {
-                        name: c.group.name().into(),
-                        value: format!("{} app{many}, {open}", c.count),
+                        name,
+                        value: format!("{value}, {open}"),
                         ..widget
                     });
                 }
@@ -826,7 +886,9 @@ impl Apps {
     }
 }
 
-fn draw_head(g: &mut Gfx, r: Rect, c: &Card, t: &Theme) {
+/// `windows` is for the card of Windows: the line that Monitor has for it too, with this at its
+/// right end.
+fn draw_head(g: &mut Gfx, r: Rect, c: &Card, windows: Option<&str>, t: &Theme) {
     let icon = if c.open {
         "alt_arrow_down"
     } else {
@@ -835,7 +897,18 @@ fn draw_head(g: &mut Gfx, r: Rect, c: &Card, t: &Theme) {
     let at = rect(r.x + 3.0, r.y + r.h / 2.0 - 7.0, 14.0, 14.0);
     g.icon(icon, at, t.text_secondary);
     let at = rect(r.x + INDENT, r.y, (r.w - INDENT).max(0.0), r.h);
-    parts::group(g, at, c.group.name(), &c.count.to_string(), t);
+    let Some(procs) = windows else {
+        return parts::group(g, at, c.group.name(), &c.count.to_string(), t);
+    };
+    g.text(
+        &windows_text(c.count),
+        at,
+        TEXT,
+        t.text_secondary,
+        Align::Left,
+    );
+    let at = rect(at.x, at.y, at.w - 40.0, at.h);
+    g.text(procs, at, SMALL, t.text_secondary, Align::Right);
 }
 
 /// Icon, name, what is in force, and at the right what it uses and whether it runs.
@@ -1041,6 +1114,81 @@ pub(super) mod tests {
             "Trick",
         ];
         assert_eq!(text(&p), want);
+    }
+
+    /// Two apps of the user, two programs of Windows, and one that stands beside them.
+    fn pc_with_windows() -> Arc<Shared> {
+        let shared = pc(&SOME[..2]);
+        for (id, file) in [(3, "svchost.exe"), (4, "notepad.exe"), (5, "svch0st.exe")] {
+            let path = format!(r"{}\System32\{file}", apps::windows_dir());
+            let sign = if id == 5 { Sign::None } else { Sign::Valid };
+            let mut reg = lock(&shared.apps);
+            assert_eq!(reg.intern(&path), id);
+            reg.set_facts(id, &facts(file, "", sign, "Microsoft Windows"));
+            drop(reg);
+            start(&shared, id, id);
+        }
+        shared
+    }
+
+    #[test]
+    fn programs_of_windows_have_a_closed_card_at_the_end() {
+        let shared = pc_with_windows();
+        let mut p = page(&shared);
+        let hidden = [
+            "[Unsigned 2]",
+            "Fake",
+            "svch0st.exe",
+            "[beta GmbH 1]",
+            "zeta",
+        ];
+        assert_eq!(text(&p)[..5], hidden);
+        assert_eq!(text(&p)[5..], ["[Windows 2]"]);
+        let mut g = Gfx::offscreen(853, 959, 96.0).unwrap();
+        let mut ui = Ui::default();
+        let mut widget = |p: &mut Apps, id: u32| {
+            let t = resolve(Mode::Light, Accent::Teal);
+            g.begin(t.bg_top);
+            ui.begin();
+            p.draw(&mut g, &mut ui, PAGE, &t);
+            assert!(!g.end());
+            ui.get(id).unwrap().clone()
+        };
+        let head = p.lines[5].id;
+        let line = widget(&mut p, head);
+        assert_eq!(
+            (line.name.as_str(), line.value.as_str()),
+            ("Windows, 2 programs", "7 processes, closed")
+        );
+        assert!(widget(&mut p, HIDE).selected);
+        // Opened for a look, and closed again after the switch was used.
+        act(&mut p, head);
+        assert_eq!(text(&p)[6..], ["notepad.exe", "svchost.exe"]);
+        for _ in 0..2 {
+            assert!(p.on_event(&Event::Action(HIDE)));
+            p.take_hide();
+            settle(&mut p);
+            let own = text(&p).contains(&"[Microsoft Windows 2]".to_string());
+            assert_eq!(own, !p.hide);
+        }
+        assert_eq!(text(&p)[5..], ["[Windows 2]"]);
+        // The search opens it.
+        typed(&mut p, "svchost");
+        assert_eq!(text(&p), ["[Windows 1]", "svchost.exe"]);
+    }
+
+    #[test]
+    fn a_window_takes_a_program_out_of_the_card_of_windows() {
+        let shared = pc_with_windows();
+        let mut p = page(&shared);
+        *lock(&shared.windowed) = Some(HashSet::from([4]));
+        assert!(p.on_event(&Event::QueryDone));
+        settle(&mut p);
+        assert_eq!(
+            text(&p)[3..6],
+            ["[beta GmbH 1]", "zeta", "[Microsoft Windows 1]"]
+        );
+        assert_eq!(text(&p)[7], "[Windows 1]");
     }
 
     #[test]
