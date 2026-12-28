@@ -862,9 +862,8 @@ impl Apps {
                     let windows = (c.group == Group::Windows).then(|| {
                         let hits = filter(&self.rows, self.search.text.trim()).into_iter();
                         let own = hits.filter(|r| r.kind == AppKind::Windows);
-                        match own.map(|r| r.procs).sum::<u32>() {
-                            n => tn!(n, "1 process", "{n} processes"),
-                        }
+                        let n = own.map(|r| r.procs).sum::<u32>();
+                        tn!(n, "1 process", "{n} processes")
                     });
                     draw_head(g, all, c, windows.as_deref(), t);
                     let open = match c.open {
