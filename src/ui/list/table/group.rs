@@ -6,7 +6,8 @@
 //! it, and the shop is not the launcher. A parent that has ended is still in `Live::gone`, so that
 //! nothing moves when it ends.
 //!
-//! Only the table groups. `members` gives `actions.rs` the same answer, from what runs then.
+//! Only the table groups. `members` gives `actions.rs` the same answer, from what runs then, and
+//! `apart` the lists of the processes of one app.
 
 use std::collections::{HashMap, HashSet};
 
@@ -230,24 +231,42 @@ pub fn members(shared: &Shared, app: u32) -> Vec<(ProcKey, u32)> {
         let live = lock(&shared.live);
         (live.proc_now.clone(), live.gone.clone())
     };
-    let windows: HashSet<u32> = lock(&shared.windows).keys().copied().collect();
-    let kin: HashMap<u32, Kin> = {
-        let reg = lock(&shared.apps);
-        let apps: HashSet<u32> = procs.iter().chain(&gone).map(|p| p.app).collect();
-        let of = |a: u32| Some((a, Kin::of(reg.meta(a)?)));
-        apps.into_iter().filter_map(of).collect()
-    };
-    let rule = Rule {
-        grouped: grouped(shared),
-        windows: &windows,
-        kin: &|app| kin.get(&app),
-    };
-    let places = places(&procs, &gone, &rule);
+    let all = procs.iter().chain(&gone);
+    let places = with_rule(shared, all, grouped(shared), |r| places(&procs, &gone, r));
     let mine: Vec<usize> = (0..procs.len()).filter(|&i| places[i].top == app).collect();
     let tree = tree(&mine, &places);
     tree.iter()
         .map(|&(i, _)| (procs[i].key, procs[i].app))
         .collect()
+}
+
+/// Of each process whether it has a parent and is not a part of that, however the table is set.
+pub fn apart(shared: &Shared, procs: &[ProcNow]) -> Vec<bool> {
+    let up = with_rule(shared, procs.iter(), true, |r| r.up(procs, procs.len()));
+    let parents = links(procs).0;
+    let both = parents.iter().zip(&up);
+    both.map(|(p, up)| p.is_some() && up.is_none()).collect()
+}
+
+/// `f` with the rule for what runs now. `all`: every process it can be asked about.
+fn with_rule<'a, R>(
+    shared: &Shared,
+    all: impl Iterator<Item = &'a ProcNow>,
+    grouped: bool,
+    f: impl FnOnce(&Rule) -> R,
+) -> R {
+    let windows: HashSet<u32> = lock(&shared.windows).keys().copied().collect();
+    let kin: HashMap<u32, Kin> = {
+        let apps: HashSet<u32> = all.map(|p| p.app).collect();
+        let reg = lock(&shared.apps);
+        let of = |a: u32| Some((a, Kin::of(reg.meta(a)?)));
+        apps.into_iter().filter_map(of).collect()
+    };
+    f(&Rule {
+        grouped,
+        windows: &windows,
+        kin: &|app| kin.get(&app),
+    })
 }
 
 /// `mine` with each below what has started it, and how deep. Neighbors keep their order.

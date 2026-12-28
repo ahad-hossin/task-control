@@ -1,7 +1,8 @@
 //! The processes of an app, as lines: in the open row of a list and in the details.
 //!
-//! What an app has started stands below it, indented, also when it is of another app. A line of
-//! the app itself has a menu; one of another app leads to the details of that app.
+//! What an app has started stands below it, indented, also when it is of another app. Only what has
+//! a row of its own in the table is left out, by the same rule: a browser is not the launcher. A
+//! line of the app itself has a menu; one of another app leads to the details of that app.
 
 use std::cmp::Reverse;
 
@@ -14,6 +15,7 @@ use crate::ui::fmt;
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::kit::{self, edge, faded, rect, Look};
 use crate::ui::list::draw_marks;
+use crate::ui::list::table::group;
 use crate::ui::parts::{COUNT, SMALL};
 use crate::ui::screens::{Cmd, Panel};
 use crate::ui::theme::Theme;
@@ -61,9 +63,13 @@ impl Procs {
         } else {
             // What uses much comes first. In coarse steps, or the lines would never rest.
             now.sort_by_key(|p| (Reverse((p.cpu / 100, p.mem_kb >> 14)), p.key.pid));
+            let apart = group::apart(shared, &now);
             let apps = lock(&shared.apps);
             let line = |l: model::TreeLine| Proc::new(&apps, &now[l.at], l.depth, l.own);
-            self.lines = model::tree(&now, app).into_iter().map(line).collect();
+            self.lines = model::tree(&now, app, &apart)
+                .into_iter()
+                .map(line)
+                .collect();
         }
         self.finish(shared) || self.lines != old
     }

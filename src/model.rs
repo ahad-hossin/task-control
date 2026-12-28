@@ -282,9 +282,10 @@ pub fn links(procs: &[ProcNow]) -> (Vec<Option<usize>>, Vec<Vec<usize>>) {
     (parent, children)
 }
 
-/// The processes of `app` with everything they started. A parent of another app stands once, one
-/// level up, above what it started. Every process is listed at most once, loops included.
-pub fn tree(procs: &[ProcNow], app: u32) -> Vec<TreeLine> {
+/// The processes of `app` with what they started. A parent of another app stands once, one level up,
+/// above what it started. Every process is listed at most once, loops included. `apart`: those that
+/// are not a part of what has started them, and are left out.
+pub fn tree(procs: &[ProcNow], app: u32, apart: &[bool]) -> Vec<TreeLine> {
     let (parent, children) = links(procs);
     let own = |i: usize| procs[i].app == app;
     // An own process below another own one is listed there.
@@ -306,7 +307,8 @@ pub fn tree(procs: &[ProcNow], app: u32) -> Vec<TreeLine> {
                 own: own(i),
             });
             let below = (depth + 1).min(MAX_DEPTH);
-            todo.extend(children[i].iter().rev().map(|&c| (c, below)));
+            let part = children[i].iter().filter(|&&c| own(c) || !apart[c]);
+            todo.extend(part.rev().map(|&c| (c, below)));
         }
     };
     for i in (0..procs.len()).filter(|&i| top(i)) {
@@ -453,7 +455,7 @@ mod tests {
 
     /// (ID, depth, own)
     fn lines(p: &[ProcNow], app: u32) -> Vec<(u32, u8, bool)> {
-        tree(p, app)
+        tree(p, app, &vec![false; p.len()])
             .iter()
             .map(|l| (p[l.at].key.pid, l.depth, l.own))
             .collect()
@@ -494,6 +496,26 @@ mod tests {
     }
 
     #[test]
+    fn an_app_of_its_own_is_not_listed_with_what_has_started_it() {
+        // 1 (app 5) starts 2 (app 7), which starts 3 (app 7) and 4 (app 5), and 5 (app 8).
+        let p = procs(&[
+            (1, 0, 5, 10),
+            (2, 1, 7, 11),
+            (3, 2, 7, 12),
+            (4, 2, 5, 13),
+            (5, 1, 8, 14),
+        ]);
+        let apart = [false, true, false, true, false];
+        let ids = |app| -> Vec<(u32, bool)> {
+            let all = tree(&p, app, &apart);
+            all.iter().map(|l| (p[l.at].key.pid, l.own)).collect()
+        };
+        assert_eq!(ids(5), [(1, true), (5, false), (4, true)]);
+        // Of the other one it is still told what has started it.
+        assert_eq!(ids(7), [(1, false), (2, true), (3, true)]);
+    }
+
+    #[test]
     fn a_reused_parent_id_is_no_parent() {
         // ID 1 now belongs to a process that started after its "child".
         let p = procs(&[(1, 0, 9, 20), (2, 1, 5, 10)]);
@@ -515,7 +537,7 @@ mod tests {
     fn the_indent_is_capped() {
         let chain: Vec<_> = (1..=10).map(|i| (i, i - 1, 5, i64::from(i))).collect();
         let p = procs(&chain);
-        let depths: Vec<u8> = tree(&p, 5).iter().map(|l| l.depth).collect();
+        let depths: Vec<u8> = tree(&p, 5, &[false; 10]).iter().map(|l| l.depth).collect();
         assert_eq!(depths, [0, 1, 2, 3, 4, 5, 6, 6, 6, 6]);
     }
 }
