@@ -387,7 +387,7 @@ impl Welcome {
         let text = match () {
             _ if self.taken() => "Another program does this already. Switch it off there first.",
             _ if !self.want.install => "Choose \"Install it\" above to use this.",
-            _ => "Also from the taskbar and Ctrl+Shift+Esc. Some antivirus programs report this.",
+            _ => "In the taskbar menu too. Some antivirus programs report this.",
         };
         let name = "Replace Windows Task Manager";
         let on = self.want.replace && can;
