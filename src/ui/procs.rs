@@ -184,15 +184,15 @@ impl Proc {
 /// Draws how far a memory dump is, with a button to stop it. `ids` are of the text and of the
 /// button. Like `draw`, but `DUMP_H` high.
 pub fn draw_dump(g: &mut Gfx, ui: &mut Ui, ids: (u32, u32), r: Rect, s: &Status, t: &Theme) {
-    let w = kit::button_width(g, "Cancel");
+    let w = kit::button_width(g, t!("Cancel"));
     let at = rect(r.x + r.w - w, r.y + 4.0, w, 28.0);
-    kit::button(g, ui, ids.1, at, "Cancel", Look::Plain, true, t);
+    kit::button(g, ui, ids.1, at, t!("Cancel"), Look::Plain, true, t);
     if let Some(w) = ui.widgets.last_mut() {
-        w.name = "Cancel the memory dump".into();
+        w.name = t!("Cancel the memory dump").into();
     }
-    let text = format!("Saving the memory of ID {}", s.pid);
+    let text = tf!("Saving the memory of ID {id}", id = s.pid);
     let (done, all) = (fmt::bytes(s.written), fmt::bytes(s.expected));
-    let of = format!("{done} of about {all}");
+    let of = tf!("{done} of about {all}", done = done, all = all);
     let line = rect(r.x, r.y + 4.0, r.w - w - 16.0, 18.0);
     g.text(&text, line, SMALL, t.text, Align::Left);
     g.text(&of, line, SMALL, t.text_secondary, Align::Right);
@@ -238,7 +238,7 @@ pub fn draw(
     let quiet = t.text_secondary;
     if p.ended {
         let at = rect(end - 160.0, r.y, 160.0, r.h);
-        g.text("Ended", at, SMALL, quiet, Align::Right);
+        g.text(t!("Ended"), at, SMALL, quiet, Align::Right);
     } else {
         let two = match last {
             Measure::Mem => [&mem, &cpu],
@@ -249,7 +249,7 @@ pub fn draw(
             g.text(text, at, SMALL, quiet, Align::Right);
         }
     }
-    let number = format!("ID {}", p.key.pid);
+    let number = format!("ID {}", p.key.pid); // lang: no
     let at = rect(end - 192.0, r.y, 72.0, r.h);
     g.text(&number, at, COUNT, quiet, Align::Right);
 
@@ -259,8 +259,8 @@ pub fn draw(
         g.icon("menu_dots", at, t.text);
     }
     let marks: Vec<&str> = [
-        p.suspended.then_some("Suspended"),
-        admin.then_some("Administrator"),
+        p.suspended.then_some(t!("Suspended")),
+        admin.then_some(t!("Administrator")),
     ]
     .into_iter()
     .flatten()
@@ -277,14 +277,14 @@ pub fn draw(
     draw_marks(g, (x + w + 8.0, r.y + r.h / 2.0), button.x, &marks, t);
 
     let mut value = match p.ended {
-        true => "ended".into(),
-        false => format!("CPU {cpu}, memory {mem}"),
+        true => t!("ended").into(),
+        false => tf!("CPU {cpu}, memory {mem}", cpu = cpu, mem = mem),
     };
     for mark in marks {
-        value = format!("{value}, {}", mark.to_lowercase());
+        value = format!("{value}, {}", crate::ui::list::lower(mark));
     }
     if !p.own {
-        value += ", of another app: opens its details";
+        value += t!(", of another app: opens its details");
     }
     ui.add(Widget {
         action: if p.ended { 0 } else { id },

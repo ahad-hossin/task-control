@@ -98,7 +98,8 @@ impl Kin {
 
 /// Whether what this app starts is not a part of it.
 pub fn starts_all(meta: &AppMeta) -> bool {
-    // The kernel has no file.
+    // The kernel has no file. These are names of Windows.
+    // lang: no
     let Some((_, file)) = meta.path.rsplit_once('\\') else {
         return ["System", "Registry", "Secure System"].contains(&meta.path.as_str());
     };
