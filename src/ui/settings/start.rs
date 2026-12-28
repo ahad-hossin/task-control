@@ -68,7 +68,46 @@ impl Settings {
         self.draw_line(g, ui, at, id, (icon, title, &text), t);
         self.mark(g, ui, Row::Ai, at, r.y, t);
         y += LINE_H + 8.0;
-        self.draw_foot(g, ui, rect(r.x, y, r.w, 28.0), r.y, t) - r.y
+        y = self.draw_foot(g, ui, rect(r.x, y, r.w, 28.0), r.y, t);
+        self.draw_support(g, ui, rect(r.x, y + 8.0, r.w, 0.0), r.y, t) - r.y
+    }
+
+    /// The last card, larger and in the accent color. Returns where it ends.
+    fn draw_support(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, top: f32, t: &Theme) -> f32 {
+        const LEFT: f32 = 76.0;
+        const BIG: Font = font(18, 600);
+        let (icon, title, text) = self.words(Row::Support, t);
+        // Why the click did nothing.
+        let note = self.notes.iter().find(|n| n.0 == Row::Support);
+        let text = note.map_or(text, |n| n.1.clone());
+        let (x, w, small) = (r.x + LEFT, r.w - LEFT - 44.0, font(12, 400));
+        let head = parts::lines_h(g, title, w, BIG, 24.0);
+        let words = head + 2.0 + g.paragraph(&text, (0.0, 0.0), w, small, None);
+        let r = rect(r.x, r.y, r.w, (words + 28.0).max(76.0));
+        let id = Row::Support.id(0);
+        g.rrect(r, 12.0, Some(t.card), edge(t));
+        let line = (faded(t.accent, 0.45), 1.0);
+        g.rrect(r, 12.0, Some(faded(t.accent, 0.10)), edge(t).or(Some(line)));
+        if let Some(fill) = lit(ui, id, t) {
+            g.rrect(r, 12.0, Some(fill), None);
+        }
+        let mid = r.y + r.h / 2.0;
+        let badge = rect(r.x + 14.0, mid - 24.0, 48.0, 48.0);
+        g.rrect(badge, 14.0, Some(faded(t.accent, 0.18)), None);
+        g.icon(icon, rect(badge.x + 10.0, mid - 14.0, 28.0, 28.0), t.accent);
+        let y = mid - words / 2.0;
+        parts::lines(g, title, rect(x, y, w, head), BIG, t.text);
+        g.paragraph(&text, (x, y + head + 2.0), w, small, Some(t.text_secondary));
+        let at = rect(r.x + r.w - 30.0, mid - 7.0, 14.0, 14.0);
+        g.icon("alt_arrow_right", at, t.text_secondary);
+        ui.add(Widget {
+            action: id,
+            value: text,
+            ..Widget::new(id, Role::Button, r, title)
+        });
+        self.places.push((id, r));
+        self.mark(g, ui, Row::Support, r, top, t);
+        r.y + r.h + 12.0
     }
 
     fn draw_tile(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, topic: Topic, t: &Theme) {

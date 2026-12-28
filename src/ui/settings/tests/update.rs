@@ -375,13 +375,14 @@ fn it_is_reached_by_words_and_keys() {
     go(VK_UP, FIND);
 }
 
-/// With all of it the usual window still needs no scrolling.
+/// With all of it the usual window still needs no scrolling, except for the card at the very end.
 #[test]
 fn the_card_fits_into_the_usual_window() {
     const ROOM: f32 = 959.0 - 44.0 - 60.0;
     let (mut p, _case, _rx) = offered("fits", &news(5, &["First"]));
     draw(&mut p, &light());
-    assert!(p.height() < ROOM, "{}", p.height());
+    let support = p.spots.iter().find(|s| s.0 == Row::Support).unwrap();
+    assert!(support.1 < ROOM, "{support:?}");
     p.open_topic(Topic::Start, FIND);
     draw(&mut p, &light());
     assert!(p.height() < ROOM, "{}", p.height());
