@@ -853,7 +853,7 @@ impl Settings {
         } else if tag == ASK_REPAIR {
             self.do_place("Repairing\u{2026}", place::repair);
         } else if tag == ASK_STANDARD {
-            self.do_place("Working\u{2026}", |shared, _| place::use_standard(shared));
+            self.do_place("Working\u{2026}", place::use_standard);
         } else if tag == Row::Clear as u32 {
             let shared = self.shared.clone();
             let job: crate::recorder::DbJob = Box::new(move |db| {

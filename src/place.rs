@@ -4,7 +4,8 @@
 //! before the history is opened. That one value decides which history is used, so a move has one
 //! moment at which it happens. Before it, the old folder is complete and in use; after it, the new
 //! one is. The folder that is not in use is noted beside it (`NEW`, `OLD`) before anything is
-//! written there or left there, and is emptied at the next start that has opened a good history.
+//! written there or left there, and is emptied at the next start that has opened a good history. One
+//! with a history that is in no other folder is only noted (`KEPT`).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -46,7 +47,9 @@ const DATA: &str = "Data";
 /// Folders that a move writes or wrote to, and those that a move has left.
 const NEW: &str = "DataNew";
 const OLD: &str = "DataOld";
-pub(crate) const VALUES: [&str; 3] = [DATA, NEW, OLD];
+/// Folders with a history of their own that is not used. Only the uninstallation deletes them.
+const KEPT: &str = "DataKept";
+pub(crate) const VALUES: [&str; 4] = [DATA, NEW, OLD, KEPT];
 
 /// Free space that is left beside the copy: above what stops the recording, see `db::disk_ok`.
 const SPARE: u64 = 1200 << 20;
@@ -119,6 +122,20 @@ impl Book {
         self.set_list(name, &all)
     }
 
+    /// What is in the folders that a move has left is in no history that is used from now on. So
+    /// they stay, and `more` with them.
+    fn keep(&self, more: Option<&Path>) -> Done {
+        let mut all = self.list(KEPT);
+        for dir in self.list(OLD).into_iter().chain(more.map(PathBuf::from)) {
+            if !all.iter().any(|p| same(p, &dir)) {
+                all.push(dir);
+            }
+        }
+        // In this order: what ends in between leaves a folder in both.
+        self.set_list(KEPT, &all)?;
+        self.set_list(OLD, &[])
+    }
+
     fn flush(&self) -> Done {
         reg::flush(self.root, &self.key).map_err(setup::plain)
     }
@@ -138,8 +155,20 @@ impl Book {
         })
     }
 
-    /// The moment of a move: `to` is complete.
-    fn switch(&self, from: &Path, to: &Path) -> Done {
+    /// From now on the history in `to` is used, which is another one. That in `from` stays there.
+    fn leave(&self, from: &Path, to: &Path) -> Done {
+        self.keep(Some(from))?;
+        self.choose(to)?;
+        let _ = self.remove(KEPT, to);
+        let _ = self.flush();
+        Ok(())
+    }
+
+    /// The moment of a move: `to` is complete. `moved` as for `tidy`, about `from`.
+    fn switch(&self, from: &Path, to: &Path, moved: bool) -> Done {
+        if !moved {
+            self.keep(None)?;
+        }
         self.add(OLD, from)?;
         self.choose(to)?;
         // If these fail, the next start does it: neither folder is emptied before.
@@ -149,11 +178,21 @@ impl Book {
     }
 
     /// Empties the noted folders that are not in use. Call it only with a good history open in
-    /// `here`; `moved` says that this history was copied there and checked. What could not be
-    /// emptied stays noted and is returned.
+    /// `here`; `moved` says that this history was copied there and checked. If it was not, as after
+    /// damage, what a move has left may be the last good copy, for good. What could not be emptied
+    /// stays noted and is returned.
     fn tidy(&self, here: &Path, moved: bool, empty: &dyn Fn(&Path) -> Done) -> Vec<String> {
         let mut failed = Vec::new();
-        for (name, may) in [(NEW, true), (OLD, moved)] {
+        if !moved
+            && self
+                .remove(OLD, here)
+                .and_then(|()| self.keep(None))
+                .is_err()
+        {
+            return failed;
+        }
+        let _ = self.remove(KEPT, here);
+        for name in [NEW, OLD] {
             let all = self.list(name);
             // Nothing goes before it is certain on the disk that `here` is the one in use.
             if all.is_empty() || self.flush().is_err() {
@@ -164,7 +203,7 @@ impl Book {
                 if same(dir, here) {
                     return false;
                 }
-                if !may || !drive_there(dir) {
+                if !drive_there(dir) {
                     return true;
                 }
                 match empty(dir) {
@@ -202,6 +241,7 @@ pub(crate) fn all() -> Vec<PathBuf> {
     let mut all = vec![book.standard.clone(), book.current()];
     all.extend(book.list(NEW));
     all.extend(book.list(OLD));
+    all.extend(book.list(KEPT));
     let mut once: Vec<PathBuf> = Vec::new();
     for dir in all {
         if !once.iter().any(|d| same(d, &dir)) {
@@ -292,6 +332,12 @@ impl Place {
     }
 }
 
+/// This history was copied to `dir` and checked there.
+fn was_moved(db: &Db, dir: &Path) -> rusqlite::Result<bool> {
+    let mark = db.get_setting(db::MOVED_TO)?;
+    Ok(mark.is_some_and(|m| same(Path::new(&m), dir)))
+}
+
 /// Once the recorder runs: empties the folders that a move left behind.
 pub(crate) fn tidy(shared: &Arc<Shared>) {
     if shared.place.get().is_none_or(|p| p.given) {
@@ -305,8 +351,7 @@ pub(crate) fn tidy(shared: &Arc<Shared>) {
     let told = shared.clone();
     // Dropped without running when the history cannot be opened: then nothing is deleted.
     shared.write_db(Box::new(move |db| {
-        let mark = db.get_setting(db::MOVED_TO)?;
-        let moved = mark.is_some_and(|m| same(Path::new(&m), &dir));
+        let moved = was_moved(db, &dir)?;
         let run = move || {
             let left = Book::real().tidy(&dir, moved, &leftovers::delete_left);
             if !left.is_empty() {
@@ -691,9 +736,7 @@ pub(crate) fn go(shared: &Arc<Shared>, agreed: &Plan) -> Done {
     }
     let book = Book::real();
     if agreed.there {
-        book.choose(&agreed.to)?;
-        let _ = book.flush();
-        let _ = book.remove(OLD, &agreed.to);
+        book.leave(&agreed.from, &agreed.to)?;
     } else {
         let way = Way {
             book,
@@ -794,6 +837,7 @@ fn copy_history(way: &Way, shared: &Shared, plan: &Plan, dir: &Path) -> Done {
 fn move_history(way: &Way, db: &mut Db, plan: &Plan, dir: &Path) -> Done {
     let Plan { from, to, .. } = plan;
     let file = dir.join("history.db");
+    let moved = was_moved(db, from).map_err(|e| format!("The history could not be read. {e}"))?;
     copy_pages(way, db.conn(), &file)?;
     (way.at)(At::Copied)?;
     // Reads the whole file: the copy says that it was not closed.
@@ -820,7 +864,7 @@ fn move_history(way: &Way, db: &mut Db, plan: &Plan, dir: &Path) -> Done {
         .map_err(|e| unusable(e.to_string()))?;
     last()?;
     (way.at)(At::Checked)?;
-    way.book.switch(from, to)?;
+    way.book.switch(from, to, moved)?;
     let _ = (way.at)(At::Switched);
     std::mem::replace(db, new).close_clean();
     Ok(())
@@ -880,13 +924,12 @@ pub(crate) fn try_again(shared: &Shared, place: &Place) -> Done {
 }
 
 /// Begins again with the standard folder. The chosen one is left as it is, wherever it is.
-pub(crate) fn use_standard(shared: &Shared) -> Done {
+pub(crate) fn use_standard(shared: &Shared, place: &Place) -> Done {
     let book = Book::real();
     if leftovers::waits(&book.standard).unwrap_or(true) {
         return Err("Restart the PC first: Windows still deletes old data in that folder.".into());
     }
-    book.choose(&book.standard)?;
-    let _ = book.flush();
+    book.leave(&place.dir, &book.standard)?;
     begin_again(
         shared,
         "The standard folder is used now, and recording goes on.",

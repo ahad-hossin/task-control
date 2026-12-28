@@ -372,9 +372,27 @@ fn nothing_is_deleted_without_a_good_copy() {
     };
     lab.book.add(OLD, &lab.old()).unwrap();
     lab.book.choose(&lab.new_dir()).unwrap();
-    // The copy was damaged, and a new history was begun there.
+    // The copy was damaged, and a new history was begun there: the old one is the last good one.
+    // It stays also when that new history moves on.
     lab.book.tidy(&lab.new_dir(), false, &count);
-    assert_eq!((gone.load(SeqCst), lab.book.list(OLD).len()), (0, 1));
+    let third = lab.dir.join("third");
+    lab.book.switch(&lab.new_dir(), &third, false).unwrap();
+    let gone_now = Mutex::new(Vec::new());
+    let note = |dir: &Path| {
+        lock(&gone_now).push(dir.to_path_buf());
+        Ok(())
+    };
+    lab.book.tidy(&third, true, &note);
+    assert_eq!(*lock(&gone_now), [lab.new_dir()]);
+    assert_eq!(lab.book.list(KEPT), [lab.old()]);
+    // The same if the move is faster than the first look at the lists.
+    lock(&gone_now).clear();
+    lab.book.set_list(OLD, &[lab.old()]).unwrap();
+    lab.book.switch(&third, &lab.new_dir(), false).unwrap();
+    lab.book.tidy(&lab.new_dir(), true, &note);
+    assert_eq!(*lock(&gone_now), [third]);
+    lab.book.set_list(KEPT, &[]).unwrap();
+    lab.book.add(OLD, &lab.old()).unwrap();
     // In use: it stays noted.
     let left = lab
         .book
@@ -495,6 +513,31 @@ fn a_synchronised_folder_is_known_where_there_is_one() {
     assert!(!in_cloud(&std::env::temp_dir()));
 }
 
+/// Another history is used, the standard one or one that was found. The one before is in no other
+/// folder: nothing deletes it but the uninstallation, which has to know of it.
+#[test]
+fn a_history_that_is_left_stays_noted() {
+    let lab = Lab::new("left");
+    let (book, there) = (&lab.book, lab.new_dir());
+    let missing = PathBuf::from(r"B:\Task Control");
+    book.choose(&there).unwrap();
+    book.set_list(OLD, &[missing.clone()]).unwrap();
+    book.leave(&there, &book.standard).unwrap();
+    assert_eq!(book.chosen(), None);
+    assert_eq!(
+        (book.list(OLD), book.list(KEPT)),
+        (vec![], vec![missing.clone(), there.clone()])
+    );
+    let never = |_: &Path| -> Done { panic!("deleted") };
+    for moved in [false, true] {
+        assert_eq!(book.tidy(&book.standard, moved, &never), [""; 0]);
+    }
+    // And back again.
+    book.leave(&book.standard, &there).unwrap();
+    assert_eq!(book.list(KEPT), [missing, book.standard.clone()]);
+    assert!(same(&book.current(), &there));
+}
+
 /// Without a word, no other folder is used and none is made.
 #[test]
 fn a_missing_folder_is_told_and_not_made() {
@@ -604,8 +647,12 @@ fn admin_the_data_moves_with_its_rights() {
     assert!(!here(&place.dir) && !place.dir.exists());
     fs::rename(lab.dir.join("away"), &chosen).unwrap();
     // The standard folder, and back to the history that was left.
-    use_standard(&shared).unwrap();
+    use_standard(&shared, &place).unwrap();
     assert!(again() && Place::find(None).standard);
+    assert!(
+        all().contains(&agreed.to),
+        "the uninstallation would miss it"
+    );
     let back = plan(&chosen, Path::new(DATA_DIR)).unwrap();
     assert!(back.there);
     go(&shared, &back).unwrap();
