@@ -20,14 +20,14 @@ use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{FILE_SHARE_NONE, FILE_SHARE_READ};
 
 use super::fetch::{fetch, Failure, Wanted};
-use super::{is_on, offered, News, Now, State, Trust, BASE};
+use super::{is_shown, offered, News, Now, State, Trust, BASE};
 use crate::dump;
 use crate::facts::sha256;
 use crate::lang;
 use crate::place::{self, Progress};
 use crate::recorder::{lock, Shared};
 use crate::setup::{self, for_5_s, UPDATE};
-use crate::ui::WM_QUERY_DONE;
+use crate::ui::{WM_QUERY_DONE, WM_SETTINGS};
 use crate::uninstall::Step;
 
 type Done<T = ()> = Result<T, String>;
@@ -71,7 +71,9 @@ pub(super) fn reason(failure: Failure) -> String {
                 address = BASE
             )
         }
-        Failure::BadAnswer => t!("GitHub did not send the file. Try again later.").into(),
+        Failure::BadAnswer | Failure::NotFound => {
+            t!("GitHub did not send the file. Try again later.").into()
+        }
         Failure::TooLong => lang::get(WRONG).into(),
         Failure::NotWritten => t!("The file could not be written to the disk.").into(),
         Failure::Off | Failure::Broken => {
@@ -85,7 +87,7 @@ const WRONG: &str = n!("What came is not the file that we have signed, so it was
 /// Installs the version that is offered. Call it only when the user has clicked. It goes on in a
 /// thread of its own, one at a time; an error says why it does not even begin.
 pub fn start(shared: &Arc<Shared>) -> Done {
-    if !setup::installed() || !is_on(shared) {
+    if !setup::installed() || !is_shown(shared) {
         return Err(t!("Updates are off.").into());
     }
     let Some((news, Ok(()))) = offered(shared, &Trust::real()) else {
@@ -114,11 +116,14 @@ pub(crate) fn run(shared: &Shared, news: &News, fetch: Fetch) -> Done {
     load(shared, news, &way)
 }
 
-/// Ends the download, whose file is deleted. Too late once the installation has begun.
+/// Ends the download, whose file is deleted, or a look. Too late once the installation has begun.
 pub fn cancel(shared: &Shared) {
     let mut state = lock(&shared.update);
-    if matches!(state.now, Now::Loading(p) if !p.last) {
-        state.cancel = true;
+    match state.now {
+        Now::Asked => state.now = Now::Idle,
+        Now::Looking => state.cancel = true,
+        Now::Loading(p) if !p.last => state.cancel = true,
+        _ => {}
     }
 }
 
@@ -134,12 +139,12 @@ fn progress(news: &News) -> Progress {
 pub(super) fn claim(shared: &Shared, now: Now) -> Done {
     {
         let mut state = lock(&shared.update);
-        if matches!(state.now, Now::Looking | Now::Loading(_)) {
+        if matches!(state.now, Now::Asked | Now::Looking | Now::Loading(_)) {
             return Err(t!("Task Control is busy with updates already.").into());
         }
         *state = State { now, cancel: false };
     }
-    shared.post(WM_QUERY_DONE);
+    shared.post(WM_SETTINGS);
     Ok(())
 }
 
@@ -152,7 +157,7 @@ pub(super) fn finish(shared: &Shared, done: Done) {
             _ => Now::Idle,
         };
     }
-    shared.post(WM_QUERY_DONE);
+    shared.post(WM_SETTINGS);
 }
 
 pub(crate) const INSTALLING: &str =

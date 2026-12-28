@@ -1893,6 +1893,9 @@ es: GitHub envía las descargas desde un lugar nuevo. Obtén esta versión a man
 en: GitHub did not send the file. Try again later.
 es: GitHub no envió el archivo. Inténtalo más tarde.
 
+en: No new version is published.
+es: No hay ninguna versión nueva publicada.
+
 en: What came is not the file that we have signed, so it was deleted.
 es: Lo que llegó no es el archivo que firmamos, así que se eliminó.
 
@@ -6743,11 +6746,11 @@ es: PC sobrecargado. El registro sigue; los iconos nuevos esperan.
 en: PC overloaded. Everything is recorded in full.
 es: PC sobrecargado. Todo se registra por completo.
 
-en: End: {name}
-es: Finalizar: {name}
-
 en: Keep full details
 es: Registrar todo
+
+en: End: {name}
+es: Finalizar: {name}
 
 en: The cause is not known yet
 es: Aún no se conoce la causa
@@ -7187,6 +7190,9 @@ es: {n} archivos, {size}
 
 en: Opens the one that comes with Windows.
 es: Abre el que viene con Windows.
+
+en: Version {version}
+es: Versión {version}
 
 en: About Task Control
 es: Acerca de Task Control
@@ -7712,14 +7718,8 @@ es: Una vez al día
 en: Copy address
 es: Copiar dirección
 
-en: Looked today, {clock}.
-es: Buscado hoy, {clock}.
-
-en: Looked yesterday, {clock}.
-es: Buscado ayer, {clock}.
-
-en: Looked on {date}.
-es: Buscado el {date}.
+en: Check now
+es: Buscar ahora
 
 en: Version {version} is ready
 es: La versión {version} está lista
@@ -7757,17 +7757,26 @@ es: Novedades
 en: Install Task Control to get updates.
 es: Instala Task Control para recibir actualizaciones.
 
-en: Off. Task Control stays offline.
-es: Desactivado. Task Control se queda sin conexión.
+en: Off. Only "Check now" asks GitHub.
+es: Desactivado. Solo "Buscar ahora" pregunta a GitHub.
 
 en: Looking for a new version…
 es: Buscando una versión nueva…
 
-en: Version {version} is the newest.
-es: La versión {version} es la más reciente.
+en: Task Control {version} is the newest.
+es: Task Control {version} es la versión más reciente.
 
 en: GitHub sees your internet address, nothing else.
 es: GitHub ve tu dirección de internet, nada más.
+
+en: Looked today, {clock}.
+es: Buscado hoy, {clock}.
+
+en: Looked yesterday, {clock}.
+es: Buscado ayer, {clock}.
+
+en: Looked on {date}.
+es: Buscado el {date}.
 
 en: Downloaded
 es: Descargado
@@ -8561,6 +8570,9 @@ es: Restaurar
 en: Maximize
 es: Maximizar
 
+en: Settings, a new version is ready
+es: Configuración, hay una versión nueva lista
+
 en: {n} new
 es: Novedades: {n}
 
@@ -8575,9 +8587,6 @@ es: Base de datos
 
 en: Motion and glass
 es: Movimiento y cristal
-
-en: Version {version}
-es: Versión {version}
 
 en: Run the setup again
 es: Repetir la configuración

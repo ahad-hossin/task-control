@@ -339,6 +339,7 @@ pub(super) const LINES: &[&str] = &[
     n!("GitHub cannot be reached. Is this PC connected to the internet?"),
     n!("GitHub sends downloads from a new place. Get this version by hand: {address}"),
     n!("GitHub did not send the file. Try again later."),
+    n!("No new version is published."),
     n!("What came is not the file that we have signed, so it was deleted."),
     n!("The file could not be written to the disk."),
     n!("The part of Task Control that asks GitHub did not work."),

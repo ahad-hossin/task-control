@@ -48,6 +48,7 @@ use crate::ui::widgets::{
 };
 use crate::ui::{ai_panel, make_icon, notifications, settings, uia};
 use crate::ui::{WM_QUERY_DONE, WM_SETTINGS, WM_TICK};
+use crate::update::{self, Shown};
 use ground::Ground;
 
 mod ground;
@@ -131,6 +132,11 @@ pub const ABOUT: u32 = WINDOW_IDS + 0x40;
 pub const EXIT: u32 = WINDOW_IDS + 0x41;
 /// Action of "Run the setup again" in the About card.
 const SETUP: u32 = WINDOW_IDS + 0x42;
+/// "Check now" in the About card, and what stands there instead when there is more to see.
+const CHECK: u32 = WINDOW_IDS + 0x43;
+const UPDATE: u32 = WINDOW_IDS + 0x44;
+/// What the About card says of updates.
+const UPDATE_TEXT: u32 = WINDOW_IDS + 0x45;
 /// Plus the place in `MODES`.
 pub const THEME: u32 = WINDOW_IDS + 0x50;
 /// Plus the place in `ACCENTS`. Changes the accent of the theme that is shown.
@@ -353,6 +359,8 @@ pub struct Window {
     reveal: bool,
     /// What the strip over the page says, until it is closed or Notifications is opened.
     strip: Option<notifications::Strip>,
+    /// What there is to see of updates, read only when it can have changed.
+    update: Option<Shown>,
     /// Numbers in the navigation bar, as last drawn.
     badges: [u32; 5],
     /// Made by the first paint, and again after it was lost.
@@ -471,6 +479,7 @@ impl Window {
             restore: false,
             reveal: false,
             strip: None,
+            update: None,
             badges: [0; 5],
             gfx: None,
             lost: 0,
@@ -503,6 +512,7 @@ impl Window {
             icons: Vec::new(),
         };
         win.retheme();
+        win.read_update();
         // Something was done there that made the program begin again.
         if place::has_news() {
             win.open_panel(Panel::Setting(settings::Row::History));
@@ -706,6 +716,13 @@ impl Window {
         self.clear = self.ground.is_some();
     }
 
+    /// Checks a signature, so not for every frame.
+    fn read_update(&mut self) {
+        let new = update::shown(&self.shared);
+        self.dirty |= new != self.update;
+        self.update = new;
+    }
+
     // --- Actions ---
 
     /// A menu, dialog or card is in front, and the rest cannot be used.
@@ -791,6 +808,16 @@ impl Window {
             SETUP => {
                 let setup = welcome::again(&self.shared);
                 self.open_setup(setup);
+            }
+            CHECK => {
+                update::check(&self.shared);
+                self.read_update();
+            }
+            UPDATE => {
+                self.about = false;
+                self.ui.focus = Some(COG); // where it comes back to
+                self.close_panel(false);
+                self.open_panel(Panel::Setting(settings::Row::Updates));
             }
             EXIT => self.shared.post(WM_CLOSE),
             a if (THEME..THEME + MODES.len() as u32).contains(&a) => {
@@ -1659,7 +1686,7 @@ impl Window {
         g.frost(Some(usize::from(g.has_glass(1))));
         let mut draw = |ui: &mut Ui| match &front {
             Front::Menu(menu) => menu.draw(g, ui, size, t),
-            Front::About => draw_about(g, ui, size, t),
+            Front::About => draw_about(g, ui, size, (&self.shared, self.update.as_ref()), t),
             Front::Dialog(dialog, checked) => dialog.draw(g, ui, size, *checked, t),
         };
         if open {
@@ -2038,6 +2065,16 @@ impl Window {
             let fits = g.text_width(name, font(11, weight)).ceil() <= RAIL_W - 2.0;
             let look = font(if fits { 11 } else { 10 }, weight);
             g.text(name, label, look, ink, Align::Center);
+            // The number of a page; Settings has only a dot.
+            let new = id == COG && self.update.as_ref().is_some_and(Shown::is_new);
+            if new {
+                let dot = rect(at.x + 13.0, at.y - 3.0, 10.0, 10.0);
+                g.rrect(dot, 5.0, Some(t.event_badge), Some((t.panel, 1.5)));
+            }
+            let name = match new {
+                true => t!("Settings, a new version is ready"),
+                false => name,
+            };
             let badge = page.map_or(0, |p| self.badges[p as usize]);
             if badge > 0 {
                 let text = match badge {
@@ -2249,6 +2286,7 @@ impl Window {
                 let keys = take(&mut self.failed);
                 self.ask(keys);
                 self.greet();
+                self.read_update();
                 self.looked = None;
                 self.send(Spot::Panel, &Event::QueryDone); // Settings shows more than it stores
                 self.dirty = true;
@@ -2293,7 +2331,13 @@ impl Window {
 }
 
 /// The About card.
-fn draw_about(g: &mut Gfx, ui: &mut Ui, (w, h): (f32, f32), t: &Theme) {
+fn draw_about(
+    g: &mut Gfx,
+    ui: &mut Ui,
+    (w, h): (f32, f32),
+    (shared, update): (&Shared, Option<&Shown>),
+    t: &Theme,
+) {
     // Credits and licences stay as their owners word them.
     const LINES: [(&str, bool); 11] = [
         (n!("Icons"), true),
@@ -2309,7 +2353,14 @@ fn draw_about(g: &mut Gfx, ui: &mut Ui, (w, h): (f32, f32), t: &Theme) {
         ("Copyright (c) 2026 Smooth contributors", false), // lang: no
     ];
     g.dim();
-    let (cw, ch) = (400.0f32.min(w - 16.0), 458.0f32.min(h - 16.0));
+    let cw = 400.0f32.min(w - 16.0);
+    let small = font(12, 400);
+    let news = update.map(|shown| (shown, settings::in_short(shared, shown)));
+    let said_h = news.as_ref().map_or(0.0, |(_, (said, _))| {
+        let high = g.paragraph(said, (0.0, 0.0), cw - 48.0, small, None);
+        high.max(32.0) + 8.0 // two lines, so that the card seldom changes under the pointer
+    });
+    let ch = (458.0 + said_h).min(h - 16.0);
     let card = rect(((w - cw) / 2.0).round(), ((h - ch) / 2.0).round(), cw, ch);
     ui.begin_modal(card);
     popup(g, card, 12.0, t);
@@ -2344,6 +2395,22 @@ fn draw_about(g: &mut Gfx, ui: &mut Ui, (w, h): (f32, f32), t: &Theme) {
         let id = CARD + 1 + i as u32;
         ui.add(Widget::new(id, Role::Text, r, line));
         y += 22.0;
+        if let Some((shown, (said, more))) = news.as_ref().filter(|_| i == 0) {
+            let at = rect(x, y + 6.0, wide, said_h - 8.0);
+            g.paragraph(said, (at.x, at.y), at.w, small, Some(t.text_secondary));
+            ui.add(Widget::new(UPDATE_TEXT, Role::Text, at, said.as_str()));
+            if **shown != Shown::NotInstalled {
+                let label = if *more { t!("Show") } else { t!("Check now") };
+                let bw = kit::button_width(g, label);
+                let at = rect(x + wide - bw, r.y - 3.0, bw, 28.0);
+                let can = **shown != Shown::Looking;
+                kit::button(g, ui, CHECK, at, label, Look::Plain, can, t);
+                if let Some(w) = ui.widgets.last_mut().filter(|_| *more) {
+                    w.action = UPDATE;
+                }
+            }
+            y += said_h;
+        }
     }
     let text = t!("Run the setup again");
     let at = rect(x, y + 16.0, kit::button_width(g, text), 32.0);

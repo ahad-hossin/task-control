@@ -1,4 +1,5 @@
-//! Looks for a new version once a day, if the user wants that, and says what Settings shows.
+//! Looks for a new version once a day, if the user wants that, or when the user asks for it, and says
+//! what Settings shows.
 //!
 //! A look only stores what it has found: nothing is downloaded before the user clicks. Ended in the
 //! middle, it is due again. If `UpdateSeen` is noted and the news are not, the next look brings them.
@@ -8,8 +9,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use super::fetch::{fetch, Failure, Wanted};
 use super::load::{cancel, claim, finish, reason, Fetch, Gate};
 use super::{
-    is_on, offered, set, setting, verify, News, Now, Refused, Trust, LAST, LATER, MAX_NEWS, MISSED,
-    NEWS, ON,
+    is_on, is_shown, offered, set, setting, verify, News, Now, Refused, Trust, LAST, LATER,
+    MAX_NEWS, MISSED, NEWS, ON, ONCE,
 };
 use crate::lang;
 use crate::place::Progress;
@@ -48,12 +49,27 @@ pub enum Shown {
     },
 }
 
+impl Shown {
+    /// There is a new version, and the user has not put it off.
+    pub fn is_new(&self) -> bool {
+        matches!(
+            self,
+            Shown::Ready { later: false, .. }
+                | Shown::ByHand { later: false, .. }
+                | Shown::Failed { news: Some(_), .. }
+        )
+    }
+}
+
 /// `None`: updates are not mentioned anywhere.
 pub fn shown(shared: &Shared) -> Option<Shown> {
     let trust = Trust::real();
+    (!trust.keys.is_empty()).then(|| shown_with(shared, &trust, installed()))
+}
+
+fn installed() -> bool {
     // A test has no installed copy.
-    let installed = setup::installed() || cfg!(test);
-    (!trust.keys.is_empty()).then(|| shown_with(shared, &trust, installed))
+    setup::installed() || cfg!(test)
 }
 
 fn shown_with(shared: &Shared, trust: &Trust, installed: bool) -> Shown {
@@ -62,8 +78,8 @@ fn shown_with(shared: &Shared, trust: &Trust, installed: bool) -> Shown {
     }
     let failed = match &lock(&shared.update).now {
         Now::Loading(p) => return Shown::Downloading(*p),
-        _ if !is_on(shared) => return Shown::Off,
-        Now::Looking => return Shown::Looking,
+        _ if !is_shown(shared) => return Shown::Off,
+        Now::Asked | Now::Looking => return Shown::Looking,
         Now::Failed(why) => Some((why.clone(), true)),
         Now::NotLooked(why) => Some((lang::stored(why).into(), false)),
         Now::Idle => None,
@@ -84,7 +100,10 @@ fn shown_with(shared: &Shared, trust: &Trust, installed: bool) -> Shown {
             Shown::ByHand { news, later }
         }
         (Some((why, false)), _) => Shown::Failed { why, news: None },
-        _ if looked(shared).is_none() => Shown::Looking,
+        _ if looked(shared).is_none() => match is_on(shared) {
+            true => Shown::Looking,
+            false => Shown::Off,
+        },
         _ => match setting(shared, MISSED).filter(|why| !why.is_empty()) {
             Some(why) => Shown::Failed {
                 why: lang::stored(&why).into(),
@@ -95,9 +114,21 @@ fn shown_with(shared: &Shared, trust: &Trust, installed: bool) -> Shown {
     }
 }
 
+/// "Check now": looks once, whatever was looked for today. Updates that are off stay off.
+pub fn check(shared: &Shared) {
+    if !installed() || claim(shared, Now::Asked).is_err() {
+        return; // it looks or loads already
+    }
+    if !is_on(shared) {
+        set(shared, ONCE, "1".into());
+    }
+    shared.look_now();
+}
+
 /// The user switches updates on or off.
 pub fn switch(shared: &Shared, on: bool) {
     forget_failure(shared);
+    set(shared, ONCE, "0".into());
     if on {
         set(shared, LAST, String::new()); // so it is due
     } else {
@@ -130,7 +161,7 @@ fn hide(shared: &Shared, trust: &Trust) {
 }
 
 /// Once an hour and after `look_now`. Asks the network at most once a day, and only if the user
-/// wants that. Blocks for up to 2 minutes.
+/// wants that, or when `check` was called. Blocks for up to 2 minutes.
 pub(crate) fn daily(shared: &Shared) {
     if !setup::installed() {
         return;
@@ -161,10 +192,19 @@ pub fn looked(shared: &Shared) -> Option<i64> {
 fn look(shared: &Shared, trust: &Trust, fetch: Fetch, now: i64) {
     // Not before now: the clock was wrong then.
     let due = looked(shared).is_none_or(|last| !(0..DAY).contains(&(now - last)));
-    if !is_on(shared) || !due || claim(shared, Now::Looking).is_err() {
+    let asked = {
+        let mut state = lock(&shared.update);
+        let asked = matches!(state.now, Now::Asked);
+        if asked {
+            state.now = Now::Looking;
+        }
+        asked
+    };
+    if !asked && (!is_on(shared) || !due || claim(shared, Now::Looking).is_err()) {
         return;
     }
-    let goes_on = || is_on(shared) && !shared.wait_stop(Duration::ZERO);
+    // Switching updates off cancels it.
+    let goes_on = || !lock(&shared.update).cancel && !shared.wait_stop(Duration::ZERO);
     let mut text = Vec::new();
     let mut out = Gate {
         to: &mut text,
@@ -181,7 +221,12 @@ fn look(shared: &Shared, trust: &Trust, fetch: Fetch, now: i64) {
     }
     // The reason is stored, so it is English until `shown_with`.
     let kept = done
-        .map_err(|failure| lang::english(|| reason(failure)))
+        .map_err(|failure| {
+            lang::english(|| match failure {
+                Failure::NotFound => t!("No new version is published.").into(),
+                failure => reason(failure),
+            })
+        })
         .and_then(|()| keep(shared, trust, text));
     if !offline {
         let why = kept.as_ref().err().cloned().unwrap_or_default();

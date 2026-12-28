@@ -197,6 +197,7 @@ fn only_the_signed_file_is_started() {
         NoConnection,
         NewPlace,
         BadAnswer,
+        NotFound,
         TooLong,
         NotWritten,
         Off,
@@ -208,6 +209,7 @@ fn only_the_signed_file_is_started() {
         };
         let why = case.run(&fetch, &|_| Ok(())).unwrap_err();
         assert_eq!(same(&why), reason(failure));
+        assert!(!why.contains("No new version"), "that is about the news");
         assert!(case.installed.get() == 0 && !case.file().exists());
     }
 }

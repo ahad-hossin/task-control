@@ -17,6 +17,8 @@ mod start;
 mod tests;
 mod update;
 
+pub use update::in_short;
+
 use std::mem::take;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -53,7 +55,7 @@ use crate::ui::theme::Theme;
 use crate::ui::widgets::{high_contrast_theme, inside, Event, TextBox, Ui, Widget};
 use crate::ui::{ai_panel, cost, fmt, strip, WM_KEYS, WM_SETTINGS};
 use crate::uninstall::Step;
-use crate::update::{self as updates, Shown};
+use crate::update::{self as updates, Shown, Version};
 
 /// Everything that can be set or done here. Its number is part of widget IDs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -638,7 +640,10 @@ impl Settings {
                 t!("Windows Task Manager"),
                 t!("Opens the one that comes with Windows."),
             ),
-            Row::About => ("info_circle", t!("About Task Control"), ""),
+            Row::About => {
+                let version = tf!("Version {version}", version = Version::ours());
+                return ("info_circle", t!("About Task Control"), version);
+            }
             Row::Exit => (
                 "close_circle",
                 t!("Exit Task Control"),
@@ -670,8 +675,10 @@ impl Settings {
             Row::Updates => match self.update {
                 None => Control::None,
                 Some(Shown::NotInstalled) => self.control(Row::Start),
-                Some(Shown::Off) => Control::Choice(lang::get(update::OFF)),
-                Some(_) => Control::Choice(lang::get(update::DAILY)),
+                Some(_) => Control::Choice(lang::get(match updates::is_on(&self.shared) {
+                    true => update::DAILY,
+                    false => update::OFF,
+                })),
             },
             Row::Taskmgr => match &self.redirect {
                 None => Control::Word(t!("Reading\u{2026}")),

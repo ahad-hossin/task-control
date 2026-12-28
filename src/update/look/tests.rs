@@ -60,6 +60,11 @@ impl Case {
         finish(&self.shared, done);
     }
 
+    /// GitHub has the place, and nothing in it.
+    pub fn has_nothing(&self) {
+        *self.says.borrow_mut() = Err(Failure::NotFound);
+    }
+
     pub fn offline(&self) {
         *self.says.borrow_mut() = Err(Failure::NoConnection);
     }
@@ -153,6 +158,81 @@ fn off_means_that_nobody_is_asked() {
     switch(&case.shared, true);
     assert_eq!(case.shown(), Shown::Looking);
     assert!(case.told().is_empty() && case.book.seen().is_none());
+}
+
+/// "Check now", with updates off and on.
+#[test]
+fn a_look_that_is_asked_for_is_one_look() {
+    let case = Case::new("asked");
+    let shared = &case.shared;
+    let wakes = || shared.wait_look(Duration::ZERO) == Some(true);
+    switch(shared, false);
+    case.has("0.0.1");
+    wakes();
+    check(shared);
+    assert!(wakes() && !is_on(shared));
+    assert_eq!(case.shown(), Shown::Looking, "at once");
+    check(shared);
+    assert!(!wakes(), "no second one");
+    let mut again = 0;
+    let during = || {
+        check(shared);
+        assert!(!wakes(), "not while one runs either");
+    };
+    again += case.during(NOW, &during);
+    assert_eq!((again, case.shown()), (1, Shown::NothingNew));
+    // It stays off, and nothing is asked by itself, not even much later.
+    assert_eq!(case.at(NOW + 9 * DAY), 0);
+    assert!(!is_on(shared));
+
+    // What is found stays, also after a restart, until the switch is used.
+    case.has("900.0.0");
+    check(shared);
+    assert_eq!(case.at(NOW + 9 * DAY), 1);
+    lock(&shared.update).now = Now::Idle;
+    assert_eq!(case.ready(), ready("900.0.0"));
+    assert!(case.shown().is_new());
+    switch(shared, false);
+    assert_eq!(case.shown(), Shown::Off);
+
+    // Switched off before it began, and in the middle: nobody is asked, or nobody wants to know.
+    check(shared);
+    switch(shared, false);
+    assert_eq!((case.at(NOW), case.shown()), (0, Shown::Off));
+    check(shared);
+    assert_eq!(case.during(NOW, &|| switch(shared, false)), 1);
+    assert_eq!(case.shown(), Shown::Off);
+
+    // Without a connection it says so, and never that it goes on looking.
+    let new = Case::of(Shared::new(None), "asked-new");
+    check(&new.shared);
+    assert_eq!(new.at(NOW), 1);
+    assert_eq!(new.failed(), Some(reason(Failure::NoConnection)));
+    assert_eq!(new.at(NOW + 3600), 0);
+    lock(&new.shared.update).now = Now::Idle;
+    assert_eq!(new.shown(), Shown::Off);
+
+    // Switched on: at any time, and the next look by itself is a day later.
+    switch(shared, true);
+    assert_eq!(case.at(NOW), 1);
+    check(shared);
+    assert_eq!(case.at(NOW + 60), 1);
+    assert_eq!(case.at(NOW + DAY), 0);
+    assert_eq!(case.at(NOW + DAY + 60), 1);
+}
+
+#[test]
+fn nothing_published_yet_is_no_failure() {
+    let case = Case::new("nothing");
+    case.has_nothing();
+    assert_eq!(case.at(NOW), 1);
+    let calm = Some("No new version is published.".to_string());
+    assert_eq!(case.failed(), calm);
+    assert_eq!(case.at(NOW + 3600), 0, "not again before tomorrow");
+    lock(&case.shared.update).now = Now::Idle;
+    assert_eq!(case.failed(), calm, "after a restart");
+    lang::within(lang::Lang::German, || assert_ne!(case.failed(), calm));
+    assert!(case.told().is_empty());
 }
 
 #[test]

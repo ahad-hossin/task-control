@@ -5,9 +5,10 @@
 //!
 //! For Settings:
 //! - `shown` says what there is to see. `None`: nothing at all, not even the switch, since there is
-//!   no key yet. `WM_SETTINGS` or `WM_QUERY_DONE` comes after each change. It checks a signature and
-//!   reads the registry, so ask it then and not for every frame.
+//!   no key yet. `WM_SETTINGS` comes after each change, and `WM_QUERY_DONE` while it downloads. It
+//!   checks a signature and reads the registry, so ask it then and not for every frame.
 //! - `looked` says when that was found out.
+//! - `check` for "Check now": one look, also while updates are off, which they stay.
 //! - `switch` for the switch. Switching on looks at once, and off cancels a download.
 //! - `start` for the click on "Update", with `Shown::Ready` or a `Shown::Failed` that has news. Its
 //!   error is for the user. If all goes well, the installer closes this copy.
@@ -35,7 +36,7 @@ use crate::setup::{self, STATE_KEY};
 pub use load::{cancel, start};
 pub(crate) use load::{installing, INSTALLING};
 pub(crate) use look::daily;
-pub use look::{later, looked, shown, switch, Shown};
+pub use look::{check, later, looked, shown, switch, Shown};
 
 pub mod fetch;
 pub(crate) mod load;
@@ -284,13 +285,16 @@ impl News {
 
 // Settings.
 /// "1": the user wants to hear of new versions. Anything else is no.
-const ON: &str = "updates";
+pub const ON: &str = "updates";
 /// When GitHub was asked last, in Unix seconds. Not set if it could not be reached.
 const LAST: &str = "updates_last";
 /// Why the last look did not work, or empty: known also after a restart.
 const MISSED: &str = "updates_missed";
 /// `update.txt` of the newest version that was offered. It is judged again whenever it is read.
 const NEWS: &str = "update_news";
+/// "1": updates are off, but the user has looked once, and what was found is shown until the switch
+/// is used.
+const ONCE: &str = "updates_once";
 /// The version that the user does not want to be reminded of.
 const LATER: &str = "updates_later";
 
@@ -306,6 +310,8 @@ pub struct State {
 enum Now {
     #[default]
     Idle,
+    /// The user wants a look now. The thread that looks has not begun yet.
+    Asked,
     Looking,
     Loading(Progress),
     /// A new version was not installed, and why.
@@ -326,8 +332,13 @@ fn set(shared: &Shared, key: &str, value: String) {
     }
 }
 
-fn is_on(shared: &Shared) -> bool {
+pub(crate) fn is_on(shared: &Shared) -> bool {
     setting(shared, ON).is_some_and(|v| v == "1")
+}
+
+/// Whether to say what was found.
+fn is_shown(shared: &Shared) -> bool {
+    is_on(shared) || setting(shared, ONCE).is_some_and(|v| v == "1")
 }
 
 /// The version that was found last, and whether to offer it.

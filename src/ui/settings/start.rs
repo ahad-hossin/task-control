@@ -302,9 +302,19 @@ impl Settings {
             self.places.push((id, at));
             self.mark(g, ui, row, at, top, t);
         }
+        let small = font(12, 400);
+        let version = self.words(Row::About, t).2;
+        let w = g.text_width(&version, small).ceil() + 1.0;
+        let at = rect(r.x, r.y + r.h, w, 18.0);
+        g.text(&version, at, small, t.text_secondary, Align::Left);
+        ui.add(Widget::new(Row::About.id(TEXT), Role::Text, at, version));
         let text = self.words(Row::Exit, t).2;
-        let at = rect(r.x, r.y + r.h, r.w, 18.0);
-        g.text(&text, at, font(12, 400), t.text_secondary, Align::Right);
+        // Beside it, or below it where that is too long.
+        let at = match g.text_width(&text, small).ceil() < r.w - w - 12.0 {
+            true => rect(r.x + w + 12.0, at.y, r.w - w - 12.0, 18.0),
+            false => rect(r.x, at.y + 18.0, r.w, 18.0),
+        };
+        g.text(&text, at, small, t.text_secondary, Align::Right);
         ui.add(Widget::new(Row::Exit.id(TEXT), Role::Text, at, text));
         at.y + at.h + 12.0
     }

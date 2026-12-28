@@ -1893,6 +1893,9 @@ de: GitHub liefert Downloads von einer neuen Adresse. Laden Sie diese Version se
 en: GitHub did not send the file. Try again later.
 de: GitHub hat die Datei nicht gesendet. Versuchen Sie es später erneut.
 
+en: No new version is published.
+de: Es ist keine neue Version veröffentlicht.
+
 en: What came is not the file that we have signed, so it was deleted.
 de: Die empfangene Datei ist nicht die, die wir signiert haben. Sie wurde deshalb gelöscht.
 
@@ -6743,11 +6746,11 @@ de: PC überlastet. Die Aufzeichnung läuft weiter, neue Symbole warten.
 en: PC overloaded. Everything is recorded in full.
 de: PC überlastet. Alles wird vollständig aufgezeichnet.
 
-en: End: {name}
-de: Beenden: {name}
-
 en: Keep full details
 de: Alle Details behalten
+
+en: End: {name}
+de: Beenden: {name}
 
 en: The cause is not known yet
 de: Die Ursache ist noch nicht bekannt
@@ -7187,6 +7190,9 @@ de: {n} Dateien, {size}
 
 en: Opens the one that comes with Windows.
 de: Öffnet den, der bei Windows dabei ist.
+
+en: Version {version}
+de: Version {version}
 
 en: About Task Control
 de: Über Task Control
@@ -7712,14 +7718,8 @@ de: Einmal am Tag
 en: Copy address
 de: Adresse kopieren
 
-en: Looked today, {clock}.
-de: Heute geprüft, {clock}.
-
-en: Looked yesterday, {clock}.
-de: Gestern geprüft, {clock}.
-
-en: Looked on {date}.
-de: Am {date} geprüft.
+en: Check now
+de: Jetzt prüfen
 
 en: Version {version} is ready
 de: Version {version} ist bereit
@@ -7757,17 +7757,26 @@ de: Was ist neu
 en: Install Task Control to get updates.
 de: Installieren Sie Task Control, um Updates zu erhalten.
 
-en: Off. Task Control stays offline.
-de: Aus. Task Control bleibt offline.
+en: Off. Only "Check now" asks GitHub.
+de: Aus. Nur "Jetzt prüfen" fragt bei GitHub nach.
 
 en: Looking for a new version…
 de: Nach einer neuen Version wird gesucht…
 
-en: Version {version} is the newest.
-de: Version {version} ist die neueste.
+en: Task Control {version} is the newest.
+de: Task Control {version} ist die neueste Version.
 
 en: GitHub sees your internet address, nothing else.
 de: GitHub sieht Ihre Internetadresse, sonst nichts.
+
+en: Looked today, {clock}.
+de: Heute geprüft, {clock}.
+
+en: Looked yesterday, {clock}.
+de: Gestern geprüft, {clock}.
+
+en: Looked on {date}.
+de: Am {date} geprüft.
 
 en: Downloaded
 de: Heruntergeladen
@@ -8561,6 +8570,9 @@ de: Wiederherstellen
 en: Maximize
 de: Maximieren
 
+en: Settings, a new version is ready
+de: Einstellungen, eine neue Version ist bereit
+
 en: {n} new
 de: {n} neu
 
@@ -8575,9 +8587,6 @@ de: Datenbank
 
 en: Motion and glass
 de: Bewegung und Glas
-
-en: Version {version}
-de: Version {version}
 
 en: Run the setup again
 de: Einrichtung erneut ausführen

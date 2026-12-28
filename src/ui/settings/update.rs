@@ -1,7 +1,8 @@
 //! A newer version of this program: the row that looks for one, and the card that offers it.
 
-use super::{updates, Row, Settings, Shown, FIND, MORE};
+use super::{updates, Row, Settings, Shown, FIND, MORE, NOTE};
 use crate::lang;
+use crate::recorder::Shared;
 use crate::ui::dialog::Look;
 use crate::ui::gfx::{Gfx, Rect};
 use crate::ui::kit::{self, edge, faded, font, rect};
@@ -22,7 +23,9 @@ pub(super) const SET_DAILY: u32 = MORE + 1;
 pub(super) const HEAD: u32 = MORE + 2;
 pub(super) const WORDS: u32 = MORE + 3;
 pub(super) const LOADED: u32 = MORE + 4;
-pub(super) const SAID: u32 = MORE + 5;
+pub(super) const SAID: u32 = NOTE;
+/// "Check now".
+pub(super) const LOOK: u32 = MORE + 5;
 pub(super) const GO: u32 = MORE + 6;
 pub(super) const COPY: u32 = MORE + 7;
 pub(super) const WHAT: u32 = MORE + 8;
@@ -47,42 +50,14 @@ pub(super) struct Offer {
     new: Vec<String>,
 }
 
-/// "Looked today, 14:02."
-pub(super) fn when(at: i64, now: i64) -> String {
-    let clock = fmt::axis_time(at, 86_400);
-    let today = fmt::day_start(now).unwrap_or(now);
-    let yesterday = fmt::day_start(today - 1).unwrap_or(today);
-    if at >= today {
-        tf!("Looked today, {clock}.", clock = clock)
-    } else if at >= yesterday {
-        tf!("Looked yesterday, {clock}.", clock = clock)
-    } else {
-        tf!("Looked on {date}.", date = fmt::axis_time(at, 30 * 86_400))
-    }
-}
-
-impl Settings {
-    /// Checks a signature, so not for every frame. True when something has changed.
-    pub(super) fn read_update(&mut self) -> bool {
-        let new = updates::shown(&self.shared);
-        if new == self.update {
-            return false;
-        }
-        // "Cancel" goes when the download ends.
-        let loads = |s: &Option<Shown>| matches!(s, Some(Shown::Downloading(_)));
-        if loads(&self.update) && !loads(&new) && self.focused == Some(Row::Updates.id(AWAY)) {
-            self.focus = Some(Row::Updates.id(GO));
-        }
-        self.update = new;
-        true
-    }
-
-    pub(super) fn offer(&self) -> Option<Offer> {
+impl Offer {
+    pub(super) fn of(shown: &Shown) -> Option<Offer> {
         let mut o = Offer {
             card: true,
             ..Offer::default()
         };
-        let (news, away) = match self.update.as_ref()? {
+        let look = (LOOK, t!("Check now"));
+        let (news, away) = match shown {
             Shown::Ready { news, later } => {
                 o.card = !later;
                 o.title = tf!("Version {version} is ready", version = news.version);
@@ -119,11 +94,20 @@ impl Settings {
                 (news, true)
             }
             // A look, which the row speaks of.
-            Shown::Failed { why, .. } if why.contains(BASE) => {
+            Shown::Failed { why, .. } => {
                 o.card = false;
-                o.buttons = vec![(COPY, lang::get(COPY_IT))];
+                if why.contains(BASE) {
+                    o.buttons.push((COPY, lang::get(COPY_IT)));
+                }
+                o.buttons.push(look);
                 return Some(o);
             }
+            Shown::Off | Shown::Looking | Shown::NothingNew => {
+                o.card = false;
+                o.buttons.push(look);
+                return Some(o);
+            }
+            Shown::NotInstalled => return None,
             Shown::Downloading(p) if p.last => {
                 o.title = t!("Installing the new version").into();
                 o.text = t!("Task Control closes in a moment and opens again.").into();
@@ -140,42 +124,107 @@ impl Settings {
                 o.buttons = vec![(AWAY, t!("Cancel"))];
                 return Some(o);
             }
-            _ => return None,
         };
         if !news.new.is_empty() {
             o.buttons.push((WHAT, t!("What is new")));
             o.new.clone_from(&news.new);
         }
-        if away {
-            o.buttons.push((AWAY, t!("Later")));
-        }
+        o.buttons.push(match away {
+            true => (AWAY, t!("Later")),
+            false => look,
+        });
         Some(o)
+    }
+}
+
+/// What was found, or what is being done, in a sentence or two.
+fn said(shared: &Shared, shown: &Shown) -> String {
+    let looked = || {
+        let at = updates::looked(shared);
+        at.map_or(String::new(), |at| when(at, cost::unix_now()))
+    };
+    match shown {
+        Shown::NotInstalled => t!("Install Task Control to get updates.").into(),
+        Shown::Off => t!("Off. Only \"Check now\" asks GitHub.").into(),
+        Shown::Looking => t!("Looking for a new version\u{2026}").into(),
+        Shown::NothingNew => {
+            let newest = tf!(
+                "Task Control {version} is the newest.",
+                version = Version::ours()
+            );
+            format!("{newest} {}", looked()).trim_end().to_string()
+        }
+        Shown::Failed { why, news: None } => why.clone(),
+        _ => match Offer::of(shown) {
+            Some(o) if !o.card => format!("{}. {}", o.title, o.text),
+            _ => looked(),
+        },
+    }
+}
+
+/// The same for the About card, and whether there is more to see or to do in Settings.
+pub fn in_short(shared: &Shared, shown: &Shown) -> (String, bool) {
+    match shown {
+        // Before the click that does it.
+        Shown::Off => (
+            t!("GitHub sees your internet address, nothing else.").into(),
+            false,
+        ),
+        Shown::Failed { why, news: None } => (why.clone(), why.contains(BASE)),
+        Shown::NotInstalled | Shown::Looking | Shown::NothingNew => (said(shared, shown), false),
+        _ => (Offer::of(shown).map_or(String::new(), |o| o.title), true),
+    }
+}
+
+/// "Looked today, 14:02."
+pub(super) fn when(at: i64, now: i64) -> String {
+    let clock = fmt::axis_time(at, 86_400);
+    let today = fmt::day_start(now).unwrap_or(now);
+    let yesterday = fmt::day_start(today - 1).unwrap_or(today);
+    if at >= today {
+        tf!("Looked today, {clock}.", clock = clock)
+    } else if at >= yesterday {
+        tf!("Looked yesterday, {clock}.", clock = clock)
+    } else {
+        tf!("Looked on {date}.", date = fmt::axis_time(at, 30 * 86_400))
+    }
+}
+
+impl Settings {
+    /// Checks a signature, so not for every frame. True when something has changed.
+    pub(super) fn read_update(&mut self) -> bool {
+        let new = updates::shown(&self.shared);
+        if new == self.update {
+            return false;
+        }
+        // "Cancel" goes when the download ends.
+        let loads = |s: &Option<Shown>| matches!(s, Some(Shown::Downloading(_)));
+        if loads(&self.update) && !loads(&new) && self.focused == Some(Row::Updates.id(AWAY)) {
+            self.focus = Some(Row::Updates.id(GO));
+        }
+        // "Check now" goes when there is something to click instead.
+        if self.focused == Some(Row::Updates.id(LOOK)) {
+            let buttons = new.as_ref().and_then(Offer::of).map(|o| o.buttons);
+            let to = buttons.filter(|all| all.iter().all(|b| b.0 != LOOK));
+            self.focus = to.and_then(|all| Some(Row::Updates.id(all.first()?.0)));
+        }
+        self.update = new;
+        true
+    }
+
+    pub(super) fn offer(&self) -> Option<Offer> {
+        self.update.as_ref().and_then(Offer::of)
     }
 
     /// The gray text of the row.
     pub(super) fn update_text(&self) -> String {
-        let looked = || {
-            let at = updates::looked(&self.shared);
-            at.map_or(String::new(), |at| when(at, cost::unix_now()))
+        let Some(shown) = &self.update else {
+            return String::new();
         };
-        let said = match &self.update {
-            None => return String::new(),
-            Some(Shown::NotInstalled) => return t!("Install Task Control to get updates.").into(),
-            Some(Shown::Off) => return t!("Off. Task Control stays offline.").into(),
-            Some(Shown::Looking) => t!("Looking for a new version\u{2026}").into(),
-            Some(Shown::NothingNew) => {
-                let newest = tf!(
-                    "Version {version} is the newest.",
-                    version = Version::ours()
-                );
-                format!("{newest} {}", looked()).trim_end().to_string()
-            }
-            Some(Shown::Failed { why, news: None }) => why.clone(),
-            Some(_) => match self.offer() {
-                Some(o) if !o.card => format!("{}. {}", o.title, o.text),
-                _ => looked(),
-            },
-        };
+        let said = said(&self.shared, shown);
+        if *shown == Shown::NotInstalled {
+            return said;
+        }
         let sees = t!("GitHub sees your internet address, nothing else.");
         match said.is_empty() {
             true => sees.into(),
@@ -185,7 +234,7 @@ impl Settings {
 
     pub(super) fn act_update(&mut self, part: u32) {
         let row = Row::Updates;
-        let on = !matches!(self.update, None | Some(Shown::Off | Shown::NotInstalled));
+        let on = updates::is_on(&self.shared);
         self.copied = false;
         match part {
             0 if self.update == Some(Shown::NotInstalled) => return self.act(Row::Start.id(0)),
@@ -204,6 +253,7 @@ impl Settings {
             SET_OFF | SET_DAILY if on != (part == SET_DAILY) => {
                 updates::switch(&self.shared, !on);
             }
+            LOOK => updates::check(&self.shared),
             GO => match updates::start(&self.shared) {
                 Ok(()) => self.focus = Some(row.id(AWAY)),
                 Err(why) => self.note(row, why),
@@ -324,14 +374,16 @@ impl Settings {
         }
         for (i, (&(part, label), at)) in o.buttons.iter().zip(buttons).enumerate() {
             let look = match i {
-                0 if o.part.is_none() => Look::Main,
+                0 if o.part.is_none() && part != LOOK => Look::Main,
                 _ => Look::Plain,
             };
             let label = match part {
                 COPY if self.copied => t!("Copied"),
                 _ => label,
             };
-            kit::button(g, ui, id(part), at, label, look, true, t);
+            // It stays in its place while it looks.
+            let can = part != LOOK || self.update != Some(Shown::Looking);
+            kit::button(g, ui, id(part), at, label, look, can, t);
             if let Some(w) = ui.widgets.last_mut().filter(|_| part == WHAT) {
                 w.expanded = Some(self.whats_new); // `add` takes it for that of a menu
             }
