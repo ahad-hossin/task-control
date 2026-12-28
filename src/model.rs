@@ -1,6 +1,6 @@
 //! Plain shared types. No Windows imports. Plan section 2; T1 owns this file and its tests.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 /// Process identity. `start` is CreateTime in 100 ns units, UTC.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -219,6 +219,27 @@ pub struct ProcNow {
     /// Unit of `A_CPU`.
     pub cpu: u16,
     pub mem_kb: u64,
+    /// Only while the table of processes is seen: see `Shared::want_procs`.
+    pub more: Option<ProcMore>,
+}
+
+/// What else the sampler knows of a process: its use in this second, and what it has.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ProcMore {
+    /// A thousandth of the unit of `A_CPU`, so that the sum of many small ones is right.
+    pub cpu: u64,
+    /// Bytes.
+    pub read: u64,
+    pub write: u64,
+    pub rx: u64,
+    pub tx: u64,
+    /// Unit of `A_GPU`.
+    pub gpu: u64,
+    pub vram_kb: u64,
+    pub threads: u32,
+    pub handles: u32,
+    /// As in `ProcRaw::base_priority`.
+    pub prio: i32,
 }
 
 /// One line of the tree of an app.
@@ -235,16 +256,19 @@ pub struct TreeLine {
 const MAX_DEPTH: u8 = 6;
 
 /// The parent of each process and the children of each, as indexes into `procs`. A parent counts
-/// only if it lives and did not start after its child: its ID may belong to a newer process.
-fn links(procs: &[ProcNow]) -> (Vec<Option<usize>>, Vec<Vec<usize>>) {
-    let at: HashMap<u32, usize> = (procs.iter().enumerate())
-        .map(|(i, p)| (p.key.pid, i))
+/// only if it is there and did not start after its child: its ID may belong to a newer process.
+/// Of several with this ID it is the last one that did not.
+pub fn links(procs: &[ProcNow]) -> (Vec<Option<usize>>, Vec<Vec<usize>>) {
+    let mut at: Vec<(u32, i64, usize)> = (procs.iter().enumerate())
+        .map(|(i, p)| (p.key.pid, p.key.start, i))
         .collect();
+    at.sort_unstable();
     let mut parent = vec![None; procs.len()];
     let mut children = vec![Vec::new(); procs.len()];
     for (i, p) in procs.iter().enumerate() {
-        let found = at.get(&p.parent).copied();
-        if let Some(j) = found.filter(|&j| j != i && procs[j].key.start <= p.key.start) {
+        let after = at.partition_point(|a| (a.0, a.1) <= (p.parent, p.key.start));
+        let found = after.checked_sub(1).map(|n| at[n]);
+        if let Some((_, _, j)) = found.filter(|a| a.0 == p.parent && a.2 != i) {
             parent[i] = Some(j);
             children[j].push(i);
         }
@@ -302,6 +326,31 @@ pub fn tree(procs: &[ProcNow], app: u32) -> Vec<TreeLine> {
         walk(i, 0, &mut seen, &mut out);
     }
     out
+}
+
+/// Keeps in `gone` the processes that have ended and that a running one came from, however far up,
+/// so that it is still known what started what. `before` ran a moment ago, `now` runs.
+pub fn keep_gone(gone: &mut Vec<ProcNow>, before: &[ProcNow], now: &[ProcNow]) {
+    let runs: HashSet<ProcKey> = now.iter().map(|p| p.key).collect();
+    gone.extend(before.iter().filter(|p| !runs.contains(&p.key)));
+    let ended = gone.len();
+    let mut all = std::mem::take(gone);
+    all.extend_from_slice(now);
+    let (parent, _) = links(&all);
+    let mut needed = vec![false; ended];
+    for i in ended..all.len() {
+        let mut at = parent[i];
+        // One that is marked has marked those above it.
+        while let Some(j) = at.filter(|&j| j >= ended || !needed[j]) {
+            if j >= ended {
+                break; // it runs, and has its own turn
+            }
+            needed[j] = true;
+            at = parent[j];
+        }
+    }
+    let kept = all.iter().zip(&needed).filter(|k| *k.1).map(|k| *k.0);
+    *gone = kept.collect();
 }
 
 /// `root` and everything it started, `root` first and then level by level. Empty when `root` does
@@ -370,8 +419,30 @@ mod tests {
                 app,
                 cpu: 0,
                 mem_kb: 0,
+                more: None,
             })
             .collect()
+    }
+
+    #[test]
+    fn what_a_running_process_came_from_is_kept() {
+        // 1 starts 2, which starts 3; 4 is alone.
+        let all = procs(&[(1, 0, 9, 10), (2, 1, 5, 11), (3, 2, 6, 12), (4, 0, 7, 13)]);
+        let mut gone = Vec::new();
+        keep_gone(&mut gone, &all, &all[1..3]);
+        let ids = |g: &[ProcNow]| g.iter().map(|p| p.key.pid).collect::<Vec<_>>();
+        assert_eq!(ids(&gone), [1], "nobody came from 4");
+        keep_gone(&mut gone, &all[1..3], &all[2..3]);
+        assert_eq!(ids(&gone), [1, 2], "3 came from 1 by way of 2");
+        // The ID of 2 belongs to a newer process now.
+        let now = procs(&[(2, 0, 8, 50), (3, 2, 6, 12)]);
+        keep_gone(&mut gone, &all[2..3], &now);
+        assert_eq!(ids(&gone), [1, 2]);
+        let mut both = now.clone();
+        both.extend(&gone);
+        assert_eq!(links(&both).0[1], Some(3));
+        keep_gone(&mut gone, &now, &now[..1]);
+        assert!(gone.is_empty(), "3 has ended too");
     }
 
     /// (ID, depth, own)

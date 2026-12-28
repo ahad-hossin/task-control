@@ -60,6 +60,7 @@ use crate::ui::widgets::{
 use crate::ui::WM_QUERY_DONE;
 
 pub mod own;
+pub mod table;
 
 /// Height of a row at every window size.
 pub const ROW_H: f32 = parts::ROW_H;
@@ -255,6 +256,7 @@ pub struct State {
     /// A frame was drawn since the last tick; none is while the window is minimized.
     drawn: bool,
 
+    pub table: table::State,
     looker: Looker,
     /// Apps with a window now, and all that had one since this window was opened.
     windowed: HashSet<u32>,
@@ -283,10 +285,13 @@ pub fn sort_rows(rows: &mut [RowVm], by: SortBy) {
 /// Rows whose name, publisher or path contains `query`, without case.
 pub fn filter<'a>(rows: &'a [RowVm], query: &str) -> Vec<&'a RowVm> {
     let query = query.to_lowercase();
-    let has = |s: &str| s.to_lowercase().contains(&query);
-    rows.iter()
-        .filter(|r| query.is_empty() || has(&r.name) || has(&r.publisher) || has(&r.path))
-        .collect()
+    rows.iter().filter(|r| matches(r, &query)).collect()
+}
+
+/// `query` is in small letters.
+fn matches(r: &RowVm, query: &str) -> bool {
+    let has = |s: &str| s.to_lowercase().contains(query);
+    query.is_empty() || has(&r.name) || has(&r.publisher) || has(&r.path)
 }
 
 /// The lines that are at least partly in view.
@@ -683,6 +688,7 @@ fn update(m: &mut Monitor) {
         m.list.old = false;
         m.list.changed = true;
         take_second(m);
+        table::take_now(m);
     }
     if take(&mut m.list.changed) {
         own::take_now(m);
@@ -814,8 +820,12 @@ impl State {
         let snap = &self.snap;
         let known = self.own.as_ref().is_none_or(|o| !o.no_now);
         let all_run = snap.at.is_none() && self.own.is_none();
+        let table = Some(&self.table).filter(|t| t.on);
         let set = |row: &mut RowVm, e: &Entry| {
-            row.value = value_of(measure, e, snap).filter(|_| known);
+            row.value = match table {
+                Some(table) => table.row_value(e.id),
+                None => value_of(measure, e, snap).filter(|_| known),
+            };
             row.procs = e.v[A_PROCS].try_into().unwrap_or(u32::MAX);
             row.running = all_run || snap.running.contains(&e.id);
         };
@@ -835,7 +845,7 @@ impl State {
             }
             return;
         }
-        let before = self.line_of(self.selected).filter(|_| self.follow);
+        let before = self.spot().filter(|_| self.follow);
         let before = before.map(|at| self.top(at));
         let mut old: HashMap<u32, RowVm> = self.rows.drain(..).map(|r| (r.app, r)).collect();
         {
@@ -864,9 +874,12 @@ impl State {
         }
         self.mark(shared);
         self.weigh(shared, measure, false);
-        sort_rows(&mut self.rows, self.by);
+        match self.table.on {
+            true => self.table.sort_rows(&mut self.rows),
+            false => sort_rows(&mut self.rows, self.by),
+        }
         self.relist();
-        if let (Some(from), Some(to)) = (before, self.line_of(self.selected)) {
+        if let (Some(from), Some(to)) = (before, self.spot()) {
             self.scroll.y += self.top(to) - from;
         }
     }
@@ -918,10 +931,14 @@ impl State {
             self.quiet_below = 0; // each of them has used it
         }
         if !hold {
-            self.windows_first = self.windows_lead(measure);
+            let measure = match self.table.on {
+                true => self.table.lead_measure(),
+                false => Some(measure),
+            };
+            self.windows_first = measure.is_some_and(|m| self.windows_lead(m));
         }
         if let Some(app) = self.open {
-            self.procs.update(shared, app, hold);
+            table::fill(self, shared, app, hold);
         }
     }
 
@@ -991,6 +1008,7 @@ impl State {
     /// Quiet apps are left out unless they are searched for, but never all apps. The programs of
     /// Windows are one line at the end, or at the top while they lead.
     fn relist(&mut self) {
+        self.table.status_due = true;
         let mut lines = take(&mut self.lines);
         lines.clear();
         let (below, open) = (self.quiet_below, self.open);
@@ -999,13 +1017,13 @@ impl State {
         let query = self.search.text.trim();
         let fold = query.is_empty() && !self.rows.iter().all(quiet);
         let mut folded = 0;
-        let mut all = self.rows.iter().enumerate();
         let mut head = None;
         let mut windows = Vec::new();
-        for hit in filter(&self.rows, query) {
-            let Some((i, _)) = all.find(|(_, r)| std::ptr::eq(*r, hit)) else {
-                break;
-            };
+        let small = query.to_lowercase();
+        for (i, hit) in self.rows.iter().enumerate() {
+            if !matches(hit, &small) && !self.table.finds(hit.app, &small) {
+                continue;
+            }
             if query.is_empty() && self.is_left_out(hit) {
                 windows.push(i);
                 continue;
@@ -1016,7 +1034,7 @@ impl State {
                     continue;
                 }
             }
-            if self.by == SortBy::AppType && head != Some(hit.kind) {
+            if self.by == SortBy::AppType && !self.table.on && head != Some(hit.kind) {
                 head = Some(hit.kind);
                 lines.push(Line::Head(hit.kind));
             }
@@ -1037,7 +1055,11 @@ impl State {
         self.tops.push(0.0);
         let mut end = 0.0;
         self.tops.extend(lines.iter().map(|line| {
-            end += line.height();
+            end += match line {
+                Line::Dump => ROW_H,
+                _ if self.table.on => table::ROW_H,
+                _ => line.height(),
+            };
             end
         }));
         self.lines = lines;
@@ -1052,9 +1074,17 @@ impl State {
         if Some(self.rows[i].app) != self.open {
             return;
         }
-        lines.push(Line::Actions(i));
+        if !self.table.on {
+            lines.push(Line::Actions(i));
+        }
         if self.procs.dump.is_some() {
             lines.push(Line::Dump);
+        }
+        if self.table.on {
+            let all = self.procs.lines.iter().map(|p| p.depth).enumerate();
+            let some = self.procs.lines.len() > 1;
+            lines.extend(all.filter(|_| some).map(|(i, d)| Line::Proc(i, d)));
+            return;
         }
         let n = self.procs.shown(false).len();
         let most = if self.all_procs { usize::MAX } else { FEW };
@@ -1086,6 +1116,7 @@ impl State {
 
     fn select(&mut self, app: u32) {
         self.selected = Some(app);
+        self.table.picked = None;
         if let Some(at) = self.line_of(self.selected) {
             self.at = at;
         }
@@ -1095,15 +1126,34 @@ impl State {
     /// Moves the selection by a key. False when it is none of those keys or there are no rows.
     fn step(&mut self, vk: VIRTUAL_KEY, list: Rect, entering: bool) -> bool {
         let stops: Vec<(usize, u32)> = self.stops().collect();
-        let Some(last) = stops.len().checked_sub(1) else {
+        let page = ((list.h / ROW_H) as usize).saturating_sub(1).max(1);
+        let here = stops.iter().position(|s| Some(s.1) == self.selected);
+        let lines: Vec<usize> = stops.iter().map(|s| s.0).collect();
+        let Some(to) = self.goal(vk, &lines, here, page, entering) else {
             return false;
         };
-        let page = ((list.h / ROW_H) as usize).saturating_sub(1).max(1);
+        self.select(stops[to].1);
+        self.grab = Some(LIST_ROWS.start + stops[to].1);
+        self.follow = true;
+        self.used = Some(Instant::now());
+        true
+    }
+
+    /// Which of the rows that begin at `lines` a key leads to from `here`. `None` when it is none
+    /// of those keys or there are no rows.
+    fn goal(
+        &self,
+        vk: VIRTUAL_KEY,
+        lines: &[usize],
+        here: Option<usize>,
+        page: usize,
+        entering: bool,
+    ) -> Option<usize> {
+        let last = lines.len().checked_sub(1)?;
         let first_seen = self.tops.partition_point(|top| *top < self.scroll.y);
-        let here = stops.iter().position(|s| Some(s.1) == self.selected);
         // Without a selection a key goes to where the list is, or to where the app was.
-        let near = |line: usize| stops.iter().position(|s| s.0 >= line).unwrap_or(last);
-        let to = match (vk, here) {
+        let near = |line: usize| lines.iter().position(|l| *l >= line).unwrap_or(last);
+        Some(match (vk, here) {
             (VK_HOME, _) => 0,
             (VK_END, _) => last,
             (VK_DOWN | VK_NEXT, _) if entering => 0,
@@ -1115,13 +1165,8 @@ impl State {
                 near(self.at)
             }
             (VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT, None) => near(first_seen),
-            _ => return false,
-        };
-        self.select(stops[to].1);
-        self.grab = Some(LIST_ROWS.start + stops[to].1);
-        self.follow = true;
-        self.used = Some(Instant::now());
-        true
+            _ => return None,
+        })
     }
 
     /// True when the search text has changed.
@@ -1170,7 +1215,7 @@ impl State {
 
     /// The mouse is dragging the scroll bar.
     pub fn dragged(&self) -> bool {
-        self.scroll.dragged()
+        self.scroll.dragged() || self.table.dragged()
     }
 }
 
@@ -1235,6 +1280,9 @@ impl State {
 
 /// True when the screen must be redrawn. For a `Key`, also that nobody else shall use it.
 pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
+    if let Some(used) = table::on_event(m, ev) {
+        return used;
+    }
     let (list, focus) = (m.layout.list, m.focus);
     let s = &mut m.list;
     match *ev {
@@ -1414,9 +1462,9 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             if in_rows || into {
                 return s.step(vk, list, into);
             }
-            in_search && s.typed(ev)
+            in_search && s.typed(&m.shared, ev)
         }
-        Event::Char(_) => focus == Some(SEARCH_ID) && s.typed(ev),
+        Event::Char(_) => focus == Some(SEARCH_ID) && s.typed(&m.shared, ev),
         Event::KeyUp { vk } => {
             let was = vk == VK_CONTROL.0 && take(&mut s.paused);
             s.old |= was;
@@ -1499,7 +1547,11 @@ pub fn on_reply(m: &mut Monitor, id: u64, reply: Reply) -> bool {
         }
         return true;
     }
-    false
+    let new = m.list.table.take_facts();
+    m.list.table.status_due |= new;
+    // Rows can be ordered by it.
+    m.list.changed |= new && m.list.table.sorts_facts();
+    new
 }
 
 /// `m.view` has changed from `old`, whoever changed it.
@@ -1512,7 +1564,7 @@ pub fn view_changed(m: &mut Monitor, old: &View) {
         m.list.resort = true;
         m.list.follow = false;
     }
-    if other {
+    if other || table::is_on(&view) != table::is_on(old) {
         (m.list.old, m.list.scroll.y) = (true, 0.0);
     }
     if other || (view.measure, view.range) != (old.measure, old.range) {
@@ -1529,10 +1581,14 @@ pub fn view_changed(m: &mut Monitor, old: &View) {
 }
 
 impl State {
-    fn typed(&mut self, ev: &Event) -> bool {
+    fn typed(&mut self, shared: &Shared, ev: &Event) -> bool {
         let before = self.search.text.clone();
         let used = self.search.on_event(ev);
-        self.searched(&before) || used
+        let changed = self.searched(&before);
+        if changed {
+            self.table_find(shared);
+        }
+        changed || used
     }
 }
 
@@ -1555,12 +1611,15 @@ impl Looker {
             let run = move || {
                 let mut last = None;
                 while rx.recv().is_ok() {
-                    let pids = apps::windows_pids();
+                    let windows = apps::windows_now();
                     let ids: HashSet<u32> = {
                         let live = lock(&shared.live);
-                        let with = live.procs.iter().filter(|p| pids.contains(&p.0.pid));
+                        let with = live.procs.iter();
+                        let with = with.filter(|p| windows.contains_key(&p.0.pid));
                         with.map(|p| *p.1).collect()
                     };
+                    // Titles are only in the table, which takes them with the next second.
+                    *lock(&shared.windows) = windows;
                     if last.as_ref() != Some(&ids) {
                         *lock(&shared.windowed) = Some(ids.clone());
                         last = Some(ids);
@@ -1607,11 +1666,14 @@ pub fn hides_windows(shared: &Shared) -> bool {
 }
 
 pub fn hide_windows(shared: &Shared, on: bool) {
-    let value = String::from(if on { "1" } else { "0" });
+    store(shared, HIDE_KEY, if on { "1" } else { "0" });
+}
+
+fn store(shared: &Shared, key: &str, value: &str) {
     // It holds for this run also when it cannot be stored.
-    lock(&shared.settings).insert(HIDE_KEY.into(), value.clone());
+    lock(&shared.settings).insert(key.into(), value.into());
     if let Some(writer) = shared.writer.get() {
-        let _ = writer.send(WriterMsg::Setting(HIDE_KEY.into(), value));
+        let _ = writer.send(WriterMsg::Setting(key.into(), value.into()));
     }
 }
 
@@ -1690,6 +1752,7 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         }
     }
     update(m);
+    let r = table::arrange(m, g, r);
     let search = m.layout.search;
     let (view, waiting) = (m.view, m.list.moment.is_some());
     own::draw_head(m, g, ui, r, t);
@@ -1701,25 +1764,29 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     s.draw_search(g, ui, search, view.measure, t);
     // A row that something has led to can still be on its way from the history.
     if !waiting && take(&mut s.reveal) {
-        if let Some(at) = s.line_of(s.selected) {
+        if let Some(at) = s.spot() {
             // With the heading, if it is the first row.
             let first = s.stops().next().is_some_and(|f| f.0 == at);
             let top = if first { 0.0 } else { s.top(at) };
             s.scroll.set(r, s.height());
             // With its buttons and processes, if it is open.
             let mut end = at + 1;
-            while (s.lines.get(end)).is_some_and(|l| {
-                matches!(
-                    l,
-                    Line::Actions(_) | Line::Dump | Line::Proc(..) | Line::MoreProcs(_)
-                )
-            }) {
+            while !s.table.on
+                && (s.lines.get(end)).is_some_and(|l| {
+                    matches!(
+                        l,
+                        Line::Actions(_) | Line::Dump | Line::Proc(..) | Line::MoreProcs(_)
+                    )
+                })
+            {
                 end += 1;
             }
             s.scroll.reveal(top, s.top(end));
         }
     }
     s.scroll.set(r, s.height());
+    table::draw_head(m, g, ui, r, t);
+    let s = &mut m.list;
     if s.lines.is_empty() {
         let query = s.search.text.trim();
         let found_none = format!("No app matches \u{201C}{query}\u{201D}");
@@ -1746,6 +1813,11 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         return;
     }
     let shared = m.shared.clone();
+    if m.list.table.on {
+        table::draw_rows(m, g, ui, r, t);
+        m.list.scroll.draw(g, ui, BAR, t);
+        return;
+    }
     let s = &mut m.list;
     s.draw_rows(g, ui, r, (view.measure, &shared), t);
     s.scroll.draw(g, ui, BAR, t);
@@ -1780,7 +1852,10 @@ fn columns(g: &mut Gfx, r: Rect, measure: Measure) -> Columns {
 
 impl State {
     fn draw_search(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, measure: Measure, t: &Theme) {
-        let text = format!("Sort by: {}", sort_name(self.by, measure));
+        let text = match self.table.on {
+            true => "Columns".into(),
+            false => format!("Sort by: {}", sort_name(self.by, measure)),
+        };
         let w = kit::choice_width(g, &text);
         let sort = rect(r.x + r.w - w, r.y + 2.0, w, 28.0);
         let mut end = draw_hide(g, ui, HIDE, (sort.x - 12.0, sort.y), self.hide, t) - 12.0;
@@ -1796,10 +1871,16 @@ impl State {
             pill
         });
         let field = rect(r.x, r.y, (end - r.x).max(0.0), r.h);
-        let words = ("magnifier", "Search", "Search apps");
+        let words = match self.table.on {
+            true => ("magnifier", "Search name, publisher or PID", "Search apps"),
+            false => ("magnifier", "Search", "Search apps"),
+        };
         parts::field(g, ui, SEARCH_ID, field, &self.search, words, CLEAR, t);
         if let Some(at) = paused {
             ui.add(Widget::new(PAUSED, Role::Text, at, "The list is paused"));
+        }
+        if self.table.on {
+            return self.table.draw_choice(g, ui, sort, t);
         }
         kit::choice(g, ui, SORT, sort, &text, text.clone(), t);
         if take(&mut self.menu) {
@@ -2240,7 +2321,19 @@ fn draw_mini(g: &mut Gfx, area: Rect, points: &[Pt], measure: Measure, t: &Theme
         Measure::Temp => Measure::Cpu,
         other => other,
     };
-    graph::draw(g, area, points, &Scale { top, mid: None }, kind, 1, &pale);
+    graph::draw(
+        g,
+        area,
+        points,
+        &Scale {
+            kb: None,
+            top,
+            mid: None,
+        },
+        kind,
+        1,
+        &pale,
+    );
 }
 
 /// The value at the right end of a line, and its share of the whole as a bar.
@@ -2755,6 +2848,7 @@ pub(crate) mod tests {
             app,
             cpu,
             mem_kb: 1,
+            more: None,
         };
         // App 2 was started by app 1 and has started 8 processes, one of them of app 3.
         let mut now = vec![pc(10, 0, 1, 0), pc(20, 10, 2, 0), pc(39, 20, 3, 700)];
@@ -2939,9 +3033,7 @@ pub(crate) mod tests {
         settle(&mut m);
         tick(&mut m, T0 + 2, &cpu(&[20, 5, 500, 2, 10, 600]));
         assert_eq!(lines(&m).last().unwrap(), "Windows");
-        // Windows always has most processes. Memory that is packed is not its own.
-        show(&mut m, |v| v.measure = Measure::Procs);
-        assert_eq!(lines(&m).last().unwrap(), "Windows");
+        // Memory that is packed is not its own.
         show(&mut m, |v| v.measure = Measure::Mem);
         assert_eq!(lines(&m)[0], "Windows");
         let packed = lock(&shared.apps).intern(apps::COMPRESSED);
@@ -4109,6 +4201,7 @@ pub(crate) mod tests {
                 app,
                 cpu: 120,
                 mem_kb: 90 << 10,
+                more: None,
             });
             lock(&m.shared.live).proc_now.extend(now);
             lock(&m.shared.live).procs.extend(procs);
@@ -4287,6 +4380,12 @@ pub(crate) mod tests {
         };
         let focus = || with_ui(hwnd, |ui| ui.focused().map(|w| (w.id, w.rect))).unwrap();
         pump();
+        // It opens on the table of processes, which has rows of its own.
+        send(
+            WM_WIDGET,
+            (crate::ui::monitor::TAB + Measure::Cpu as u32) as usize,
+            0,
+        );
         assert_eq!(rows()[..3], [1, 2, 3]);
         for i in 1..=60 {
             send(WM_KEYDOWN, VK_DOWN.0.into(), 0);

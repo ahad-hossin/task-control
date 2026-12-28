@@ -217,6 +217,12 @@ pub fn set(on_now: bool) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// For a copy that is about to install itself: the installed one then switches this on as it starts,
+/// and says so if it cannot. False takes it back.
+pub fn after_install(on: bool) -> std::result::Result<(), String> {
+    store(if on { ON } else { OFF }).map_err(plain)
+}
+
 /// The running copy is ready.
 pub fn started(shared: &Arc<Shared>) {
     if !installed() || !single::is_elevated() || safe_mode() {

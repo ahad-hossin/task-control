@@ -6,6 +6,7 @@ pub mod appicons;
 pub mod apps;
 pub mod axis;
 pub mod badges;
+pub mod choices;
 pub mod cost;
 pub mod details;
 pub mod dialog;
@@ -40,6 +41,7 @@ pub mod theme;
 pub mod timebar;
 mod tray;
 pub mod uia;
+pub mod welcome;
 pub mod widgets;
 pub mod window;
 

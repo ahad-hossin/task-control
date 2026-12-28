@@ -34,10 +34,11 @@ use crate::control;
 use crate::etw::{self, Source};
 use crate::events::slow::Slow;
 use crate::model::{
-    Entry, ProcKey, ProcNow, Row, SysVals, A_CPU, A_DISK_R, A_DISK_W, A_GPU, A_MEM, A_NET_RX,
-    A_NET_TX, A_PROCS, A_VRAM, D_DISK_ACT, D_DISK_R, D_DISK_W, D_GPU, D_TEMP, D_VRAM, D_VRAM_TOTAL,
-    NF, S_COMMIT_KB, S_CPU, S_DISK_ACT, S_DISK_R, S_DISK_W, S_E_CPU, S_E_GPU, S_GPU, S_HANDLES,
-    S_MEM, S_MEM_TOTAL, S_NET_RX, S_NET_TX, S_PROCS, S_THREADS, S_VRAM, S_VRAM_TOTAL,
+    keep_gone, Entry, ProcKey, ProcMore, ProcNow, Row, SysVals, A_CPU, A_DISK_R, A_DISK_W, A_GPU,
+    A_MEM, A_NET_RX, A_NET_TX, A_PROCS, A_VRAM, D_DISK_ACT, D_DISK_R, D_DISK_W, D_GPU, D_TEMP,
+    D_VRAM, D_VRAM_TOTAL, NF, S_COMMIT_KB, S_CPU, S_DISK_ACT, S_DISK_R, S_DISK_W, S_E_CPU, S_E_GPU,
+    S_GPU, S_HANDLES, S_MEM, S_MEM_TOTAL, S_NET_RX, S_NET_TX, S_PROCS, S_THREADS, S_VRAM,
+    S_VRAM_TOTAL,
 };
 use crate::pack;
 use crate::recorder::{lock, Notice, Shared, WriterMsg, DEV_DISK, DEV_GPU};
@@ -556,6 +557,8 @@ pub(crate) struct Engine {
     pub cur: Vec<Entry>,
     /// Every running process with an app, of this tick. Valid when `listed` is set.
     pub proc_now: Vec<ProcNow>,
+    /// `ProcNow::more` is wanted.
+    pub more: bool,
     slot: HashMap<u32, usize>,
     dev: Vec<Entry>,
     power: Power,
@@ -686,6 +689,15 @@ impl Engine {
                 app,
                 cpu: share(cpu) as u16,
                 mem_kb: d.mem_kb,
+                more: self.more.then(|| ProcMore {
+                    cpu: (u128::from(cpu) * 10_000_000 / whole) as u64,
+                    read: d.read.unwrap_or(0),
+                    write: d.write.unwrap_or(0),
+                    threads: p.threads,
+                    handles: p.handles,
+                    prio: p.base_priority,
+                    ..ProcMore::default()
+                }),
             });
             e.v[A_CPU] += cpu;
             e.v[A_MEM] += d.mem_kb;
@@ -699,6 +711,12 @@ impl Engine {
                     let e = slot(&mut self.cur, &mut self.slot, app);
                     e.v[A_GPU] = (e.v[A_GPU] + u.gpu.unwrap_or(0)).min(10_000);
                     e.v[A_VRAM] += u.vram / 1024;
+                    let own = self.proc_now.iter_mut().filter(|_| self.more);
+                    let own = own.filter(|p| p.key == *key).find_map(|p| p.more.as_mut());
+                    if let Some(own) = own {
+                        own.gpu = u.gpu.unwrap_or(0);
+                        own.vram_kb = u.vram / 1024;
+                    }
                 }
             }
         }
@@ -709,6 +727,12 @@ impl Engine {
             if let Some(&at) = app.and_then(|a| self.slot.get(a)) {
                 self.cur[at].v[A_NET_RX] += rx;
                 self.cur[at].v[A_NET_TX] += tx;
+            }
+            let own = self.proc_now.iter_mut().filter(|_| self.more);
+            let own = own.filter(|p| p.key.pid == pid);
+            if let Some(own) = own.filter_map(|p| p.more.as_mut()).next() {
+                own.rx += rx;
+                own.tx += tx;
             }
         }
         for e in &mut self.cur {
@@ -837,6 +861,10 @@ struct Sampler {
     seen: HashSet<u32>,
     /// Apps with a process whose GPU use cannot be read.
     blind: HashSet<u32>,
+    /// A process has ended since `Live::proc_now` was last listed.
+    exits: bool,
+    /// As in `Live`.
+    gone: Vec<ProcNow>,
     /// Devices whose ID the writer has been asked for.
     asked: Vec<(u8, String)>,
     dev_seen: u32,
@@ -871,6 +899,8 @@ impl Sampler {
             running: HashSet::new(),
             seen: HashSet::new(),
             blind: HashSet::new(),
+            exits: false,
+            gone: Vec::new(),
             asked: Vec::new(),
             // Differs from the first value, so the first tick reads the device IDs.
             dev_seen: u32::MAX,
@@ -1014,6 +1044,7 @@ impl Sampler {
         let (apps, devs) = (&self.engine.procs, &self.engine.devs);
         let threads = (&self.snap, procs);
         let uses = (self.by_dev).tick(&self.shared, threads, apps, probed, devs);
+        self.engine.more = self.shared.want_procs.load(Relaxed);
         let mut row = self.engine.tick(&Input {
             mono,
             wall,
@@ -1086,6 +1117,13 @@ impl Sampler {
         let slow = full.filter_map(|d| d.response_us).max();
         steady.sampled(ready, slow.filter(|_| probe_ok));
 
+        self.exits |= self.engine.exited;
+        let ended = self.engine.listed && std::mem::take(&mut self.exits);
+        if ended {
+            let before = lock(&self.shared.live).proc_now.clone();
+            keep_gone(&mut self.gone, &before, &self.engine.proc_now);
+        }
+
         // Everything that allocates or calls the system is done; the lock covers moves only.
         let for_ring = row.clone();
         let dropped;
@@ -1099,6 +1137,9 @@ impl Sampler {
             if self.engine.listed {
                 std::mem::swap(&mut live.now, &mut self.engine.cur);
                 std::mem::swap(&mut live.proc_now, &mut self.engine.proc_now);
+                if ended {
+                    live.gone.clone_from(&self.gone);
+                }
             }
             if row.is_some() {
                 live.sys_now.clone_from(&self.engine.sys);
@@ -1321,6 +1362,7 @@ mod tests {
             app: 7,
             cpu,
             mem_kb: 1000,
+            more: None,
         };
         assert_eq!(r.e.proc_now, [now(10, 4, 2500), now(20, 0, 0)]);
         let at = r.e.proc_now.as_ptr();
@@ -1484,6 +1526,30 @@ mod tests {
         assert_eq!(r.e.procs.len(), 1);
         let row = r.tick(Some(std::slice::from_ref(&stay)), None).unwrap();
         assert!(apps(&row).1.iter().all(|e| e.id != 8));
+    }
+
+    #[test]
+    fn the_values_of_each_process_are_there_only_when_wanted() {
+        let mut r = Rig::new();
+        let procs = |cpu, read| {
+            let mut a = proc(10, 1, cpu);
+            a.read = Some(read);
+            [(a, 7), (proc(20, 1, 0), 7)]
+        };
+        r.tick(Some(&procs(0, 0)), None);
+        r.tick(Some(&procs(400, 500)), None);
+        assert!(r.e.proc_now.iter().all(|p| p.more.is_none()));
+        r.e.more = true;
+        let net = [(10, 300, 20), (20, 1, 2)];
+        let row = r.tick(Some(&procs(800, 4500)), Some(&net)).unwrap();
+        let more: Vec<ProcMore> = r.e.proc_now.iter().map(|p| p.more.unwrap()).collect();
+        assert_eq!((more[0].rx, more[0].tx, more[0].read), (300, 20, 4000));
+        assert_eq!((more[0].threads, more[0].handles), (2, 5));
+        // The app is the sum of them.
+        let sum = |f: fn(&ProcMore) -> u64| more.iter().map(f).sum::<u64>();
+        assert_eq!(field(&row, 7, A_NET_RX), Some(sum(|m| m.rx)));
+        assert_eq!(field(&row, 7, A_DISK_R), Some(sum(|m| m.read)));
+        assert_eq!(field(&row, 7, A_CPU), Some(sum(|m| m.cpu) / 1000));
     }
 
     #[test]

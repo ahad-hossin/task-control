@@ -73,15 +73,17 @@ pub const POWER_IDS: Ids<u32> = 0x6_0000..0x7_0000;
 pub const LIST_ROWS: Ids<u32> = 0x10_0000..0x800_0000;
 /// The processes in the open row: this plus the ID of the process.
 pub const LIST_PROCS: Ids<u32> = 0x800_0000..0x1000_0000;
+/// The arrow of a row in the table of processes: this plus the app's ID.
+pub const TWISTS: Ids<u32> = 0x7_0000..0x10_0000;
 
 /// The graph. Its widget is there unless the per-core view is open.
 pub const GRAPH: u32 = 0x100;
 const CORES: u32 = 0x101;
 pub const DEVICE: u32 = 0x102;
 const DETAILS: u32 = 0x103;
-const HEADLINE: u32 = 0x104;
+pub const HEADLINE: u32 = 0x104;
 const PAGE_FILE: u32 = 0x105;
-const TAB: u32 = 0x110;
+pub(super) const TAB: u32 = 0x110;
 const BANNER: u32 = 0x120;
 const BANNER_CLOSE: u32 = 0x130;
 /// Opens Settings, where something can be done about it.
@@ -96,13 +98,13 @@ const CORE: u32 = 0x8000;
 pub const LIVE: Range = Range::Live(300);
 
 /// In tab order.
-const TABS: [(Measure, &str); 8] = [
+pub const TABS: [(Measure, &str); 8] = [
+    (Measure::Procs, "Processes"),
     (Measure::Cpu, "CPU"),
     (Measure::Mem, "Memory"),
     (Measure::Disk, "Disk"),
     (Measure::Gpu, "GPU"),
     (Measure::Net, "Net"),
-    (Measure::Procs, "Processes"),
     (Measure::Temp, "Temp"),
     (Measure::Power, "Power"),
 ];
@@ -278,6 +280,13 @@ impl Monitor {
         m
     }
 
+    /// As a new window opens it: with the processes.
+    pub fn open(shared: Arc<Shared>) -> Monitor {
+        let mut m = Monitor::new(shared);
+        m.open_tab(Measure::Procs);
+        m
+    }
+
     // --- For the time bar and the list ---
 
     /// Shows something else. False when that is what is shown already. Another measure starts
@@ -287,6 +296,7 @@ impl Monitor {
         if !shown(view.measure) {
             view.measure = Measure::Cpu;
         }
+        list::table::only_now(self, &mut view);
         let there = |id: &u32| self.present.iter().any(|p| p.0 == *id);
         view.device = view
             .device
@@ -638,6 +648,13 @@ impl Monitor {
             .collect()
     }
 
+    pub(super) fn scale(&self, pts: &[Pt], measure: Measure) -> graph::Scale {
+        match measure {
+            Measure::Mem => graph::scale_memory(pts, self.sys.v[S_MEM_TOTAL]),
+            _ => graph::scale(pts, measure),
+        }
+    }
+
     /// Value of the newest row for what the graph shows.
     fn current(&self) -> Option<u64> {
         match self.view.device {
@@ -667,6 +684,8 @@ impl Monitor {
     fn want_cores(&mut self, visible: bool) {
         let want = visible && self.per_core();
         self.shared.want_cores.store(want, Relaxed);
+        let table = visible && list::table::is_on(&self.view);
+        self.shared.want_procs.store(table, Relaxed);
         if !self.per_core() {
             self.cores.clear();
         }
@@ -717,6 +736,9 @@ impl Monitor {
             }
             Event::Action(a) => self.act(a),
             Event::Moment { t, measure } => {
+                if measure == Measure::Procs {
+                    list::table::unfold(self);
+                }
                 let to = t.saturating_add(300).min(self.now.max(t.saturating_add(1)));
                 self.set_view(View {
                     measure,
@@ -737,6 +759,9 @@ impl Monitor {
                 if let Some(has) = has {
                     parts.retain(|p| *p != has);
                     parts.insert(0, has);
+                }
+                if list::table::folded(self) {
+                    parts = vec![Part::List];
                 }
                 let used = parts.into_iter().any(|part| events_of(part)(self, ev));
                 if let Event::Key { vk, ctrl, shift } = *ev {
@@ -879,22 +904,32 @@ impl Monitor {
         let r = rect(r.x, r.y + top, r.w, r.h - top);
         let banners = self.banners();
         let overview = timebar::overview_shown(self);
-        let l = layout(r.w, r.h, banners.len(), overview);
+        let mut l = layout(r.w, r.h, banners.len(), overview);
+        let folded = list::table::folded(self);
+        if folded {
+            l = list::table::without_graph(l, r.h);
+        }
         let mut l = l.with(!self.per_core() && strip::has_scale(self));
         // The text under a wrong date needs a line of its own.
         let room = timebar::error_room(self).min(l.list.h);
         l.search.y += room;
         l.list.y += room;
         l.list.h -= room;
-        let own = list::own::room(&self.view).min(l.list.h);
+        let own = list::own::room(&self.view) + list::table::room(&self.view);
+        let own = own.min(l.list.h);
         l.list.y += own;
         l.list.h -= own;
         self.layout = l.at(r.x, r.y);
         let l = self.layout;
         draw_banners(g, ui, l.banner, &banners, t);
         self.draw_tabs(g, ui, t);
-        let tip = self.draw_headline(g, ui, t);
-        if self.per_core() {
+        let tip = match list::table::is_on(&self.view) {
+            true => list::table::draw_line(self, g, ui, t),
+            false => self.draw_headline(g, ui, t),
+        };
+        if folded {
+            // The line above has it all.
+        } else if self.per_core() {
             self.draw_cores(g, ui, t);
         } else {
             if self.view.measure == Measure::Power {
@@ -903,14 +938,16 @@ impl Monitor {
             self.draw_graph(g, ui, t);
             badges::draw(self, g, ui, l.graph, t);
         }
-        let left = timebar::draw(self, g, ui, l.time_controls, t);
-        let facts = rect(
-            l.details.x,
-            l.details.y,
-            (left - 12.0 - l.details.x).max(0.0),
-            l.details.h,
-        );
-        self.draw_details(g, ui, facts, t);
+        if !folded {
+            let left = timebar::draw(self, g, ui, l.time_controls, t);
+            let facts = rect(
+                l.details.x,
+                l.details.y,
+                (left - 12.0 - l.details.x).max(0.0),
+                l.details.h,
+            );
+            self.draw_details(g, ui, facts, t);
+        }
         list::draw(self, g, ui, l.list, t);
         if let Some((name, above)) = tip {
             let w = (g.text_width(&name, SMALL).ceil() + 17.0).min(l.headline.w);
@@ -997,7 +1034,7 @@ impl Monitor {
     }
 
     /// True while the view shows something else than now.
-    fn past(&self) -> bool {
+    pub fn past(&self) -> bool {
         self.view.pinned.is_some() || matches!(self.view.range, Range::Fixed(..))
     }
 
@@ -1109,7 +1146,7 @@ impl Monitor {
         };
         let text = sentence(&words);
         match value {
-            Some(v) => (value_text(measure, v), text),
+            Some(v) => (total_text(measure, v, &self.sys), text),
             None if at.is_none() && when.is_some() => ("Not known".into(), text),
             None => (text, String::new()),
         }
@@ -1186,7 +1223,7 @@ impl Monitor {
             ui.add(Widget::new(GRAPH, Role::Image, badges::above(r), text));
             return;
         }
-        let scale = graph::scale(pts, measure);
+        let scale = self.scale(pts, measure);
         let heat = (measure == Measure::Temp).then(|| strip::critical(self, self.view.device));
         match heat {
             Some(critical) => graph::draw_heat(g, r, pts, &scale, critical, step, t),
@@ -1254,7 +1291,7 @@ impl Monitor {
             Measure::Temp => "Temperature",
             Measure::Power => "Power use",
         };
-        let value = self.current().map(|v| value_text(measure, v));
+        let value = self.current().map(|v| total_text(measure, v, &self.sys));
         let mut value = value.unwrap_or("unknown".into());
         if let Some(temp) = strip::text(self).filter(|_| strip::shown(self)) {
             value = format!("{value}, {temp}");
@@ -1298,6 +1335,7 @@ impl Monitor {
         };
         g.text(&note, labels, SMALL, t.text_secondary, Align::Center);
         let full = Scale {
+            kb: None,
             top: 10_000.0,
             mid: None,
         };
@@ -1362,18 +1400,17 @@ impl Monitor {
         let line = rect(left, r.y, (r.x + r.w - left).max(0.0), r.h);
 
         let mut items = self.items();
-        if let Some((used, total)) = self.used_total() {
+        // The headline says it for the memory.
+        let sizes = self
+            .used_total()
+            .filter(|_| self.view.measure != Measure::Mem);
+        if let Some((used, total)) = sizes {
             let size = |kb: Option<u64>| {
                 let kb = kb.map(|kb| kb.saturating_mul(1024));
                 kb.map_or("\u{2013}".into(), fmt::bytes)
             };
-            let what = if self.view.measure == Measure::Mem {
-                "In use"
-            } else {
-                "Graphics memory"
-            };
             let item = Item {
-                label: what.into(),
+                label: "Graphics memory".into(),
                 value: format!("{} of {}", size(used), size(total)),
                 room: "",
                 tone: None,
@@ -1628,7 +1665,6 @@ impl Monitor {
                 }
             }
             Measure::Mem => {
-                put("In use", v[S_MEM].map(size), "8.8 GB");
                 put("Promised to apps", v[S_COMMIT_KB].map(size), "8.8 GB");
                 if let Some(kb) = d.mem_cached_kb {
                     put("Cached", Some(size(kb)), "8.8 GB");
@@ -1677,10 +1713,8 @@ impl Monitor {
                 put("Received", v[S_NET_RX].map(fmt::rate), RATE);
                 put("Sent", v[S_NET_TX].map(fmt::rate), RATE);
             }
-            Measure::Procs => {
-                put("Threads", count(S_THREADS), "8888");
-                put("Handles", count(S_HANDLES), "88888");
-            }
+            // In the line above the graph.
+            Measure::Procs => {}
             Measure::Temp | Measure::Power => return power::items(self),
         }
         out
@@ -1690,6 +1724,7 @@ impl Monitor {
 impl Drop for Monitor {
     fn drop(&mut self) {
         self.shared.want_cores.store(false, Relaxed);
+        self.shared.want_procs.store(false, Relaxed);
     }
 }
 
@@ -1777,10 +1812,10 @@ const VALUE: Font = font(13, 500);
 impl Tab {
     /// `compact` is for windows too narrow for the normal size.
     fn new(g: &mut Gfx, measure: Measure, name: &'static str, sys: &SysVals, compact: bool) -> Tab {
-        let percent = matches!(measure, Measure::Cpu | Measure::Mem | Measure::Gpu);
+        let percent = matches!(measure, Measure::Cpu | Measure::Gpu);
         let value = match total(measure, sys) {
             Some(v) if percent && compact => format!("{}%", (v + 50) / 100),
-            Some(v) => value_text(measure, v),
+            Some(v) => total_text(measure, v, sys),
             None => "\u{2013}".into(),
         };
         // Room for a long value, so that the other tabs stay in place while it changes.
@@ -1788,6 +1823,7 @@ impl Tab {
             _ if percent && compact => "88%",
             _ if percent => PCT,
             Measure::Procs => "888",
+            Measure::Mem => "888 GB",
             Measure::Temp => "88 \u{b0}C",
             Measure::Power => "~88.8 W",
             _ => RATE,
@@ -1923,7 +1959,7 @@ fn end_of(p: &Pt) -> i64 {
 
 /// The part that has this widget ID or action. `None` for those of this file.
 fn part_of(id: u32) -> Option<Part> {
-    let list = [LIST_IDS, LIST_ROWS, LIST_PROCS];
+    let list = [LIST_IDS, LIST_ROWS, LIST_PROCS, TWISTS];
     match id {
         _ if id == SEARCH_ID || list.iter().any(|ids| ids.contains(&id)) => Some(Part::List),
         _ if TIMEBAR_IDS.contains(&id) => Some(Part::Timebar),
@@ -1951,9 +1987,9 @@ fn tab_of(id: u32) -> Option<Measure> {
 }
 
 /// True once the measure has had a value in this run. CPU is always there: it is what the others
-/// give way to.
+/// give way to. So are the processes, which a new window opens with.
 pub fn shown(measure: Measure) -> bool {
-    measure == Measure::Cpu || SEEN.get()[measure as usize]
+    matches!(measure, Measure::Cpu | Measure::Procs) || SEEN.get()[measure as usize]
 }
 
 /// Value of the whole PC in the unit of the graph. `None` is unknown.
@@ -1998,6 +2034,14 @@ pub fn value(view: &View, row: &Row) -> Option<f64> {
     Some(v as f64)
 }
 
+/// `value_text`, but memory in use as a size: of what the PC of `sys` has.
+pub fn total_text(measure: Measure, v: u64, sys: &SysVals) -> String {
+    match sys.v[S_MEM_TOTAL] {
+        Some(kb) if measure == Measure::Mem && kb > 0 => graph::size_text(v as f64, kb),
+        _ => value_text(measure, v),
+    }
+}
+
 pub fn value_text(measure: Measure, v: u64) -> String {
     match measure {
         Measure::Cpu | Measure::Mem | Measure::Gpu => fmt::pct(v),
@@ -2011,7 +2055,7 @@ pub fn value_text(measure: Measure, v: u64) -> String {
 
 /// Text on a tab. `None` when the value is unknown; a tab that never had one is hidden.
 pub fn tab_value(measure: Measure, sys: &SysVals) -> Option<String> {
-    total(measure, sys).map(|v| value_text(measure, v))
+    total(measure, sys).map(|v| total_text(measure, v, sys))
 }
 
 /// Up time: the two largest units.
@@ -2882,7 +2926,7 @@ pub(crate) mod tests {
         let texts = TABS.map(|(m, _)| tab_value(m, &sys).unwrap_or_default());
         assert_eq!(
             texts,
-            ["12.3%", "50.0%", "3.9 KB/s", "25.0%", "36 KB/s", "312", "", ""]
+            ["312", "12.3%", "16 GB", "3.9 KB/s", "25.0%", "36 KB/s", "", ""]
         );
         // The CPU alone makes the power known; the parts that are not are left out.
         let mut sys = SysVals::default();
@@ -2924,9 +2968,11 @@ pub(crate) mod tests {
 
     #[test]
     fn hidden_tabs_are_gone_and_one_always_stays() {
-        for (i, (m, name)) in TABS.into_iter().enumerate() {
-            assert_eq!((m as usize, settings::TAB_NAMES[i].1), (i, name));
+        // Settings know a tab by its measure, wherever it stands.
+        for (m, name) in TABS {
+            assert_eq!(settings::TAB_NAMES[m as usize].1, name);
         }
+        assert_eq!(TABS[0].0, Measure::Procs);
         let shared = shared([row(T0, 100)]);
         let mut m = Monitor::new(shared.clone());
         let mut g = Gfx::offscreen(853, 959, 96.0).unwrap();
@@ -2943,14 +2989,17 @@ pub(crate) mod tests {
             tabs.map(|w| w.name.clone()).collect()
         };
         assert!(tabs(&mut m, "").len() >= 6);
-        let some = tabs(&mut m, "cpu,disk,net");
+        let some = tabs(&mut m, "processes,cpu,disk,net");
         assert_eq!(some[..2], ["Memory", "GPU"]);
         assert_eq!(m.view.measure, Measure::Mem, "the open one was hidden");
         // An event leads to one that is hidden: it is there until another is opened.
         m.open_tab(Measure::Disk);
-        assert!(tabs(&mut m, "cpu,disk,net").contains(&"Disk".into()));
+        assert!(tabs(&mut m, "processes,cpu,disk,net").contains(&"Disk".into()));
         m.open_tab(Measure::Gpu);
-        assert_eq!(tabs(&mut m, "cpu,disk,net")[..2], ["Memory", "GPU"]);
+        assert_eq!(
+            tabs(&mut m, "processes,cpu,disk,net")[..2],
+            ["Memory", "GPU"]
+        );
         // What is left has no values on this PC.
         SEEN.set([false; 8]);
         m.open_tab(Measure::Mem);
@@ -2963,7 +3012,7 @@ pub(crate) mod tests {
         let shared = shared([unknown(T0)]);
         let mut m = Monitor::new(shared.clone());
         let tabs = || TABS.map(|(m, _)| shown(m));
-        assert_eq!(tabs()[..2], [true, false]);
+        assert_eq!(tabs()[..2], [true, true], "the processes and the CPU");
         assert!(!tabs()[2..].contains(&true));
         assert!(!m.set_view(View {
             measure: Measure::Gpu,
@@ -3541,7 +3590,7 @@ pub(crate) mod tests {
 
     pub(crate) const DEFAULT: (f32, f32) = (853.0, 959.0);
     pub(crate) const SMALLEST: (f32, f32) = (640.0, 600.0);
-    const LARGE: (f32, f32) = (1920.0, 1040.0);
+    pub(crate) const LARGE: (f32, f32) = (1920.0, 1040.0);
 
     /// Refuses to let a window of this thread become the active one.
     unsafe extern "system" fn stay_behind(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -3774,6 +3823,19 @@ pub(crate) mod tests {
         let hwnd = window::Window::open(shared.clone(), None).expect("window");
         shared.ui_hwnd.store(hwnd.0 as isize, Relaxed);
         let mut meter = crate::measure::Meter::new(main);
+        let tab = |meter: &mut crate::measure::Meter, measure: Measure| {
+            let (w, l) = (WPARAM((TAB + measure as u32) as usize), LPARAM(0));
+            // SAFETY: plain call to a window of this thread.
+            unsafe { SendMessageW(hwnd, window::WM_WIDGET, Some(w), Some(l)) };
+            live_for(5);
+            meter.line();
+        };
+        tab(&mut meter, Measure::Procs);
+        for n in 1..=3 {
+            live_for(20);
+            println!("processes, {} s: {}", n * 20, meter.line());
+        }
+        tab(&mut meter, Measure::Cpu);
         for n in 1..=5 {
             live_for(20);
             println!("{} s: {}", n * 20, meter.line());

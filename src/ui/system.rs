@@ -1772,6 +1772,7 @@ fn draw_volume(
         return;
     };
     let scale = Scale {
+        kb: None,
         top: 10_000.0,
         mid: None,
     };

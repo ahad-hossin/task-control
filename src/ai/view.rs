@@ -1166,6 +1166,7 @@ mod tests {
                     app: id,
                     cpu: 150,
                     mem_kb: 2048,
+                    more: None,
                 });
             }
             id

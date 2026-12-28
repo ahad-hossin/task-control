@@ -40,6 +40,7 @@ use crate::ui::notifications::Key;
 use crate::ui::screens::{self, owner, Cmd, Page, Panel, Screen, TitleIcon};
 use crate::ui::scroll::Scroll;
 use crate::ui::theme::{self, Accent, Color, Mode, Theme};
+use crate::ui::welcome::{self, Welcome};
 use crate::ui::widgets::{
     high_contrast_theme, inside, popup, rule, Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID,
     WINDOW_IDS,
@@ -127,6 +128,8 @@ const CARD: u32 = WINDOW_IDS + 0x20;
 pub const ABOUT: u32 = WINDOW_IDS + 0x40;
 /// Ends the program.
 pub const EXIT: u32 = WINDOW_IDS + 0x41;
+/// Action of "Run the setup again" in the About card.
+const SETUP: u32 = WINDOW_IDS + 0x42;
 /// Plus the place in `MODES`.
 pub const THEME: u32 = WINDOW_IDS + 0x50;
 /// Plus the place in `ACCENTS`. Changes the accent of the theme that is shown.
@@ -160,8 +163,8 @@ pub const ACCENTS: [(&str, &str, Accent); 6] = [
 ];
 /// Setting keys. The accent of the light theme is at `ACCENT_KEYS[0]`, of the dark one at 1.
 const PLACE_KEY: &str = "window";
-const THEME_KEY: &str = "theme";
-const ACCENT_KEYS: [&str; 2] = ["accent_light", "accent_dark"];
+pub const THEME_KEY: &str = "theme";
+pub const ACCENT_KEYS: [&str; 2] = ["accent_light", "accent_dark"];
 
 /// Position of the window when not maximized, in screen pixels at `dpi`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -261,6 +264,8 @@ struct Side {
 enum Spot {
     Page,
     Panel,
+    /// The setup, which leaves only the title bar in use.
+    Setup,
 }
 
 /// What is in front of page and panel. One that has been closed is still drawn on its way out.
@@ -326,6 +331,10 @@ pub struct Window {
     /// What makes it so. Missing after it failed, until glass is off and on again.
     ground: Option<Ground>,
     ground_failed: bool,
+    /// The setup over page and panel, how far it has appeared, and what is still seen of it.
+    setup: Option<Welcome>,
+    setup_in: Animated,
+    setup_out: Option<Welcome>,
     /// Menu and questions of `actions.rs`.
     flow: Flow,
     /// Open dialogs. The first one is shown.
@@ -433,6 +442,9 @@ impl Window {
             clear: false,
             ground: None,
             ground_failed: false,
+            setup: None,
+            setup_in: Animated::new(0.0),
+            setup_out: None,
             dialogs: VecDeque::new(),
             checked: false,
             before: None,
@@ -475,7 +487,43 @@ impl Window {
         if place::has_news() {
             win.open_panel(Panel::Setting(settings::Row::History));
         }
+        win.greet();
         win
+    }
+
+    // --- The setup ---
+
+    /// Shows the setup, if it is wanted now: at the first start, or while it still works.
+    fn greet(&mut self) {
+        if self.setup.is_none() {
+            if let Some(setup) = welcome::at_opening(&self.shared) {
+                self.open_setup(setup);
+            }
+        }
+    }
+
+    fn open_setup(&mut self, setup: Welcome) {
+        self.about = false;
+        self.close_panel(false);
+        self.leave_screen();
+        self.drag = None;
+        (self.setup, self.setup_out) = (Some(setup), None);
+        self.setup_in.set(0.3); // to be seen in the first frame
+        self.setup_in.go(1.0, motion::FEEDBACK);
+        self.ui.hot = None;
+        self.dirty = true;
+    }
+
+    /// Takes the setup away once it is over.
+    fn close_setup(&mut self) {
+        if self.setup.as_ref().is_some_and(Welcome::over) {
+            self.setup_out = self.setup.take();
+            self.setup_in.go(0.0, motion::FEEDBACK);
+            (self.over, self.drag) = (None, None);
+            (self.ui.focus, self.ui.hot) = (None, None);
+            self.restore = true;
+            self.dirty = true;
+        }
     }
 
     // --- Settings ---
@@ -500,6 +548,11 @@ impl Window {
             let from = (id >> 56) as u8;
             if from == OWN {
                 mine.push((id, reply));
+                continue;
+            }
+            if from == welcome::OWNER {
+                self.dirty |= self.setup.as_mut().is_some_and(|s| s.on_reply(id, reply));
+                self.close_setup();
                 continue;
             }
             let redraw = self.to(from).is_some_and(|s| s.on_reply(id, reply));
@@ -707,6 +760,10 @@ impl Window {
                 self.about = true;
                 self.ui.focus = self.ui.keyboard.then_some(DISMISS);
             }
+            SETUP => {
+                let setup = welcome::again(&self.shared);
+                self.open_setup(setup);
+            }
             EXIT => self.shared.post(WM_CLOSE),
             a if (THEME..THEME + MODES.len() as u32).contains(&a) => {
                 let (key, _, mode) = MODES[(a - THEME) as usize];
@@ -720,6 +777,9 @@ impl Window {
                 update_saved(|s| s.accents[slot] = Some(accent));
                 self.store(ACCENT_KEYS[slot], key);
                 self.retheme();
+            }
+            a if owner(a) == Some(welcome::OWNER) => {
+                self.send(Spot::Setup, &Event::Action(a));
             }
             a => {
                 if let Some(screen) = self.holder(a) {
@@ -754,6 +814,11 @@ impl Window {
 
     /// The page or panel at a place. True when all has to be drawn again.
     fn send(&mut self, to: Spot, ev: &Event) -> bool {
+        if to == Spot::Setup {
+            let used = self.setup.as_mut().is_some_and(|s| s.on_event(ev));
+            self.close_setup();
+            return used;
+        }
         match (to, &mut self.panel) {
             (Spot::Page, _) => self.screen.on_event(ev),
             (Spot::Panel, Some(side)) => {
@@ -782,6 +847,7 @@ impl Window {
         if let Some(side) = &mut self.panel {
             self.dirty |= side.screen.on_event(ev);
         }
+        self.dirty |= self.send(Spot::Setup, ev);
     }
 
     /// Does what the screens have asked for.
@@ -825,6 +891,11 @@ impl Window {
             Cmd::Ask(dialog) => self.ask_user(dialog),
             Cmd::AppMenu { app, owner, anchor } => {
                 if let Some(menu) = self.flow.menu(app, owner, anchor) {
+                    self.ui.open_menu(menu);
+                }
+            }
+            Cmd::RowMenu { app, owner, anchor } => {
+                if let Some(menu) = self.flow.row_menu(app, owner, anchor) {
                     self.ui.open_menu(menu);
                 }
             }
@@ -1095,6 +1166,7 @@ impl Window {
             if let Some(side) = &mut self.panel {
                 side.screen.on_event(&ev);
             }
+            self.send(Spot::Setup, &ev);
             self.reveal = self.ui.keyboard;
             self.dirty = true;
         }
@@ -1108,6 +1180,9 @@ impl Window {
     /// What is at a point: the panel, the page, or neither.
     fn place(&self, x: f32, y: f32) -> Option<Spot> {
         let size = self.size;
+        if self.setup.is_some() {
+            return (y >= TITLE_H).then_some(Spot::Setup);
+        }
         if self.panel_rect(size).is_some_and(|r| inside(r, x, y)) {
             Some(Spot::Panel)
         } else {
@@ -1121,6 +1196,7 @@ impl Window {
         let on_page =
             |w: &Widget| owner(w.id).is_none_or(|o| Page::ALL.iter().any(|p| p.owner() == o));
         match self.panel {
+            _ if self.setup.is_some() => Spot::Setup,
             Some(_) if !self.ui.focused().is_some_and(on_page) => Spot::Panel,
             _ => Spot::Page,
         }
@@ -1309,7 +1385,11 @@ impl Window {
         };
         let typing = self.ui.focused().filter(|w| is_edit(w)).map(|w| w.id);
         if let Some(id) = typing.filter(|_| !self.eat && !c.is_control()) {
-            let used = self.holder(id).is_some_and(|s| s.on_event(&Event::Char(c)));
+            let ev = Event::Char(c);
+            let used = match self.setup {
+                Some(_) => self.send(Spot::Setup, &ev),
+                None => self.holder(id).is_some_and(|s| s.on_event(&ev)),
+            };
             self.dirty |= used;
         }
     }
@@ -1443,6 +1523,7 @@ impl Window {
         self.on_top = first..first;
         self.draw_top(g, beside(r, panel), &t);
         self.draw_leaving(g, size, slide, aside, &t);
+        self.draw_setup(g, size, &t);
         let popup = self.draw_front(g, size, &t);
         if !popup {
             if take(&mut self.restore) && self.ui.focused().is_none() {
@@ -1563,6 +1644,34 @@ impl Window {
         open
     }
 
+    /// The setup over everything but the title bar, whose buttons stay in use.
+    fn draw_setup(&mut self, g: &mut Gfx, size: (f32, f32), t: &Theme) {
+        let part = self.setup_in.value();
+        let open = self.setup.is_some();
+        if !open && part <= 0.01 {
+            self.setup_out = None;
+        }
+        let Some(setup) = self.setup.as_mut().or(self.setup_out.as_mut()) else {
+            return;
+        };
+        let below = rect(0.0, TITLE_H, size.0, (size.1 - TITLE_H).max(0.0));
+        g.moved((0.0, 0.0), part);
+        g.push_clip(below);
+        g.dim();
+        g.pop_clip();
+        g.grown((size.0 / 2.0, size.1 / 2.0), 0.96 + 0.04 * part, part);
+        g.frost(Some(0));
+        if open {
+            let title = |w: &Widget| [MIN, MAX, CLOSE].contains(&w.id);
+            self.ui.widgets.retain(title);
+            setup.draw(g, &mut self.ui, below, t);
+        } else {
+            self.ui.only_drawn(|ui| setup.draw(g, ui, below, t));
+        }
+        g.frost(None);
+        g.moved((0.0, 0.0), 1.0);
+    }
+
     /// The color a frame starts with.
     fn under(&self, t: &Theme, clear: bool) -> Color {
         match clear {
@@ -1615,8 +1724,9 @@ impl Window {
     /// frees it when nothing is left in front.
     fn update_glass(&mut self, g: &mut Gfx, size: (f32, f32), zoomed: bool, t: &Theme) {
         let popup = self.popup_open() || self.front.is_some();
+        let setup = self.setup.is_some() || self.setup_out.is_some();
         let top = self.top_layer(content(size)).is_some();
-        let wanted = popup || top || self.panel.is_some() || self.leaving.is_some();
+        let wanted = popup || top || setup || self.panel.is_some() || self.leaving.is_some();
         if !wanted || !t.glass {
             g.drop_glass(0);
             self.frosted = None;
@@ -1780,7 +1890,9 @@ impl Window {
 
     /// `Screen::over` for the screen in `r`, unless a menu or card lies over it.
     fn top_layer(&self, r: Rect) -> Option<Rect> {
-        self.screen.over(r).filter(|_| !self.popup_open())
+        self.screen
+            .over(r)
+            .filter(|_| !self.popup_open() && self.setup.is_none() && self.setup_out.is_none())
     }
 
     fn draw_focus(&self, g: &mut Gfx, size: (f32, f32), t: &Theme) {
@@ -2101,6 +2213,7 @@ impl Window {
                 // The history file is open, or the PC is overloaded or no longer.
                 let keys = take(&mut self.failed);
                 self.ask(keys);
+                self.greet();
                 self.looked = None;
                 self.dirty = true;
                 DONE
@@ -2160,7 +2273,7 @@ fn draw_about(g: &mut Gfx, ui: &mut Ui, (w, h): (f32, f32), t: &Theme) {
         ("Copyright (c) 2026 Smooth contributors", false),
     ];
     g.dim();
-    let (cw, ch) = (400.0f32.min(w - 16.0), 410.0f32.min(h - 16.0));
+    let (cw, ch) = (400.0f32.min(w - 16.0), 458.0f32.min(h - 16.0));
     let card = rect(((w - cw) / 2.0).round(), ((h - ch) / 2.0).round(), cw, ch);
     ui.begin_modal(card);
     popup(g, card, 12.0, t);
@@ -2193,6 +2306,9 @@ fn draw_about(g: &mut Gfx, ui: &mut Ui, (w, h): (f32, f32), t: &Theme) {
         ui.add(Widget::new(id, Role::Text, r, line));
         y += 22.0;
     }
+    let text = "Run the setup again";
+    let at = rect(x, y + 16.0, kit::button_width(g, text), 32.0);
+    kit::button(g, ui, SETUP, at, text, Look::Plain, true, t);
     let close = rect(card.x + cw - 48.0, card.y + 20.0, 32.0, 32.0);
     kit::icon_button(g, ui, DISMISS, close, ("close", 16.0), "Close", t);
 }

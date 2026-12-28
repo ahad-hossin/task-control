@@ -218,6 +218,12 @@ pub enum Cmd {
         owner: u32,
         anchor: Rect,
     },
+    /// The menu of a row in the table of processes, which is an app with what it has started.
+    RowMenu {
+        app: u32,
+        owner: u32,
+        anchor: Rect,
+    },
     /// The same for one process of an app.
     ProcMenu {
         app: u32,
@@ -260,7 +266,7 @@ pub fn ready(p: Page) -> bool {
 /// `None` for a page that is not built yet.
 pub fn page(p: Page, shared: &Arc<Shared>) -> Option<Box<dyn Screen>> {
     match p {
-        Page::Monitor => Some(Box::new(Monitor::new(shared.clone()))),
+        Page::Monitor => Some(Box::new(Monitor::open(shared.clone()))),
         Page::Apps => installed::open(shared),
         Page::System => system::open(shared),
         Page::Events => events::open(shared),
@@ -325,8 +331,8 @@ mod tests {
         ];
         let pages = Page::ALL.map(Page::owner);
         let mut all: Vec<u8> = pages.into_iter().chain(panels.map(Panel::owner)).collect();
-        // The panel's frame, the menu of an app and the window.
-        all.extend([7, crate::ui::actions::OWNER, 15]);
+        // The panel's frame, the menu of an app, the setup and the window.
+        all.extend([7, crate::ui::actions::OWNER, crate::ui::welcome::OWNER, 15]);
         let n = all.len();
         all.sort_unstable();
         all.dedup();

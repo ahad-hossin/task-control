@@ -1316,6 +1316,7 @@ fn seconds_become_an_alert_with_what_the_history_says_is_usual() {
         app: id,
         cpu: 0,
         mem_kb: 0,
+        more: None,
     }];
     let mut sys = SysVals {
         n: 1,
@@ -1448,6 +1449,7 @@ fn a_window_that_hangs_is_told_while_it_does() {
         app: id,
         cpu: 0,
         mem_kb: 0,
+        more: None,
     }];
     let sys = SysVals {
         n: 1,
@@ -1521,6 +1523,7 @@ fn cost() {
             app,
             cpu: 0,
             mem_kb: 0,
+            more: None,
         });
         if i < 180 {
             let mut e = Entry {

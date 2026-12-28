@@ -2,8 +2,8 @@
 
 use super::find::Topic;
 use super::{
-    draw, Control, Row, Settings, CLEAR_FIND, FIND, NOTHING, RESULT, STEP, STEPS, STEPS_CLOSE,
-    STEP_DO, TEXT, TOPIC,
+    Control, Row, Settings, CLEAR_FIND, FIND, NOTHING, RESULT, STEP, STEPS, STEPS_CLOSE, STEP_DO,
+    TEXT, TOPIC,
 };
 use crate::ui::dialog::Look;
 use crate::ui::gfx::{Align, Gfx, Rect};
@@ -11,7 +11,7 @@ use crate::ui::kit::{self, edge, faded, font, lit, rect};
 use crate::ui::parts::{self, INDENT, NAME, SMALL};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{Role, Ui, Widget};
-use crate::ui::{graph, strip, window};
+use crate::ui::{choices, graph, strip, window};
 
 const GAP: f32 = 8.0;
 const TILE_H: f32 = 116.0;
@@ -99,7 +99,7 @@ impl Settings {
     fn draw_badge(&self, g: &mut Gfx, r: Rect, topic: Topic, heat: f32, t: &Theme) {
         if topic == Topic::Look && edge(t).is_none() {
             let wide = rect(r.x, r.y + 1.0, 48.0, 32.0);
-            draw::preview(g, wide, t, heat);
+            choices::preview(g, wide, t, heat);
             g.rrect(wide, 6.0, None, Some((faded(t.text, 0.2), 1.0)));
             return;
         }

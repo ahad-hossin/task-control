@@ -10,7 +10,7 @@ pub mod taskmgr;
 
 use std::ffi::c_void;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write as _};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
@@ -136,14 +136,37 @@ pub fn install(quiet: bool) -> i32 {
             0
         }
         Err((code, text)) => {
-            tell(
-                quiet,
-                false,
-                &format!("Task Control was not installed.\n\n{text}"),
-            );
+            let text = format!("{NOT_INSTALLED}\n\n{text}");
+            // Who asked for this can have been closed for it, and then nobody would say it.
+            if !tell(quiet, false, &text) && quiet {
+                tell(false, false, &text);
+            }
             code
         }
     }
+}
+
+const NOT_INSTALLED: &str = "Task Control was not installed.";
+
+/// Installs from the running copy: runs the installer and waits for it. If all goes well, that ends
+/// this copy. The error is what the installer says.
+pub(crate) fn install_here() -> Done {
+    let started = std::env::current_exe().and_then(|exe| {
+        Command::new(exe)
+            .args(["--install", "--quiet"])
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+    });
+    let out = started.map_err(|e| format!("The installation did not start. {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    let said = said.find(NOT_INSTALLED).map(|at| said[at..].trim());
+    Err(said.unwrap_or(NOT_INSTALLED).replace("\n\n", " "))
 }
 
 /// Removes the program and all it changed in Windows, and its data if the user says so, or with
@@ -424,10 +447,12 @@ fn with_rights() -> i32 {
     code as i32
 }
 
-fn tell(quiet: bool, good: bool, text: &str) {
-    eprintln!("{text}");
+/// False when who reads the output is gone.
+fn tell(quiet: bool, good: bool, text: &str) -> bool {
+    // Not `eprintln!`, which would crash then.
+    let heard = writeln!(io::stderr(), "{text}").is_ok();
     if quiet {
-        return;
+        return heard;
     }
     let icon = if good {
         MB_ICONINFORMATION
@@ -440,6 +465,7 @@ fn tell(quiet: bool, good: bool, text: &str) {
         let (text, title) = (PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()));
         MessageBoxW(None, text, title, icon | MB_SETFOREGROUND);
     }
+    heard
 }
 
 // ----- Install -----
