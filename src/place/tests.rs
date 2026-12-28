@@ -392,6 +392,42 @@ fn a_history_set_aside_meanwhile_is_not_lost() {
     assert!(files.any(|f| f.0.to_string_lossy().starts_with("history.damaged-")));
 }
 
+/// Exit, a sign-out and an update wait for the writer, which checks the copy: seconds for each GB.
+#[test]
+fn the_check_of_the_copy_can_be_cancelled() {
+    let _one = one();
+    let lab = Lab::new("check");
+    lab.fill();
+    let file = lab.old().join("history.db");
+    let conn = Connection::open(&file).unwrap();
+    let more = "INSERT INTO filler SELECT i+1500*k, randomblob(4000) FROM filler,
+                (WITH RECURSIVE n(k) AS (SELECT 1 UNION ALL SELECT k+1 FROM n WHERE k<20) SELECT k FROM n)";
+    conn.execute(more, []).unwrap();
+    drop(conn);
+    CANCEL.store(false, SeqCst);
+    let took = |want: Done| {
+        let begun = Instant::now();
+        assert_eq!(check(&file), want);
+        begun.elapsed()
+    };
+    let whole = took(Ok(()));
+    cancel();
+    let cut = took(Err(CANCELLED.into()));
+    CANCEL.store(false, SeqCst);
+    assert!(cut < whole / 3, "{cut:?} of {whole:?}");
+    // It was read once, so `db::open` does not read it again.
+    let conn = Connection::open(&file).unwrap();
+    let clean = conn.query_row("SELECT value FROM meta WHERE key='clean'", [], |r| r.get(0));
+    assert_eq!(clean, Ok(1i64));
+    // Damage is found.
+    drop(conn);
+    let mut f = OpenOptions::new().write(true).open(&file).unwrap();
+    std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(8192)).unwrap();
+    f.write_all(&vec![0xAB; 1 << 20]).unwrap();
+    drop(f);
+    assert!(check(&file).unwrap_err().contains("not usable"));
+}
+
 /// The old files go only when the new history is known to be the good copy.
 #[test]
 fn nothing_is_deleted_without_a_good_copy() {

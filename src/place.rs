@@ -7,11 +7,13 @@
 //! written there or left there, and is emptied at the next start that has opened a good history. One
 //! with a history that is in no other folder is only noted (`KEPT`).
 
+use std::ffi::{c_int, c_void};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::mem::offset_of;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
@@ -461,11 +463,12 @@ pub(crate) fn cancel() {
     CANCEL.store(true, SeqCst);
 }
 
-/// For the end of the program: cancels, and waits a moment for the new folder to be empty again.
+/// For the end of the program: cancels, and waits a moment for the new folder to be empty again. If
+/// it is not, the next start does it.
 pub(crate) fn stop() {
     cancel();
     let begun = Instant::now();
-    while now().is_some() && begun.elapsed() < Duration::from_secs(3) {
+    while now().is_some() && begun.elapsed() < Duration::from_secs(1) {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -856,8 +859,7 @@ fn move_history(way: &Way, db: &mut Db, plan: &Plan, dirs: &Dirs) -> Done {
     let moved = was_moved(db, from).map_err(|e| format!("The history could not be read. {e}"))?;
     copy_pages(way, db.conn(), &file)?;
     (way.at)(At::Copied)?;
-    // Reads the whole file: the copy says that it was not closed.
-    let unusable = |why: String| format!("The copy of the history is not usable. {why}");
+    check(&file)?;
     let mut new = match db::open(&dirs.to) {
         Ok((Some(new), OpenOutcome::Opened)) => new,
         Ok(_) => return Err(unusable(String::new())),
@@ -894,10 +896,44 @@ fn move_history(way: &Way, db: &mut Db, plan: &Plan, dirs: &Dirs) -> Done {
     Ok(())
 }
 
+fn unusable(why: String) -> String {
+    format!("The copy of the history is not usable. {why}")
+}
+
+/// Reads the whole copy, and marks it as checked. `db::open` would do it too, but could not be
+/// cancelled, and rows and the end of the program wait for this thread.
+fn check(file: &Path) -> Done {
+    unsafe extern "C" fn cancelled(_: *mut c_void) -> c_int {
+        CANCEL.load(SeqCst).into()
+    }
+    let failed = |e: rusqlite::Error| match CANCEL.load(SeqCst) {
+        true => CANCELLED.into(),
+        false => unusable(e.to_string()),
+    };
+    let conn = Connection::open(file).map_err(failed)?;
+    // SAFETY: the function needs nothing but a static.
+    unsafe { ffi::sqlite3_progress_handler(conn.handle(), 1000, Some(cancelled), null_mut()) };
+    let said: String = conn
+        .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
+        .map_err(failed)?;
+    step(0)?;
+    if said != "ok" {
+        return Err(unusable(said));
+    }
+    let mark = "UPDATE meta SET value=1 WHERE key='clean'";
+    conn.execute(mark, []).map(drop).map_err(failed)
+}
+
 /// SQLite's own copy of an open database, with what is still in its log.
 fn copy_pages(way: &Way, from: &Connection, to: &Path) -> Done {
+    /// So many steps, 32 MB, are left to write to the disk at the end, where nothing can cancel.
+    const STEPS_KEPT: u32 = 64;
+
     let failed = |why: &dyn std::fmt::Display| format!("The history could not be copied. {why}");
     let dest = Connection::open(to).map_err(|e| failed(&e))?;
+    let file = OpenOptions::new().write(true).open(to);
+    let file = file.map_err(|e| failed(&e))?;
+    let mut steps = 0;
     // SAFETY: both connections outlive the copy, which is finished exactly once.
     unsafe {
         let main = c"main".as_ptr();
@@ -917,7 +953,12 @@ fn copy_pages(way: &Way, from: &Connection, to: &Path) -> Done {
             let go_on = step(pages.max(0) as u64 * page as u64);
             match code {
                 ffi::SQLITE_DONE => break go_on.err(),
-                ffi::SQLITE_OK => {}
+                ffi::SQLITE_OK => {
+                    steps += 1;
+                    if steps % STEPS_KEPT == 0 {
+                        let _ = file.sync_data(); // a failure comes again at the end
+                    }
+                }
                 ffi::SQLITE_BUSY | ffi::SQLITE_LOCKED if Instant::now() < give_up => {
                     std::thread::sleep(Duration::from_millis(50));
                 }
