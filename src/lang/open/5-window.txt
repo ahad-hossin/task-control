@@ -1,2 +1,0 @@
-src/ui/window/layers.rs
-src/ui/window/layers/setup.rs

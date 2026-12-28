@@ -28,7 +28,7 @@ use crate::ui::theme::{self, Color};
 
 /// The family name given to the embedded files. The files' own names are not used,
 /// because the Medium file calls its family "Roboto Medium".
-const FAMILY: PCWSTR = w!("Roboto");
+const FAMILY: PCWSTR = w!("Roboto"); // lang: no
 
 /// Embedded font files and the weight each is registered under.
 const FONTS: [(&[u8], PCWSTR); 3] = [

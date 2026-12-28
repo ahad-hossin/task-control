@@ -45,9 +45,15 @@ pub fn sources() -> Vec<Source> {
     let mut out: Vec<_> = files.iter().map(|p| (name(p), p)).collect();
     out.sort();
     let test = |p: &str| {
-        // The last two are tests of the window with names of their own.
-        let named = ["/tests.rs", "/window/light.rs", "/window/pressure.rs"];
-        named.iter().any(|n| p.ends_with(n)) || p.contains("/tests/") || p.contains("/gallery")
+        // All but the first are tests of the window with names of their own.
+        let named = [
+            "/tests.rs",
+            "/window/light.rs",
+            "/window/pressure.rs",
+            "/window/layers.rs",
+        ];
+        let folders = ["/tests/", "/gallery", "/window/layers/"];
+        named.iter().any(|n| p.ends_with(n)) || folders.iter().any(|f| p.contains(f))
     };
     out.retain(|(p, _)| {
         let skipped = ["src/ai/", "src/lang.rs", "src/lang/scan.rs"];
@@ -186,9 +192,8 @@ fn before(tokens: &[(usize, Token)], i: usize) -> String {
 
 /// Attributes, names for Windows, and what only a developer reads.
 fn for_nobody(call: &str) -> bool {
-    const CALLS: [&str; 19] = [
+    const CALLS: [&str; 18] = [
         "#",
-        "w!",
         "h!",
         "s!",
         "panic!",
@@ -228,7 +233,7 @@ pub fn is_text(s: &str) -> bool {
         // `Settings` and `Exit…`, but not `CPU`, `FriendlyName` or `a.exe`.
         let mut letters = fixed
             .trim()
-            .trim_end_matches(['.', ':', '…', '?', '!'])
+            .trim_end_matches(['.', ',', ':', '…', '?', '!'])
             .chars();
         return letters.next().is_some_and(char::is_uppercase)
             && letters.all(|c| c.is_lowercase() || c == '-');

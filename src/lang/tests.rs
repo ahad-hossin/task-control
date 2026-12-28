@@ -491,7 +491,7 @@ fn stored_lines_are_read() {
     assert_eq!(german("File: C:\\To: a.exe"), "Datei: C:\\To: a.exe");
     assert_eq!(german("From: D:\\Old"), "Von: D:\\Old");
     // Not one of the patterns, and one without a value.
-    assert_eq!(german("Profile: 1"), "Profile: 1");
+    assert_eq!(german("Nobody: 1"), "Nobody: 1");
     assert_eq!(german("File: "), "File: ");
     assert_eq!(german("Notepad"), "Notepad");
 }
@@ -536,7 +536,7 @@ fn mistakes_in_a_file_are_found() {
         // lang: max 8
         fn b() { t!("Short") }
 
-        fn c() { Err("Not marked"); w!("Not for the user"); x("Quiet"); // lang: no
+        fn c() { Err("Not marked"); h!("Not for the user"); x("Quiet"); // lang: no
             let y = f("icon_name", "SELECT a FROM b"); }
         #[cfg(test)]
         mod tests { fn d() { x("In a test") } }
@@ -590,6 +590,7 @@ fn what_looks_like_a_text() {
         "{} apps",
         "The drive C:\\ is full",
         " more",
+        "On, ",
     ] {
         assert!(is_text(s), "{s}");
     }
