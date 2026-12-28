@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, Result, Row};
 
 use super::{Event, Group, Kind, Who, WINDOWS_FILES};
 use crate::apps::{clean, MAX_NAME};
+use crate::lang;
 use crate::recorder::{Reply, Shared};
 
 /// One event takes repeats for this long.
@@ -218,6 +219,7 @@ pub fn page(
         if text.is_empty()
             || has(&s.ev.subject)
             || has(s.ev.kind.title())
+            || has(lang::english(|| s.ev.kind.title()))
             || has(r.get_ref(10)?.as_str()?)
             || has(&s.ev.detail)
         {

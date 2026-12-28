@@ -890,6 +890,40 @@ mod tests {
     }
 
     #[test]
+    fn what_is_stored_is_the_same_in_every_language() {
+        let crash = [
+            ("AppPath", r"C:\a.exe"),
+            ("ModuleName", "b.dll"),
+            ("ExceptionCode", "c0000005"),
+        ];
+        let asked = [
+            ("param1", "a.exe"),
+            ("param3", "Why"),
+            ("param4", "0x1"),
+            ("param5", "restart"),
+            ("param6", "Soon"),
+        ];
+        let lost = [
+            ("BugcheckCode", "159"),
+            ("PowerButtonTimestamp", "13"),
+            ("SleepInProgress", "4"),
+        ];
+        let lines = crate::events::stored_lines(|| {
+            [
+                one(named(1000, 100, &crash)).detail,
+                who_asked(&named(1074, 100, &asked)),
+                unexpected(&named(41, 100, &lost)),
+            ]
+            .join("\n")
+        });
+        assert_eq!(lines.lines().count(), 3 + 4 + 4, "{lines}");
+        assert_eq!(
+            crate::events::stored_lines(|| "Type: hibernation".into()),
+            "Type: hibernation"
+        );
+    }
+
+    #[test]
     fn places_in_a_log() {
         let m = |id, time| Mark { id, time };
         assert!(m(5, 100).before(m(6, 100)) && m(5, 100).before(m(6, 90)));

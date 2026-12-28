@@ -1609,6 +1609,28 @@ mod tests {
     }
 
     #[test]
+    fn every_ask_can_be_translated() {
+        let none = BTreeSet::new();
+        for label in ["May", "New"] {
+            let one = |perm: &str| new_asks(label, &asks([perm]), &none).join("\n");
+            for perm in ASKS
+                .iter()
+                .map(|a| a.0)
+                .chain(["new thing", "//*.a.com", "//b.com"])
+            {
+                assert!(
+                    !crate::events::stored_lines(|| one(perm)).is_empty(),
+                    "{perm}"
+                );
+            }
+            let sites: Vec<_> = (0..MAX_SITES + 3).map(|i| format!("//{i}.com")).collect();
+            let sites = asks(sites.iter().map(String::as_str));
+            let lines = crate::events::stored_lines(|| new_asks(label, &sites, &none).join("\n"));
+            assert!(lines.ends_with("The same on 3 more websites"), "{lines}");
+        }
+    }
+
+    #[test]
     fn asks_as_the_browsers_do() {
         let new = |was: &[&str], is: &[&str]| {
             let set = |list: &[&str]| {

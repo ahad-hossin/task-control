@@ -461,6 +461,22 @@ pub(crate) fn on_db<T: Send + 'static>(
     rx.recv_timeout(std::time::Duration::from_secs(20)).ok()
 }
 
+/// What `write` stores: the same in every language, and `lang::stored` knows each line.
+#[cfg(test)]
+pub(crate) fn stored_lines(write: impl Fn() -> String) -> String {
+    use crate::lang::{within, Lang};
+    let english = within(Lang::English, &write);
+    for lang in [Lang::German, Lang::Spanish, Lang::Long] {
+        assert_eq!(within(lang, &write), english, "{lang:?}");
+    }
+    within(Lang::Long, || {
+        for line in english.lines() {
+            assert_ne!(lang::stored(line), line, "not in lang/stored.rs");
+        }
+    });
+    english
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,6 +509,75 @@ mod tests {
             detail: String::new(),
             n: 1,
         }
+    }
+
+    /// Whether each is translated: the subject, and then each line of the detail.
+    fn translated(
+        kind: Kind,
+        app: Option<u32>,
+        key: &str,
+        subject: &str,
+        detail: &str,
+    ) -> Vec<bool> {
+        let s = Stored {
+            id: 1,
+            ev: Event {
+                kind,
+                key: key.into(),
+                subject: subject.into(),
+                detail: detail.into(),
+                ..hang(0)
+            },
+            app,
+            read: false,
+        };
+        lang::within(lang::Lang::Long, || {
+            let lines = detail.lines().map(|l| line(&s.ev, l) != l);
+            std::iter::once(super::subject(&s) != subject)
+                .chain(lines)
+                .collect()
+        })
+    }
+
+    #[test]
+    fn only_words_of_ours_are_translated() {
+        let all = |kind, key, subject, detail| translated(kind, None, key, subject, detail);
+        // Lists of `watch::few`: the names in them stay, whatever they look like.
+        let names = "File: a\nMemory\nAnd x more\nAnd 12 more";
+        let list = [true, false, false, false, true];
+        for (kind, title) in [
+            (Kind::Camera, consent::MANY_APPS),
+            (Kind::ExtAdded, "7 extensions"),
+            (Kind::StartupAdded, "7 startup items"),
+            (Kind::ServiceAdded, "7 services"),
+            (Kind::DriverRemoved, "7 drivers"),
+        ] {
+            assert_eq!(all(kind, title, title, names), list, "{title}");
+        }
+        // A service whose name is its key, and things that are called like a title of ours.
+        let lines = "Name: a\nFile: b";
+        for (kind, key, subject) in [
+            (Kind::ServiceAdded, "Memory", "Memory"),
+            (Kind::ServiceAdded, "x", "7 services"),
+            (Kind::NewApp, "7 drivers", "7 drivers"),
+            (Kind::Camera, r"c:\many.exe", "Many apps"),
+        ] {
+            assert_eq!(all(kind, key, subject, lines), [false, true, true]);
+        }
+        assert_eq!(all(Kind::Slow, "cpu", "Processor", ""), [true]);
+        assert_eq!(
+            translated(Kind::Slow, Some(1), "cpu", "Processor", ""),
+            [false]
+        );
+        assert_eq!(all(Kind::TempHigh, "cpu", "Processor", ""), [true]);
+        assert_eq!(all(Kind::TempHigh, "gpu 1", "Processor", ""), [false]);
+        assert_eq!(
+            all(Kind::NewApp, WINDOWS_FILES, "Files of Windows", ""),
+            [true]
+        );
+        let held = "a.sys held up a processor once, for 2.0 ms";
+        assert_eq!(all(Kind::Stutter, "1", held, ""), [true]);
+        assert_eq!(all(Kind::Crash, "a", held, ""), [false]);
     }
 
     #[test]

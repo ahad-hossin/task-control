@@ -498,6 +498,38 @@ mod tests {
     }
 
     #[test]
+    fn what_is_stored_is_the_same_in_every_language() {
+        use startup::Source::*;
+        let all = [
+            RunUser,
+            RunMachine,
+            RunMachine32,
+            FolderUser,
+            FolderCommon,
+            Task,
+            Store,
+        ];
+        for source in all {
+            let lines = || format!("Command: a.exe\nPlace: {}", place(&source));
+            crate::events::stored_lines(lines);
+        }
+        crate::events::stored_lines(|| {
+            let mut ctx = Ctx::default();
+            hosts_events(&mut ctx, Some("T1 a".into()));
+            let mut lines = hosts_events(&mut ctx, Some("T2 b".into())).remove(0).detail;
+            lines += "\n";
+            lines + &hosts_events(&mut ctx, Some("Habc".into())).remove(0).detail
+        });
+        crate::events::stored_lines(|| {
+            let mut ctx = Ctx::default();
+            startup_events(&mut ctx, "u", &[]);
+            startup_events(&mut ctx, "u", &[item("c", "c.exe", true)])
+                .remove(0)
+                .detail
+        });
+    }
+
+    #[test]
     fn hosts_lines() {
         let mut ctx = Ctx::default();
         let text = |s: &str| Some(format!("T{s}"));

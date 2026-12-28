@@ -952,6 +952,52 @@ mod tests {
     }
 
     #[test]
+    fn what_a_rule_stores_can_be_translated() {
+        use crate::lang::{stored, within, Lang};
+        // To its end: a pattern with a value in place of the words adds less.
+        let whole = |line: &str| {
+            let more = within(Lang::Long, || stored(line).chars().count()) - line.chars().count();
+            assert!(more >= line.chars().count() / 4, "{line}");
+        };
+        for of in [Of::Cpu, Of::Memory, Of::Disk, Of::Network] {
+            for then in [Then::Tell, Then::Lower, Then::Efficiency] {
+                for minutes in [1, 10, 60, 90, 120] {
+                    let limit = 2500;
+                    let auto = Auto {
+                        of,
+                        limit,
+                        minutes,
+                        then,
+                    };
+                    whole(&format!("Rule: {}", auto.text()));
+                }
+            }
+        }
+        let guards = [
+            Guard::Own,
+            Guard::Core,
+            Guard::Critical,
+            Guard::Security,
+            Guard::NoPath,
+            Guard::Refused,
+        ];
+        guards
+            .iter()
+            .for_each(|g| whole(&format!("Did: Nothing. {g}")));
+        whole(&format!("Did: Nothing. {}", No::Other));
+        whole("Did: Nothing, it had a low priority already");
+        whole("Did: Told you");
+        for n in [1, 2] {
+            whole(&format!("Did: Lowered the priority of {}", processes(n)));
+            whole(&format!(
+                "Did: Turned on efficiency mode for {}",
+                processes(n)
+            ));
+            whole(&format!("Undone: {} as before", processes(n)));
+        }
+    }
+
+    #[test]
     fn a_rule_is_packed_and_unpacked_and_nonsense_is_not() {
         let a = Auto {
             of: Of::Network,

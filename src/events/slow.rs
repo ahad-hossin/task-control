@@ -556,6 +556,30 @@ mod tests {
     }
 
     #[test]
+    fn what_is_stored_is_the_same_in_every_language() {
+        let shared = Shared::new(None);
+        for mut m in Slow::default().measures {
+            (m.total, m.highest, m.sum, m.n) = (100, 9876, 9500, 1);
+            m.used = HashMap::from([(1, 60), (2, 30)]);
+            let lines = crate::events::stored_lines(|| m.detail(&shared));
+            assert_eq!(lines.lines().count(), 5, "{lines}");
+        }
+        for app in ["", "Unknown app", "Memory"] {
+            let heat = Heat {
+                held: Held::new(900, 850, 60),
+                limit: 900,
+                name: "Processor".into(),
+                highest: 912,
+                app: app.into(),
+                told: 0,
+                notified: None,
+            };
+            let lines = || heat.event(PROCESSOR, Kind::TempHigh, 1, 2, 1).detail;
+            assert!(crate::events::stored_lines(lines).starts_with("Highest: 91"));
+        }
+    }
+
+    #[test]
     #[ignore = "timing"]
     fn tick_speed() {
         let shared = Shared::new(None);

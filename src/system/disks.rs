@@ -1035,6 +1035,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_warning_is_stored_in_english_and_can_be_translated() {
+        let ok = health(0, Some(1234));
+        let bits = [
+            FAIL_PREDICTED,
+            READ_ONLY,
+            UNRELIABLE,
+            SPARE_LOW,
+            BACKUP_FAILED,
+        ];
+        let mut found: Vec<_> = (0..1 << bits.len())
+            .map(|set| {
+                let on = bits.iter().enumerate().filter(|(i, _)| set >> i & 1 == 1);
+                on.fold(0, |all, (_, bit)| all | bit)
+            })
+            .flat_map(|state| [health(state, Some(1234)), health(state, Some(5678))])
+            .collect();
+        found.remove(0);
+        for h in found {
+            let things = h.state.count_ones() + u32::from(h.errors == Some(5678));
+            for label in ["The drive reports", "The disk says"] {
+                let line = || format!("{label}: {}", warning(Some(&ok), &h).unwrap()[0]);
+                let line = crate::events::stored_lines(line);
+                // Behind a label alone comes less.
+                let shown = lang::within(lang::Lang::Long, || lang::stored(&line).into_owned());
+                let whole = shown.len() - line.len() > label.len();
+                assert_eq!(whole, things < 3, "{line}");
+            }
+        }
+    }
+
     fn drive(index: u32, key: &str, health: Option<Health>) -> Look {
         Look {
             index,
