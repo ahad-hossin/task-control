@@ -32,6 +32,7 @@ use crate::reg::{self, Root};
 use crate::setup::{self, STATE_KEY};
 
 pub use load::{cancel, start};
+pub(crate) use load::{installing, INSTALLING};
 pub(crate) use look::daily;
 pub use look::{later, shown, switch, Shown};
 

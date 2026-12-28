@@ -49,6 +49,7 @@ use crate::model::{self, Entry, ProcKey, ProcNow, A_NET_RX, A_NET_TX};
 use crate::place;
 use crate::recorder::{lock, Notice, Reply, Shared};
 use crate::sample::nt::{ProcRaw, Snapshot};
+use crate::update;
 pub use target::glance;
 use target::{Frozen, No, Target};
 
@@ -1062,6 +1063,10 @@ impl Worker {
             Job::Suspend(app) | Job::SuspendOne(app, _) if place::shown().is_some() => {
                 Report::failed(app, dump::MOVING)
             }
+            // The same with what an update closes.
+            Job::Suspend(app) | Job::SuspendOne(app, _) if update::installing(&self.shared) => {
+                Report::failed(app, update::INSTALLING)
+            }
             Job::SuspendOne(app, key) => self.suspend_one(app, key),
             Job::ResumeOne(app, key) => self.resume_one(app, key),
             Job::CommandLine(app, key) => self.command_line(app, key),
@@ -2009,7 +2014,11 @@ impl Worker {
                 app,
                 ..Report::default()
             };
-            match dump_of(meta, key, shared.data_dir.as_deref(), estimate) {
+            let saved = match update::installing(&shared) {
+                true => Err(update::INSTALLING.into()),
+                false => dump_of(meta, key, shared.data_dir.as_deref(), estimate),
+            };
+            match saved {
                 Ok(text) => (r.done, r.note) = (1, Some(text)),
                 Err(e) => r.failed.push((key.pid, e)),
             }
@@ -3597,6 +3606,24 @@ mod tests {
             assert_eq!(do_job(&mut w, job), Report::failed(a, dump::MOVING));
         }
         place::pretend(None);
+        // Nor while an update is installed, which closes the program. Nor is a dump saved then.
+        update::load::tests::pretend_installing(&w.shared);
+        for job in [Job::Suspend(a), Job::SuspendOne(a, one)] {
+            assert_eq!(do_job(&mut w, job), Report::failed(a, update::INSTALLING));
+        }
+        w.dump(77, a, one, false);
+        let begun = Instant::now();
+        let answer = || lock(&w.shared.replies).iter().position(|r| r.0 == 77);
+        while answer().is_none() {
+            assert!(begun.elapsed() < Duration::from_secs(10));
+            sleep(Duration::from_millis(5));
+        }
+        let at = answer().unwrap();
+        let (_, reply) = lock(&w.shared.replies).remove(at);
+        assert!(
+            matches!(&reply, Reply::Action(r) if r.done == 0 && r.failed[0].1 == update::INSTALLING),
+            "{reply:?}"
+        );
     }
 
     #[test]
