@@ -8,6 +8,7 @@ use std::rc::Rc;
 use windows::core::w;
 use windows::Win32::Foundation::{E_ACCESSDENIED, LRESULT};
 use windows::Win32::System::Diagnostics::Debug::{SetErrorMode, SEM_FAILCRITICALERRORS};
+use windows::Win32::System::Threading::GetProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, MsgWaitForMultipleObjectsEx, PeekMessageW,
     PostQuitMessage, RegisterClassW, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_APP,
@@ -957,6 +958,46 @@ fn admin_the_history_goes_back_with_the_program() {
     put_in(|_| Ok(())).unwrap();
     assert_eq!(version_of(&file), db::VERSION);
     assert!(contents(&file) == history && data("history.v1.bak").exists());
+}
+
+/// The whole way of an update, all but the network.
+#[test]
+#[ignore = "needs admin"]
+fn admin_an_update_goes_over_the_running_copy() {
+    use crate::update::fetch::{Failure, Wanted};
+    use crate::update::load;
+    let Some(_clean) = Clean::start() else { return };
+    let _com = Com::new();
+    install_old();
+    let before = seen();
+    let own = fs::read(std::env::current_exe().unwrap()).unwrap();
+    let news = load::tests::news(&own);
+    let update = |bytes: &[u8]| {
+        let fetch = |_: Wanted, _: u64, out: &mut dyn io::Write| {
+            out.write_all(bytes).map_err(|_| Failure::NotWritten)
+        };
+        load::run(&Shared::new(None), &news, &fetch)
+    };
+    // Not what was signed: the old copy does not even notice.
+    let pid = |c: &Running| unsafe { GetProcessId(*c.process) };
+    let old = pid(&copies()[0]);
+    assert!(update(&own[1..]).is_err());
+    assert!(seen() == before && pid(&copies()[0]) == old);
+    // It does not work.
+    fs::write(data("mute"), "").unwrap();
+    let why = update(&own).unwrap_err();
+    println!("{why}");
+    assert!(why.starts_with(NOT_INSTALLED) && why.contains("not ready in time"));
+    fs::remove_file(data("mute")).unwrap();
+    until("the old copy runs", || !copies().is_empty());
+    assert!(show_window(15));
+    assert_eq!(seen(), before);
+
+    update(&own).unwrap();
+    let now = seen();
+    let names: Vec<_> = now.files.iter().map(|f| f.0.as_str()).collect();
+    assert!(names == [RESTORE, EXE] && now.running);
+    assert!(fs::read(EXE).unwrap() == own && now.entry != before.entry);
 }
 
 /// Written by the program or left by a power cut, and in no way a user can change.

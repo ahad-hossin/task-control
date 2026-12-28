@@ -42,6 +42,7 @@ use crate::totals;
 use crate::ui::graph::Pt;
 use crate::ui::{fmt, WM_NOTICE, WM_QUERY_DONE, WM_SETTINGS};
 use crate::uninstall;
+use crate::update;
 
 /// Until a file that could not be read is tried again.
 const AGAIN: Duration = Duration::from_secs(600);
@@ -197,6 +198,8 @@ pub struct Shared {
     pub settings: Mutex<HashMap<String, String>>,
     /// Whether the history could be opened. Set once, when that is known.
     pub history: OnceLock<bool>,
+    /// A look for a new version, or its download.
+    pub update: Mutex<update::State>,
     /// The user has paused recording: detectors and sensors stand still.
     pub paused: AtomicBool,
     /// The app that is being uninstalled. Changed by the thread "uninstall".
@@ -255,6 +258,7 @@ impl Shared {
             stutter: Mutex::default(),
             settings: Mutex::default(),
             history: OnceLock::new(),
+            update: Mutex::default(),
             paused: AtomicBool::new(false),
             uninstall: Mutex::default(),
             uninstall_ctl: Default::default(),

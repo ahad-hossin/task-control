@@ -762,7 +762,7 @@ fn give_history_back(before: db::Before) -> Done {
 
 /// Creates the folder or opens the one that is there. Someone else's folder is refused: whoever
 /// may change it could change the program too. True: it is new.
-fn open_dir() -> Done<(Owned<HANDLE>, bool)> {
+pub(crate) fn open_dir() -> Done<(Owned<HANDLE>, bool)> {
     let refused = |why: &str| format!("The folder {DIR} {why}. Delete it and try again.");
     let (folder, new) = single::open_folder(Path::new(DIR), DIR_SDDL).map_err(|why| match why {
         Why::Link => refused("is a link to another place"),
@@ -1284,7 +1284,7 @@ fn show_window(seconds: u64) -> bool {
 // ----- Helpers -----
 
 /// Already gone is fine. Deletes a link itself, never what it points to.
-fn remove(path: impl AsRef<Path>) -> Done {
+pub(crate) fn remove(path: impl AsRef<Path>) -> Done {
     match fs::remove_file(&path) {
         Err(e) if !matches!(e.kind(), ErrorKind::NotFound) => Err(format!(
             "{} could not be deleted. {e}",
@@ -1305,7 +1305,7 @@ fn replace(from: &str, to: &str) -> Done {
 }
 
 /// A virus scanner, or a program that has just ended, may hold a file for a moment.
-fn for_5_s(mut f: impl FnMut() -> Done) -> Done {
+pub(crate) fn for_5_s(mut f: impl FnMut() -> Done) -> Done {
     let end = Instant::now() + Duration::from_secs(5);
     loop {
         match f() {

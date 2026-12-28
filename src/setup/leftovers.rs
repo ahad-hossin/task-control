@@ -168,7 +168,7 @@ pub(super) const TRACES: &[Trace] = &[
     Trace {
         name: "Program",
         step: Step::Program,
-        writers: &["setup.rs"],
+        writers: &["setup.rs", "update/load.rs"],
         look: || {
             let mut found = present(&[NEW, OLD, UPDATE, RESTORE]);
             if !installed() {

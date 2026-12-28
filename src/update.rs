@@ -13,10 +13,15 @@ use windows::Win32::Security::Cryptography::{
 };
 
 use crate::db;
+use crate::place::Progress;
+use crate::recorder::{lock, Shared};
 use crate::reg::{self, Root};
 use crate::setup::{self, STATE_KEY};
 
+pub use load::{cancel, start};
+
 pub mod fetch;
+pub(crate) mod load;
 #[cfg(test)]
 mod tests;
 
@@ -242,6 +247,43 @@ impl News {
         }
         Ok(())
     }
+}
+
+// Settings.
+/// "1": the user wants to hear of new versions. Anything else is no.
+const ON: &str = "updates";
+/// `update.txt` of the newest version that was offered. It is judged again whenever it is read.
+const NEWS: &str = "update_news";
+
+/// What is being done about updates now, in `Shared::update`.
+#[derive(Default)]
+pub struct State {
+    now: Now,
+    /// The user has cancelled the download.
+    cancel: bool,
+}
+
+#[derive(Default)]
+enum Now {
+    #[default]
+    Idle,
+    Loading(Progress),
+    /// What was tried last did not work, and why.
+    #[allow(dead_code)] // until Settings shows it
+    Failed(String),
+}
+
+fn setting(shared: &Shared, key: &str) -> Option<String> {
+    lock(&shared.settings).get(key).cloned()
+}
+
+fn is_on(shared: &Shared) -> bool {
+    setting(shared, ON).is_some_and(|v| v == "1")
+}
+
+/// The version that was found last, and whether to offer it.
+fn offered(shared: &Shared, trust: &Trust) -> Option<(News, Result<(), Refused>)> {
+    trust.judge(setting(shared, NEWS)?.as_bytes()).ok()
 }
 
 /// The highest version that was seen, a text in `STATE_KEY`.
