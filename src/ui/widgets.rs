@@ -27,8 +27,12 @@ pub(super) const MENU_IDS: u32 = 0xFFFF_1000;
 pub enum Role {
     Button,
     Tab,
+    /// One of several of which one is chosen. Next to each other they work as one, as tabs do.
+    Radio,
     ListItem,
     Edit,
+    /// `value` is where it stands. The screen moves it, by mouse and keys.
+    Slider,
     MenuItem,
     Text,
     /// A switch or a check box: `selected` is its state.
@@ -76,7 +80,8 @@ impl Widget {
 
     /// True for what the keyboard can reach: anything enabled that does something.
     pub fn focusable(&self) -> bool {
-        self.enabled && (self.action != 0 || matches!(self.role, Role::Edit | Role::ListItem))
+        self.enabled
+            && (self.action != 0 || matches!(self.role, Role::Edit | Role::ListItem | Role::Slider))
     }
 }
 
@@ -325,7 +330,7 @@ impl Ui {
     fn stops(&self) -> Vec<u32> {
         let mut stops: Vec<&Widget> = Vec::new();
         for w in self.active().iter().filter(|w| w.focusable() && w.tab) {
-            let grouped = matches!(w.role, Role::Tab | Role::ListItem);
+            let grouped = matches!(w.role, Role::Tab | Role::Radio | Role::ListItem);
             match stops.last_mut() {
                 Some(last) if grouped && last.role == w.role => {
                     let better = |w: &Widget| (self.focus == Some(w.id), w.selected);
@@ -367,7 +372,7 @@ impl Ui {
             return false;
         };
         let (back, forth) = match role {
-            Role::Tab => (VK_LEFT, VK_RIGHT),
+            Role::Tab | Role::Radio => (VK_LEFT, VK_RIGHT),
             Role::ListItem | Role::MenuItem => (VK_UP, VK_DOWN),
             _ => return false,
         };

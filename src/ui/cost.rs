@@ -12,13 +12,13 @@ use crate::model::{S_E_CPU, S_E_GPU};
 use crate::recorder::{lock, DbJob, Reply, Shared, DEV_GPU};
 use crate::reg::{self, Root};
 use crate::sensors::split::{self, Costs};
-use crate::ui::fmt;
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::kit::{self, faded, font, heading, rect, Look};
 use crate::ui::parts::{self, INDENT, NAME, SMALL};
-use crate::ui::screens::{self, Cmd, Panel, Screen, Title, TitleIcon};
+use crate::ui::screens::{Cmd, Panel, Screen, Title, TitleIcon};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{Event, Role, Ui, Widget};
+use crate::ui::{fmt, settings};
 
 const IDS: u32 = 0x9000_0000;
 const SET_PRICE: u32 = IDS + 1;
@@ -77,9 +77,15 @@ pub fn kwh(dj: u64) -> String {
 
 /// The user's price per kWh, and the sign of the currency.
 #[derive(Clone, PartialEq, Debug)]
-struct Price {
+pub struct Price {
     per_kwh: f64,
     sign: String,
+}
+
+/// The sign of the user's currency, as set in Windows.
+pub fn system_sign() -> String {
+    let sign = reg::text(Root::User, "Control Panel\\International", "sCurrency");
+    sign.ok().flatten().unwrap_or_default()
 }
 
 /// A decimal number with a point or a comma. `None` also for what is no price.
@@ -91,27 +97,45 @@ fn parse_price(text: &str) -> Option<f64> {
 impl Price {
     fn read(shared: &Shared) -> Option<Price> {
         let settings = lock(&shared.settings);
-        let per_kwh = parse_price(settings.get("price_kwh")?)?;
-        let sign = settings.get("currency").filter(|s| !s.trim().is_empty());
-        let sign = sign.map(|s| s.trim().to_string()).or_else(|| {
-            let key = "Control Panel\\International";
-            reg::text(Root::User, key, "sCurrency").ok().flatten()
-        });
-        let sign = sign.unwrap_or_default();
+        let sign = settings.get("currency").map_or("", |s| s);
+        Price::new(settings.get("price_kwh")?, sign, system_sign)
+    }
+
+    /// From what the user has typed. An empty `sign` means `or`.
+    pub fn new(price: &str, sign: &str, or: impl FnOnce() -> String) -> Option<Price> {
+        let per_kwh = parse_price(price)?;
+        let sign = match sign.trim() {
+            "" => or(),
+            sign => sign.into(),
+        };
         Some(Price { per_kwh, sign })
     }
 
-    fn money(&self, v: f64) -> String {
+    fn signed(&self, v: &str) -> String {
         // `CHF 1.20`, but `$1.20`.
         let word = self.sign.ends_with(char::is_alphabetic);
-        let gap = if word { " " } else { "" };
+        format!("{}{}{v}", self.sign, if word { " " } else { "" })
+    }
+
+    pub fn money(&self, v: f64) -> String {
         match v {
-            _ if v > 0.0 && v < 0.01 => format!("< {}{gap}0.01", self.sign),
-            _ => format!("{}{gap}{v:.2}", self.sign),
+            _ if v > 0.0 && v < 0.01 => format!("< {}", self.signed("0.01")),
+            _ => self.signed(&format!("{v:.2}")),
         }
     }
 
-    fn of(&self, dj: u64) -> String {
+    /// That of one kWh, with all its digits.
+    pub fn exact(&self) -> String {
+        let (short, all) = (format!("{:.2}", self.per_kwh), self.per_kwh.to_string());
+        self.signed(if short.len() < all.len() {
+            &all
+        } else {
+            &short
+        })
+    }
+
+    /// What so many 0.1 J cost.
+    pub fn of(&self, dj: u64) -> String {
         self.money(split::price(dj, self.per_kwh))
     }
 }
@@ -209,8 +233,6 @@ struct Cost {
     asked: Option<(u64, i64, i64)>,
     /// Ticks until the next question.
     wait: u32,
-    /// There is a place to enter a price.
-    settings: bool,
     height: f32,
     out: Vec<Cmd>,
 }
@@ -226,7 +248,6 @@ impl Cost {
             got: Got::Nothing,
             asked: None,
             wait: 0,
-            settings: screens::panel(&Panel::Settings, shared).is_some(),
             height: 0.0,
             out: Vec::new(),
         };
@@ -297,7 +318,8 @@ impl Screen for Cost {
                 false
             }
             Event::Action(SET_PRICE) => {
-                self.out.push(Cmd::Open(Panel::Settings));
+                self.out
+                    .push(Cmd::Open(Panel::Setting(settings::Row::Price)));
                 true
             }
             _ => false,
@@ -341,19 +363,14 @@ impl Screen for Cost {
             y = tiles(k, price.as_ref(), g, ui, rect(r.x, y, r.w, 60.0), t) + 12.0;
             if price.is_none() {
                 let text = "Without an electricity price, only kWh are shown.";
-                if self.settings {
-                    let label = "Set price";
-                    let w = kit::button_width(g, label);
-                    let at = rect(r.x + r.w - w, y, w, 28.0);
-                    let left = r.w - w - GAP;
-                    let line = rect(r.x, y, left, 28.0);
-                    g.text(text, line, SMALL, t.text_secondary, Align::Left);
-                    ui.add(Widget::new(NOTE, Role::Text, line, text));
-                    kit::button(g, ui, SET_PRICE, at, label, Look::Plain, true, t);
-                    y += 36.0;
-                } else {
-                    y += note(g, ui, NOTE, (r.x, y), r.w, text, t);
-                }
+                let label = "Set price";
+                let w = kit::button_width(g, label);
+                let at = rect(r.x + r.w - w, y, w, 28.0);
+                let line = rect(r.x, y, r.w - w - GAP, 28.0);
+                g.text(text, line, SMALL, t.text_secondary, Align::Left);
+                ui.add(Widget::new(NOTE, Role::Text, line, text));
+                kit::button(g, ui, SET_PRICE, at, label, Look::Plain, true, t);
+                y += 36.0;
             }
             if let Some((have, all)) = k.hours {
                 let text = format!("Recorded {have} of {all} hours. The rest is not counted.");
@@ -702,7 +719,10 @@ mod tests {
         c.failed();
         assert!(matches!(c.got, Got::Known(_)), "what is known stays");
         c.on_event(&Event::Action(SET_PRICE));
-        assert_eq!(c.commands(), [Cmd::Open(Panel::Settings)]);
+        assert_eq!(
+            c.commands(),
+            [Cmd::Open(Panel::Setting(settings::Row::Price))]
+        );
     }
 
     #[test]
@@ -718,7 +738,6 @@ mod tests {
                 settings.insert("price_kwh".into(), price.into());
             }
             let mut c = Cost::new(&shared);
-            c.settings = true;
             if let Some(got) = got {
                 c.asked = Some((1, first_day(now), now));
                 c.on_reply(1, Reply::Costs(got));

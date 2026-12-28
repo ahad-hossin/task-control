@@ -21,7 +21,7 @@ use crate::ui::screens::{Cmd, Panel};
 use crate::ui::theme::Theme;
 use crate::ui::timebar::{point_at, Range};
 use crate::ui::widgets::{Event, Role, Ui, Widget};
-use crate::ui::{fmt, parts, power};
+use crate::ui::{fmt, parts, power, settings};
 
 /// Widgets, which are their actions too.
 const LINE: u32 = STRIP_IDS.start;
@@ -180,7 +180,7 @@ fn source(m: &Monitor) -> Option<Source> {
     if old.is_some() && matches!(m.view.range, Range::Fixed(..)) {
         return old;
     }
-    let now: Vec<_> = power::temps(m)
+    let now: Vec<_> = power::temps(&m.shared)
         .into_iter()
         .map(|(id, v)| (Some(id), v))
         .filter(|n| all.contains(&n.0))
@@ -294,7 +294,8 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
         }
         Event::Action(TURN_ON) => {
             m.strip.telling = false;
-            m.commands.push(Cmd::Open(Panel::Settings));
+            m.commands
+                .push(Cmd::Open(Panel::Setting(settings::Row::CpuTemp)));
             return true;
         }
         _ => return false,
@@ -399,14 +400,21 @@ pub fn text(m: &Monitor) -> Option<String> {
     Some(fmt::temp(latest(m).filter(|_| known(m))?.round() as u64))
 }
 
+/// Settings of the limits, and where it is too hot without one: what the makers say is too much
+/// under full load, in °C. CPU, GPU, disks.
+pub const LIMITS: [(&str, f64); 3] = [
+    ("temp_max_cpu", 95.0),
+    ("temp_max_gpu", 90.0),
+    ("temp_max_disk", 70.0),
+];
+
 /// Where the line of a part gets red, in 0.1 °C. `None` is the CPU.
 pub fn critical(m: &Monitor, part: Option<u32>) -> f64 {
     let kind = m.details.devices.iter().find(|d| Some(d.id) == part);
     let (key, or) = match kind.map(|d| d.kind) {
-        // Without a limit of the user's: what the makers say is too hot under full load.
-        Some(DEV_DISK) => ("temp_max_disk", 70.0),
-        Some(_) => ("temp_max_gpu", 90.0),
-        None => ("temp_max_cpu", 95.0),
+        Some(DEV_DISK) => LIMITS[2],
+        Some(_) => LIMITS[1],
+        None => LIMITS[0],
     };
     let set = setting(m, key).and_then(|v| v.parse().ok());
     set.filter(|v| (40.0..=120.0).contains(v)).unwrap_or(or) * 10.0
@@ -699,7 +707,10 @@ mod tests {
         assert!(!told(&mut m));
         open(&mut m, Measure::Cpu);
         m.on_event(&Event::Action(TURN_ON));
-        assert_eq!(take(&mut m.commands), [Cmd::Open(Panel::Settings)]);
+        assert_eq!(
+            take(&mut m.commands),
+            [Cmd::Open(Panel::Setting(settings::Row::CpuTemp))]
+        );
         assert!(!told(&mut m));
         assert!(
             !told(&mut Monitor::new(shared.clone())),

@@ -787,7 +787,10 @@ impl Monitor {
                 let device = (id != 0).then_some(id);
                 return self.set_view(View { device, ..view });
             }
-            BANNER_FIX..FIX_END => self.commands.push(Cmd::Open(Panel::Settings)),
+            BANNER_FIX..FIX_END => {
+                let to = Panel::Setting(settings::Row::History);
+                self.commands.push(Cmd::Open(to));
+            }
             BANNER_CLOSE..BANNER_FIX => {
                 let list = lock(&self.shared.notices);
                 let these = list.iter().filter(|n| kind(n) == action - BANNER_CLOSE);

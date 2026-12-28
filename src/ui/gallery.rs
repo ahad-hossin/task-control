@@ -348,6 +348,7 @@ pub fn frame_with(
             let icon = rect(at.x + 16.0, at.y + 20.0, 20.0, 20.0);
             match &title.icon {
                 TitleIcon::Icon(name) => g.icon(name, icon, t.text),
+                TitleIcon::Back(_) => g.icon("alt_arrow_left", icon, t.text),
                 TitleIcon::App { app, path } => ui.icons.draw(&mut g, *app, path, icon, t),
                 TitleIcon::None => {}
             }
@@ -695,7 +696,7 @@ fn gallery_apps_visual() {
         panel.on_event(&Event::Action(details::CANCEL));
         panel.on_event(&Event::Action(details::SEE_ALL));
         shot("details-all", Some(&mut panel), DEFAULT, 100);
-        let mut panel = settings::open(&shared).unwrap();
+        let mut panel = settings::open(&shared, None).unwrap();
         shot("settings", Some(&mut panel), DEFAULT, 100);
         shot("settings-small", Some(&mut panel), SMALLEST, 150);
     }

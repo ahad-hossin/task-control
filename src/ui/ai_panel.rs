@@ -6,10 +6,13 @@
 //! The text with the key is made once and lives only in the open panel: the database has no more
 //! than a hash of the key.
 
+use std::cell::Cell;
 use std::mem::take;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
+
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_BACK, VK_ESCAPE};
 
 use crate::ai::clients::{self, Entry};
 use crate::ai::mcp::KEY_VARIABLE;
@@ -25,16 +28,34 @@ use crate::ui::events::Clock;
 use crate::ui::fmt;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::kit::{self, edge, rect, Look};
+use crate::ui::motion::{self, Animated};
 use crate::ui::notifications::{decide, Choice};
 use crate::ui::parts::{self, NAME, SMALL, TEXT};
-use crate::ui::screens::{Cmd, Page, Screen, Title, TitleIcon};
+use crate::ui::screens::{Cmd, Page, Panel, Screen, Title, TitleIcon};
+use crate::ui::settings::{self, Row};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{Event, Role, Ui, Widget};
 
 pub const READY: bool = true;
 
+thread_local! {
+    static FROM_SETTINGS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The next one is opened from Settings, and leads back there.
+pub(super) fn from_settings() {
+    FROM_SETTINGS.set(true);
+}
+
 pub fn open(shared: &Arc<Shared>) -> Option<Box<dyn Screen>> {
-    Some(Box::new(AiPanel::new(shared)))
+    let mut panel = AiPanel::new(shared);
+    panel.back = FROM_SETTINGS.take();
+    if panel.back {
+        // As the topics of Settings come in.
+        panel.glide = Animated::new(0.0);
+        panel.glide.go(1.0, motion::PANEL);
+    }
+    Some(Box::new(panel))
 }
 
 const OWNER: u8 = 13;
@@ -59,6 +80,7 @@ const COPY: u32 = IDS + 0x110;
 const CLOSE: u32 = IDS + 0x111;
 const AFTER: u32 = IDS + 0x112;
 const TROUBLE: u32 = IDS + 0x113;
+const BACK: u32 = IDS + 0x114;
 /// Plus the place in `KINDS`.
 const ADD: u32 = IDS + 0x120;
 const LOG: u32 = IDS + 0x1000;
@@ -192,6 +214,9 @@ struct AiPanel {
     to: Sender<Got>,
     clock: Clock,
     height: f32,
+    /// It was opened from Settings.
+    back: bool,
+    glide: Animated,
     out: Vec<Cmd>,
 }
 
@@ -215,6 +240,8 @@ impl AiPanel {
             to,
             clock: Clock::now(),
             height: 0.0,
+            back: false,
+            glide: Animated::new(1.0),
             out: Vec::new(),
         }
     }
@@ -267,6 +294,7 @@ impl AiPanel {
             COMMANDS => self.store(view::COMMANDS, !self.commands_on()),
             MORE => self.more = !self.more,
             CLOSE => self.setup = None,
+            BACK => self.out.push(Cmd::Open(Panel::Setting(Row::Ai))),
             COPY => {
                 let Some(setup) = &mut self.setup else {
                     return false;
@@ -518,8 +546,8 @@ fn when(clock: &Clock, t: i64) -> String {
     format!("{}, {}", clock.day_of(t), fmt::axis_time(t, 86_400))
 }
 
-impl Screen for AiPanel {
-    fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
+impl AiPanel {
+    fn draw_all(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         self.load();
         let on = is_on(&self.shared);
         let at = |y: f32| rect(r.x, y, r.w, 0.0);
@@ -615,6 +643,14 @@ impl Screen for AiPanel {
         }
         self.height = y + 16.0 - r.y;
     }
+}
+
+impl Screen for AiPanel {
+    fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
+        let part = self.glide.value();
+        let shift = ((1.0 - part) * settings::WAY, 0.0);
+        g.aside(shift, part, |g| self.draw_all(g, ui, r, t));
+    }
 
     fn on_event(&mut self, ev: &Event) -> bool {
         match *ev {
@@ -625,6 +661,9 @@ impl Screen for AiPanel {
                 false
             }
             Event::Action(a) => self.act(a),
+            Event::Key { vk, .. } if self.back && [VK_ESCAPE.0, VK_BACK.0].contains(&vk) => {
+                self.act(BACK)
+            }
             Event::Answer { tag, button: 1, .. } => {
                 let client = self.clients.iter().find(|c| c.id as u32 == tag);
                 let Some(id) = client.map(|c| c.id) else {
@@ -674,7 +713,10 @@ impl Screen for AiPanel {
 
     fn title(&self) -> Title {
         Title {
-            icon: TitleIcon::Icon("user"),
+            icon: match self.back {
+                true => TitleIcon::Back(BACK),
+                false => TitleIcon::Icon("user"),
+            },
             text: "Your AI".into(),
         }
     }

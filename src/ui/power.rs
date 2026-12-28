@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::model::{Level, Measure, Row, D_TEMP, S_CPU_TEMP, S_E_CPU, S_E_EST, S_E_GPU, S_E_LOSS};
 use crate::pack;
-use crate::recorder::{lock, Reply, DEV_GPU};
+use crate::recorder::{lock, Reply, Shared, DEV_GPU};
 use crate::sensors::pawnio::State as Driver;
 use crate::sensors::{self, split};
 use crate::ui::cost;
@@ -90,8 +90,8 @@ fn restart(m: &mut Monitor) {
 }
 
 /// Device and 0.1 °C of every sensor in the newest row.
-pub fn temps(m: &Monitor) -> Vec<(u32, u64)> {
-    let live = lock(&m.shared.live);
+pub fn temps(shared: &Shared) -> Vec<(u32, u64)> {
+    let live = lock(&shared.live);
     let devs = live.ring.back().and_then(|r| pack::decode(&r.dev).ok());
     let devs = devs.map_or(Vec::new(), |d| d.1);
     let warm = devs.iter().filter(|e| e.mask >> D_TEMP & 1 == 1);
@@ -101,7 +101,7 @@ pub fn temps(m: &Monitor) -> Vec<(u32, u64)> {
 /// `m.view` has changed from `old`.
 pub fn view_changed(m: &mut Monitor, old: &View) {
     if m.view.measure == Measure::Temp {
-        m.power.temps = temps(m);
+        m.power.temps = temps(&m.shared);
     }
     if m.view.measure != Measure::Power {
         m.power.track = Track::default();
@@ -144,7 +144,7 @@ pub fn points_changed(m: &mut Monitor, level: Level) {
 pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
     match *ev {
         Event::Tick if m.view.measure == Measure::Temp => {
-            m.power.temps = temps(m);
+            m.power.temps = temps(&m.shared);
             false
         }
         Event::Tick if m.view.measure == Measure::Power => {

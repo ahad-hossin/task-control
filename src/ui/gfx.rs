@@ -625,6 +625,18 @@ impl Gfx {
         self.place((0.0, 0.0), alpha);
     }
 
+    /// Runs `draw` with what it draws `shift` further away and `alpha` as opaque as it would be, on
+    /// top of `moved`: for what moves inside something that can move itself.
+    pub fn aside(&mut self, shift: (f32, f32), alpha: f32, draw: impl FnOnce(&mut Gfx)) {
+        let (at, was) = (self.shift, self.alpha);
+        self.place(
+            (at.0 + shift.0, at.1 + shift.1),
+            was * alpha.clamp(0.0, 1.0),
+        );
+        draw(self);
+        self.place(at, was);
+    }
+
     fn place(&mut self, shift: (f32, f32), alpha: f32) {
         self.shift = shift;
         self.alpha = alpha.clamp(0.0, 1.0);
