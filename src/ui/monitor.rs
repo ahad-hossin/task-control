@@ -1023,33 +1023,25 @@ impl Monitor {
                 break;
             }
         }
-        // The text of the first one begins where everything else does.
-        let mut x = r.x - tabs.first().map_or(0.0, |t| t.pad);
+        let mut x = r.x;
         for tab in &tabs {
             let id = TAB + tab.measure as u32;
             let on = tab.measure == self.view.measure;
             let at = rect(x, r.y, tab.w, r.h);
-            let heat = ui.heat(id).min(1.0);
-            if heat > 0.0 && !on {
-                g.rrect(at, 8.0, Some(faded(t.text, 0.06 * heat)), edge(t));
-            }
+            parts::tab_card(g, ui, id, at, on, t);
             let lit = on || ui.hot == Some(id);
             let ink = if lit { t.text } else { t.text_secondary };
-            let name = rect(at.x + tab.pad, at.y + 3.0, at.w - 2.0 * tab.pad, 16.0);
+            let name = rect(at.x + tab.pad, at.y + 4.0, at.w - 2.0 * tab.pad, 16.0);
             g.text(tab.name, name, SMALL, ink, Align::Left);
-            let value = rect(name.x, at.y + 19.0, name.w, 18.0);
+            let value = rect(name.x, at.y + 20.0, name.w, 18.0);
             g.text(&tab.value, value, VALUE, ink, Align::Left);
-            if on {
-                let line = rect(name.x, at.y + at.h - 2.0, name.w, 2.0);
-                g.rrect(line, 1.0, Some(t.accent), None);
-            }
             ui.add(Widget {
                 action: id,
                 selected: on,
                 value: tab_value(tab.measure, &self.sys).unwrap_or("unknown".into()),
                 ..Widget::new(id, Role::Tab, at, tab.name)
             });
-            x += at.w;
+            x += at.w + parts::TAB_GAP;
         }
     }
 
@@ -1917,7 +1909,8 @@ impl Tab {
 }
 
 fn row_width(tabs: &[Tab]) -> f32 {
-    tabs.iter().map(|t| t.w).sum()
+    let gaps = tabs.len().saturating_sub(1) as f32 * parts::TAB_GAP;
+    tabs.iter().map(|t| t.w).sum::<f32>() + gaps
 }
 
 /// What the sentence of the headline is made of. `None` is unknown.

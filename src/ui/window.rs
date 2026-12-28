@@ -2487,6 +2487,8 @@ pub(super) fn focus_ring(g: &mut Gfx, w: &Widget, win: (f32, f32), t: &Theme) {
         4.0
     } else if w.role == Role::ListItem {
         6.0
+    } else if w.role == Role::Tab {
+        10.0
     } else if r.h <= 40.0 && w.role != Role::Switch {
         r.h / 2.0
     } else {

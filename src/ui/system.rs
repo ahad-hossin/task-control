@@ -1241,29 +1241,7 @@ impl System {
         let mut x = r.x;
         for (tab, name, _) in TABS.iter().filter(|t| t.2) {
             let id = TAB + *tab as u32;
-            let on = *tab == self.tab;
-            let w = g.text_width(name, font(14, 600)).ceil() + 1.0;
-            let at = rect(x - 8.0, r.y, w + 16.0, r.h);
-            let heat = ui.heat(id).min(1.0);
-            if heat > 0.0 && !on {
-                g.rrect(at, 8.0, Some(faded(t.text, 0.06 * heat)), edge(t));
-            }
-            let ink = match on || ui.hot == Some(id) {
-                true => t.text,
-                false => t.text_secondary,
-            };
-            let text = rect(x, r.y, w, r.h);
-            g.text(name, text, font(14, 600), ink, Align::Left);
-            if on {
-                let line = rect(x, r.y + r.h - 2.0, w, 2.0);
-                g.rrect(line, 1.0, Some(t.accent), None);
-            }
-            ui.add(Widget {
-                action: id,
-                selected: on,
-                ..Widget::new(id, Role::Tab, at, *name)
-            });
-            x += w + 16.0;
+            x = parts::tab(g, ui, id, (x, r.y), (name, *tab == self.tab), t);
         }
         if self.tab != Tab::Locks {
             let at = rect(r.x + r.w - 32.0, r.y, 32.0, 32.0);
