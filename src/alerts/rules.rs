@@ -192,6 +192,7 @@ fn has_folder(path: &str, names: &[&str]) -> bool {
     parts.any(|part| names.iter().any(|n| part.eq_ignore_ascii_case(n)))
 }
 
+// lang: no
 /// A folder from which no program is meant to run for long.
 pub(super) fn odd_place(path: &str) -> bool {
     has_folder(path, &["Temp", "Tmp", "Downloads"]) || apps::under(path, apps::windows_dir())
@@ -199,7 +200,7 @@ pub(super) fn odd_place(path: &str) -> bool {
 
 /// Any program of the user can write here, and few people ever look.
 fn hidden_place(path: &str) -> bool {
-    odd_place(path) || has_folder(path, &["AppData", "ProgramData", "Public"])
+    odd_place(path) || has_folder(path, &["AppData", "ProgramData", "Public"]) // lang: no
 }
 
 pub(super) fn unsigned(meta: &AppMeta) -> bool {
@@ -465,18 +466,16 @@ fn about(meta: &AppMeta, app: u32, cause: Cause, t: i64) -> Found {
     f
 }
 
+// The facts are stored in English: `lang::stored` shows them.
+// lang: no
 /// Who made it and where it is, for those who want to look.
 pub(super) fn file_facts(f: &mut Found, meta: &AppMeta) {
-    let by = meta.by();
+    let by = match unsigned(meta) {
+        true => "Not known: it has no signature",
+        false => meta.by(),
+    };
     if !by.is_empty() {
-        f.fact(
-            "Made by",
-            if by == "Unsigned" {
-                "Not known: it has no signature"
-            } else {
-                by
-            },
-        );
+        f.fact("Made by", by);
     }
     f.fact("File", &meta.path);
 }
@@ -699,8 +698,8 @@ impl Rules {
             g.told = Some(m.t);
             let mut f = about(&meta, app, Cause::Memory, g.since);
             (f.last, f.live, f.value, f.usual) = (m.t, true, Some(mem), Some(g.start));
-            f.fact("For", text::span(m.t - g.since));
-            f.fact("Share of the PC", format!("{}%", mem * 100 / total.max(1)));
+            f.fact("For", text::span(m.t - g.since)); // lang: no
+            f.fact("Share of the PC", format!("{}%", mem * 100 / total.max(1))); // lang: no
             file_facts(&mut f, &meta);
             out.push(f);
             true
@@ -741,7 +740,7 @@ impl Rules {
         }
         let mut f = about(&meta, u.app, Cause::Memory, m.t);
         (f.level, f.live, f.value) = (Level::Suspicious, true, Some(u.mem));
-        f.fact("Free", format!("{}%", 100 - (used * 100 / total).min(100)));
+        f.fact("Free", format!("{}%", 100 - (used * 100 / total).min(100))); // lang: no
         file_facts(&mut f, &meta);
         self.full_told = Some(f.key.clone());
         out.push(f);
@@ -785,11 +784,11 @@ impl Rules {
             );
             (f.level, f.live, f.last) = (Level::Suspicious, true, m.t);
             (f.value, f.usual) = (Some(temp.value), Some(temp.limit));
-            f.fact("For", text::span(f.last - f.first));
+            f.fact("For", text::span(f.last - f.first)); // lang: no
             if let Some((app, meta)) = meta {
                 f.app = Some(app);
                 f.path = Some(meta.path.clone());
-                f.fact("Used most by", &meta.name);
+                f.fact("Used most by", &meta.name); // lang: no
             }
             h.told = Some(f.key.clone());
             out.push(f);
@@ -824,14 +823,15 @@ impl Rules {
             }
             p.done = true;
             let mut f = about(&meta, u.app, Cause::Unsafe, m.t);
-            f.fact("Runs", text::HIDDEN);
-            f.fact("Place", place_name(&meta.path));
+            f.fact("Runs", text::HIDDEN); // lang: no
+            f.fact("Place", place_name(&meta.path)); // lang: no
             file_facts(&mut f, &meta);
             out.push(f);
         }
     }
 }
 
+// lang: no
 pub(super) fn place_name(path: &str) -> &'static str {
     if has_folder(path, &["Downloads"]) {
         "The folder for downloads"
@@ -842,6 +842,7 @@ pub(super) fn place_name(path: &str) -> &'static str {
     }
 }
 
+// lang: no
 fn load_facts(f: &mut Found, l: &Load, meta: &AppMeta) {
     f.fact("For", text::span(i64::from(l.minutes) * MINUTE));
     if l.usual.is_none() {
