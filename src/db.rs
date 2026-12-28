@@ -185,7 +185,7 @@ fn open_paged(dir: &Path, page: u32) -> Result<(Option<Db>, OpenOutcome)> {
 fn start_over(path: &Path, page: u32) -> Result<(Db, PathBuf)> {
     let kept = set_aside(path, &stamp(unix_now()))?;
     let Checked::Ready(db, _) = open_file(path, page)? else {
-        return Err(io_err("the new history file is not usable"));
+        return Err(io_err(t!("the new history file is not usable")));
     };
     set_meta(&db.conn, "recovered_from", kept.to_string_lossy())?;
     Ok((db, kept))
@@ -311,13 +311,15 @@ fn backup(conn: &Connection, path: &Path, version: i64) -> Result<()> {
         .and_then(free_bytes)
         .is_some_and(|free| free < need)
     {
-        let why = "not enough disk space to copy the history before changing it".to_owned();
+        let why = t!("not enough disk space to copy the history before changing it").to_owned();
         let full = ffi::Error::new(ffi::SQLITE_FULL);
         return Err(rusqlite::Error::SqliteFailure(full, Some(why)));
     }
     let copy = || {
-        let name = tmp.to_str().ok_or_else(|| io_err("unusable folder name"))?;
-        conn.execute("VACUUM INTO ?1", [name])?;
+        let name = tmp
+            .to_str()
+            .ok_or_else(|| io_err(t!("unusable folder name")))?;
+        conn.execute("VACUUM INTO ?1", [name])?; // lang: no
         let written = fs::OpenOptions::new().write(true).open(&tmp);
         written.and_then(|f| f.sync_all()).map_err(io_err)?;
         fs::rename(&tmp, &bak).map_err(io_err)
@@ -427,7 +429,7 @@ fn version_1() -> String {
         format!(
             "CREATE TABLE {t}(t INTEGER PRIMARY KEY, n INTEGER NOT NULL, {} INTEGER,
              dev BLOB NOT NULL, apps BLOB NOT NULL);",
-            COLS_1.join(" INTEGER, ")
+            COLS_1.join(" INTEGER, ") // lang: no
         )
     };
     format!(
@@ -519,7 +521,7 @@ fn free_name(path: &Path, stamp: &str) -> Result<PathBuf> {
             path.with_file_name(format!("history.damaged-{stamp}{tail}.db"))
         })
         .find(|kept| !["", "-wal", "-shm"].iter().any(|s| taken(&with(kept, s))))
-        .ok_or_else(|| io_err("no free name for the old history file"))
+        .ok_or_else(|| io_err(t!("no free name for the old history file")))
 }
 
 /// Moves a damaged database and its `-wal` and `-shm` files to a name that is not in use and returns the new
@@ -638,7 +640,7 @@ pub fn go_back(dir: &Path, before: Before) -> Result<Option<PathBuf>> {
     let first: Option<String> = conn.query_row(sql, [], |r| r.get(0)).optional()?;
     conn.close().map_err(|(_, e)| e)?;
     if busy || log_size(&path)? > 0 {
-        return Err(io_err("another program is using the history"));
+        return Err(io_err(t!("another program is using the history")));
     }
     let copy = backup_path(&path, was, "bak");
     let made = modified(&copy)?.filter(|made| Some(*made) != before.copied);
@@ -870,7 +872,7 @@ fn steps(level: Level, from: i64, to: i64, buckets: u32) -> Option<(i128, i128)>
 pub(crate) fn graph_source(level: Level) -> String {
     match level {
         Level::S1 => "s1".to_owned(),
-        _ => format!("{0} INDEXED BY {0}_sys", level.table()),
+        _ => format!("{0} INDEXED BY {0}_sys", level.table()), // lang: no
     }
 }
 
