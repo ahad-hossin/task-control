@@ -92,6 +92,8 @@ fn nothing_is_changed_before_start() {
                     "Just try it",
                     "Install it",
                     "Replace Windows",
+                    "Tell me about new versions",
+                    "Tell me about new versions",
                     "Change the folder",
                 ],
                 2 => &["CPU temperature", "Windows notifications"],
@@ -126,6 +128,7 @@ fn nothing_is_changed_before_start() {
                 "0.3",
                 "PawnIO",
                 "Replace Windows Task Manager",
+                "Tell me about new versions",
                 "Install Task Control",
             ] {
                 assert!(says.contains(what), "{what}: {says}");
@@ -166,6 +169,7 @@ fn start_does_it_in_order_and_says_what_did_not_work() {
     let begins = [
         "Price",
         "Notify(true)",
+        "Updates(true)",
         "Temp(true)",
         "Replace(true)",
         "Install",
@@ -199,6 +203,7 @@ fn only_settings_need_no_more_clicks() {
     b.tap("Next");
     b.tap("Just try it");
     assert!(b.find("Replace Windows").is_some_and(|w| !w.enabled));
+    assert!(b.find("Tell me about new versions").is_none());
     for _ in 0..3 {
         b.tap("Next");
     }

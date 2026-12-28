@@ -8251,6 +8251,15 @@ de: Den gesamten Verlauf behalten
 en: Delete history older than {long} for good
 de: Verlauf, der älter als {long} ist, endgültig löschen
 
+en: Tell me about new versions
+de: Über neue Versionen informieren
+
+en: Asks GitHub once a day. GitHub sees your internet address, nothing else.
+de: Fragt täglich bei GitHub nach. GitHub sieht nur Ihre Internetadresse.
+
+en: Do not look for new versions
+de: Nicht nach neuen Versionen suchen
+
 en: Use the history that is there
 de: Vorhandenen Verlauf verwenden
 

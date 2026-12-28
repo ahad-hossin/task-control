@@ -30,6 +30,7 @@ use crate::ui::motion::{self, Animated};
 use crate::ui::notifications::NOTIFY;
 use crate::ui::scroll::Scroll;
 use crate::ui::widgets::{Event, TextBox};
+use crate::update;
 use work::{Jobs, Run, Task};
 
 pub const OWNER: u8 = 14;
@@ -49,6 +50,7 @@ const CURRENCY: u32 = IDS + 0x17;
 /// Of a move of the history on its way.
 const CANCEL: u32 = IDS + 0x18;
 const KEEP: u32 = IDS + 0x19;
+const UPDATES: u32 = IDS + 0x1A;
 /// What `KEEP` takes.
 const KEEPS: Takes = Takes::Whole(1, 999);
 /// Plus the place in `choices::SPANS`.
@@ -87,6 +89,8 @@ struct Choice {
     install: bool,
     /// Ctrl+Shift+Esc opens Task Control.
     replace: bool,
+    /// Look for new versions. Only an installed copy does.
+    updates: bool,
     temp: bool,
     notify: bool,
     price: String,
@@ -187,6 +191,7 @@ impl Welcome {
         let was = Choice {
             install: installed,
             replace: false, // until it is read
+            updates: of(update::ON) == "1",
             temp: of("cpu_temp") == "1",
             notify: of(NOTIFY) != "0",
             price: of("price_kwh"),
@@ -208,6 +213,7 @@ impl Welcome {
             want: Choice {
                 // What we recommend; again, what is.
                 install: installed || !again,
+                updates: was.updates || (!again && of(update::ON).is_empty()),
                 ..was.clone()
             },
             price: TextBox::numbers(was.price.clone()),
@@ -294,6 +300,9 @@ impl Welcome {
         }
         if was.keep != want.keep {
             all.push(Task::Keep(want.keep.clone()));
+        }
+        if want.install && was.updates != want.updates {
+            all.push(Task::Updates(want.updates));
         }
         all.extend(want.folder.clone().map(Task::Folder));
         if was.temp != want.temp {
@@ -469,6 +478,7 @@ impl Welcome {
             INSTALL => self.want.install = true,
             TRY => self.want.install = self.installed,
             REPLACE => self.want.replace = !self.want.replace,
+            UPDATES => self.want.updates = !self.want.updates,
             TEMP => self.want.temp = !self.want.temp,
             ALERTS => self.want.notify = !self.want.notify,
             FOLDER => self.choose(),

@@ -4,7 +4,8 @@
 use super::work::{State, Task};
 use super::{
     Welcome, AGAIN, ALERTS, BACK, CANCEL, COST, CURRENCY, FOLDER, INSTALL, KEEP, KEEPS, LATER,
-    LINE, LOOK, NEXT, PRICE, READY, REPLACE, SKIP, SPAN, STEPS, TEMP, TEXTS, TRY, WATCH, WAY,
+    LINE, LOOK, NEXT, PRICE, READY, REPLACE, SKIP, SPAN, STEPS, TEMP, TEXTS, TRY, UPDATES, WATCH,
+    WAY,
 };
 use crate::place;
 use crate::ui::cost::Price;
@@ -16,7 +17,7 @@ use crate::ui::theme::{Color, Theme};
 use crate::ui::widgets::{high_contrast_theme, popup, Role, Ui, Widget};
 use crate::ui::{choices, fmt};
 
-const SIZE: (f32, f32) = (560.0, 532.0);
+const SIZE: (f32, f32) = (560.0, 586.0);
 const PAD: f32 = 28.0;
 const TITLE: Font = font(22, 600);
 const NOTE: Font = font(13, 500);
@@ -73,6 +74,16 @@ fn words(task: &Task, sign: &str) -> Words {
                 String::new(),
             ),
         },
+        Task::Updates(true) => (
+            "refresh",
+            t!("Tell me about new versions").into(),
+            t!("Asks GitHub once a day. GitHub sees your internet address, nothing else.").into(),
+        ),
+        Task::Updates(false) => (
+            "refresh",
+            t!("Do not look for new versions").into(),
+            String::new(),
+        ),
         Task::Folder(plan) => {
             let to = plan.to.display();
             let (name, text) = match (plan.there, plan.begin) {
@@ -135,13 +146,17 @@ fn later(task: &Task) -> &'static str {
         Task::Notify(_) => t!("Later: at the end of the page Alerts."),
         Task::Folder(_) | Task::Keep(_) => t!("Later: Settings, History."),
         Task::Temp(_) => t!("Later: Settings, Temperature."),
-        Task::Replace(_) | Task::Install => t!("Later: Settings, Start and shortcuts."),
+        Task::Replace(_) | Task::Install | Task::Updates(_) => {
+            t!("Later: Settings, Start and shortcuts.")
+        }
     }
 }
 
 impl Welcome {
-    /// Draws the card in the middle of `area`, over what is there.
-    pub fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, area: Rect, t: &Theme) {
+    /// Draws the card in the middle of `area`, over what is there. True: it has scrolled to what has
+    /// the focus, and has to be drawn once more.
+    pub fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, area: Rect, t: &Theme) -> bool {
+        let y = self.scroll.y;
         let (w, h) = (SIZE.0.min(area.w - 24.0), SIZE.1.min(area.h - 24.0));
         let card = rect(
             (area.x + (area.w - w) / 2.0).round(),
@@ -181,6 +196,7 @@ impl Welcome {
         });
         g.pop_clip();
         self.draw_foot(g, ui, rect(x, foot, w, 32.0), t);
+        self.scroll.y != y
     }
 
     /// The question of a step, and what helps to answer it.
@@ -441,6 +457,14 @@ impl Welcome {
             (on, can),
             t,
         ) + 14.0;
+        if self.want.install {
+            let name = t!("Tell me about new versions");
+            let text =
+                t!("Asks GitHub once a day. GitHub sees your internet address, nothing else.");
+            let at = rect(r.x, y, r.w, 0.0);
+            let words = (UPDATES, "refresh", name, text);
+            y = draw_switch(g, ui, at, words, (self.want.updates, true), t) + 14.0;
+        }
         let y = self.draw_place(g, ui, rect(r.x, y, r.w, 40.0), t) + 14.0;
         self.draw_keep(g, ui, rect(r.x, y, r.w, 40.0), t)
     }

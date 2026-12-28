@@ -1720,9 +1720,9 @@ impl Window {
         if open {
             let title = |w: &Widget| [MIN, MAX, CLOSE].contains(&w.id);
             self.ui.widgets.retain(title);
-            setup.draw(g, &mut self.ui, below, t);
+            self.dirty |= setup.draw(g, &mut self.ui, below, t);
         } else {
-            self.ui.only_drawn(|ui| setup.draw(g, ui, below, t));
+            self.ui.only_drawn(|ui| _ = setup.draw(g, ui, below, t));
         }
         g.frost(None);
         g.moved((0.0, 0.0), 1.0);

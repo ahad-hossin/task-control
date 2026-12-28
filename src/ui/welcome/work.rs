@@ -12,6 +12,7 @@ use crate::place::Plan;
 use crate::recorder::{lock, Reply, Shared, WriterMsg, SETUP};
 use crate::ui::notifications::NOTIFY;
 use crate::ui::window::{ACCENT_KEYS, THEME_KEY};
+use crate::update;
 
 #[derive(Clone, PartialEq, Debug)]
 pub(super) enum Task {
@@ -21,6 +22,8 @@ pub(super) enum Task {
     Notify(bool),
     /// How long history is kept, as in `db::KEEP`.
     Keep(String),
+    /// Look for new versions.
+    Updates(bool),
     /// Where the history goes.
     Folder(Plan),
     /// Read the temperature of the CPU, for which the driver is installed.
@@ -93,6 +96,10 @@ pub(super) fn store(shared: &Shared, task: &Task) -> Result<(), String> {
         Task::Notify(on) => vec![(NOTIFY, if *on { "1" } else { "0" }.into())],
         // What is older then goes day by day while recording.
         Task::Keep(long) => vec![(db::KEEP, long.clone())],
+        Task::Updates(on) => {
+            update::switch(shared, *on); // as in Settings, with all that belongs to it
+            vec![(update::ON, if *on { "1" } else { "0" }.into())]
+        }
         _ => return Ok(()),
     };
     const FAILED: &str = n!("This could not be stored, so it holds only until Task Control ends.");
@@ -127,6 +134,7 @@ pub(super) fn hand_over(shared: &Shared, to: &Path, done: &[Task]) -> Result<(),
             Task::Price(..) => &["price_kwh", "currency"][..],
             Task::Notify(_) => &[NOTIFY],
             Task::Keep(_) => &[db::KEEP],
+            Task::Updates(_) => &[update::ON],
             Task::Temp(_) => &["cpu_temp"],
             _ => &[],
         });
@@ -178,7 +186,10 @@ impl Run {
     /// All of it is done, and it was nothing but settings.
     pub fn only_settings(&self) -> bool {
         let quick = |l: &(Task, State)| {
-            matches!(l.0, Task::Price(..) | Task::Notify(_) | Task::Keep(_)) && l.1 == State::Done
+            matches!(
+                l.0,
+                Task::Price(..) | Task::Notify(_) | Task::Keep(_) | Task::Updates(_)
+            ) && l.1 == State::Done
         };
         !self.working() && lock(&self.lines).iter().all(quick)
     }
@@ -221,7 +232,11 @@ impl Run {
             for (task, state) in lock(&self.lines).iter_mut() {
                 let ours = matches!(
                     task,
-                    Task::Price(..) | Task::Notify(_) | Task::Keep(_) | Task::Temp(_)
+                    Task::Price(..)
+                        | Task::Notify(_)
+                        | Task::Keep(_)
+                        | Task::Updates(_)
+                        | Task::Temp(_)
                 );
                 if ours && *state == State::Done {
                     *state = State::Failed(why.clone());

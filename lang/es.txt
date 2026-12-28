@@ -8251,6 +8251,15 @@ es: Conservar todo el historial
 en: Delete history older than {long} for good
 es: Eliminar definitivamente el historial de más de {long}
 
+en: Tell me about new versions
+es: Avisarme de versiones nuevas
+
+en: Asks GitHub once a day. GitHub sees your internet address, nothing else.
+es: Pregunta a GitHub cada día. GitHub solo ve tu dirección de internet.
+
+en: Do not look for new versions
+es: No buscar versiones nuevas
+
 en: Use the history that is there
 es: Usar el historial que hay allí
 
