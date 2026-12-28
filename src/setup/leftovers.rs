@@ -17,6 +17,7 @@ use super::{
     Step, DIR_SDDL, ENTRY, EXE, LINK, NEW, OLD, RESTORE, STATE_KEY, UPDATE,
 };
 use crate::block;
+use crate::lang;
 use crate::place;
 use crate::reg::{self, Root::Machine};
 use crate::sensors::driver;
@@ -24,6 +25,7 @@ use crate::single::{self, wide, DATA_DIR};
 
 /// One kind of thing that Task Control, or Windows for it, leaves on the PC.
 pub(super) struct Trace {
+    /// Only those of `Step::History` are shown: see `data_found`.
     pub name: &'static str,
     /// Which step of the uninstallation takes it away.
     pub step: Step,
@@ -51,37 +53,37 @@ fn ours(what: impl Into<String>) -> Found {
     }
 }
 
-const HISTORY: &str = "History and settings";
-pub(crate) const DUMPS: &str = "Memory dumps";
-pub(crate) const TEMPORARY: &str = "Temporary files";
+const HISTORY: &str = n!("History and settings");
+pub(crate) const DUMPS: &str = n!("Memory dumps");
+pub(crate) const TEMPORARY: &str = n!("Temporary files");
 
 /// The complete list, in the order in which it goes. There is no cache on disk.
 pub(super) const TRACES: &[Trace] = &[
     Trace {
-        name: "Stand-in for Task Manager",
+        name: "Stand-in for Task Manager", // lang: no
         step: Step::Redirect,
         writers: &["setup/taskmgr.rs"],
         look: || match taskmgr::state() {
-            Redirect::On => vec![ours("The replacement of Windows Task Manager")],
+            Redirect::On => vec![ours(t!("The replacement of Windows Task Manager"))],
             _ => Vec::new(),
         },
     },
     Trace {
         // Ends with the PC at the latest, so nothing is looked for afterwards.
-        name: "Trace session of the network use",
+        name: "Trace session of the network use", // lang: no
         step: Step::Close,
         writers: &["etw.rs"],
         look: Vec::new,
     },
     Trace {
-        name: "Disabled apps and blocked networks",
+        name: "Disabled apps and blocked networks", // lang: no
         step: Step::Rules,
         writers: &["block.rs"],
         look: || {
             let found = block::found().unwrap_or_default();
             let rules = found.whole.into_iter().chain(found.halves);
             rules
-                .map(|(_, path)| ours(format!("The rule for {path}")))
+                .map(|(_, path)| ours(tf!("The rule for {path}", path = path)))
                 .collect()
         },
     },
@@ -91,22 +93,22 @@ pub(super) const TRACES: &[Trace] = &[
         writers: &["sensors/driver.rs"],
         look: || {
             driver_is_marked()
-                .then(|| ours(DRIVER))
+                .then(|| ours(lang::get(DRIVER)))
                 .into_iter()
                 .collect()
         },
     },
     Trace {
-        name: "Scheduled task",
+        name: "Scheduled task", // lang: no
         step: Step::Entries,
         writers: &["setup/task.rs"],
         look: || match task::xml() {
-            Ok(Some(_)) => vec![ours(format!("The scheduled task {}", task::NAME))],
+            Ok(Some(_)) => vec![ours(tf!("The scheduled task {name}", name = task::NAME))],
             _ => Vec::new(),
         },
     },
     Trace {
-        name: "Start menu",
+        name: "Start menu", // lang: no
         step: Step::Entries,
         writers: &["setup.rs"],
         look: || {
@@ -141,13 +143,13 @@ pub(super) const TRACES: &[Trace] = &[
         look: || data(TEMPORARY),
     },
     Trace {
-        name: "Crash reports of Windows",
+        name: n!("Crash reports of Windows"),
         step: Step::History,
         writers: &[],
         look: reports,
     },
     Trace {
-        name: "Registry key",
+        name: "Registry key", // lang: no
         step: Step::Program,
         writers: &[
             "setup.rs",
@@ -166,7 +168,7 @@ pub(super) const TRACES: &[Trace] = &[
         },
     },
     Trace {
-        name: "Program",
+        name: "Program", // lang: no
         step: Step::Program,
         writers: &["setup.rs", "update/load.rs"],
         look: || {
@@ -178,17 +180,17 @@ pub(super) const TRACES: &[Trace] = &[
         },
     },
     Trace {
-        name: "Installed apps",
+        name: "Installed apps", // lang: no
         step: Step::Program,
         writers: &["setup.rs"],
         look: || match reg::exists(Machine, ENTRY) {
-            Ok(true) => vec![ours("The entry in Installed apps")],
+            Ok(true) => vec![ours(t!("The entry in Installed apps"))],
             _ => Vec::new(),
         },
     },
 ];
 
-pub(super) const DRIVER: &str = "The driver for the CPU temperature";
+pub(super) const DRIVER: &str = n!("The driver for the CPU temperature");
 
 fn present<P: AsRef<Path>>(paths: &[P]) -> Vec<Found> {
     let there = paths
@@ -198,7 +200,7 @@ fn present<P: AsRef<Path>>(paths: &[P]) -> Vec<Found> {
     there.map(|p| ours(p.display().to_string())).collect()
 }
 
-/// Every kind of data that would be deleted, with its size in bytes.
+/// Every kind of data that would be deleted, in English, with its size in bytes.
 pub(super) fn data_found() -> Vec<(&'static str, u64)> {
     let kinds = TRACES.iter().filter(|t| t.step == Step::History);
     kinds
@@ -269,7 +271,12 @@ pub(crate) fn data_files(dir: &Path) -> Done<Vec<DataFile>> {
         if !fs::symlink_metadata(&place).is_ok_and(|m| m.is_dir()) {
             continue;
         }
-        let failed = |e| format!("{} could not be read. {e}", place.display());
+        let failed = |e| {
+            format!(
+                "{} {e}",
+                tf!("{file} could not be read.", file = place.display())
+            )
+        };
         for entry in fs::read_dir(&place).map_err(failed)? {
             let entry = entry.map_err(failed)?;
             let meta = entry.metadata().map_err(failed)?; // of a link itself
@@ -300,14 +307,17 @@ pub(crate) fn not_ours(dir: &Path, needs_history: bool) -> Option<String> {
                 let path = entry.path();
                 let sub = subs.contains(&path) && entry.file_type().is_ok_and(|t| t.is_dir());
                 if !sub && !known.iter().any(|f| f.path == path) {
-                    return Ok(Some(format!("{} is not from Task Control", path.display())));
+                    return Ok(Some(tf!(
+                        "{file} is not from Task Control",
+                        file = path.display()
+                    )));
                 }
             }
         }
         let history = known.iter().any(|f| f.path == dir.join("history.db"));
-        Ok((needs_history && !history).then(|| "there is no history in it".into()))
+        Ok((needs_history && !history).then(|| t!("there is no history in it").into()))
     };
-    look().unwrap_or_else(|e| Some(format!("it could not be read ({e})")))
+    look().unwrap_or_else(|e| Some(tf!("it could not be read ({why})", why = e)))
 }
 
 /// The names that `db`, `app`, `single`, `measure` and `frames::probe` give.
@@ -363,21 +373,22 @@ fn kind_of_dump(name: &str) -> Option<&'static str> {
 pub(super) fn delete_data(dir: &Path, waiting: &mut Vec<String>) -> Done<Option<String>> {
     if matches!(fs::symlink_metadata(dir), Err(e) if e.kind() == ErrorKind::NotFound) {
         return Ok((!place::drive_there(dir)).then(|| {
-            format!(
-                "The history in {} was not deleted, because its drive is missing. Delete that folder yourself.",
-                dir.display()
+            tf!(
+                "The history in {folder} was not deleted, because its drive is missing. Delete that folder yourself.",
+                folder = dir.display()
             )
         }));
     }
     // Held open, so that the names below mean files in our folder, where only administrators write.
     // That is also why Windows may be told to delete them later.
     let folder = single::private_folder(dir).map_err(|why| {
-        format!(
-            "The history was not deleted. The folder {} is a link or has other rights ({why:?}). Look into it and delete what you do not need.",
-            dir.display()
+        tf!(
+            "The history was not deleted. The folder {folder} is a link or has other rights ({why}). Look into it and delete what you do not need.",
+            folder = dir.display(),
+            why = format!("{why:?}")
         )
     })?;
-    let dir = &single::firm_path(*folder).ok_or("Windows did not say where the history is.")?;
+    let dir = &single::firm_path(*folder).ok_or(t!("Windows did not say where the history is."))?;
     let mut later = |path: &Path| {
         let done = at_restart(path);
         if done.is_ok() {
@@ -390,9 +401,9 @@ pub(super) fn delete_data(dir: &Path, waiting: &mut Vec<String>) -> Done<Option<
     let stays = !remove_folder(dir, waiting, &at_restart);
     all_done(left.into_iter())?;
     Ok(stays.then(|| {
-        format!(
-            "The folder {} stays, because other files are in it.",
-            dir.display()
+        tf!(
+            "The folder {folder} stays, because other files are in it.",
+            folder = dir.display()
         )
     }))
 }
@@ -404,13 +415,15 @@ pub(crate) fn delete_left(dir: &Path) -> Done {
         return Ok(());
     }
     let folder = single::ours(dir).map_err(|why| {
-        format!(
-            "The old data in {} was not deleted: the folder is a link or has other rights ({why:?}).",
-            dir.display()
+        tf!(
+            "The old data in {folder} was not deleted: the folder is a link or has other rights ({why}).",
+            folder = dir.display(),
+            why = format!("{why:?}")
         )
     })?;
-    let dir = &single::firm_path(*folder).ok_or("Windows did not say where the old data is.")?;
-    let left = delete_files(dir, &mut |_| Err("It is in use.".into()));
+    let dir =
+        &single::firm_path(*folder).ok_or(t!("Windows did not say where the old data is."))?;
+    let left = delete_files(dir, &mut |_| Err(t!("It is in use.").into()));
     drop(folder);
     remove_folder(dir, &mut Vec::new(), &|_| Err(String::new()));
     all_done(left.into_iter())
@@ -428,7 +441,10 @@ fn delete_files(dir: &Path, later: &mut dyn FnMut(&Path) -> Done) -> Vec<String>
         let done = for_5_s(|| match fs::remove_file(&file.path) {
             Err(e) if e.kind() != ErrorKind::NotFound => {
                 in_use = e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32);
-                Err(format!("{} could not be deleted. {e}", file.path.display()))
+                Err(format!(
+                    "{} {e}",
+                    tf!("{file} could not be deleted.", file = file.path.display())
+                ))
             }
             _ => Ok(()),
         });
@@ -608,12 +624,17 @@ pub(super) fn delete_reports() -> Done {
 /// Normal programs may write around here. So the folder is held open and not a link, and the files
 /// are reached by where it really is: nobody can lead us from there to another place.
 fn delete_report(dir: &Path) -> Done {
-    let failed = |why: String| format!("{} could not be deleted. {why}", dir.display());
+    let failed = |why: String| {
+        format!(
+            "{} {why}",
+            tf!("{file} could not be deleted.", file = dir.display())
+        )
+    };
     let (held, _) =
         single::open_folder(dir, DIR_SDDL).map_err(|why| failed(format!("({why:?})")))?;
     let real = single::real_path(*held).ok_or_else(|| failed(String::new()))?;
     if !is_about_us(&real) {
-        return Err(failed("It was changed just now.".into()));
+        return Err(failed(t!("It was changed just now.").into()));
     }
     let files = fs::read_dir(&real).map_err(|e| failed(e.to_string()))?;
     // The report itself last: by it the folder is known to be ours the next time.
