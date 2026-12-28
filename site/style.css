@@ -274,6 +274,7 @@ footer nav a:hover { text-decoration: underline; }
 .big-clip:focus { outline: none; }
 /* It lies on the close button of the window in the clip, which has the only title bar. */
 .big-clip button { position: absolute; right: 0; top: 0; z-index: 1; width: 5%; height: 7.1%; display: grid; place-items: center; color: transparent; }
+@media (pointer: coarse) { .big-clip button { min-width: 44px; min-height: 44px; } }
 .big-clip button:hover { background: #c42b1c; color: #fff; }
 .big-clip button:focus-visible { outline-offset: -4px; }
 .big-clip .ic { width: 42%; height: auto; }
@@ -323,27 +324,24 @@ footer nav a:hover { text-decoration: underline; }
   .taskbar nav { gap: 0; }
   .taskbar .get { margin-left: 6px; padding: 0 14px; }
   .wide-only, .maybe { display: none; }
-  .app-window { max-width: none; aspect-ratio: auto; height: min(174vw, 84svh); margin: 28px calc(var(--side) * -1) 0; border-radius: 0; }
+  .app-window { aspect-ratio: auto; height: min(150vw, 100svh - var(--task) - 72px); margin: 28px calc(8px - var(--side)) 0; }
   .tray { gap: 0; }
   .card.slim { grid-column: 1 / -1; }
   .intro .two { width: 100%; }
   .two .large { flex: 1 1 100%; min-width: 0; height: 54px; }
-  /* The window goes on past the edge of the screen, and is slowly moved along. Smaller, nothing in it could be read. */
-  .stage { width: auto; margin-left: var(--side); }
-  .step .clip { width: calc(100% + var(--side)); }
-  .stage .clip, .step .clip { border-radius: var(--round) 0 0 var(--round); }
-  .stage video, .step video, .card.wide .view video, .card.full .view video { --long: 200vw; width: var(--long); max-width: none; margin-bottom: 0; animation: along 18s ease-in-out infinite alternate; animation-play-state: paused; }
-  video.seen { animation-play-state: running !important; }
-  .card.wide .view, .card.full .view, .card.flip .view { order: 2; width: auto; margin: auto 0 0 20px; border-radius: var(--round) 0 0 0; max-height: 104vw; }
-  @keyframes along { 0%, 38% { transform: none; } 62%, 100% { transform: translateX(calc(100vw - 100% - var(--side))); } }
-  .big-clip { width: 100vw; max-width: 100vw; overflow-x: auto; }
-  .big-clip button { position: sticky; left: calc(100vw - 50px); width: 48px; height: 40px; margin-bottom: -40px; background: #101a30; color: #e6e9f2; }
-  .big-clip .ic { width: 20px; }
-  .big-clip video { width: auto; max-width: none; height: 62svh; max-height: none; }
+  /* Every window is there as a whole. */
+  .card .view, .card.full .view, .card.flip .view { order: 2; width: auto; margin: auto 14px 14px; border-radius: var(--round); }
+  .card.wide .view video, .card.full .view video { margin-bottom: 0; }
+  .card.slim .view video { aspect-ratio: auto; }
   .index summary { padding: 10px 14px; gap: 14px; }
   .index ul { padding: 18px 16px 24px 50px; }
   .settings li { padding: 12px 14px; gap: 14px; }
   footer nav { grid-template-columns: 1fr 1fr; }
+}
+/* On an upright phone a large clip lies on its side: turn the phone, and it fills the screen. */
+@media (max-width: 640px) and (orientation: portrait) {
+  .big-clip { inset: 50% auto auto 50%; margin: 0; translate: -50% -50%; rotate: 90deg; width: min(96svh, 94vw * 960 / 620); }
+  .big-clip video { width: 100%; max-width: none; max-height: none; }
 }
 @media (max-width: 380px) {
   .app { width: 40px; }
