@@ -2421,1628 +2421,1628 @@ en: Windows made these files when a program with our name crashed. They belong t
 de: Windows hat diese Dateien erstellt, als ein Programm mit unserem Namen abgestürzt ist. Sie gehören einem anderen Benutzer oder geben nicht an, welches Programm es war, deshalb wurden sie nicht gelöscht:
 
 en: Apps are still disabled or blocked.
-de:
+de: Es sind noch Apps deaktiviert oder gesperrt.
 
 en: The scheduled task could not be removed.
-de:
+de: Die geplante Aufgabe konnte nicht entfernt werden.
 
 en: Windows Task Manager is still replaced.
-de:
+de: Der Windows-Task-Manager ist noch ersetzt.
 
 en: {what} was not removed.
-de:
+de: {what} wurde nicht entfernt.
 
 en: Another program is using it. Close that program.
-de:
+de: Ein anderes Programm verwendet es. Schließen Sie dieses Programm.
 
 en: The registry key {key} could not be deleted.
-de:
+de: Der Registrierungsschlüssel {key} konnte nicht gelöscht werden.
 
 en: The entry in Installed apps could not be removed.
-de:
+de: Der Eintrag unter "Installierte Apps" konnte nicht entfernt werden.
 
 en: The folder {folder} stays, because other files are in it.
-de:
+de: Der Ordner {folder} bleibt, weil andere Dateien darin sind.
 
 en: Windows did not say where it is.
-de:
+de: Windows hat nicht angegeben, wo er ist.
 
 en: A running copy of Task Control does not close. End it and try again.
-de:
+de: Eine laufende Kopie von Task Control wird nicht geschlossen. Beenden Sie sie und versuchen Sie es erneut.
 
 en: {file} could not be deleted.
-de:
+de: {file} konnte nicht gelöscht werden.
 
 en: {file} could not be replaced.
-de:
+de: {file} konnte nicht ersetzt werden.
 
 en: Windows refused our rights.
-de:
+de: Windows hat unsere Rechte abgelehnt.
 
 en: Task Control is being installed or removed already.
-de:
+de: Task Control wird bereits installiert oder entfernt.
 
 [src/setup/leftovers.rs]
 
 en: History and settings
-de:
+de: Verlauf und Einstellungen
 
 en: Memory dumps
-de:
+de: Speicherabbilder
 
 en: Temporary files
-de:
+de: Temporäre Dateien
 
 en: The replacement of Windows Task Manager
-de:
+de: Das Ersetzen des Windows-Task-Managers
 
 en: The rule for {path}
-de:
+de: Die Regel für {path}
 
 en: The scheduled task {name}
-de:
+de: Die geplante Aufgabe {name}
 
 en: Crash reports of Windows
-de:
+de: Absturzberichte von Windows
 
 en: The entry in Installed apps
-de:
+de: Der Eintrag unter "Installierte Apps"
 
 en: The driver for the CPU temperature
-de:
+de: Der Treiber für die CPU-Temperatur
 
 en: {file} could not be read.
-de:
+de: {file} konnte nicht gelesen werden.
 
 en: {file} is not from Task Control
-de:
+de: {file} ist nicht von Task Control
 
 en: there is no history in it
-de:
+de: darin ist kein Verlauf
 
 en: it could not be read ({why})
-de:
+de: konnte nicht gelesen werden ({why})
 
 en: The history in {folder} was not deleted, because its drive is missing. Delete that folder yourself.
-de:
+de: Der Verlauf in {folder} wurde nicht gelöscht, weil sein Laufwerk fehlt. Löschen Sie diesen Ordner selbst.
 
 en: The history was not deleted. The folder {folder} is a link or has other rights ({why}). Look into it and delete what you do not need.
-de:
+de: Der Verlauf wurde nicht gelöscht. Der Ordner {folder} ist eine Verknüpfung oder hat andere Rechte ({why}). Sehen Sie nach und löschen Sie, was Sie nicht brauchen.
 
 en: Windows did not say where the history is.
-de:
+de: Windows hat nicht angegeben, wo der Verlauf ist.
 
 en: The old data in {folder} was not deleted: the folder is a link or has other rights ({why}).
-de:
+de: Die alten Daten in {folder} wurden nicht gelöscht: Der Ordner ist eine Verknüpfung oder hat andere Rechte ({why}).
 
 en: Windows did not say where the old data is.
-de:
+de: Windows hat nicht angegeben, wo die alten Daten sind.
 
 en: It is in use.
-de:
+de: Wird verwendet.
 
 en: It was changed just now.
-de:
+de: Wurde gerade geändert.
 
 [src/setup/task.rs]
 
 en: Windows did not keep the rights of the task.
-de:
+de: Windows hat die Rechte der Aufgabe nicht behalten.
 
 en: The scheduled task "{name}" was not made by Task Control. Delete it in Task Scheduler and try again.
-de:
+de: Die geplante Aufgabe "{name}" wurde nicht von Task Control erstellt. Löschen Sie sie in der Aufgabenplanung und versuchen Sie es erneut.
 
 [src/setup/taskmgr.rs]
 
 en: Antivirus programs may report this setting. The shortcut of Task Control works without it.
-de:
+de: Antivirenprogramme melden diese Einstellung möglicherweise. Die Tastenkombination von Task Control funktioniert auch ohne sie.
 
 en: Task Control opens in place of Task Manager while it runs.
-de:
+de: Task Control wird anstelle des Task-Managers geöffnet, solange es läuft.
 
 en: Install Task Control to use this.
-de:
+de: Installieren Sie Task Control, um dies zu verwenden.
 
 en: Another program has changed how Task Manager opens. Task Control leaves that as it is.
-de:
+de: Ein anderes Programm hat geändert, wie der Task-Manager geöffnet wird. Task Control lässt das so.
 
 en: Another program has changed how Task Manager opens
-de:
+de: Ein anderes Programm hat geändert, wie der Task-Manager geöffnet wird
 
 en: Windows did not keep the setting
-de:
+de: Windows hat die Einstellung nicht behalten
 
 en: Task Manager
-de:
+de: Task-Manager
 
 en: Task Control does not open in place of Task Manager.
-de:
+de: Task Control wird nicht anstelle des Task-Managers geöffnet.
 
 en: Another program switched off "Replace Task Manager". You can switch it on again in Settings.
-de:
+de: Ein anderes Programm hat "Task-Manager ersetzen" ausgeschaltet. Sie können es in den Einstellungen wieder einschalten.
 
 en: Windows Task Manager could not be opened.
-de:
+de: Der Windows-Task-Manager konnte nicht geöffnet werden.
 
 en: If it never opens, open this file to get it back:
-de:
+de: Falls er nie geöffnet wird, öffnen Sie diese Datei, um ihn zurückzuholen:
 
 [src/single.rs]
 
 en: {folder} is not a folder of Task Control.
-de:
+de: {folder} ist kein Ordner von Task Control.
 
 en: {path} could not be opened. {why}
-de:
+de: {path} konnte nicht geöffnet werden. {why}
 
 en: {path} is a link to another place. Delete it and try again.
-de:
+de: {path} ist eine Verknüpfung zu einem anderen Ort. Löschen Sie sie und versuchen Sie es erneut.
 
 en: {path} could not be read. {why}
-de:
+de: {path} konnte nicht gelesen werden. {why}
 
 en: Another program is using {path}. Close it and try again.
-de:
+de: Ein anderes Programm verwendet {path}. Schließen Sie es und versuchen Sie es erneut.
 
 en: The rights of {path} could not be set. {why}
-de:
+de: Die Rechte von {path} konnten nicht festgelegt werden. {why}
 
 [src/stutter.rs]
 
 en: This part of Windows handles power and temperature. The cause may be the BIOS of the PC.
-de:
+de: Dieser Teil von Windows regelt Strom und Temperatur. Die Ursache kann das BIOS des PCs sein.
 
 en: This is Windows itself. The cause may be a driver it worked for.
-de:
+de: Das ist Windows selbst. Die Ursache kann ein Treiber sein, für den es gearbeitet hat.
 
 en: This part of Windows handles disks. The cause may be the driver of a disk or its controller.
-de:
+de: Dieser Teil von Windows verwaltet Datenträger. Die Ursache kann der Treiber eines Datenträgers oder seines Controllers sein.
 
 en: This part of Windows handles disks. The cause may be a disk or its cable.
-de:
+de: Dieser Teil von Windows verwaltet Datenträger. Die Ursache kann ein Datenträger oder sein Kabel sein.
 
 en: This part of Windows handles disks. The cause may be a disk.
-de:
+de: Dieser Teil von Windows verwaltet Datenträger. Die Ursache kann ein Datenträger sein.
 
 en: Many drivers work through this part of Windows. The cause may be one of them.
-de:
+de: Viele Treiber arbeiten über diesen Teil von Windows. Die Ursache kann einer von ihnen sein.
 
 en: This part of Windows handles graphics. The cause may be the driver of the graphics card.
-de:
+de: Dieser Teil von Windows ist für die Grafik zuständig. Die Ursache kann der Treiber der Grafikkarte sein.
 
 en: This part of Windows handles sound. The cause may be the driver of a sound device.
-de:
+de: Dieser Teil von Windows ist für den Ton zuständig. Die Ursache kann der Treiber eines Audiogeräts sein.
 
 en: This part of Windows handles the network. The cause may be the driver of the network adapter.
-de:
+de: Dieser Teil von Windows ist für das Netzwerk zuständig. Die Ursache kann der Treiber des Netzwerkadapters sein.
 
 en: This part of Windows handles USB. The cause may be a USB device or its driver.
-de:
+de: Dieser Teil von Windows ist für USB zuständig. Die Ursache kann ein USB-Gerät oder dessen Treiber sein.
 
 en: A driver that could not be named
-de:
+de: Ein Treiber, der nicht benannt werden konnte
 
 en: {driver}: once, up to {time}
-de:
+de: {driver}: einmal, bis zu {time}
 
 en: {driver}: {n} times, up to {time}
-de:
+de: {driver}: {n}-mal, bis zu {time}
 
 en: No driver held up the PC in these {secs} seconds.
-de:
+de: Kein Treiber hat den PC in diesen {secs} Sekunden aufgehalten.
 
 en: No driver was seen holding up the PC, but some moments are missing.
-de:
+de: Es wurde kein Treiber gesehen, der den PC aufhielt, aber einige Momente fehlen.
 
 en: The longest turn of a driver took {time}. It is felt from about 1 ms on. If the PC stutters at other times, check again while it does.
-de:
+de: Der längste Durchgang eines Treibers dauerte {time}. Spürbar ist das ab etwa 1 ms. Wenn der PC zu anderen Zeiten ruckelt, prüfen Sie erneut, während er ruckelt.
 
 en: That is rare, so it need not be what you notice. Check again while it stutters.
-de:
+de: Das ist selten, also muss es nicht das sein, was Sie bemerken. Prüfen Sie erneut, während es ruckelt.
 
 en: Some moments are missing: there was too much to count.
-de:
+de: Einige Momente fehlen: Es gab zu viel zu zählen.
 
 en: The check could not start. {why}
-de:
+de: Die Prüfung konnte nicht starten. {why}
 
 en: Another program ended the check.
-de:
+de: Ein anderes Programm hat die Prüfung beendet.
 
 en: The PC was asleep or stood still during the check.
-de:
+de: Der PC war während der Prüfung im Energiesparmodus oder stand still.
 
 en: Windows reported nothing about its drivers.
-de:
+de: Windows hat nichts über seine Treiber gemeldet.
 
 en: Too many programs measure Windows at the same time. Close one of them. These run now: {names}.
-de:
+de: Zu viele Programme messen Windows gleichzeitig. Schließen Sie eines davon. Diese laufen gerade: {names}.
 
 [src/system/disks.rs]
 
 en: Problem with {drive}
-de:
+de: Problem mit {drive}
 
 en: It expects to fail soon.
-de:
+de: Es wird voraussichtlich bald ausfallen.
 
 en: It no longer accepts changes.
-de:
+de: Es nimmt keine Änderungen mehr an.
 
 en: It is no longer reliable.
-de:
+de: Es ist nicht mehr zuverlässig.
 
 en: Its spare memory is almost used up.
-de:
+de: Sein Reservespeicher ist fast aufgebraucht.
 
 en: Its protection against power loss has failed.
-de:
+de: Sein Schutz vor Stromausfall ist ausgefallen.
 
 en: Its errors went up from {old} to {now}.
-de:
+de: Seine Fehler sind von {old} auf {now} gestiegen.
 
 en: Copy your important files to another drive now.
-de:
+de: Kopieren Sie jetzt Ihre wichtigen Dateien auf ein anderes Laufwerk.
 
 [src/system/locks.rs]
 
 en: This is on another PC or a network drive. Task Control can only check drives of this PC.
-de:
+de: Das liegt auf einem anderen PC oder einem Netzlaufwerk. Task Control kann nur Laufwerke dieses PCs prüfen.
 
 en: It can still be in use: Windows itself, drivers such as a virus scanner, other PCs, WSL and virtual machines are not shown here.
-de:
+de: Es kann trotzdem verwendet werden: Windows selbst, Treiber wie ein Virenscanner, andere PCs, WSL und virtuelle Computer werden hier nicht angezeigt.
 
 en: No program was found that has it open.
-de:
+de: Kein Programm gefunden, das es geöffnet hat.
 
 en: {n} program has it open.
-de:
+de: {n} Programm hat es geöffnet.
 
 en: {n} programs have it open.
-de:
+de: {n} Programme haben es geöffnet.
 
 en: Only {n} files were checked: there are too many, or some could not be read.
-de:
+de: Nur {n} Dateien wurden geprüft: Es sind zu viele, oder einige konnten nicht gelesen werden.
 
 en: This file or folder does not exist.
-de:
+de: Diese Datei oder dieser Ordner ist nicht vorhanden.
 
 en: Windows does not let Task Control look at this file or folder.
-de:
+de: Windows lässt Task Control diese Datei oder diesen Ordner nicht ansehen.
 
 en: There is no disk in this drive.
-de:
+de: In diesem Laufwerk ist kein Datenträger.
 
 en: This drive is locked. Unlock it first.
-de:
+de: Dieses Laufwerk ist gesperrt. Entsperren Sie es zuerst.
 
 en: Windows could not look at it: {why}
-de:
+de: Windows konnte es nicht ansehen: {why}
 
 en: Type the whole path, such as C:\\Folder\\File.txt.
-de:
+de: Geben Sie den ganzen Pfad ein, z. B. C:\\Ordner\\Datei.txt.
 
 en: This is not a file or folder.
-de:
+de: Das ist keine Datei und kein Ordner.
 
 en: Windows has no room for another thread. Try again.
-de:
+de: Windows hat keinen Platz für einen weiteren Thread. Versuchen Sie es erneut.
 
 en: This drive does not answer. Try again later.
-de:
+de: Dieses Laufwerk antwortet nicht. Versuchen Sie es später erneut.
 
 en: Choose a folder
-de:
+de: Ordner auswählen
 
 en: Choose a file
-de:
+de: Datei auswählen
 
 [src/system/pagefile.rs]
 
 en: Windows decides
-de:
+de: Windows entscheidet
 
 en: No page file
-de:
+de: Keine Auslagerungsdatei
 
 en: {drive}: Windows chooses
-de:
+de: {drive}: Windows wählt
 
 en: {drive}: {min} to {max} GB
-de:
+de: {drive}: {min} bis {max} GB
 
 en: Windows did not answer: {why}
-de:
+de: Windows hat nicht geantwortet: {why}
 
 en: Windows did not say when it started.
-de:
+de: Windows hat nicht angegeben, wann es gestartet wurde.
 
 en: Locked by BitLocker. Unlock it first.
-de:
+de: Von BitLocker gesperrt. Entsperren Sie es zuerst.
 
 en: Cannot be read now.
-de:
+de: Kann gerade nicht gelesen werden.
 
 en: Not possible: it is formatted as {system}, not NTFS.
-de:
+de: Nicht möglich: ist als {system} formatiert, nicht als NTFS.
 
 en: Not possible: it can only be read.
-de:
+de: Nicht möglich: kann nur gelesen werden.
 
 en: Not possible: it can be unplugged.
-de:
+de: Nicht möglich: kann abgezogen werden.
 
 en: Not possible: it is a file that Windows opens later.
-de:
+de: Nicht möglich: ist eine Datei, die Windows später öffnet.
 
 en: This drive is gone.
-de:
+de: Dieses Laufwerk ist weg.
 
 en: How much is free is not known.
-de:
+de: Wie viel frei ist, ist nicht bekannt.
 
 en: There is room for {most} GB at most. 1 GB has to stay free.
-de:
+de: Es ist höchstens Platz für {most} GB. 1 GB muss frei bleiben.
 
 en: The least is {least} GB.
-de:
+de: Mindestens sind {least} GB.
 
 en: The second number has to be at least as large as the first.
-de:
+de: Die zweite Zahl muss mindestens so groß sein wie die erste.
 
 en: The most on this PC is {most} GB.
-de:
+de: Höchstens {most} GB auf diesem PC.
 
 en: Without a page file, programs can crash when the memory is full.
-de:
+de: Ohne Auslagerungsdatei können Programme abstürzen, wenn der Arbeitsspeicher voll ist.
 
 en: {drive}: is a hard disk. It is much slower than an SSD, and so is the PC when its memory is full.
-de:
+de: {drive}: ist eine Festplatte. Sie ist viel langsamer als eine SSD, und der PC ist es auch, wenn sein Arbeitsspeicher voll ist.
 
 en: {drive}: has little free space, so the page file may stay too small.
-de:
+de: {drive}: hat wenig freien Speicherplatz, daher kann die Auslagerungsdatei zu klein bleiben.
 
 en: Without a page file on the Windows drive ({drive}:), Windows may not be able to save a report after a blue screen.
-de:
+de: Ohne Auslagerungsdatei auf dem Windows-Laufwerk ({drive}:) kann Windows nach einem Bluescreen möglicherweise keinen Bericht speichern.
 
 en: The setting cannot be read: {why}
-de:
+de: Die Einstellung kann nicht gelesen werden: {why}
 
 en: Something else has changed the setting in the meantime. Nothing was saved: look at it again.
-de:
+de: Die Einstellung wurde inzwischen von etwas anderem geändert. Nichts wurde gespeichert: Sehen Sie noch einmal nach.
 
 en: Windows did not allow it. Nothing was changed.
-de:
+de: Windows hat es nicht zugelassen. Nichts wurde geändert.
 
 en: Nothing was changed: {why}
-de:
+de: Nichts wurde geändert: {why}
 
 en: Windows did not keep the new setting. Another program may watch over it.
-de:
+de: Windows hat die neue Einstellung nicht behalten. Vielleicht wacht ein anderes Programm darüber.
 
 [src/system/services.rs]
 
 en: Windows cannot run without it
-de:
+de: Ohne diesen Dienst läuft Windows nicht
 
 en: Nobody can sign in without it
-de:
+de: Ohne ihn kann sich niemand anmelden
 
 en: Windows cannot check or install updates without it
-de:
+de: Ohne ihn kann Windows keine Updates suchen oder installieren
 
 en: The firewall is off without it
-de:
+de: Ohne ihn ist die Firewall aus
 
 en: It protects this PC from harmful programs
-de:
+de: Schützt diesen PC vor schädlichen Programmen
 
 en: Windows protects it from being stopped
-de:
+de: Windows schützt ihn davor, beendet zu werden
 
 en: Stopping a driver can crash Windows
-de:
+de: Das Beenden eines Treibers kann Windows zum Absturz bringen
 
 en: The network and the internet may stop working
-de:
+de: Netzwerk und Internet funktionieren möglicherweise nicht mehr
 
 en: Shared folders and printers in your network may stop working
-de:
+de: Freigegebene Ordner und Drucker im Netzwerk funktionieren möglicherweise nicht mehr
 
 en: There is no sound without it
-de:
+de: Ohne ihn gibt es keinen Ton
 
 en: Windows may look different or get slower
-de:
+de: Windows sieht möglicherweise anders aus oder wird langsamer
 
 en: Windows does not download updates while it is stopped
-de:
+de: Windows lädt keine Updates herunter, solange er beendet ist
 
 en: It belongs to a device, which may stop working
-de:
+de: Gehört zu einem Gerät, das möglicherweise nicht mehr funktioniert
 
 en: It is part of Windows, and something in Windows may stop working
-de:
+de: Ist Teil von Windows, und etwas in Windows funktioniert möglicherweise nicht mehr
 
 en: Its file is in the Windows folder, so Windows may need it
-de:
+de: Seine Datei liegt im Windows-Ordner, also braucht Windows ihn vielleicht
 
 en: Windows does not say which file it runs
-de:
+de: Windows gibt nicht an, welche Datei er ausführt
 
 en: It has the name of a part of Windows but is not one
-de:
+de: Trägt den Namen eines Teils von Windows, ist aber keiner
 
 en: Many programs get facts about this PC from it
-de:
+de: Viele Programme erfahren durch ihn Angaben zu diesem PC
 
 en: Programs cannot ask for administrator rights without it
-de:
+de: Ohne ihn können Programme keine Administratorrechte anfordern
 
 en: No notifications arrive without it
-de:
+de: Ohne ihn kommen keine Benachrichtigungen an
 
 en: Remote Desktop ends, also if you are using it right now
-de:
+de: Remotedesktop endet, auch wenn Sie ihn gerade verwenden
 
 en: Nothing can be printed without it
-de:
+de: Ohne ihn kann nichts gedruckt werden
 
 en: Backups and restore points fail without it
-de:
+de: Ohne ihn schlagen Sicherungen und Wiederherstellungspunkte fehl
 
 en: {name} is a driver. Windows starts drivers itself
-de:
+de: {name} ist ein Treiber. Windows startet Treiber selbst
 
 en: {name} is still stopping. Try again later
-de:
+de: {name} wird noch beendet. Versuchen Sie es später erneut
 
 en: {name} is disabled, so Windows does not start it. You can change that in the Services window of Windows
-de:
+de: {name} ist deaktiviert, daher startet Windows ihn nicht. Das können Sie im Fenster "Dienste" von Windows ändern
 
 en: {name} did not start: {why}
-de:
+de: {name} wurde nicht gestartet: {why}
 
 en: {name} started and ended by itself. Some services do that when there is nothing to do
-de:
+de: {name} wurde gestartet und hat sich selbst beendet. Manche Dienste tun das, wenn es nichts zu tun gibt
 
 en: {name} started and ended with error {error}
-de:
+de: {name} wurde gestartet und mit Fehler {error} beendet
 
 en: {name} is still starting. Look again later
-de:
+de: {name} startet noch. Sehen Sie später noch einmal nach
 
 en: Already stopped: {names}
-de:
+de: Bereits beendet: {names}
 
 en: It is still running
-de:
+de: Wird noch ausgeführt
 
 en: It does not accept being stopped now
-de:
+de: Kann derzeit nicht beendet werden
 
 en: {name} cannot be stopped. {why}
-de:
+de: {name} kann nicht beendet werden. {why}
 
 en: {name} cannot be stopped, because {other} needs it and cannot be stopped. {why}
-de:
+de: {name} kann nicht beendet werden, weil {other} ihn benötigt und nicht beendet werden kann. {why}
 
 en: These services need {name} and have to stop first: {names}
-de:
+de: Diese Dienste benötigen {name} und müssen zuerst beendet werden: {names}
 
 en: {name} did not stop: {why}
-de:
+de: {name} wurde nicht beendet: {why}
 
 en: There was no time left to stop {name}
-de:
+de: Es blieb keine Zeit mehr, um {name} zu beenden
 
 en: {name} is still stopping. Look again later
-de:
+de: {name} wird noch beendet. Sehen Sie später noch einmal nach
 
 en: {name} is still being started or stopped
-de:
+de: {name} wird noch gestartet oder beendet
 
 en: Windows has no memory left for this
-de:
+de: Windows hat dafür keinen Arbeitsspeicher mehr
 
 en: {name} has not answered yet. Look again later
-de:
+de: {name} hat noch nicht geantwortet. Sehen Sie später noch einmal nach
 
 en: {name} is gone
-de:
+de: {name} ist weg
 
 en: Windows does not allow it
-de:
+de: Windows lässt das nicht zu
 
 en: It is gone
-de:
+de: Ist weg
 
 en: It, or a service it needs, is disabled
-de:
+de: Er oder ein benötigter Dienst ist deaktiviert
 
 en: A service it needs did not start
-de:
+de: Ein benötigter Dienst wurde nicht gestartet
 
 en: The account it runs as cannot sign in
-de:
+de: Das Konto, unter dem er läuft, kann sich nicht anmelden
 
 en: It did not answer in time
-de:
+de: Hat nicht rechtzeitig geantwortet
 
 en: Its file is missing
-de:
+de: Seine Datei fehlt
 
 en: Unnamed
-de:
+de: Unbenannt
 
 [src/system/startup.rs]
 
 en: Windows' on/off record of this entry cannot be read
-de:
+de: Der Ein/Aus-Status dieses Eintrags in Windows kann nicht gelesen werden
 
 en: This entry cannot be read
-de:
+de: Dieser Eintrag kann nicht gelesen werden
 
 en: Set by your organization
-de:
+de: Von Ihrer Organisation festgelegt
 
 en: This entry is gone
-de:
+de: Dieser Eintrag ist weg
 
 en: Windows did not keep the change
-de:
+de: Windows hat die Änderung nicht behalten
 
 en: Shows a message or sends one
-de:
+de: Zeigt oder sendet eine Nachricht
 
 [src/ui/actions.rs]
 
 en: The file has changed since your AI looked at it.
-de:
+de: Die Datei hat sich geändert, seit Ihre KI sie angesehen hat.
 
 en: Low
-de:
+de: Niedrig
 
 en: Below normal
-de:
+de: Niedriger als normal
 
 en: Normal
-de:
+de: Normal
 
 en: Above normal
-de:
+de: Höher als normal
 
 en: High
-de:
+de: Hoch
 
 en(verb): End
-de:
+de: Beenden
 
 en: End with everything it started
-de:
+de: Mit allem beenden, was es gestartet hat
 
 en: Suspend
-de:
+de: Anhalten
 
 en: Resume
-de:
+de: Fortsetzen
 
 en: Command line
-de:
+de: Befehlszeile
 
 en: Save memory dump
-de:
+de: Speicherabbild speichern
 
 en: Cancel the memory dump
-de:
+de: Speicherabbild abbrechen
 
 en: Delete file
-de:
+de: Datei löschen
 
 en: Disable
-de:
+de: Deaktivieren
 
 en: Enable
-de:
+de: Aktivieren
 
 en: Block network
-de:
+de: Netzwerk sperren
 
 en: Allow network
-de:
+de: Netzwerk zulassen
 
 en: CPU priority
-de:
+de: CPU-Priorität
 
 en: Efficiency mode
-de:
+de: Effizienzmodus
 
 en: Add a rule…
-de:
+de: Regel hinzufügen…
 
 en: Change the rule…
-de:
+de: Regel ändern…
 
 en: Details
-de:
+de: Details
 
 en: Events
-de:
+de: Ereignisse
 
 en: Restart
-de:
+de: Neu starten
 
 en: Open again
-de:
+de: Neu öffnen
 
 en: End and open again
-de:
+de: Beenden und neu öffnen
 
 en: Storage
-de:
+de: Speicher
 
 en: {name} cannot be ended
-de:
+de: {name} kann nicht beendet werden
 
 en: {name} could not be ended
-de:
+de: {name} konnte nicht beendet werden
 
 en: {name} was only partly ended
-de:
+de: {name} wurde nur teilweise beendet
 
 en: A process of {name} cannot be ended
-de:
+de: Ein Prozess von {name} kann nicht beendet werden
 
 en: A process of {name} could not be ended
-de:
+de: Ein Prozess von {name} konnte nicht beendet werden
 
 en: A process of {name} was only partly ended
-de:
+de: Ein Prozess von {name} wurde nur teilweise beendet
 
 en: A process of {name} and what it started cannot be ended
-de:
+de: Ein Prozess von {name} und das davon Gestartete können nicht beendet werden
 
 en: A process of {name} and what it started could not be ended
-de:
+de: Ein Prozess von {name} und das davon Gestartete konnten nicht beendet werden
 
 en: A process of {name} and what it started was only partly ended
-de:
+de: Ein Prozess von {name} und das davon Gestartete wurden nur teilweise beendet
 
 en: {name} and what it started cannot be ended
-de:
+de: {name} und das davon Gestartete können nicht beendet werden
 
 en: {name} and what it started could not be ended
-de:
+de: {name} und das davon Gestartete konnten nicht beendet werden
 
 en: {name} and what it started was only partly ended
-de:
+de: {name} und das davon Gestartete wurden nur teilweise beendet
 
 en: {name} cannot be suspended
-de:
+de: {name} kann nicht angehalten werden
 
 en: {name} could not be suspended
-de:
+de: {name} konnte nicht angehalten werden
 
 en: {name} was only partly suspended
-de:
+de: {name} wurde nur teilweise angehalten
 
 en: A process of {name} cannot be suspended
-de:
+de: Ein Prozess von {name} kann nicht angehalten werden
 
 en: A process of {name} could not be suspended
-de:
+de: Ein Prozess von {name} konnte nicht angehalten werden
 
 en: A process of {name} was only partly suspended
-de:
+de: Ein Prozess von {name} wurde nur teilweise angehalten
 
 en: {name} cannot be resumed
-de:
+de: {name} kann nicht fortgesetzt werden
 
 en: {name} could not be resumed
-de:
+de: {name} konnte nicht fortgesetzt werden
 
 en: {name} was only partly resumed
-de:
+de: {name} wurde nur teilweise fortgesetzt
 
 en: A process of {name} cannot be resumed
-de:
+de: Ein Prozess von {name} kann nicht fortgesetzt werden
 
 en: A process of {name} could not be resumed
-de:
+de: Ein Prozess von {name} konnte nicht fortgesetzt werden
 
 en: A process of {name} was only partly resumed
-de:
+de: Ein Prozess von {name} wurde nur teilweise fortgesetzt
 
 en: The command line of {name} cannot be read
-de:
+de: Die Befehlszeile von {name} kann nicht gelesen werden
 
 en: The command line of {name} could not be read
-de:
+de: Die Befehlszeile von {name} konnte nicht gelesen werden
 
 en: The command line of {name} was only partly read
-de:
+de: Die Befehlszeile von {name} wurde nur teilweise gelesen
 
 en: The memory of {name} cannot be saved
-de:
+de: Der Speicher von {name} kann nicht gespeichert werden
 
 en: The memory of {name} could not be saved
-de:
+de: Der Speicher von {name} konnte nicht gespeichert werden
 
 en: The memory of {name} was only partly saved
-de:
+de: Der Speicher von {name} wurde nur teilweise gespeichert
 
 en: The memory dump cannot be cancelled
-de:
+de: Das Speicherabbild kann nicht abgebrochen werden
 
 en: The memory dump could not be cancelled
-de:
+de: Das Speicherabbild konnte nicht abgebrochen werden
 
 en: The memory dump was only partly cancelled
-de:
+de: Das Speicherabbild wurde nur teilweise abgebrochen
 
 en: The memory dump cannot be deleted
-de:
+de: Das Speicherabbild kann nicht gelöscht werden
 
 en: The memory dump could not be deleted
-de:
+de: Das Speicherabbild konnte nicht gelöscht werden
 
 en: The memory dump was only partly deleted
-de:
+de: Das Speicherabbild wurde nur teilweise gelöscht
 
 en: {name} cannot be disabled
-de:
+de: {name} kann nicht deaktiviert werden
 
 en: {name} could not be disabled
-de:
+de: {name} konnte nicht deaktiviert werden
 
 en: {name} was only partly disabled
-de:
+de: {name} wurde nur teilweise deaktiviert
 
 en: {name} cannot be enabled
-de:
+de: {name} kann nicht aktiviert werden
 
 en: {name} could not be enabled
-de:
+de: {name} konnte nicht aktiviert werden
 
 en: {name} was only partly enabled
-de:
+de: {name} wurde nur teilweise aktiviert
 
 en: The network of {name} cannot be blocked
-de:
+de: Das Netzwerk von {name} kann nicht gesperrt werden
 
 en: The network of {name} could not be blocked
-de:
+de: Das Netzwerk von {name} konnte nicht gesperrt werden
 
 en: The network of {name} was only partly blocked
-de:
+de: Das Netzwerk von {name} wurde nur teilweise gesperrt
 
 en: The network of {name} cannot be allowed
-de:
+de: Das Netzwerk von {name} kann nicht zugelassen werden
 
 en: The network of {name} could not be allowed
-de:
+de: Das Netzwerk von {name} konnte nicht zugelassen werden
 
 en: The network of {name} was only partly allowed
-de:
+de: Das Netzwerk von {name} wurde nur teilweise zugelassen
 
 en: The priority of {name} cannot be changed
-de:
+de: Die Priorität von {name} kann nicht geändert werden
 
 en: The priority of {name} could not be changed
-de:
+de: Die Priorität von {name} konnte nicht geändert werden
 
 en: The priority of {name} was only partly changed
-de:
+de: Die Priorität von {name} wurde nur teilweise geändert
 
 en: The rule for {name} cannot be changed
-de:
+de: Die Regel für {name} kann nicht geändert werden
 
 en: The rule for {name} could not be changed
-de:
+de: Die Regel für {name} konnte nicht geändert werden
 
 en: The rule for {name} was only partly changed
-de:
+de: Die Regel für {name} wurde nur teilweise geändert
 
 en: Efficiency mode of {name} cannot be turned on
-de:
+de: Der Effizienzmodus von {name} kann nicht eingeschaltet werden
 
 en: Efficiency mode of {name} could not be turned on
-de:
+de: Der Effizienzmodus von {name} konnte nicht eingeschaltet werden
 
 en: Efficiency mode of {name} was only partly turned on
-de:
+de: Der Effizienzmodus von {name} wurde nur teilweise eingeschaltet
 
 en: Efficiency mode of {name} cannot be turned off
-de:
+de: Der Effizienzmodus von {name} kann nicht ausgeschaltet werden
 
 en: Efficiency mode of {name} could not be turned off
-de:
+de: Der Effizienzmodus von {name} konnte nicht ausgeschaltet werden
 
 en: Efficiency mode of {name} was only partly turned off
-de:
+de: Der Effizienzmodus von {name} wurde nur teilweise ausgeschaltet
 
 en: {name} cannot be opened
-de:
+de: {name} kann nicht geöffnet werden
 
 en: {name} could not be opened
-de:
+de: {name} konnte nicht geöffnet werden
 
 en: {name} was only partly opened
-de:
+de: {name} wurde nur teilweise geöffnet
 
 en: The page of Windows about storage cannot be opened
-de:
+de: Die Windows-Seite zum Speicher kann nicht geöffnet werden
 
 en: The page of Windows about storage could not be opened
-de:
+de: Die Windows-Seite zum Speicher konnte nicht geöffnet werden
 
 en: The page of Windows about storage was only partly opened
-de:
+de: Die Windows-Seite zum Speicher wurde nur teilweise geöffnet
 
 en: Explorer cannot be restarted
-de:
+de: Der Explorer kann nicht neu gestartet werden
 
 en: Explorer could not be restarted
-de:
+de: Der Explorer konnte nicht neu gestartet werden
 
 en: Explorer was only partly restarted
-de:
+de: Der Explorer wurde nur teilweise neu gestartet
 
 en: {name} cannot be restarted
-de:
+de: {name} kann nicht neu gestartet werden
 
 en: {name} could not be restarted
-de:
+de: {name} konnte nicht neu gestartet werden
 
 en: {name} was only partly restarted
-de:
+de: {name} wurde nur teilweise neu gestartet
 
 en: Its file is not known
-de:
+de: Die Datei ist nicht bekannt
 
 en: It is running
-de:
+de: Wird ausgeführt
 
 en: There is no such page
-de:
+de: Diese Seite gibt es nicht
 
 en: This process has ended already
-de:
+de: Dieser Prozess wurde bereits beendet
 
 en: {n} process will be ended.
-de:
+de: {n} Prozess wird beendet.
 
 en: {n} processes will be ended.
-de:
+de: {n} Prozesse werden beendet.
 
 en: Work that is not saved is lost.
-de:
+de: Nicht gespeicherte Arbeit geht verloren.
 
 en: Protected and left alone: {list}.
-de:
+de: Geschützt und in Ruhe gelassen: {list}.
 
 en: End {name}?
-de:
+de: {name} beenden?
 
 en: End {name} and open it again?
-de:
+de: {name} beenden und neu öffnen?
 
 en: Process {pid} will be ended.
-de:
+de: Prozess {pid} wird beendet.
 
 en: End one process of {name}?
-de:
+de: Einen Prozess von {name} beenden?
 
 en: End {name} and {n} process it started?
-de:
+de: {name} und {n} davon gestarteten Prozess beenden?
 
 en: End {name} and {n} processes it started?
-de:
+de: {name} und {n} davon gestartete Prozesse beenden?
 
 en: Process {pid} of {name} will be ended.
-de:
+de: Prozess {pid} von {name} wird beendet.
 
 en: Process {pid} of {name} will be ended, with what it started: {list}.
-de:
+de: Prozess {pid} von {name} wird beendet, mit allem, was er gestartet hat: {list}.
 
 en: End {n} program that {name} started?
-de:
+de: {n} Programm beenden, das {name} gestartet hat?
 
 en: End {n} programs that {name} started?
-de:
+de: {n} Programme beenden, die {name} gestartet hat?
 
 en: End {name} and {n} program it started?
-de:
+de: {name} und {n} davon gestartetes Programm beenden?
 
 en: End {name} and {n} programs it started?
-de:
+de: {name} und {n} davon gestartete Programme beenden?
 
 en: {name} itself has ended.
-de:
+de: {name} selbst wurde beendet.
 
 en: {name} itself has ended. It started: {list}.
-de:
+de: {name} selbst wurde beendet. Es hat gestartet: {list}.
 
 en: {n} process of {name} will be ended, with what it started: {list}.
-de:
+de: {n} Prozess von {name} wird beendet, mit allem, was er gestartet hat: {list}.
 
 en: {n} processes of {name} will be ended, with what it started: {list}.
-de:
+de: {n} Prozesse von {name} werden beendet, mit allem, was sie gestartet haben: {list}.
 
 en: What another program has started of it goes on.
-de:
+de: Was ein anderes Programm davon gestartet hat, läuft weiter.
 
 en: It cannot start until you enable it again.
-de:
+de: Kann erst wieder starten, wenn Sie es wieder aktivieren.
 
 en: {n} process will be ended now.
-de:
+de: {n} Prozess wird jetzt beendet.
 
 en: {n} processes will be ended now.
-de:
+de: {n} Prozesse werden jetzt beendet.
 
 en: If Windows starts it anyway, it is ended at once.
-de:
+de: Falls Windows es trotzdem startet, wird es sofort beendet.
 
 en: Disable {name}?
-de:
+de: {name} deaktivieren?
 
 en: Block the network of {name}?
-de:
+de: Netzwerk von {name} sperren?
 
 en: It cannot use the network until you allow it again.
-de:
+de: Kann das Netzwerk nicht nutzen, bis Sie es wieder zulassen.
 
 en: Its file is not known. Its name is\n{path}
-de:
+de: Die Datei ist nicht bekannt. Der Name ist\n{path}
 
 en: This is part of Windows. Without it, Windows may not work as it should.\n{path}
-de:
+de: Das gehört zu Windows. Ohne das funktioniert Windows möglicherweise nicht richtig.\n{path}
 
 en: Its signature has not been checked yet. Its file is\n{path}
-de:
+de: Die Signatur wurde noch nicht geprüft. Die Datei ist\n{path}
 
 en: It has no valid signature. Its file is\n{path}
-de:
+de: Hat keine gültige Signatur. Die Datei ist\n{path}
 
 en: Don't ask again
-de:
+de: Nicht mehr fragen
 
 en: Cancel
-de:
+de: Abbrechen
 
 en: End all
-de:
+de: Alle beenden
 
 en: End and open
-de:
+de: Beenden und öffnen
 
 en: {n} more
-de:
+de: {n} weitere
 
 en: {out} and {last}
-de:
+de: {out} und {last}
 
 en: This app is not known
-de:
+de: Diese App ist nicht bekannt
 
 en: Cannot be disabled, blocked or have a rule
-de:
+de: Kann nicht deaktiviert, gesperrt oder mit einer Regel versehen werden
 
 en: Not running
-de:
+de: Wird nicht ausgeführt
 
 en: Only {name}, not what it started
-de:
+de: Nur {name}, nicht das davon Gestartete
 
 en: {name}, ID {id}
-de:
+de: {name}, ID {id}
 
 en: It has started nothing that runs
-de:
+de: Hat nichts gestartet, was läuft
 
 en: Another one is being saved
-de:
+de: Ein anderes wird gerade gespeichert
 
 en: The Delete key ends it too
-de:
+de: Die Taste Entf beendet es ebenfalls
 
 en: Not set
-de:
+de: Nicht festgelegt
 
 en: Only {name}
-de:
+de: Nur {name}
 
 en: Restart Explorer?
-de:
+de: Explorer neu starten?
 
 en: The taskbar and the desktop disappear for a moment. Open folder windows close and do not come back.
-de:
+de: Taskleiste und Desktop verschwinden kurz. Offene Ordnerfenster werden geschlossen und kommen nicht zurück.
 
 en: Another program is using the clipboard. Try again.
-de:
+de: Ein anderes Programm verwendet die Zwischenablage. Versuchen Sie es erneut.
 
 en: It was not copied
-de:
+de: Wurde nicht kopiert
 
 en: Nothing was done
-de:
+de: Nichts wurde getan
 
 en: Task Control cannot do this now. Start it again and try once more.
-de:
+de: Task Control kann das gerade nicht. Starten Sie es neu und versuchen Sie es noch einmal.
 
 en: Close
-de:
+de: Schließen
 
 en: Command line of {name}, ID {id}
-de:
+de: Befehlszeile von {name}, ID {id}
 
 en: Copy takes all of it.
-de:
+de: "Kopieren" übernimmt alles.
 
 en: It was started without one.
-de:
+de: Wurde ohne Befehlszeile gestartet.
 
 en: Copy
-de:
+de: Kopieren
 
 en: Windows does not say how large it gets.
-de:
+de: Windows gibt nicht an, wie groß sie wird.
 
 en: The memory could not be saved
-de:
+de: Der Speicher konnte nicht gespeichert werden
 
 en: The file for process {pid} gets about {needed}. {free} are free. The program stands still until it is saved.
-de:
+de: Die Datei für Prozess {pid} wird etwa {needed} groß. {free} sind frei. Das Programm steht still, bis sie gespeichert ist.
 
 en: The file holds all that the program has in memory, which can include passwords. Only administrators can open it.
-de:
+de: Die Datei enthält alles, was das Programm im Speicher hat, auch Kennwörter können darin sein. Nur Administratoren können sie öffnen.
 
 en: Save the memory of {name}?
-de:
+de: Speicher von {name} speichern?
 
 en: Save
-de:
+de: Speichern
 
 en: Only programs that run as administrator can open it. Delete it when you no longer need it: it can hold passwords.
-de:
+de: Nur Programme, die als Administrator laufen, können sie öffnen. Löschen Sie sie, wenn Sie sie nicht mehr brauchen: Sie kann Kennwörter enthalten.
 
 en: The memory dump is saved
-de:
+de: Das Speicherabbild ist gespeichert
 
 en: Copy path
-de:
+de: Pfad kopieren
 
 en: The app
-de:
+de: Die App
 
 en: It cannot start again, but some of it still runs.
-de:
+de: Sie kann nicht erneut starten, aber Teile davon laufen noch.
 
 en: {name} is disabled, but not ended
-de:
+de: {name} ist deaktiviert, aber nicht beendet
 
 en: {name} was ended, but could not be opened again
-de:
+de: {name} wurde beendet, konnte aber nicht neu geöffnet werden
 
 en(inside a sentence): the app
-de:
+de: die App
 
 en: It worked for {n} process, but not for {bad}.
-de:
+de: Bei {n} Prozess hat es funktioniert, aber nicht bei {bad}.
 
 en: It worked for {n} processes, but not for {bad}.
-de:
+de: Bei {n} Prozessen hat es funktioniert, aber nicht bei {bad}.
 
 en: Process {pid}: {why}
-de:
+de: Prozess {pid}: {why}
 
 en: And {more} more.
-de:
+de: Und {more} weitere.
 
 en: The network is blocked. Connections that are open now may stay open until {name} is started again.
-de:
+de: Das Netzwerk ist gesperrt. Jetzt offene Verbindungen bleiben möglicherweise offen, bis {name} neu gestartet wird.
 
 en: It is not known whether this worked
-de:
+de: Ob das funktioniert hat, ist nicht bekannt
 
 en: The page of Windows could not be opened
-de:
+de: Die Windows-Seite konnte nicht geöffnet werden
 
 en: The memory dump is deleted
-de:
+de: Das Speicherabbild ist gelöscht
 
 en: The memory dump was not deleted
-de:
+de: Das Speicherabbild wurde nicht gelöscht
 
 en: It is not known whether this worked.
-de:
+de: Ob das funktioniert hat, ist nicht bekannt.
 
 en: The entry in Alerts stays as it was.
-de:
+de: Der Eintrag unter "Meldungen" bleibt, wie er war.
 
 [src/ui/ai_panel.rs]
 
 en: AI access does not work: another program uses the name that Task Control needs for it. Task Control keeps trying.
-de:
+de: Der KI-Zugriff funktioniert nicht: Ein anderes Programm verwendet den Namen, den Task Control dafür braucht. Task Control versucht es weiter.
 
 en: AI access is not available: Task Control was started with the password of another account than the one you are signed in with.
-de:
+de: KI-Zugriff nicht verfügbar: Task Control wurde mit dem Kennwort eines anderen Kontos als dem angemeldeten gestartet.
 
 en: AI access does not work: Windows refused it. Task Control keeps trying.
-de:
+de: Der KI-Zugriff funktioniert nicht: Windows hat ihn abgelehnt. Task Control versucht es weiter.
 
 en: Overview of the PC
-de:
+de: Übersicht über den PC
 
 en: List of apps
-de:
+de: Liste der Apps
 
 en: One app
-de:
+de: Eine App
 
 en: What starts with Windows
-de:
+de: Was mit Windows startet
 
 en: Services and drivers
-de:
+de: Dienste und Treiber
 
 en: Open connections
-de:
+de: Offene Verbindungen
 
 en: Its own flags
-de:
+de: Eigene Hinweise
 
 en: Flagged something
-de:
+de: Etwas gemeldet
 
 en: Waited for you
-de:
+de: Auf Sie gewartet
 
 en: Refused
-de:
+de: Abgelehnt
 
 en: Too many at once
-de:
+de: Zu viele gleichzeitig
 
 en: Not answered
-de:
+de: Nicht beantwortet
 
 en: Another AI
-de:
+de: Eine andere KI
 
 en: In Claude Desktop, open Settings, Developer, Edit Config. Put this into the file, save it, and start Claude Desktop again. If the file has an "mcpServers" part already, add only what is inside it.
-de:
+de: Öffnen Sie in Claude Desktop "Settings", "Developer", "Edit Config". Fügen Sie dies in die Datei ein, speichern Sie sie und starten Sie Claude Desktop neu. Hat die Datei bereits einen Teil "mcpServers", fügen Sie nur das hinzu, was darin steht.
 
 en: Run this line once in a terminal.
-de:
+de: Führen Sie diese Zeile einmal in einem Terminal aus.
 
 en: Most AI programs that know MCP take this form. Their help says where it belongs.
-de:
+de: Die meisten KI-Programme, die MCP kennen, verwenden diese Form. Ihre Hilfe sagt, wohin sie gehört.
 
 en: It was not copied: another program is using the clipboard. Try again.
-de:
+de: Wurde nicht kopiert: Ein anderes Programm verwendet die Zwischenablage. Versuchen Sie es erneut.
 
 en: Remove {name}?
-de:
+de: {name} entfernen?
 
 en: It cannot look at this PC any more, and its key stops working. To let it look again you have to add it again.\n\nWhat it has flagged stays in Alerts.
-de:
+de: Sie kann diesen PC dann nicht mehr ansehen, und ihr Schlüssel funktioniert nicht mehr. Damit sie wieder schauen darf, müssen Sie sie erneut hinzufügen.\n\nWas sie gemeldet hat, bleibt unter "Meldungen".
 
 en: Remove
-de:
+de: Entfernen
 
 en: It could not be added. The history file cannot be used now.
-de:
+de: Konnte nicht hinzugefügt werden. Die Verlaufsdatei kann gerade nicht verwendet werden.
 
 en: Has not come yet
-de:
+de: War noch nicht da
 
 en: Waits for your answer
-de:
+de: Wartet auf Ihre Antwort
 
 en: May look
-de:
+de: Darf schauen
 
 en: Not allowed
-de:
+de: Nicht zugelassen
 
 en: Decide
-de:
+de: Entscheiden
 
 en: Signed by {name}
-de:
+de: Signiert von {name}
 
 en: No valid signature
-de:
+de: Keine gültige Signatur
 
 en: Last time: {time}
-de:
+de: Zuletzt: {time}
 
 en: To allow it after all, remove it and add it again.
-de:
+de: Um sie doch zuzulassen, entfernen Sie sie und fügen Sie sie erneut hinzu.
 
 en: Text to copy
-de:
+de: Text zum Kopieren
 
 en: Copied
-de:
+de: Kopiert
 
 en: Done
-de:
+de: Fertig
 
 en: The text has the key for this AI: it is shown only now, and stays out of the clipboard history. Then ask the AI to look at your PC. When it comes for the first time, Alerts asks you whether it may.
-de:
+de: Der Text enthält den Schlüssel für diese KI: Er wird nur jetzt angezeigt und bleibt aus dem Verlauf der Zwischenablage heraus. Bitten Sie dann die KI, Ihren PC anzusehen. Wenn sie zum ersten Mal kommt, fragt "Meldungen" Sie, ob sie darf.
 
 en: This copy of Task Control is not installed. If you install or move it, the path in the text has to be changed too.
-de:
+de: Diese Kopie von Task Control ist nicht installiert. Wenn Sie sie installieren oder verschieben, muss auch der Pfad im Text geändert werden.
 
 en: Something else
-de:
+de: Etwas anderes
 
 en: An AI you removed
-de:
+de: Eine von Ihnen entfernte KI
 
 en: Show less
-de:
+de: Weniger anzeigen
 
 en: Show more
-de:
+de: Mehr anzeigen
 
 en: Claude or another AI can look at this PC through Task Control and flag what seems wrong. It can change nothing here. Only you decide what happens.
-de:
+de: Claude oder eine andere KI kann sich diesen PC über Task Control ansehen und melden, was nicht zu stimmen scheint. Ändern kann sie hier nichts. Nur Sie entscheiden, was passiert.
 
 en: What it can see
-de:
+de: Was sie sehen kann
 
 en: Your apps, who made them, where they lie and what they use. What starts with Windows, services and drivers, events, and open connections with the addresses they lead to. When your hosts file changes: how many lines, and the names of the websites and computers in them.\nNothing else that is in your files, and never your windows or what you type. Your user name is taken out of paths.
-de:
+de: Ihre Apps, wer sie gemacht hat, wo sie liegen und was sie nutzen. Was mit Windows startet, Dienste und Treiber, Ereignisse und offene Verbindungen mit den Adressen, zu denen sie führen. Wenn sich Ihre Hosts-Datei ändert: wie viele Zeilen und die Namen der Websites und Computer darin.\nSonst nichts, was in Ihren Dateien steht, und niemals Ihre Fenster oder was Sie tippen. Ihr Benutzername wird aus Pfaden entfernt.
 
 en: Good to know
-de:
+de: Gut zu wissen
 
 en: What it reads goes to the company that runs the AI.\nAn AI that can use a terminal can still change this PC there. Task Control cannot stop that.
-de:
+de: Was sie liest, geht an die Firma, die die KI betreibt.\nEine KI, die ein Terminal verwenden kann, kann diesen PC dort trotzdem ändern. Task Control kann das nicht verhindern.
 
 en: Let my AI look at this PC
-de:
+de: Meine KI diesen PC ansehen lassen
 
 en: Show it command lines too
-de:
+de: Auch Befehlszeilen zeigen
 
 en: How each program was started. That can hold passwords.
-de:
+de: Wie jedes Programm gestartet wurde. Darin können Kennwörter stehen.
 
 en: Your AIs
-de:
+de: Ihre KIs
 
 en: Add an AI
-de:
+de: KI hinzufügen
 
 en: Add {name}
-de:
+de: {name} hinzufügen
 
 en: You get a short text to put into its settings.
-de:
+de: Sie erhalten einen kurzen Text für ihre Einstellungen.
 
 en: What it asked
-de:
+de: Was sie gefragt hat
 
 en: Which AIs are added cannot be read now: the history file cannot be used.
-de:
+de: Welche KIs hinzugefügt sind, kann gerade nicht gelesen werden: Die Verlaufsdatei kann nicht verwendet werden.
 
 en: Your AI
-de:
+de: Ihre KI
 
 [src/ui/apps.rs]
 
 en: Disabled
-de:
+de: Deaktiviert
 
 en: Network blocked
-de:
+de: Netzwerk gesperrt
 
 en: CPU priority set
-de:
+de: CPU-Priorität festgelegt
 
 en: Has a rule
-de:
+de: Hat eine Regel
 
 en: Network
-de:
+de: Netzwerk
 
 en: Microphone
-de:
+de: Mikrofon
 
 en: Camera
-de:
+de: Kamera
 
 en: Location
-de:
+de: Standort
 
 en: Not checked yet
-de:
+de: Noch nicht geprüft
 
 en: App packages
-de:
+de: App-Pakete
 
 en: Any app
-de:
+de: Jede App
 
 en: Any activity
-de:
+de: Jede Aktivität
 
 en: Expand all
-de:
+de: Alle erweitern
 
 en: All groups are open
-de:
+de: Alle Gruppen sind geöffnet
 
 en: Collapse all
-de:
+de: Alle reduzieren
 
 en: All groups are closed
-de:
+de: Alle Gruppen sind geschlossen
 
 en: Show older apps
-de:
+de: Ältere Apps anzeigen
 
 en: Not seen in the last 30 days
-de:
+de: Seit 30 Tagen nicht gesehen
 
 en: Filter
-de:
+de: Filtern
 
 en: Search
-de:
+de: Suchen
 
 en: Search apps
-de:
+de: Apps suchen
 
 en: No app matches “{query}”
-de:
+de: Keine App passt zu „{query}“
 
 en: Clear search
-de:
+de: Suche löschen
 
 en: No app matches this filter
-de:
+de: Keine App passt zu diesem Filter
 
 en: Show all apps
-de:
+de: Alle Apps anzeigen
 
 en: Waiting for values from Windows
-de:
+de: Warten auf Werte von Windows
 
 en: 1 process
-de:
+de: 1 Prozess
 
 en: {n} processes
-de:
+de: {n} Prozesse
 
 en(state): open
-de:
+de: geöffnet
 
 en: closed
-de:
+de: geschlossen
 
 en: 1 app
-de:
+de: 1 App
 
 en: {n} apps
-de:
+de: {n} Apps
 
 en: Menu of {name}
-de:
+de: Menü von {name}
 
 en: not running
-de:
+de: wird nicht ausgeführt
 
 en: running
-de:
+de: wird ausgeführt
 
 en: running, {n} processes
-de:
+de: wird ausgeführt, {n} Prozesse
 
 [src/ui/badges.rs]
 
 en: And {more} more
-de:
+de: Und {more} weitere
 
 en: All events
-de:
+de: Alle Ereignisse
 
 en: {n} events
-de:
+de: {n} Ereignisse
 
 [src/ui/choices.rs]
 
 en: Windows does not tell programs the CPU temperature. To read it, Task Control installs PawnIO, a small signed driver that comes with Task Control.\n\nIt is removed again when you switch this off or uninstall Task Control. If another program has installed PawnIO already, that one is used and stays.
-de:
+de: Windows teilt Programmen die CPU-Temperatur nicht mit. Um sie zu lesen, installiert Task Control PawnIO, einen kleinen signierten Treiber, der bei Task Control dabei ist.\n\nEr wird wieder entfernt, wenn Sie dies ausschalten oder Task Control deinstallieren. Hat ein anderes Programm PawnIO bereits installiert, wird dieser verwendet und bleibt.
 
 en: Enter a whole number from {min} to {max}.
-de:
+de: Geben Sie eine ganze Zahl von {min} bis {max} ein.
 
 en: Enter a number from 0 to {max}.
-de:
+de: Geben Sie eine Zahl von 0 bis {max} ein.
 
 en: Enter up to {most} characters.
-de:
+de: Geben Sie höchstens {most} Zeichen ein.
 
 en: Like Windows
-de:
+de: Wie Windows
 
 en: Theme: {name}
-de:
+de: Design: {name}
 
 en: Accent color: {name}
-de:
+de: Akzentfarbe: {name}
 
 en: What does this PC cost?
-de:
+de: Was kostet dieser PC?
 
 en: Enter the price of one kWh, and you see it here.
-de:
+de: Geben Sie den Preis einer kWh ein, dann sehen Sie es hier.
 
 en: At this price the last hour cost about {cost}.
-de:
+de: Zu diesem Preis hat die letzte Stunde etwa {cost} gekostet.
 
 en: At this price an hour like now costs about {cost}.
-de:
+de: Zu diesem Preis kostet eine Stunde wie jetzt etwa {cost}.
 
 en: A PC that takes 100 W costs about {cost} an hour.
-de:
+de: Ein PC mit 100 W kostet etwa {cost} pro Stunde.
 
 en: On for 8 hours a day, that is about {month} a month.
-de:
+de: Bei 8 Stunden am Tag sind das etwa {month} im Monat.
 
 en: Days
-de:
+de: Tage
 
 en: Months
-de:
+de: Monate
 
 en: {value} month
-de:
+de: {value} Monat
 
 en: {value} months
-de:
+de: {value} Monate
 
 en: {value} day
-de:
+de: {value} Tag
 
 en: {value} days
-de:
+de: {value} Tage
 
 [src/ui/compare.rs]
 
 en: the 5 minutes before
-de:
+de: die 5 Minuten davor
 
 en: the hour before
-de:
+de: die Stunde davor
 
 en: the 3 hours before
-de:
+de: die 3 Stunden davor
 
 en: the day before
-de:
+de: der Tag davor
 
 en: the 3 days before
-de:
+de: die 3 Tage davor
 
 en: the 30 days before
-de:
+de: die 30 Tage davor
 
 en: the year before
-de:
+de: das Jahr davor
 
 en: the time before
-de:
+de: die Zeit davor
 
 en: now about the same
-de:
+de: jetzt etwa gleich
 
 en: now {size} more
-de:
+de: jetzt {size} mehr
 
 en: now {size} less
-de:
+de: jetzt {size} weniger
 
 en: then {then}, now {now}
-de:
+de: damals {then}, jetzt {now}
 
 en: now {p}% more
-de:
+de: jetzt {p} % mehr
 
 en: now {p}% less
-de:
+de: jetzt {p} % weniger
 
 en: now more
-de:
+de: jetzt mehr
 
 en: not enough recorded
-de:
+de: nicht genug aufgezeichnet
 
 en: Compared with
-de:
+de: Vergleich
 
 en: Dashed line:
-de:
+de: Gestrichelte Linie:
 
 en: Gray line:
-de:
+de: Graue Linie:
 
 en: Compare with the time before
-de:
+de: Mit der Zeit davor vergleichen
 
 [src/ui/cost.rs]
 
 en: Today
-de:
+de: Heute
 
 en: Yesterday
-de:
+de: Gestern
 
 en: This month
-de:
+de: Dieser Monat
 
 en: Last 31 days
-de:
+de: Letzte 31 Tage
 
 en: Unknown app
-de:
+de: Unbekannte App
 
 en: The CPU and NVIDIA graphics cards are measured. Memory, disks, motherboard, fans and the loss of the power supply are an estimate, and so is the share of each app. The monitor and other devices are not included.
-de:
+de: CPU und NVIDIA-Grafikkarten werden gemessen. Arbeitsspeicher, Datenträger, Mainboard, Lüfter und Verluste des Netzteils sind geschätzt, ebenso der Anteil jeder App. Monitor und andere Geräte sind nicht enthalten.
 
 en: Idle and system
-de:
+de: Leerlauf und System
 
 en: Energy and cost (estimate)
-de:
+de: Energie und Kosten (Schätzung)
 
 en: Reading the history…
-de:
+de: Verlauf wird gelesen…
 
 en: The history cannot be read now
-de:
+de: Der Verlauf kann gerade nicht gelesen werden
 
 en: It is tried again by itself.
-de:
+de: Es wird automatisch erneut versucht.
 
 en: No cost to show yet
-de:
+de: Noch keine Kosten anzuzeigen
 
 en: The watts of the CPU were not recorded in the last 31 days.
-de:
+de: Die Watt der CPU wurden in den letzten 31 Tagen nicht aufgezeichnet.
 
 en: Without an electricity price, only kWh are shown.
-de:
+de: Ohne Strompreis werden nur kWh angezeigt.
 
 en: Set price
-de:
+de: Preis festlegen
 
 en: Recorded {have} of {all} hours. The rest is not counted.
-de:
+de: {have} von {all} Stunden aufgezeichnet. Der Rest wird nicht gezählt.
 
 en: Without the graphics card: its watts are not known.
-de:
+de: Ohne die Grafikkarte: Ihre Watt sind nicht bekannt.
 
 en: Not known
-de:
+de: Nicht bekannt
 
 en: not recorded
-de:
+de: nicht aufgezeichnet
 
 en: Per day
-de:
+de: Pro Tag
 
 en: Most: {value}
-de:
+de: Höchstwert: {value}
 
 en: Apps, last 31 days
-de:
+de: Apps, letzte 31 Tage
 
 en: {n} other app
 de:
