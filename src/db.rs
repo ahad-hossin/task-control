@@ -641,6 +641,15 @@ fn columns(measure: Measure) -> (&'static str, &'static str, &'static str) {
     }
 }
 
+/// Seconds from `from` to `to`, and into how many buckets a graph cuts them. `None` for nothing.
+fn steps(level: Level, from: i64, to: i64, buckets: u32) -> Option<(i128, i128)> {
+    let span = i128::from(to) - i128::from(from);
+    // No more buckets than the range can have rows.
+    let secs = i128::from(level.secs());
+    let most = ((span + secs - 1) / secs).min(MAX_BUCKETS);
+    (span > 0 && buckets > 0).then(|| (span, i128::from(buckets).min(most)))
+}
+
 /// What a graph reads from: the index over the system columns and `dev` where the level has one.
 pub(crate) fn graph_source(level: Level) -> String {
     match level {
@@ -1086,19 +1095,40 @@ impl Db {
         measure: Measure,
         device: Option<u32>,
     ) -> Result<Vec<Pt>> {
-        let span = i128::from(to) - i128::from(from);
-        if span <= 0 || buckets == 0 {
+        let Some((span, buckets)) = steps(level, from, to, buckets) else {
             return Ok(Vec::new());
-        }
-        // No more buckets than the range can have rows.
-        let secs = i128::from(level.secs());
-        let buckets = i128::from(buckets)
-            .min((span + secs - 1) / secs)
-            .min(MAX_BUCKETS);
+        };
         if let (Some(id), Measure::Disk | Measure::Gpu | Measure::Temp) = (device, measure) {
             return self.graph_device(level, from, to, (span, buckets), measure, id);
         }
-        let (val, num, peak) = columns(measure);
+        self.graph_of(level, from, (span, buckets), columns(measure))
+    }
+
+    /// What was sent and what was received, in bytes per second, each as `graph` gives their sum
+    /// for the stretches `parts`. `peak` is the highest average of a stored row.
+    pub fn graph_ways(&self, level: Level, parts: &[(i64, i64, u32)]) -> Result<[Vec<Pt>; 2]> {
+        let mut out = [Vec::new(), Vec::new()];
+        for &(from, to, buckets) in parts {
+            let Some(steps) = steps(level, from, to, buckets) else {
+                continue;
+            };
+            let sent = ("net_tx", "net_tx", "net_tx*1.0/n");
+            let got = ("net_rx", "net_rx", "net_rx*1.0/n");
+            for (out, columns) in out.iter_mut().zip([sent, got]) {
+                out.extend(self.graph_of(level, from, steps, columns)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// `graph` for the value, the sum and the peak that `columns` gives as SQL.
+    fn graph_of(
+        &self,
+        level: Level,
+        from: i64,
+        (span, buckets): (i128, i128),
+        (val, num, peak): (&str, &str, &str),
+    ) -> Result<Vec<Pt>> {
         // One aggregate per bucket: the rows are read in key order inside SQLite, with no sort and no
         // per-row call. `total` cannot overflow.
         let sql = format!(
@@ -2204,6 +2234,42 @@ mod tests {
                 n: 90
             }]
         );
+    }
+
+    #[test]
+    fn graph_tells_sent_and_received_apart() {
+        let tmp = Temp::new("graph-ways");
+        let (mut db, _) = tmp.open();
+        let mut rows = vec![s1(600, 1000), s1(660, 1000), s1(720, 1000)];
+        for (row, (n, sent, got)) in rows.iter_mut().zip([
+            (60, Some(6000), Some(600)),
+            (30, Some(300), Some(0)),
+            (60, None, Some(60)),
+        ]) {
+            row.sys.n = n;
+            row.sys.v[crate::model::S_NET_TX] = sent;
+            row.sys.v[crate::model::S_NET_RX] = got;
+        }
+        db.write_rows(Level::M1, &rows).unwrap();
+        let point = |avg: f64, peak: f64, n: u32| Pt {
+            t: 600,
+            avg,
+            peak,
+            n,
+        };
+        let [up, down] = db.graph_ways(Level::M1, &[(600, 900, 1)]).unwrap();
+        assert_eq!(up, [point(70.0, 100.0, 90)]);
+        assert_eq!(down, [point(4.4, 10.0, 150)]);
+        // In parts, as the graph leaves out long stretches without data.
+        let parts = [(600, 660, 5), (660, 720, 5), (900, 600, 5)];
+        let [up, down] = db.graph_ways(Level::M1, &parts).unwrap();
+        let sum = db
+            .graph_parts(Level::M1, &parts, Measure::Net, None)
+            .unwrap();
+        assert_eq!((up.len(), down.len(), sum.len()), (2, 2, 2));
+        for ((a, b), p) in up.iter().zip(&down).zip(&sum) {
+            assert_eq!((a.t, a.n, a.avg + b.avg), (p.t, p.n, p.avg));
+        }
     }
 
     #[test]

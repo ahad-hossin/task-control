@@ -531,6 +531,35 @@ pub fn draw_heat(
     draw_in(g, r, pts, scale, Measure::Temp, step, &hues, theme);
 }
 
+/// `draw_plain` for one of several graphs above each other, with its name between the ends of its
+/// scale. It keeps the label column whatever its height is, or their times would not match.
+/// Returns the plot.
+pub fn draw_named(
+    g: &mut Gfx,
+    r: Rect,
+    name: &str,
+    pts: &[Pt],
+    scale: &Scale,
+    step: i64,
+    theme: &Theme,
+) -> Rect {
+    let hues = hues(scale, false, theme.accent, theme.accent);
+    draw_as(g, r, false, pts, scale, Measure::Net, step, &hues, theme);
+    let plot = plot_in(r, false);
+    let font = Font {
+        size: 12,
+        weight: 500,
+    };
+    let at = Rect {
+        x: plot.x + plot.w + 8.0,
+        y: plot.y + plot.h / 2.0 - PAD,
+        w: GUTTER - 8.0,
+        h: 2.0 * PAD,
+    };
+    g.text(name, at, font, theme.text, Align::Right);
+    plot
+}
+
 /// Line and fill only, edge to edge, whatever the size of `r`. Temperatures have a `critical`.
 pub fn draw_small(
     g: &mut Gfx,

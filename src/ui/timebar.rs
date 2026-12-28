@@ -50,7 +50,7 @@ use crate::ui::theme::{Color, Theme};
 use crate::ui::widgets::{
     high_contrast_theme, inside, popup, Event, Menu, MenuItem, Role, TextBox, Ui, Widget,
 };
-use crate::ui::{badges, fmt, graph::plot_rect, power, strip};
+use crate::ui::{badges, fmt, graph::plot_rect, power, strip, ways};
 
 /// Visible time range. Times are Unix seconds UTC.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1431,14 +1431,14 @@ fn hole_at(m: &Monitor, t: i64) -> (i64, i64) {
 
 /// What the tooltip says under the time, besides the apps: names and values at the time `t`.
 fn lines(m: &Monitor, t: i64) -> Vec<(Cow<'static, str>, String)> {
-    let parts = power::lines(m, t).into_iter();
+    let parts = power::lines(m, t).into_iter().chain(ways::lines(m, t));
     let parts = parts.map(|(name, value)| (name.into(), value));
     parts.chain(strip::line(m, t)).collect()
 }
 
 /// The most of them that there can be for this view.
 fn lines_max(m: &Monitor) -> usize {
-    usize::from(strip::shown(m)) + power::lines_max(m)
+    usize::from(strip::shown(m)) + power::lines_max(m) + ways::lines_max(m)
 }
 
 fn moment_id(t: i64) -> u32 {

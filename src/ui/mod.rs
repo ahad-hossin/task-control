@@ -40,6 +40,7 @@ pub mod theme;
 pub mod timebar;
 mod tray;
 pub mod uia;
+pub mod ways;
 pub mod welcome;
 pub mod widgets;
 pub mod window;

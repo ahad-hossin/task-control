@@ -421,6 +421,8 @@ pub enum Reply {
     Events(Vec<events::Stored>),
     Marks(Vec<events::Mark>),
     Power(Vec<sensors::split::PowerPt>),
+    /// See `Db::graph_ways`.
+    Ways([Vec<Pt>; 2]),
     Costs(sensors::split::Costs),
     System(system::Answer),
     /// The query could not be answered.

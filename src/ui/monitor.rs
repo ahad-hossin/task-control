@@ -59,7 +59,7 @@ use crate::ui::screens::{Cmd, Page, Panel};
 use crate::ui::theme::Theme;
 use crate::ui::timebar::{app_value, from_ring, point_at, Range};
 use crate::ui::widgets::{Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID};
-use crate::ui::{badges, fmt, list, overload, power, settings, strip, timebar};
+use crate::ui::{badges, fmt, list, overload, power, settings, strip, timebar, ways};
 
 /// Widget IDs and action numbers of this file, and of each part.
 pub const MONITOR_IDS: Ids<u32> = 0x100..0x1_0000;
@@ -161,6 +161,7 @@ pub enum Part {
     Badges,
     Strip,
     Power,
+    Ways,
     Headline,
 }
 
@@ -176,6 +177,7 @@ pub struct Monitor {
     pub strip: strip::State,
     pub badges: badges::State,
     pub power: power::State,
+    pub ways: ways::State,
     /// Rectangles of this frame, in the window's DIPs.
     pub layout: Layout,
     /// The widget with the keyboard focus.
@@ -244,6 +246,7 @@ impl Monitor {
             strip: Default::default(),
             badges: Default::default(),
             power: Default::default(),
+            ways: Default::default(),
             layout: layout(853.0, 843.0, 0, false),
             focus: None,
             sys: SysVals::default(),
@@ -329,6 +332,7 @@ impl Monitor {
         badges::view_changed(self, &old);
         strip::view_changed(self, &old);
         power::view_changed(self, &old);
+        ways::view_changed(self, &old);
         true
     }
 
@@ -405,6 +409,7 @@ impl Monitor {
         self.fit();
         strip::points_changed(self, level.unwrap_or(Level::M5));
         power::points_changed(self, level.unwrap_or(Level::M5));
+        ways::points_changed(self, level.unwrap_or(Level::M5));
         list::points_changed(self);
     }
 
@@ -782,6 +787,7 @@ impl Monitor {
         // What these show is part of `draw`.
         let more =
             badges::on_event(self, ev) | strip::on_event(self, ev) | power::on_event(self, ev);
+        let more = more | (matches!(ev, Event::Tick) && ways::tick(self));
         self.stale |= more;
         used | more
     }
@@ -869,6 +875,7 @@ impl Monitor {
             },
             Part::Strip => strip::on_reply(self, id, reply),
             Part::Power => power::on_reply(self, id, reply),
+            Part::Ways => ways::on_reply(self, id, reply),
         };
         self.let_go();
         redraw
@@ -1152,25 +1159,17 @@ impl Monitor {
         }
     }
 
-    /// What was sent and received at the moment of the headline. `None` where only the sum is
-    /// known, as for a range of time.
-    fn both_ways(&mut self) -> Option<(u64, u64)> {
-        if self.view.measure != Measure::Net {
-            return None;
-        }
-        let parts = |sys: &SysVals| Some((sys.v[S_NET_TX]?, sys.v[S_NET_RX]?));
-        match (self.view.pinned, self.view.range) {
-            (Some(t), _) => {
-                // The point of the graph may stand for more rows than this one.
-                let v = point_at(&self.pts, self.step, t)?.avg.round();
-                let (sent, got) = self.apps_at(t).and_then(|(sys, _)| parts(sys))?;
-                let all = sent.saturating_add(got).max(1);
-                let sent = (v * sent as f64 / all as f64).round();
-                Some((sent as u64, (v - sent).max(0.0) as u64))
-            }
-            (None, Range::Fixed(..)) => None,
-            _ => parts(&self.sys),
-        }
+    /// Points and step for the current measure, also while the graph shows those before.
+    pub fn own_points(&self) -> &[Pt] {
+        &self.pts
+    }
+
+    pub fn own_step(&self) -> i64 {
+        self.step
+    }
+
+    pub fn sys_now(&self) -> &SysVals {
+        &self.sys
     }
 
     /// Value, sentence and buttons. The buttons have their room first, then the value. Returns the
@@ -1178,12 +1177,12 @@ impl Monitor {
     fn draw_headline(&mut self, g: &mut Gfx, ui: &mut Ui, t: &Theme) -> Option<(String, Rect)> {
         let r = self.layout.headline;
         let (mut value, text) = self.headline();
-        let ways = self.both_ways();
+        let ways = ways::headline(self);
         let control = self.control();
         let control = control.map(|c| (c.place(g, r, self.past()), c));
         let right = control.as_ref().map_or(r.x + r.w, |(at, _)| at.x - 8.0);
         let big = font(30, 500);
-        let w = if let Some((sent, got)) = ways {
+        let w = if let Some([sent, got]) = ways {
             let (sent, got) = (fmt::rate(sent), fmt::rate(got));
             // What follows stands still while the numbers change.
             let room = g.text_width(RATE, big).ceil() + 1.0;
@@ -1266,6 +1265,12 @@ impl Monitor {
         let heat = (measure == Measure::Temp).then(|| strip::critical(self, self.view.device));
         match heat {
             Some(critical) => graph::draw_heat(g, r, pts, &scale, critical, step, t),
+            None if measure == Measure::Net => {
+                let last = pts.iter().rev().find(|p| p.n > 0);
+                let live = matches!(self.view.range, Range::Live(_))
+                    && last.is_some_and(|p| end_of(p) >= self.axis().range().1);
+                ways::draw(self, g, r, pts, step, live, t);
+            }
             None if strip::shown(self) => {
                 graph::draw_plain(g, r, pts, &scale, measure, step, t);
             }
@@ -1277,6 +1282,7 @@ impl Monitor {
         let to = axis.range().1;
         // A dot where the line is now.
         let last = pts.iter().rev().find(|p| p.n > 0);
+        let last = last.filter(|_| measure != Measure::Net); // see `ways::draw`
         if let (Some(p), Range::Live(_)) = (last.filter(|p| end_of(p) >= to), self.view.range) {
             let y = plot.y + plot.h - scale.y(p.avg) * plot.h;
             let dot = rect(plot.x + plot.w - 2.5, y - 2.5, 5.0, 5.0);
@@ -2012,7 +2018,7 @@ fn events_of(part: Part) -> fn(&mut Monitor, &Event) -> bool {
         Part::Badges => badges::on_event,
         Part::Strip => strip::on_event,
         Part::Power => power::on_event,
-        Part::Headline => |_, _| false,
+        Part::Ways | Part::Headline => |_, _| false,
     }
 }
 
@@ -2752,36 +2758,6 @@ pub(crate) mod tests {
         assert_eq!(sentence(&power), "Which part takes most is not known");
         power.card = false;
         assert_eq!(sentence(&power), "The processor takes most of it");
-    }
-
-    #[test]
-    fn headline_tells_sent_and_received_apart() {
-        let rows = busy_rows(300).into_iter().enumerate().map(|(i, mut r)| {
-            r.apps = pack::encode(&[entry(1, &[(A_NET_TX, 1)])], true);
-            let n = u64::from(r.sys.n);
-            // Twice as much at the moment that is pinned below.
-            let much = if i == 150 { 2000 } else { 1000 };
-            (r.sys.v[S_NET_TX], r.sys.v[S_NET_RX]) = (Some(3 * much * n), Some(much * n));
-            r
-        });
-        let mut m = Monitor::new(shared(rows));
-        open(&mut m, Measure::Net);
-        assert_eq!(m.both_ways(), Some((3000, 1000)));
-        m.set_view(View {
-            pinned: Some(T0 + 150),
-            ..m.view
-        });
-        let (sent, got) = m.both_ways().expect("both");
-        assert_eq!((sent + got, sent), (8000, 6000));
-        // Only the sum is known of a range.
-        m.set_view(View {
-            pinned: None,
-            range: Range::Fixed(T0 + 100, T0 + 200),
-            ..m.view
-        });
-        assert_eq!(m.both_ways(), None);
-        open(&mut m, Measure::Disk);
-        assert_eq!(m.both_ways(), None);
     }
 
     #[test]
