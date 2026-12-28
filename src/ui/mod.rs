@@ -62,8 +62,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO,
     NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS,
-    NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICONDATAW_0, NOTIFYICON_VERSION_4,
-    NOTIFY_ICON_DATA_FLAGS, NOTIFY_ICON_MESSAGE,
+    NIM_SETVERSION, NIN_BALLOONUSERCLICK, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICONDATAW_0,
+    NOTIFYICON_VERSION_4, NOTIFY_ICON_DATA_FLAGS, NOTIFY_ICON_MESSAGE,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -111,6 +111,8 @@ const FLUSH_WAIT: Duration = Duration::from_millis(1500);
 const ID: u32 = 1;
 /// Enter or Space on the tray icon: `NIN_SELECT | NINF_KEY`, which the crate leaves out.
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
+/// Flags that come within this time are told by one tray notification.
+const TOGETHER: Duration = Duration::from_secs(60);
 /// At logon Explorer may not be ready for the icon. After a minute of tries only
 /// `TaskbarCreated` is waited for, which Explorer sends when its taskbar starts.
 const TRAY_TRIES: u32 = 30;
@@ -268,6 +270,8 @@ struct Controller {
     /// How many entries of `Shared::notices` have been shown.
     seen: Cell<usize>,
     showing: Cell<bool>,
+    /// The tray notification shown last leads to Notifications, and since when.
+    flagged: Cell<Option<Instant>>,
     suspended: Cell<bool>,
     paused: Cell<bool>,
     slots: RefCell<[Slot; 2]>,
@@ -300,6 +304,7 @@ impl Controller {
             in_menu: Cell::default(),
             seen: Cell::default(),
             showing: Cell::default(),
+            flagged: Cell::default(),
             suspended: Cell::default(),
             paused: Cell::default(),
             slots: RefCell::default(),
@@ -628,6 +633,12 @@ impl Controller {
                     self.toggle(true);
                 }
             }
+            NIN_BALLOONUSERCLICK if self.flagged.get().is_some() => {
+                self.show();
+                if let Some(main) = self.main() {
+                    window::show_page(main, screens::Page::Notifications);
+                }
+            }
             WM_CONTEXTMENU => {
                 let (x, y) = (at.0 as u16 as i16, (at.0 >> 16) as u16 as i16);
                 self.menu(i32::from(x), i32::from(y));
@@ -686,6 +697,7 @@ impl Controller {
     /// Shows the entries of `Shared::notices` that have not been shown yet. Those that cannot be
     /// shown now, because Explorer does not run, are tried again when the icon is back.
     fn show_notices(&self) {
+        self.tell_window();
         if !self.icon_shown.get() || self.showing.replace(true) {
             return;
         }
@@ -696,10 +708,19 @@ impl Controller {
             let warning = match notice {
                 Notice::DiskOk => false,
                 Notice::Say { warning, .. } => warning,
-                _ => true,
+                _ => !of_ai(&notice),
             };
-            if !self.balloon(title, &text, warning) {
-                break;
+            let flag = of_ai(&notice);
+            let since = self.flagged.get().map(|at| at.elapsed());
+            let skip = {
+                let list = lock(&self.shared.notices);
+                told_together(&list[self.seen.get().min(list.len())..], since)
+            };
+            if !skip {
+                if !self.balloon(title, &text, warning) {
+                    break;
+                }
+                self.flagged.set(flag.then(Instant::now));
             }
             self.seen.set(self.seen.get() + 1);
         }
@@ -710,6 +731,26 @@ impl Controller {
         }
         drop(list);
         self.showing.set(false);
+    }
+
+    /// What the AI has done is told in the window. If the user has that in front of them, no tray
+    /// notification follows.
+    fn tell_window(&self) {
+        let Some(main) = self.main() else { return };
+        let list = lock(&self.shared.notices);
+        let seen = self.seen.get().min(list.len());
+        let new: Vec<_> = list[seen..].iter().filter(|n| of_ai(n)).cloned().collect();
+        drop(list);
+        let Some(last) = new.last() else { return };
+        if window::tell(main, last) && in_front(main, false) {
+            // None before `seen`, which counts those.
+            let mut list = lock(&self.shared.notices);
+            let mut i = 0;
+            list.retain(|n| {
+                i += 1;
+                i <= seen || !new.contains(n)
+            });
+        }
     }
 
     fn balloon(&self, title: &str, text: &str, warning: bool) -> bool {
@@ -768,6 +809,18 @@ impl Controller {
 /// double click. Without this the window would open and close again.
 fn repeated(last: Option<u32>, now: u32, limit: u32) -> bool {
     last.is_some_and(|last| now.wrapping_sub(last) < limit)
+}
+
+/// Told once in the window, or else as a tray notification that leads to Notifications.
+fn of_ai(notice: &Notice) -> bool {
+    matches!(notice, Notice::Flags(_) | Notice::AiAsks(_))
+}
+
+/// The first of `new` needs no tray notification of its own: one for the AI was shown `since`
+/// ago, or a newer one follows. Each leads to everything that waits.
+fn told_together(new: &[Notice], since: Option<Duration>) -> bool {
+    let just = since.is_some_and(|t| t < TOGETHER);
+    new.first().is_some_and(of_ai) && (just || new[1..].iter().any(of_ai))
 }
 
 /// Title and text of the tray notification.
@@ -1266,6 +1319,23 @@ mod tests {
         assert_eq!(text, "History is paused until there is more space.");
         let (_, text) = notice_text(&every_notice()[0]);
         assert!(text.ends_with("kept as history.damaged-1766700000.db."));
+    }
+
+    #[test]
+    fn three_flags_at_once_are_one_notification() {
+        let all = [Notice::Flags(1), Notice::Flags(2), Notice::Flags(3)];
+        let told = |list: &[Notice], since| -> Vec<bool> {
+            (0..list.len())
+                .map(|i| told_together(&list[i..], since))
+                .collect()
+        };
+        assert_eq!(told(&all, None), [true, true, false]);
+        assert_eq!(told(&all, Some(TOGETHER / 2)), [true; 3]);
+        assert_eq!(told(&all, Some(TOGETHER)), [true, true, false]);
+        // Nothing else is held back.
+        let mixed = [Notice::DiskLow, Notice::Flags(1), Notice::DiskOk];
+        assert_eq!(told(&mixed, Some(TOGETHER / 2)), [false, true, false]);
+        assert_eq!(told(&mixed, None), [false; 3]);
     }
 
     #[test]

@@ -300,7 +300,7 @@ pub fn frame_with(
             g.icon(p.icon(), rect(24.0, at.y + 8.0, 20.0, 20.0), t.text);
             g.text(
                 p.name(),
-                rect(at.x, at.y + 30.0, at.w, 16.0),
+                rect(0.0, at.y + 30.0, 68.0, 16.0),
                 font(11, 500),
                 t.text,
                 Align::Center,

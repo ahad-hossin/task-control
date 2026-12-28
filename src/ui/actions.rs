@@ -22,6 +22,7 @@ use std::sync::Arc;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 
+use crate::ai::FlagState;
 use crate::apps::{self, AppKind, AppMeta};
 use crate::control::{self, guard_of, Guard, Job, Prio, Report, State};
 use crate::dump;
@@ -32,6 +33,7 @@ use crate::ui::dialog::{Dialog, Look};
 use crate::ui::fmt;
 use crate::ui::gfx::{Gfx, Rect};
 use crate::ui::list;
+use crate::ui::notifications::{self, Choice};
 use crate::ui::screens::{self, ready, Cmd, Page, Panel, Screen};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{Event, Menu, MenuItem, Ui};
@@ -49,6 +51,8 @@ const MOST_LINE: usize = 900;
 /// Settings that are "0" once the user does not want to be asked again.
 const CONFIRM_KILL: &str = "confirm_kill";
 const CONFIRM_DISABLE: &str = "confirm_disable";
+/// Said on the page and in the question.
+pub(super) const CHANGED: &str = "The file has changed since your AI looked at it.";
 
 const PRIOS: [Prio; 5] = [
     Prio::Low,
@@ -138,7 +142,7 @@ impl Verb {
             Verb::Unblock => "global",
             Verb::Priority(_) => "speedometer_middle",
             Verb::Details => "info_circle",
-            Verb::Events => "bell",
+            Verb::Events => "history",
             Verb::RestartShell => "restart",
         }
     }
@@ -426,6 +430,8 @@ struct Asked {
     tag: u32,
     app: u32,
     verb: Verb,
+    /// The flag of the AI that this is the answer to.
+    flag: Option<i64>,
     /// The setting behind its check box.
     key: Option<&'static str>,
 }
@@ -445,8 +451,8 @@ pub struct Flow {
     menu: Option<Opened>,
     /// Questions without an answer.
     asked: Vec<Asked>,
-    /// Requests to the control thread.
-    sent: Vec<(u64, u32, Verb)>,
+    /// Requests to the control thread, and the flag that each is about.
+    sent: Vec<(u64, u32, Verb, Option<i64>)>,
     /// What the second button of the dialog with this tag does.
     after: Vec<(u32, After)>,
 }
@@ -643,6 +649,17 @@ impl Flow {
 
     /// Does it, after asking the user where that is needed.
     pub fn act(&mut self, app: u32, verb: Verb) {
+        self.begin(app, verb, None);
+    }
+
+    /// The same for a flag of the AI. Ending and disabling are always asked about, whatever the
+    /// settings say: the words that led here are not the user's. `changed`: the file is not the
+    /// one the AI looked at.
+    pub fn act_for(&mut self, flag: i64, app: u32, verb: Verb, changed: bool) {
+        self.begin(app, verb, Some((flag, changed)));
+    }
+
+    fn begin(&mut self, app: u32, verb: Verb, flag: Option<(i64, bool)>) {
         match verb {
             Verb::Details => return self.out.push(Cmd::Open(Panel::App(app))),
             Verb::Events => return self.out.push(Cmd::Filter(Page::Events, app)),
@@ -674,17 +691,26 @@ impl Flow {
             let settings = lock(&self.shared.settings);
             settings.get(key).is_some_and(|v| v == "0")
         };
-        match s.question(verb, tag, &started) {
+        let mut question = s.question(verb, tag, &started);
+        if let (Some((dialog, key)), Some((_, changed))) = (&mut question, flag) {
+            (dialog.check, *key) = (None, None);
+            if changed {
+                dialog.text = format!("{CHANGED}\n\n{}", dialog.text);
+            }
+        }
+        let flag = flag.map(|f| f.0);
+        match question {
             Some((dialog, key)) if !key.is_some_and(off) => {
                 self.asked.push(Asked {
                     tag,
                     app,
                     verb,
+                    flag,
                     key,
                 });
                 self.out.push(Cmd::Ask(dialog));
             }
-            _ => self.send(app, verb),
+            _ => self.send(app, verb, flag),
         }
     }
 
@@ -694,6 +720,7 @@ impl Flow {
             tag,
             app: 0,
             verb: Verb::RestartShell,
+            flag: None,
             key: None,
         });
         self.out.push(Cmd::Ask(Dialog {
@@ -730,20 +757,26 @@ impl Flow {
         let Some(at) = self.asked.iter().position(|a| a.tag == tag) else {
             return; // what only tells something
         };
-        let Asked { app, verb, key, .. } = self.asked.remove(at);
+        let Asked {
+            app,
+            verb,
+            flag,
+            key,
+            ..
+        } = self.asked.remove(at);
         if !yes {
             return;
         }
         if let (true, Some(key), Some(writer)) = (checked, key, self.shared.writer.get()) {
             let _ = writer.send(WriterMsg::Setting(key.into(), "0".into()));
         }
-        self.send(app, verb);
+        self.send(app, verb, flag);
     }
 
     fn delete_dump(&mut self, path: String) {
         let job = Job::DeleteDump(path.into());
         match control::ask(&self.shared, OWNER, job) {
-            Some(id) => self.sent.push((id, 0, Verb::DeleteDump)),
+            Some(id) => self.sent.push((id, 0, Verb::DeleteDump, None)),
             None => self.tell(
                 "Nothing was done".into(),
                 "Task Control cannot do this now. Start it again and try once more.".into(),
@@ -751,7 +784,7 @@ impl Flow {
         }
     }
 
-    fn send(&mut self, app: u32, verb: Verb) {
+    fn send(&mut self, app: u32, verb: Verb, flag: Option<i64>) {
         let job = match verb {
             Verb::Kill => Job::Kill { app, only: None },
             Verb::KillOne(key) => Job::Kill {
@@ -775,7 +808,7 @@ impl Flow {
             Verb::Details | Verb::Events | Verb::CancelDump | Verb::DeleteDump => return,
         };
         match control::ask(&self.shared, OWNER, job) {
-            Some(id) => self.sent.push((id, app, verb)),
+            Some(id) => self.sent.push((id, app, verb, flag)),
             None => self.tell(
                 "Nothing was done".into(),
                 "Task Control cannot do this now. Start it again and try once more.".into(),
@@ -837,6 +870,7 @@ impl Flow {
             tag,
             app,
             verb: Verb::SaveDump(key),
+            flag: None,
             key: None,
         });
         self.out.push(Cmd::Ask(Dialog {
@@ -936,8 +970,13 @@ impl Flow {
     }
 }
 
+/// Whether all of it is done, so that a flag of the AI is dealt with.
+fn worked(verb: Verb, r: &Report) -> bool {
+    r.failed.is_empty() && (verb != Verb::Kill || r.done > 0)
+}
+
 /// Puts text on the clipboard. False when another program holds it.
-fn copy(text: &str) -> bool {
+pub(super) fn copy(text: &str) -> bool {
     if cfg!(test) {
         return true; // the clipboard is the user's
     }
@@ -1010,7 +1049,19 @@ impl Screen for Flow {
         let Some(at) = self.sent.iter().position(|s| s.0 == id) else {
             return false;
         };
-        let (_, app, verb) = self.sent.swap_remove(at);
+        let (_, app, verb, flag) = self.sent.swap_remove(at);
+        if let (Some(flag), Reply::Action(report)) = (flag, &reply) {
+            if worked(verb, report) {
+                // What is taken back waits again.
+                let (state, did) = match verb {
+                    Verb::Enable | Verb::Unblock => (FlagState::Waiting, None),
+                    _ => (FlagState::Acted, Some(verb)),
+                };
+                notifications::decide(&self.shared, Choice::Flag(flag, state, did));
+            }
+        }
+        let said = self.out.len();
+        let stays = flag.is_some() && !matches!(&reply, Reply::Action(r) if worked(verb, r));
         match reply {
             Reply::Action(report) => match (verb, report.note) {
                 (Verb::CommandLine(key), Some(line)) => self.show_line(app, key, line),
@@ -1031,6 +1082,9 @@ impl Screen for Flow {
                 verb.label().into(),
                 "It is not known whether this worked.".into(),
             ),
+        }
+        if let Some(Cmd::Ask(dialog)) = self.out.get_mut(said).filter(|_| stays) {
+            dialog.text += "\n\nThe entry in Notifications stays as it was.";
         }
         true
     }
@@ -1734,6 +1788,66 @@ mod tests {
             Cmd::Ask(d) => d,
             other => panic!("{other:?}"),
         })
+    }
+
+    #[test]
+    fn a_flag_is_always_asked_about_and_done_only_when_it_worked() {
+        let decided = || notifications::tests::DECIDED.take();
+        for verb in [Verb::Kill, Verb::Disable] {
+            for changed in [false, true] {
+                let (mut f, rx) = flow();
+                // The user does not want to be asked about their own clicks.
+                for key in ["confirm_kill", "confirm_disable"] {
+                    lock(&f.shared.settings).insert(key.into(), "0".into());
+                }
+                f.act(NOTES, verb);
+                job(&rx);
+                assert!(f.commands().is_empty());
+
+                let ask = |f: &mut Flow| {
+                    f.act_for(5, NOTES, verb, changed);
+                    let d = dialog(f);
+                    assert!(d.check.is_none(), "it can be switched off");
+                    assert_eq!(d.text.starts_with(CHANGED), changed);
+                    d.tag
+                };
+                let tag = ask(&mut f);
+                idle(&rx);
+                answer(&mut f, tag, 0, false);
+                idle(&rx);
+                assert_eq!(decided(), []);
+
+                let done = Report {
+                    app: NOTES,
+                    done: 1,
+                    ..Report::default()
+                };
+                let failed = Report {
+                    failed: vec![(1, "Access is denied.".into())],
+                    ..done.clone()
+                };
+                for (reply, stays) in [
+                    (Reply::Action(failed), true),
+                    (Reply::Failed, true),
+                    (Reply::Action(done), false),
+                ] {
+                    let tag = ask(&mut f);
+                    answer(&mut f, tag, 1, false);
+                    let (id, _) = job(&rx);
+                    assert_eq!(decided(), []);
+                    f.on_reply(id, reply);
+                    if stays {
+                        assert_eq!(decided(), []);
+                        let text = dialog(&mut f).text;
+                        assert!(text.ends_with("stays as it was."), "{text}");
+                    } else {
+                        let acted = Choice::Flag(5, FlagState::Acted, Some(verb));
+                        assert_eq!(decided(), [acted]);
+                        assert!(f.commands().is_empty());
+                    }
+                }
+            }
+        }
     }
 
     #[test]

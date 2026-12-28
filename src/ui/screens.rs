@@ -20,6 +20,7 @@
 
 use std::sync::Arc;
 
+use crate::ai::About;
 use crate::model::{Measure, ProcKey};
 use crate::recorder::{Reply, Shared};
 use crate::ui::actions::Verb;
@@ -61,6 +62,8 @@ pub trait Screen {
     fn on_reply(&mut self, _id: u64, _reply: Reply) -> bool {
         false
     }
+    /// For System, after `Cmd::Find`.
+    fn look_for(&mut self, _about: &About, _name: &str) {}
     /// Hands over what the window shall do, in this order.
     fn commands(&mut self) -> Vec<Cmd> {
         Vec::new()
@@ -130,7 +133,7 @@ impl Page {
             Page::Monitor => "pulse",
             Page::Apps => "widget",
             Page::System => "server_square",
-            Page::Events => "bell",
+            Page::Events => "history",
             Page::Notifications => "bell",
         }
     }
@@ -219,8 +222,8 @@ pub enum Cmd {
         verb: Verb,
         changed: bool,
     },
-    /// Goes to a page and searches it for this.
-    Find(Page, String),
+    /// Goes to System and looks there for what a flag is about, by its name.
+    Find(About, String),
     /// Goes to Monitor and shows it at that time.
     Moment {
         t: i64,

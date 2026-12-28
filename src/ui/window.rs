@@ -28,11 +28,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::events;
 use crate::place;
-use crate::recorder::{lock, Query, Reply, Shared, WriterMsg};
+use crate::recorder::{lock, Notice, Query, Reply, Shared, WriterMsg};
 use crate::ui::actions::Flow;
 use crate::ui::dialog::{self, Dialog};
 use crate::ui::gfx::{Align, Gfx, Rect};
-use crate::ui::kit::{self, edge, faded, font, rect};
+use crate::ui::kit::{self, edge, faded, font, rect, Look};
 use crate::ui::motion::{self, Animated};
 use crate::ui::screens::{self, owner, Cmd, Page, Panel, Screen, TitleIcon};
 use crate::ui::scroll::Scroll;
@@ -41,7 +41,7 @@ use crate::ui::widgets::{
     high_contrast_theme, inside, popup, rule, Event, Menu, MenuItem, Role, Ui, Widget, SEARCH_ID,
     WINDOW_IDS,
 };
-use crate::ui::{make_icon, uia, WM_QUERY_DONE, WM_SETTINGS, WM_TICK};
+use crate::ui::{ai_panel, make_icon, notifications, uia, WM_QUERY_DONE, WM_SETTINGS, WM_TICK};
 use ground::Ground;
 
 mod ground;
@@ -110,6 +110,10 @@ const CLOSE: u32 = WINDOW_IDS + 4;
 /// Item of the first page in the rail, plus the place in `Page::ALL`.
 const NAV: u32 = WINDOW_IDS + 0x10;
 const DISMISS: u32 = WINDOW_IDS + 6;
+/// The strip that tells of something new in Notifications: its text and its buttons.
+const STRIP: u32 = WINDOW_IDS + 7;
+const STRIP_SHOW: u32 = WINDOW_IDS + 8;
+const STRIP_CLOSE: u32 = WINDOW_IDS + 9;
 /// First line of the About card.
 const CARD: u32 = WINDOW_IDS + 0x20;
 // Actions of the menu of Settings, for the settings panel too.
@@ -325,6 +329,8 @@ pub struct Window {
     restore: bool,
     /// The panel is scrolled to the widget with the focus.
     reveal: bool,
+    /// What the strip over the page says, until it is closed or Notifications is opened.
+    strip: Option<String>,
     /// Numbers in the navigation bar, as last drawn.
     badges: [u32; 5],
     /// Made by the first paint, and again after it was lost.
@@ -421,6 +427,7 @@ impl Window {
             before: None,
             restore: false,
             reveal: false,
+            strip: None,
             badges: [0; 5],
             gfx: None,
             lost: 0,
@@ -667,6 +674,11 @@ impl Window {
             MAX => self.command(SC_MAXIMIZE),
             CLOSE => self.command(SC_CLOSE),
             DISMISS => self.dismiss(),
+            STRIP_SHOW => self.go(Page::Notifications),
+            STRIP_CLOSE => {
+                self.strip = None;
+                self.restore = true;
+            }
             ABOUT => {
                 self.about = true;
                 self.ui.focus = self.ui.keyboard.then_some(DISMISS);
@@ -803,8 +815,18 @@ impl Window {
                 }
             }
             Cmd::Act(app, verb) => self.flow.act(app, verb),
-            // Nothing sends these until the Notifications page is built.
-            Cmd::ActFor { .. } | Cmd::Find(..) => {}
+            Cmd::ActFor {
+                flag,
+                app,
+                verb,
+                changed,
+            } => self.flow.act_for(flag, app, verb, changed),
+            Cmd::Find(about, name) => {
+                self.go(Page::System);
+                if self.page == Page::System {
+                    self.screen.look_for(&about, &name);
+                }
+            }
         }
     }
 
@@ -829,7 +851,33 @@ impl Window {
         self.tell_focus(); // to the old page
         let old = replace(&mut self.screen, next);
         self.hidden.push((replace(&mut self.page, page), old));
+        if page == Page::Notifications {
+            self.strip = None;
+        }
         self.dirty = true;
+    }
+
+    /// Tells of something new in Notifications. The keyboard stays where it is.
+    fn tell(&mut self, notice: &Notice) {
+        if matches!(notice, Notice::AiAsks(_)) {
+            // A client is no flag, but the page looks again only when this changes.
+            self.shared.flags_gen.fetch_add(1, Relaxed);
+        }
+        if self.page != Page::Notifications {
+            self.strip = notifications::strip_text(notice);
+        }
+        self.dirty = true;
+    }
+
+    /// Makes Notifications before it is opened, as only it knows whether a client waits.
+    fn count_notifications(&mut self) {
+        let page = Page::Notifications;
+        let made = self.page == page || self.hidden.iter().any(|h| h.0 == page);
+        if made || !self.make.ready.contains(&page) || !ai_panel::is_on(&self.shared) {
+            return;
+        }
+        let screen = (self.make.page)(page, &self.shared);
+        self.hidden.extend(screen.map(|s| (page, s)));
     }
 
     /// Opens a panel, or shows something else in the one that is open. False when it is not built.
@@ -943,6 +991,7 @@ impl Window {
             Some((_, screen)) => screen.badge(),
             // Counted without the page, so that it need not be made for that.
             None if page == Page::Events => events::unread(&self.shared),
+            None if page == Page::Notifications => self.shared.flags_waiting.load(Relaxed),
             None => 0,
         }
     }
@@ -1352,6 +1401,7 @@ impl Window {
             self.draw_panel(g, p, r, &t);
             g.moved((0.0, 0.0), 1.0);
         }
+        self.draw_strip(g, beside(r, panel), &t);
         // The panel is part of the picture under the top layer, which stays beside it.
         g.keep(self.top_layer(beside(r, panel)), r);
         self.on_top = first..first;
@@ -1371,6 +1421,53 @@ impl Window {
         // With a menu or dialog it moves and appears as that does.
         self.draw_focus(g, size, &t);
         g.moved((0.0, 0.0), 1.0);
+    }
+
+    /// Over the lower edge of the page `r`, behind every menu and question.
+    fn draw_strip(&mut self, g: &mut Gfx, r: Rect, t: &Theme) {
+        self.ui.strip.clear();
+        let Some(text) = &self.strip else { return };
+        self.ui.strip.clone_from(text);
+        let show_w = kit::button_width(g, "Show");
+        let text_w = g.text_width(text, font(14, 500)).ceil() + 1.0;
+        // Beside a panel in a small window there is no room for the words.
+        let most = r.w - 32.0;
+        let fixed = 16.0 + 28.0 + 12.0 + show_w + 8.0 + 28.0 + 10.0;
+        let words = text_w.min(most - fixed);
+        let (icon, words) = if words < 80.0 {
+            (0.0, 0.0)
+        } else {
+            (28.0, words)
+        };
+        let w = (fixed - 28.0 + icon + words).min(most);
+        let x = (r.x + (r.w - w) / 2.0).round();
+        let at = rect(x, r.y + r.h - 16.0 - 48.0, w, 48.0);
+        popup(g, at, 12.0, t);
+        if words > 0.0 {
+            g.icon("bell", rect(x + 16.0, at.y + 14.0, 20.0, 20.0), t.text);
+        }
+        let line = rect(x + 16.0 + icon, at.y, words, at.h);
+        g.text(text, line, font(14, 500), t.text, Align::Left);
+        // All of it, so that what lies under it cannot be hit.
+        self.ui
+            .add(Widget::new(STRIP, Role::Text, at, text.clone()));
+        let close = rect(x + w - 38.0, at.y + 10.0, 28.0, 28.0);
+        let show = rect(close.x - 8.0 - show_w, at.y + 10.0, show_w, 28.0);
+        kit::button(
+            g,
+            &mut self.ui,
+            STRIP_SHOW,
+            show,
+            "Show",
+            Look::Plain,
+            true,
+            t,
+        );
+        if let Some(w) = self.ui.widgets.last_mut() {
+            w.name = "Show in Notifications".into();
+        }
+        let icon = ("close", 14.0);
+        kit::icon_button(g, &mut self.ui, STRIP_CLOSE, close, icon, "Close", t);
     }
 
     /// The menu, card or dialog in front, or the last one on its way out. It grows out of what
@@ -1898,6 +1995,7 @@ impl Window {
                 DONE
             }
             WM_TICK => {
+                self.count_notifications();
                 self.send_all(&Event::Tick);
                 self.dirty |= self.badges != Page::ALL.map(|p| self.badge(p));
                 DONE
@@ -2533,6 +2631,30 @@ pub fn with_ui<R>(hwnd: HWND, f: impl FnOnce(&Ui) -> R) -> Option<R> {
     Some(f(&win.ui))
 }
 
+/// Shows `notice` as a strip in the main window. False when `hwnd` is not that.
+pub fn tell(hwnd: HWND, notice: &Notice) -> bool {
+    change(hwnd, |win| win.tell(notice))
+}
+
+/// Goes to `page` in the main window.
+pub fn show_page(hwnd: HWND, page: Page) -> bool {
+    change(hwnd, |win| win.go(page))
+}
+
+fn change(hwnd: HWND, f: impl FnOnce(&mut Window)) -> bool {
+    let Some(state) = state(hwnd) else {
+        return false;
+    };
+    let Ok(mut win) = state.try_borrow_mut() else {
+        return false;
+    };
+    f(&mut win);
+    drop(win);
+    // SAFETY: plain call.
+    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+    true
+}
+
 /// Pixels per DIP of the main window. `None` as for `with_ui`.
 pub fn scale_of(hwnd: HWND) -> Option<f32> {
     Some(state(hwnd)?.try_borrow().ok()?.scale())
@@ -2969,6 +3091,80 @@ mod tests {
             assert!(of_panel(u32::from(p.owner()) << 28), "owner {}", p.owner());
             panel = next(p);
         }
+    }
+
+    /// `Fake` as Monitor, and the real page for flags.
+    fn with_notifications() -> Window {
+        reset();
+        let make = Make {
+            ready: Page::ALL.to_vec(),
+            page: Box::new(|page, shared| match page {
+                Page::Monitor => Some(Box::new(Fake::default())),
+                page => screens::page(page, shared),
+            }),
+            panel: Box::new(|_, _| None),
+        };
+        Window::new(Shared::new(None), make, Some(96))
+    }
+
+    #[test]
+    fn something_new_from_the_ai_is_told_over_the_page() {
+        let mut win = with_notifications();
+        let mut g = Gfx::offscreen(853, 959, 96.0).expect("gfx");
+        let mut texts = |win: &mut Window, size: (f32, f32)| {
+            win.frame(&mut g, size, false);
+            assert!(!g.end());
+            let on = |w: &&Widget| (STRIP..=STRIP_CLOSE).contains(&w.id);
+            let all: Vec<Widget> = win.ui.widgets.iter().filter(on).cloned().collect();
+            for w in &all {
+                let r = w.rect;
+                assert!(r.x >= RAIL_W && r.x + r.w <= size.0 && r.y + r.h <= size.1);
+            }
+            all.into_iter().map(|w| w.name).collect::<Vec<_>>()
+        };
+        assert!(texts(&mut win, DEFAULT).is_empty());
+        win.tell(&Notice::Flags(2));
+        win.ui.focus = Some(TAB);
+        for size in [DEFAULT, MINIMUM] {
+            let all = [
+                "2 flags of your AI wait for you",
+                "Show in Notifications",
+                "Close",
+            ];
+            assert_eq!(texts(&mut win, size), all);
+        }
+        assert_eq!(win.ui.focus, Some(TAB), "it takes the keyboard");
+        win.activate(STRIP_CLOSE);
+        assert!(texts(&mut win, DEFAULT).is_empty());
+
+        let gen = win.shared.flags_gen.load(Relaxed);
+        win.tell(&Notice::AiAsks("Claude".into()));
+        assert_ne!(win.shared.flags_gen.load(Relaxed), gen);
+        assert_eq!(
+            texts(&mut win, DEFAULT)[0],
+            "Claude wants to look at this PC"
+        );
+        win.activate(STRIP_SHOW);
+        assert_eq!(win.page, Page::Notifications);
+        assert!(texts(&mut win, DEFAULT).is_empty());
+        // There it needs no strip.
+        win.tell(&Notice::Flags(1));
+        assert!(texts(&mut win, DEFAULT).is_empty());
+    }
+
+    #[test]
+    fn waiting_clients_count_before_the_page_is_opened() {
+        let mut win = with_notifications();
+        win.shared.flags_waiting.store(3, Relaxed);
+        assert_eq!(win.badge(Page::Notifications), 3);
+        // Nobody who has no AI pays for the page.
+        win.count_notifications();
+        assert!(win.hidden.is_empty());
+        lock(&win.shared.settings).insert("ai_on".into(), "1".into());
+        win.count_notifications();
+        win.count_notifications();
+        assert_eq!(win.hidden.len(), 1);
+        assert_eq!(win.badge(Page::Notifications), 3);
     }
 
     #[test]
@@ -3695,6 +3891,15 @@ mod tests {
             picture(&format!("{m}-150-cog"), MINIMUM, 150, mode, |w| {
                 w.activate(COG)
             });
+        }
+        for (mode, m) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
+            for (name, size) in [("strip", DEFAULT), ("strip-min", MINIMUM)] {
+                picture(&format!("{m}-{name}"), size, 100, mode, |w| {
+                    w.make.ready = Page::ALL.to_vec();
+                    w.shared.flags_waiting.store(2, Relaxed);
+                    w.tell(&Notice::Flags(2));
+                });
+            }
         }
         picture("light-sort", DEFAULT, 100, Mode::Light, |w| {
             w.activate(SORT);
