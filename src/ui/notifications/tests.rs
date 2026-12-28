@@ -1023,13 +1023,20 @@ fn stutters(shared: &Shared, beside: Option<(&str, Option<u32>)>) -> Alert {
     ];
     if let Some((what, app)) = beside {
         a.usual = app.map(u64::from);
-        a.facts
-            .push(fact("At the same time", format!("{what}, 9 of 14")));
-        a.facts.push(fact("Otherwise", "4% of the time".into()));
+        a.facts.extend(match what == LASTING {
+            true => vec![fact("Nearly all the time", FULL.into())],
+            false => vec![
+                fact("At the same time", format!("{what}, 9 of 14")),
+                fact("While it ran well", "Only 4% of the time".into()),
+            ],
+        });
     }
     a
 }
 
+const FULL: &str = "The graphics memory was full";
+/// The graphics memory was full nearly the whole time.
+const LASTING: &str = "";
 const DRIVE_BUSY: (&str, Option<u32>) = ("Cloud Drive used the disk", Some(DRIVE));
 /// The app with the longest name.
 const ASSIST: u32 = 12;
@@ -1048,7 +1055,6 @@ fn a_game_that_stuttered_leads_to_the_app_or_to_the_drivers() {
             .collect()
     };
     let drivers = Cmd::Find(About::Driver(String::new()), String::new());
-    let full = "The graphics memory was full";
     let long = "Quick Assist used the processor";
     for (beside, first, goes) in [
         (
@@ -1062,7 +1068,12 @@ fn a_game_that_stuttered_leads_to_the_app_or_to_the_drivers() {
             Cmd::Open(Panel::App(ASSIST)),
         ),
         (None, "Find the driver", drivers),
-        (Some((full, None)), "Details", Cmd::Open(Panel::App(EDITOR))),
+        (Some((FULL, None)), "Details", Cmd::Open(Panel::App(EDITOR))),
+        (
+            Some((LASTING, None)),
+            "Details",
+            Cmd::Open(Panel::App(EDITOR)),
+        ),
     ] {
         let a = stutters(&shared, beside);
         let mut p = told(&shared, vec![a.clone()]);
@@ -1109,7 +1120,8 @@ fn alert_of_stutters_visual() {
     for (name, beside) in [
         ("app", Some(DRIVE_BUSY)),
         ("long", Some((long, Some(ASSIST)))),
-        ("memory", Some(("The graphics memory was full", None))),
+        ("memory", Some((FULL, None))),
+        ("lasting", Some((LASTING, None))),
         ("nothing", None),
     ] {
         let mut a = stutters(&shared, beside);

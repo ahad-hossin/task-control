@@ -12,14 +12,13 @@
 //! 1. `frames::Watch::tick`: `frames(now, marks, &list)` with what `Chains::drain` returned, each
 //!    frame as the time of its end and its length. `Marks::lost` is `trace.lost() != Some(0)`,
 //!    `other_chain` that `busiest` has changed or the session is a new one, and `away` that another
-//!    program is in front (`Rule::away > 0`).
-//! 2. The sampler, after `slow.tick`: `second(row.t, Signals::of(&now, game, gpu, hot))`, where
+//!    program is in front (`Rule::away > 0`), or was just before.
+//! 2. The sampler, after `slow.tick`: `second(row.t - 1, Signals::of(&now, game, gpu, hot))`, where
 //!    `now` is what `alerts::Watch::tick` gets too. No row: no call, and that second is left out.
 //! 3. `summary()` at any time, for the screen, and at the end of the play for `alerts::stutter`.
 //!
-//! Times are those of the wall clock. The second `t` lasts from `t` to `t + 1`, as in a row of the
-//! recorder. The time stamps of a trace follow the clock as it was when the trace began, so after
-//! the clock was set the session has to begin again.
+//! Times are those of the wall clock, also of the frames: see `frames::Clock`. The second `t` lasts
+//! from `t` to `t + 1`. A row of the recorder is named after its end, hence the `- 1`.
 
 use std::collections::VecDeque;
 
@@ -70,6 +69,13 @@ const LUCK: f64 = 0.001;
 /// them. One long backup during a bad quarter of an hour matches by luck.
 const PERIODS: u32 = 3;
 const APART: i64 = 10;
+
+/// What is there all the time has nothing to be compared with, so it is never blamed. But these are
+/// bad for every game, so if nothing is blamed they are told as a fact, the likeliest first: from this
+/// share of the seconds on, in %, and only after so many.
+const LASTING: [What; 4] = [What::Vram, What::Memory, What::HotGpu, What::HotCpu];
+const NEARLY_ALL: u32 = 80;
+const LONG_ENOUGH: u32 = 60;
 
 // ----- What is kept at most -----
 
@@ -444,6 +450,15 @@ pub struct Summary {
     /// `None` without a stutter.
     pub worst: Option<Worst>,
     pub blame: Option<Blame>,
+    /// When nothing is blamed: one of `LASTING` that was there nearly the whole time.
+    pub lasting: Option<What>,
+}
+
+impl Summary {
+    /// Enough of them came close together.
+    pub fn tells(&self) -> bool {
+        self.worst.is_some_and(|w| w.count >= TELL)
+    }
 }
 
 /// The stutters of one play.
@@ -460,6 +475,10 @@ pub struct Hitches {
     last: Option<i64>,
     judged: i64,
     tally: Tally,
+    /// Seconds that count, and those of them in which each of `LASTING` was there. Where it is not
+    /// known it was not.
+    all: u32,
+    lasting: [u32; LASTING.len()],
     /// The ends of the stutters of the last ten minutes.
     recent: VecDeque<i64>,
     sum: Summary,
@@ -485,6 +504,8 @@ impl Hitches {
             last: None,
             judged: i64::MIN,
             tally: Tally::default(),
+            all: 0,
+            lasting: [0; LASTING.len()],
             recent: VecDeque::new(),
             sum: Summary::default(),
         }
@@ -572,6 +593,10 @@ impl Hitches {
             self.slots.clear();
             self.open.clear();
             self.judged = i64::MIN;
+            // Set back: the first minute moves with it, or nothing would count until then.
+            if let Some(back) = self.last.map(|last| t - last).filter(|d| *d < 0) {
+                self.began += back * 1000;
+            }
         }
         self.last = Some(t);
         if let Some(slot) = self.slot(t) {
@@ -599,7 +624,14 @@ impl Hitches {
         }
         while let Some(s) = self.slots.pop_front_if(|s| s.t <= to) {
             let clear = s.stutters > 0 || s.seen && !s.odd;
-            if let Some(signals) = s.signals.filter(|_| clear && !self.left_out(s.t)) {
+            let Some(signals) = s.signals.filter(|_| !self.left_out(s.t)) else {
+                continue;
+            };
+            self.all += 1;
+            for (n, what) in self.lasting.iter_mut().zip(LASTING) {
+                *n += u32::from(signals.all.contains(&what));
+            }
+            if clear {
                 self.tally.second(s.t, &signals, s.stutters);
             }
         }
@@ -623,8 +655,12 @@ impl Hitches {
 
     /// Without the last few seconds. When the game is closed they do not count anyway.
     pub fn summary(&self) -> Summary {
+        let blame = self.tally.blame();
+        let nearly = |n: u32| self.all >= LONG_ENOUGH && n * 100 >= self.all * NEARLY_ALL;
+        let mut lasting = LASTING.iter().zip(self.lasting).filter(|l| nearly(l.1));
         Summary {
-            blame: self.tally.blame(),
+            blame,
+            lasting: lasting.next().map(|l| *l.0).filter(|_| blame.is_none()),
             ..self.sum
         }
     }

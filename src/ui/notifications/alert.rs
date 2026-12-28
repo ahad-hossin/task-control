@@ -248,7 +248,7 @@ impl Notifications {
 
     /// For a game that stuttered: what leads on, in place of its own details.
     fn leads_on(&self, a: &Alert) -> Button {
-        if !a.named() {
+        if !a.explained() {
             return self.alert_button(a, On::Check, "Find the driver");
         }
         let apps = lock(&self.shared.apps);

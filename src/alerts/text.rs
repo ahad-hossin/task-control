@@ -15,6 +15,8 @@ pub(super) const ENDED: &str = "It has ended";
 /// The fact that says what was busy when a game stuttered, and at how many of its stutters:
 /// "Cloud Drive used the disk, 9 of 14".
 pub(super) const BESIDE: &str = "At the same time";
+/// In place of it: what was there nearly the whole time, so that nothing can be compared.
+pub(super) const LASTING: &str = "Nearly all the time";
 /// What is no app: how it is said, and what helps.
 const NO_APPS: [(What, &str, &str); 5] = [
     (
@@ -57,6 +59,11 @@ pub(super) fn busy(what: What, app: &str) -> String {
         }
     };
     format!("{app} used the {part}")
+}
+
+/// The same in the middle of a sentence, but for the name of an app.
+fn inside(busy: &str) -> String {
+    busy[..1].to_lowercase() + &busy[1..]
 }
 
 /// "14 minutes", "2 hours".
@@ -118,9 +125,9 @@ impl Alert {
             && self.fact("Runs") != Some(HIDDEN)
     }
 
-    /// Of a game that stuttered: something was busy at the same time.
-    pub fn named(&self) -> bool {
-        self.fact(BESIDE).is_some()
+    /// Of a game that stuttered: something fits, so nobody has to look for a driver.
+    pub fn explained(&self) -> bool {
+        self.fact(BESIDE).or(self.fact(LASTING)).is_some()
     }
 
     fn hosts(&self) -> bool {
@@ -279,6 +286,13 @@ impl Alert {
             Cause::Stutter => {
                 let still = format!("The picture stood still for a moment {value} times.");
                 let beside = self.fact(BESIDE).and_then(|b| b.rsplit_once(", "));
+                let lasting = self.fact(LASTING);
+                if let Some(n) = NO_APPS
+                    .iter()
+                    .find(|n| beside.is_none() && lasting == Some(n.1))
+                {
+                    return format!("{still} {} nearly the whole time. {}", n.1, n.2);
+                }
                 let Some((busy, part)) = beside else {
                     return format!(
                         "{still} Nothing measured here fits. It can be the game itself or a driver. \
@@ -288,8 +302,7 @@ impl Alert {
                 let hits = part.split(' ').next().unwrap_or_default();
                 let known = NO_APPS.iter().find(|n| n.1 == busy && self.usual.is_none());
                 let (busy, helps) = match known {
-                    // It goes on in the middle of a sentence.
-                    Some((_, busy, helps)) => (busy[..1].to_lowercase() + &busy[1..], *helps),
+                    Some((_, busy, helps)) => (inside(busy), *helps),
                     None => (
                         busy.into(),
                         "That is no proof, but it is worth playing once without it.",

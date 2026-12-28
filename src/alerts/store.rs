@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use rusqlite::{params, Connection, OptionalExtension, Result, Row};
 
-use super::text::BESIDE;
+use super::text::{BESIDE, LASTING};
 use super::{refresh, Act, Alert, Cause, Quiet, DAY};
 use crate::ai::{FlagState, Level};
 use crate::apps::{clean, MAX_NAME};
@@ -83,7 +83,11 @@ impl Found {
 
     /// Of a game that stuttered: something was busy at the same time.
     fn named(&self) -> bool {
-        self.facts.iter().any(|(name, _)| name == BESIDE)
+        self.has(BESIDE)
+    }
+
+    fn has(&self, fact: &str) -> bool {
+        self.facts.iter().any(|(name, _)| name == fact)
     }
 }
 
@@ -218,8 +222,15 @@ pub(super) fn put_one(db: &Connection, f: &Found, now: i64) -> Result<Option<i64
             // It says what was busy in a play before, which is worth more than that nothing was now.
             let kept = db.execute(
                 "UPDATE alert SET last=max(first,?2), count=min(count+?3,4294967295)
-                 WHERE id=?1 AND instr(facts,?4)>0",
-                params![k.id, f.last, f.n, format!("{BESIDE}: ")],
+                 WHERE id=?1 AND (instr(facts,?4)>0 OR (?5 AND instr(facts,?6)>0))",
+                params![
+                    k.id,
+                    f.last,
+                    f.n,
+                    format!("{BESIDE}: "),
+                    !f.has(LASTING),
+                    format!("{LASTING}: ")
+                ],
             )?;
             if kept > 0 {
                 return Ok(None);

@@ -312,6 +312,50 @@ fn what_is_always_there_or_by_luck_is_not_named() {
 }
 
 #[test]
+fn what_lasts_is_a_fact_if_nothing_is_blamed() {
+    let at = often();
+    let lasting = |busy: &dyn Fn(i64) -> Vec<What>| {
+        let sum = beside(900, &at, busy);
+        (sum.blame.map(|b| b.what), sum.lasting)
+    };
+    // The likeliest first, and an app is never among them.
+    let all = |_| vec![DRIVE, What::HotGpu, What::Memory, What::Vram];
+    assert_eq!(lasting(&all), (None, Some(What::Vram)));
+    assert_eq!(lasting(&|_| vec![DRIVE, What::GameDisk]), (None, None));
+    let part = |of: i64| move |t: i64| Vec::from_iter((t % 100 < of).then_some(What::HotCpu));
+    assert_eq!(lasting(&part(85)), (None, Some(What::HotCpu)));
+    assert_eq!(lasting(&part(75)), (None, None));
+    // What fits better goes before it.
+    let named = |t: i64| {
+        let mut busy = vec![What::Memory];
+        busy.extend((t % 60 == 0).then_some(DRIVE));
+        busy
+    };
+    assert_eq!(lasting(&named), (Some(DRIVE), None));
+    // Not after a few seconds.
+    let mut game = Game::warm();
+    game.busy = vec![What::Vram];
+    game.play(40, FPS60);
+    assert_eq!(game.hitches.summary().lasting, None);
+    game.play(40, FPS60);
+    assert_eq!(game.hitches.summary().lasting, Some(What::Vram));
+}
+
+#[test]
+fn stutters_are_found_after_the_clock_was_set_back() {
+    let mut game = Game::warm();
+    game.busy = vec![What::Vram];
+    game.play(5, FPS60);
+    // An hour back, in the middle of the play.
+    let hour = 3_600_000_000;
+    game.at -= hour;
+    game.second -= hour / 1_000_000;
+    game.play(10, FPS60).frame(120_000);
+    game.play(1, FPS60);
+    assert_eq!(game.count(), 1);
+}
+
+#[test]
 fn a_kind_that_is_not_known_is_not_counted() {
     let mut tally = Tally::default();
     let card = What::Gpu(4);

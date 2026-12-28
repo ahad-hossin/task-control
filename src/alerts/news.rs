@@ -17,7 +17,7 @@ use crate::apps::{clean, windows_dir, AppMeta};
 use crate::db::Db;
 use crate::events::{Event, Kind};
 use crate::facts::{self, Facts};
-use crate::hitch::{self, Summary};
+use crate::hitch::Summary;
 use crate::recorder::{lock, Reply, Shared};
 use crate::system::{disks, startup};
 use crate::ui::fmt;
@@ -344,7 +344,7 @@ pub(super) fn stuttered(
     play: &Summary,
     meta: impl Fn(u32) -> Option<AppMeta>,
 ) -> Option<Found> {
-    let worst = play.worst.filter(|w| w.count >= hitch::TELL)?;
+    let worst = play.worst.filter(|_| play.tells())?;
     let meta_of_game = meta(game)?;
     let (path, name) = (meta_of_game.path, meta_of_game.name);
     let mut f = Found::new(Cause::Stutter, &path, &name, worst.from);
@@ -360,6 +360,9 @@ pub(super) fn stuttered(
         format!("{} to {}", time(worst.from), time(worst.to)),
     );
     let Some(blame) = play.blame else {
+        if let Some(what) = play.lasting {
+            f.fact(text::LASTING, text::busy(what, ""));
+        }
         return Some(f);
     };
     let app = blame.what.app();
@@ -370,12 +373,14 @@ pub(super) fn stuttered(
     f.usual = app.map(u64::from);
     let busy = text::busy(blame.what, &name);
     f.fact(text::BESIDE, format!("{busy}, {} of {n}", blame.hits));
+    // A third of the time can be enough for a name. That is not "only".
     let calm = match blame.calm {
         0 => "Never".into(),
         1..=99 => "Under 1% of the time".into(),
+        v @ ..=999 => format!("Only {} of the time", text::percent(v.into())),
         v => format!("{} of the time", text::percent(v.into())),
     };
-    f.fact("Otherwise", calm);
+    f.fact("While it ran well", calm);
     Some(f)
 }
 

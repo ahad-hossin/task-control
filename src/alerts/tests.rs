@@ -1157,6 +1157,7 @@ fn play(count: u32, blame: Option<Blame>) -> Summary {
             to: from + 590,
         }),
         blame,
+        lasting: None,
     }
 }
 
@@ -1212,7 +1213,7 @@ fn a_play_that_stuttered_is_told_with_what_was_busy() {
             ("Longest", "210 ms"),
             ("Worst time", &*worst),
             ("At the same time", "Cloud Drive used the disk, 9 of 14"),
-            ("Otherwise", "4% of the time"),
+            ("While it ran well", "Only 4% of the time"),
         ]
     );
 
@@ -1291,11 +1292,63 @@ fn what_is_no_app_has_words_of_its_own() {
     }
     let mut a = all(db, NOW + 9 * DAY).remove(0);
     a.facts.truncate(3);
+    assert!(!a.explained());
     assert_eq!(
         a.why(),
         "The picture stood still for a moment 14 times. Nothing measured here fits. It can be the \
          game itself or a driver. The driver check can tell more while you play."
     );
+}
+
+/// Told as a fact, and not as what was there at some of them.
+#[test]
+fn what_lasted_nearly_the_whole_time_is_told_if_nothing_else_fits() {
+    let mut file = File::new("alerts-stutter-lasting");
+    let db = file.0.conn();
+    let meta = |_| {
+        Some(AppMeta {
+            path: r"C:\1.exe".into(),
+            name: "Game".into(),
+            ..AppMeta::default()
+        })
+    };
+    let put = |lasting, blame, day: i64| {
+        let play = Summary {
+            lasting,
+            ..play(14, blame)
+        };
+        let mut f = news::stuttered(1, &play, meta).unwrap();
+        (f.first, f.last) = (NOW + day * DAY, NOW + day * DAY);
+        put_one(db, &f, f.last).unwrap();
+        all(db, f.last).remove(0)
+    };
+    for (what, words) in [
+        (
+            What::Memory,
+            "This PC was almost out of memory nearly the whole time. Close other programs before you play.",
+        ),
+        (
+            What::HotGpu,
+            "The graphics card was close to its heat limit nearly the whole time. Check that air can \
+             get in and out.",
+        ),
+        (
+            What::Vram,
+            "The graphics memory was full nearly the whole time. Lower texture quality in the game \
+             often helps.",
+        ),
+    ] {
+        let a = put(Some(what), None, 0);
+        let still = "The picture stood still for a moment 14 times.";
+        assert_eq!(a.why(), format!("{still} {words}"));
+        assert!(a.explained() && a.usual.is_none());
+    }
+    // An evening in which nothing fits does not take it away, but a name does, and then stays.
+    assert!(put(None, None, 1).why().contains("memory was full nearly"));
+    assert!(put(None, blame(What::Disk(1)), 2)
+        .why()
+        .contains("9 of these"));
+    assert!(put(Some(What::Vram), None, 3).why().contains("9 of these"));
 }
 
 #[test]
