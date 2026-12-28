@@ -3382,8 +3382,11 @@ mod tests {
             assert!(begun.elapsed() < Duration::from_secs(20), "no tree");
             sleep(Duration::from_millis(20));
             let mut snap = Snapshot::default();
-            let last = keys[keys.len() - 1].pid;
-            let next = snap.take().unwrap().iter().find(|q| q.parent == last);
+            let last = keys[keys.len() - 1];
+            let next = snap.take().unwrap().iter().find(|q| {
+                // An older one may have had a parent with the same ID.
+                q.parent == last.pid && q.key.start >= last.start
+            });
             keys.extend(next.map(|q| q.key));
         }
         assert!(keys.iter().all(|&k| p.runs(k)));
