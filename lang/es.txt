@@ -206,7 +206,7 @@ en: The way to a web address was changed
 es: Se cambió el camino a una dirección web
 
 en: {name} is new, and nobody has signed it
-es: {name} es nuevo y nadie lo ha firmado
+es: {name} no se había visto antes y nadie lo ha firmado
 
 en: {name} stuttered again
 es: {name} volvió a dar tirones
@@ -2925,7 +2925,7 @@ en: {name} cannot be stopped. {why}
 es: No se puede detener {name}. {why}
 
 en: {name} cannot be stopped, because {other} needs it and cannot be stopped. {why}
-es: No se puede detener {name} porque {other} lo necesita y no se puede detener. {why}
+es: No se puede detener {name} porque {other} necesita ese servicio y no se puede detener. {why}
 
 en: These services need {name} and have to stop first: {names}
 es: Estos servicios necesitan {name} y tienen que detenerse primero: {names}
@@ -3325,7 +3325,7 @@ en: End {name}?
 es: ¿Finalizar {name}?
 
 en: End {name} and open it again?
-es: ¿Finalizar {name} y abrirlo de nuevo?
+es: ¿Finalizar y volver a abrir {name}?
 
 en: Process {pid} will be ended.
 es: Se finalizará el proceso {pid}.
@@ -4951,7 +4951,7 @@ en: Without the uninstaller, Task Control looks for its files and settings and s
 es: Sin el desinstalador, Task Control busca sus archivos y ajustes y te los muestra. No se quita nada antes de que digas que sí.
 
 en: {app} is still installed
-es: {app} sigue instalado
+es: La instalación de {app} sigue en el PC
 
 en: This did not work
 es: No funcionó
@@ -5783,1016 +5783,1016 @@ en: The history file could not be written for an hour. New values are lost until
 es: No se pudo escribir en el archivo de historial durante una hora. Los valores nuevos se pierden hasta que se pueda volver a escribir.
 
 en: Disk almost full
-es:
+es: Disco casi lleno
 
 en: History is paused until there is more space.
-es:
+es: El historial está en pausa hasta que haya más espacio.
 
 en: History is on again
-es:
+es: El historial vuelve a estar activado
 
 en: There is enough disk space, so values are saved again.
-es:
+es: Hay espacio en disco suficiente, así que los valores se vuelven a guardar.
 
 en: Network use per app is missing
-es:
+es: Falta el uso de red por aplicación
 
 en: Windows does not give these values right now. Task Control keeps trying. Everything else works.
-es:
+es: Windows no da estos valores ahora mismo. Task Control sigue intentándolo. Todo lo demás funciona.
 
 en: Some values are missing
-es:
+es: Faltan algunos valores
 
 en: Windows does not give them right now. Everything else works.
-es:
+es: Windows no los da ahora mismo. Todo lo demás funciona.
 
 en: One flag is waiting in Alerts.
-es:
+es: Un aviso espera en Alertas.
 
 en: {n} flags are waiting in Alerts.
-es:
+es: {n} avisos esperan en Alertas.
 
 en: Your AI flagged something
-es:
+es: Tu IA ha avisado de algo
 
 en: One more waits in Alerts.
-es:
+es: Otro más espera en Alertas.
 
 en: {n} more wait in Alerts.
-es:
+es: {n} más esperan en Alertas.
 
 en: An AI wants to look at this PC
-es:
+es: Una IA quiere ver este PC
 
 en: {name} asks. Allow it or not in Alerts.
-es:
+es: {name} lo pide. Permítelo o no en Alertas.
 
 en: A keyboard shortcut does not work
-es:
+es: Un atajo de teclado no funciona
 
 en: It is already in use. Click the tray icon to open Task Control.
-es:
+es: Ya está en uso. Haz clic en el icono del área de notificación para abrir Task Control.
 
 [src/ui/monitor.rs]
 
 en: Temp
-es:
+es: Temp.
 
 en: on average from {from} to {to}
-es:
+es: de media de {from} a {to}
 
 en: Nothing recorded from {from} to {to}
-es:
+es: Nada registrado de {from} a {to}
 
 en: Sent {sent}, received {got}
-es:
+es: Enviado {sent}, recibido {got}
 
 en: The list shows now. Click the graph for an earlier moment.
-es:
+es: La lista muestra el momento actual. Haz clic en el gráfico para ver un momento anterior.
 
 en: No CPU values were recorded in this time
-es:
+es: No se registraron valores de CPU en este tiempo
 
 en: No memory values were recorded in this time
-es:
+es: No se registraron valores de memoria en este tiempo
 
 en: No disk values were recorded in this time
-es:
+es: No se registraron valores de disco en este tiempo
 
 en: No GPU values were recorded in this time
-es:
+es: No se registraron valores de GPU en este tiempo
 
 en: No network values were recorded in this time
-es:
+es: No se registraron valores de red en este tiempo
 
 en: No process values were recorded in this time
-es:
+es: No se registraron valores de procesos en este tiempo
 
 en: No temperature values were recorded in this time
-es:
+es: No se registraron valores de temperatura en este tiempo
 
 en: No power values were recorded in this time
-es:
+es: No se registraron valores de consumo en este tiempo
 
 en: CPU use
-es:
+es: Uso de CPU
 
 en: Memory use
-es:
+es: Uso de memoria
 
 en: Disk use
-es:
+es: Uso de disco
 
 en: GPU use
-es:
+es: Uso de GPU
 
 en: Network use
-es:
+es: Uso de red
 
 en: Temperature
-es:
+es: Temperatura
 
 en: Power use
-es:
+es: Consumo de energía
 
 en: {what} of {name}: {value}
-es:
+es: {what} de {name}: {value}
 
 en: Use of each logical processor, last {seconds} seconds
-es:
+es: Uso de cada procesador lógico, últimos {seconds} segundos
 
 en: Use of each logical processor in percent, from processor 0
-es:
+es: Uso de cada procesador lógico en porcentaje, desde el procesador 0
 
 en: Processor {number}
-es:
+es: Procesador {number}
 
 en: {used} of {total}
-es:
+es: {used} de {total}
 
 en: Page file –
-es:
+es: Archivo de paginación …
 
 en: Page file {used} of {size}
-es:
+es: Archivo de paginación {used} de {size}
 
 en: Whole CPU
-es:
+es: CPU completa
 
 en: Show the whole CPU
-es:
+es: Mostrar la CPU completa
 
 en: Per core
-es:
+es: Por núcleo
 
 en: Show each logical processor
-es:
+es: Mostrar cada procesador lógico
 
 en: {text}. Open virtual memory
-es:
+es: {text}. Abrir memoria virtual
 
 en: Graphics card
-es:
+es: Tarjeta gráfica
 
 en: {kind}: {text}, choose another
-es:
+es: {kind}: {text}, elegir otro
 
 en: Up time
-es:
+es: Tiempo activo
 
 en: Speed
-es:
+es: Velocidad
 
 en: Promised to apps
-es:
+es: Confirmada a aplicaciones
 
 en: Cached
-es:
+es: En caché
 
 en: Hardware reserved
-es:
+es: Reservada para hardware
 
 en: Active
-es:
+es: Activa
 
 en: Response
-es:
+es: Respuesta
 
 en: Driver
-es:
+es: Controlador
 
 en: Busiest of
-es:
+es: La más ocupada de
 
 en: {n} GPUs
-es:
+es: {n} GPU
 
 en: All disks
-es:
+es: Todos los discos
 
 en: All GPUs
-es:
+es: Todas las GPU
 
 en: on this disk
-es:
+es: en este disco
 
 en: on this graphics card
-es:
+es: en esta tarjeta gráfica
 
 en: on this device
-es:
+es: en este dispositivo
 
 en: Nothing unusual
-es:
+es: Nada inusual
 
 en: of {memory}, {name} held the most
-es:
+es: de {memory}, lo que más ocupaba era {name}
 
 en: of {memory}, {name} holds the most
-es:
+es: de {memory}, lo que más ocupa es {name}
 
 en: of {memory}, the largest app is not known
-es:
+es: de {memory}, no se sabe cuál es la aplicación más grande
 
 en: {name} held the most
-es:
+es: {name} ocupaba lo que más
 
 en: {name} holds the most
-es:
+es: {name} ocupa lo que más
 
 en: the largest app is not known
-es:
+es: no se sabe cuál es la aplicación más grande
 
 en: Use by app is not known
-es:
+es: No se conoce el uso por aplicación
 
 en: {name} used most of it
-es:
+es: {name} usó la mayor parte
 
 en: {name} uses most of it
-es:
+es: {name} usa la mayor parte
 
 en: Several apps used it, {name} the most
-es:
+es: La usaron varias aplicaciones, {name} más que ninguna
 
 en: Several apps use it, {name} the most
-es:
+es: La usan varias aplicaciones, {name} más que ninguna
 
 en: Very hot
-es:
+es: Muy caliente
 
 en: Which part takes most is not known
-es:
+es: No se sabe qué pieza consume más
 
 en: The graphics card
-es:
+es: La tarjeta gráfica
 
 en: The other parts
-es:
+es: Las demás piezas
 
 en: The power supply
-es:
+es: La fuente de alimentación
 
 en: {name} took most of it
-es:
+es: {name} se llevó la mayor parte
 
 en: {name} takes most of it
-es:
+es: {name} se lleva la mayor parte
 
 en: {m} min
-es:
+es: {m} min
 
 en: {h} h {m} min
-es:
+es: {h} h {m} min
 
 en: {d} d {h} h
-es:
+es: {d} d {h} h
 
 en: A new history was started. The damaged file is kept as {name}
-es:
+es: Se empezó un historial nuevo. El archivo dañado se conserva como {name}
 
 en: History is off: this folder is not safe to use: {folder}
-es:
+es: Historial desactivado: no es seguro usar esta carpeta: {folder}
 
 en: History is off: its folder cannot be found: {folder}
-es:
+es: Historial desactivado: no se encuentra su carpeta: {folder}
 
 en: History is off: other programs were let into its folder
-es:
+es: Historial desactivado: se dio acceso a otros programas a su carpeta
 
 en: History is off: it was made by a newer version of Task Control
-es:
+es: Historial desactivado: lo creó una versión más reciente de Task Control
 
 en: History is off: its file could not be opened
-es:
+es: Historial desactivado: no se pudo abrir su archivo
 
 en: Some history is lost: its file could not be written
-es:
+es: Se ha perdido parte del historial: no se pudo escribir en su archivo
 
 en: History is paused: the disk is almost full
-es:
+es: Historial en pausa: el disco está casi lleno
 
 en: Network use per app is missing: Windows does not give it now
-es:
+es: Falta el uso de red por aplicación: Windows no lo da ahora
 
 en: Some values are missing: Windows does not give them now
-es:
+es: Faltan algunos valores: Windows no los da ahora
 
 en: Win+Ctrl+A does not work: another program uses it
-es:
+es: Win+Ctrl+A no funciona: otro programa lo usa
 
 en: {more} more
-es:
+es: {more} más
 
 en: Settings
-es:
+es: Configuración
 
 en: Open Settings to repair the history
-es:
+es: Abre Configuración para reparar el historial
 
 en: Close: {text}
-es:
+es: Cerrar: {text}
 
 [src/ui/notifications.rs]
 
 en: {n} flags of your AI wait for you
-es:
+es: {n} avisos de tu IA te esperan
 
 en: {name} wants to look at this PC
-es:
+es: {name} quiere ver este PC
 
 en: Your AI flagged {name}
-es:
+es: Tu IA avisó de {name}
 
 en: something without a name
-es:
+es: algo sin nombre
 
 en: Another program has come with this key meanwhile, so nothing was allowed. Look at it again.
-es:
+es: Entretanto ha llegado otro programa con esta clave, así que no se permitió nada. Vuelve a revisarlo.
 
 en: One thing waits for your decision
-es:
+es: Una cosa espera tu decisión
 
 en: {n} things wait for your decision
-es:
+es: {n} cosas esperan tu decisión
 
 en: Put aside
-es:
+es: Apartado
 
 en: Undo
-es:
+es: Deshacer
 
 en: Now, for {time}
-es:
+es: Ahora, desde hace {time}
 
 en: Over, {time}
-es:
+es: Terminado, {time}
 
 en: Serious
-es:
+es: Grave
 
 en: Show all {n}
-es:
+es: Mostrar las {n}
 
 en(for a decision): Waiting
-es:
+es: En espera
 
 en: Later
-es:
+es: Más tarde
 
 en: Decided
-es:
+es: Decidido
 
 en: Alerts cannot be read now
-es:
+es: Ahora no se pueden leer las alertas
 
 en: This did not work, so nothing was allowed. Try again.
-es:
+es: No funcionó, así que no se permitió nada. Inténtalo de nuevo.
 
 en: The file could not be read, so nothing was done.
-es:
+es: No se pudo leer el archivo, así que no se hizo nada.
 
 [src/ui/notifications/alert.rs]
 
 en(verb): Lower priority
-es:
+es: Bajar prioridad
 
 en: Set the limit
-es:
+es: Poner el límite
 
 en: Show what is large
-es:
+es: Mostrar lo grande
 
 en: Show the disk
-es:
+es: Mostrar el disco
 
 en(verb): Wait
-es:
+es: Esperar
 
 en(verb): Keep
-es:
+es: Conservar
 
 en: OK
-es:
+es: Aceptar
 
 en: Don't tell me again
-es:
+es: No avisarme más
 
 en: It is normal
-es:
+es: Es normal
 
 en: It is closed and started again. Work that is not saved there is lost.
-es:
+es: Se cierra y se vuelve a iniciar. Se pierde el trabajo que no esté guardado allí.
 
 en: It is started again, as from the Start menu.
-es:
+es: Se vuelve a iniciar, como desde el menú Inicio.
 
 en: With a lower priority other programs go first.
-es:
+es: Con una prioridad más baja, los otros programas van primero.
 
 en: Disabled, it cannot start until you enable it again.
-es:
+es: Deshabilitado, no puede iniciarse hasta que lo habilites de nuevo.
 
 en: Blocked, it cannot use the network until you allow it again.
-es:
+es: Bloqueado, no puede usar la red hasta que la permitas de nuevo.
 
 en: Windows shows what takes the space. Nothing is deleted.
-es:
+es: Windows muestra qué ocupa el espacio. No se elimina nada.
 
 en: Wait gives it time: many programs come back by themselves.
-es:
+es: Esperar le da tiempo: muchos programas se recuperan solos.
 
 en: Later puts it aside, without another reminder.
-es:
+es: "Más tarde" lo aparta, sin otro recordatorio.
 
 en: Keep leaves it alone and remembers that for this file.
-es:
+es: "Conservar" lo deja en paz y lo recuerda para este archivo.
 
 en: With "It is normal" you are not told about this again.
-es:
+es: Con "Es normal" no se te vuelve a avisar de esto.
 
 en: Seen
-es:
+es: Visto
 
 en: Kept
-es:
+es: Conservado
 
 en: Not told again
-es:
+es: Sin más avisos
 
 en: Reopened
-es:
+es: Reabierto
 
 en: Opened again
-es:
+es: Abierto de nuevo
 
 en(state): Lower priority
-es:
+es: Prioridad reducida
 
 en: You give it time
-es:
+es: Le das tiempo
 
 en: You will not be told again
-es:
+es: No se te volverá a avisar
 
 en: Find the driver
-es:
+es: Buscar el controlador
 
 en: Show {name}
-es:
+es: Mostrar {name}
 
 en: Over since {time}. Nothing needs to be done.
-es:
+es: Terminó a las {time}. No hay que hacer nada.
 
 en: It is running again.
-es:
+es: Vuelve a estar en ejecución.
 
 en: {n}, the first {time}
-es:
+es: {n}, la primera {time}
 
 en(how often): Times
-es:
+es: Veces
 
 en: App details
-es:
+es: Detalles de la aplicación
 
 en: Its events
-es:
+es: Sus eventos
 
 en: That time on the graph
-es:
+es: Ese momento en el gráfico
 
 en: The app is not known
-es:
+es: No se conoce la aplicación
 
 en: {button}, not possible: {why}
-es:
+es: {button}, no es posible: {why}
 
 en: Usual priority
-es:
+es: Prioridad habitual
 
 en: Decide again
-es:
+es: Decidir de nuevo
 
 en: You are not asked about this file again.
-es:
+es: No se te vuelve a preguntar por este archivo.
 
 en: You are not told about this again for this app.
-es:
+es: No se te vuelve a avisar de esto para esta aplicación.
 
 [src/ui/notifications/flag.rs]
 
 en: It is started through {file}, a part of Windows that runs what others give it. So the signature of that file says nothing about this.
-es:
+es: Se inicia mediante {file}, una parte de Windows que ejecuta lo que otros le dan. Así que la firma de ese archivo no dice nada sobre esto.
 
 en: This is Task Control itself.
-es:
+es: Esto es el propio Task Control.
 
 en: This is security software. It protects your PC.
-es:
+es: Esto es software de seguridad. Protege tu PC.
 
 en: This is part of Windows and protects your PC.
-es:
+es: Esto es parte de Windows y protege tu PC.
 
 en: This is part of Windows, and Windows does not work without it.
-es:
+es: Esto es parte de Windows y Windows no funciona sin ello.
 
 en: This is part of Windows, signed by {signer}.
-es:
+es: Esto es parte de Windows, firmado por {signer}.
 
 en: But it runs what other programs give it, so see what has started it.
-es:
+es: Pero ejecuta lo que otros programas le dan, así que mira quién lo ha iniciado.
 
 en: Microsoft has signed it for the company that made it. It is not part of Windows.
-es:
+es: Microsoft lo firmó para la empresa que lo hizo. No es parte de Windows.
 
 en: Its app package has a valid signature.
-es:
+es: El paquete de la aplicación tiene una firma válida.
 
 en: Signed by {signer}. That says who made it, not what it does.
-es:
+es: Firmado por {signer}. Eso dice quién lo hizo, no qué hace.
 
 en: It lies in the folder of Windows, but nobody has signed it.
-es:
+es: Está en la carpeta de Windows, pero nadie lo ha firmado.
 
 en: Nobody has signed it, so its maker is not known. That is common for small tools.
-es:
+es: Nadie lo ha firmado, así que no se sabe quién lo hizo. Es habitual en herramientas pequeñas.
 
 en: Its signature is not valid. The file may have been changed after it was signed.
-es:
+es: Su firma no es válida. Puede que el archivo se haya cambiado después de firmarlo.
 
 en: Its signature could not be checked.
-es:
+es: No se pudo comprobar su firma.
 
 en: Worth a look
-es:
+es: Merece un vistazo
 
 en: Suspicious
-es:
+es: Sospechoso
 
 en: Dangerous
-es:
+es: Peligroso
 
 en: It suggests: End.
-es:
+es: Sugiere: Finalizar.
 
 en: It suggests: Disable.
-es:
+es: Sugiere: Deshabilitar.
 
 en: It suggests: Block network.
-es:
+es: Sugiere: Bloquear red.
 
 en: Dealt with
-es:
+es: Resuelto
 
 en: Starts with Windows
-es:
+es: Se inicia con Windows
 
 en: Service
-es:
+es: Servicio
 
 en: I have dealt with it
-es:
+es: Ya me he ocupado
 
 en: Show in System
-es:
+es: Mostrar en Sistema
 
 en: Open event
-es:
+es: Abrir evento
 
 en: From your AI, {name}
-es:
+es: De tu IA, {name}
 
 en: From your AI
-es:
+es: De tu IA
 
 en: What Task Control knows
-es:
+es: Lo que sabe Task Control
 
 en: Events of {name}
-es:
+es: Eventos de {name}
 
 en: Reading its file…
-es:
+es: Leyendo su archivo…
 
 en: The file is gone.
-es:
+es: El archivo ya no está.
 
 en: Not now
-es:
+es: Ahora no
 
 en: Yes, 1 process
-es:
+es: Sí, 1 proceso
 
 en: Yes, {n} processes
-es:
+es: Sí, {n} procesos
 
 en: Your rules
-es:
+es: Tus reglas
 
 en: Copy SHA-256 hash
-es:
+es: Copiar hash SHA-256
 
 en: Changed since
-es:
+es: Cambiado desde
 
 en: now
-es:
+es: ahora
 
 en: No network, microphone, camera or location so far
-es:
+es: Hasta ahora, sin red, micrófono, cámara ni ubicación
 
 en: You kept this. Your AI can flag it again only when something about it has changed or cannot be checked.
-es:
+es: Lo conservaste. Tu IA solo puede volver a avisar de ello cuando algo haya cambiado o no se pueda comprobar.
 
 en: You ended this. That cannot be taken back; start it again if you need it.
-es:
+es: Lo finalizaste. No se puede deshacer; vuelve a iniciarlo si lo necesitas.
 
 en: After you take it back, this waits again.
-es:
+es: Cuando lo retires, vuelve a quedar pendiente.
 
 en: Decide again puts it back to what waits.
-es:
+es: "Decidir de nuevo" lo devuelve a lo pendiente.
 
 en: Keep leaves it alone and remembers that.
-es:
+es: "Conservar" lo deja en paz y lo recuerda.
 
 en: Keep leaves it as it is and moves this to Decided.
-es:
+es: "Conservar" lo deja como está y lo pasa a Decidido.
 
 en: You can switch it off in System.
-es:
+es: Puedes desactivarlo en Sistema.
 
 en: In System you see what it does, and can stop it.
-es:
+es: En Sistema ves lo que hace y puedes detenerlo.
 
 en: Task Control removes no drivers, as that can keep Windows from starting. If you do not want it, uninstall the program it came with.
-es:
+es: Task Control no quita controladores, porque eso puede impedir que Windows se inicie. Si no lo quieres, desinstala el programa con el que vino.
 
 en: An extension is removed in the browser itself.
-es:
+es: Las extensiones se quitan en el propio navegador.
 
 en: Task Control does not change the hosts file.
-es:
+es: Task Control no cambia el archivo hosts.
 
 en: It is disabled
-es:
+es: Está deshabilitado
 
 en: It is blocked
-es:
+es: Está bloqueado
 
 en: Reading the file once more…
-es:
+es: Leyendo el archivo una vez más…
 
 en: Cannot be ended, disabled or blocked.
-es:
+es: No se puede finalizar, deshabilitar ni bloquear.
 
 en: The program is signed by {name}. But it runs what others give it, so that does not say who asks.
-es:
+es: El programa está firmado por {name}. Pero ejecuta lo que otros le dan, así que eso no dice quién pregunta.
 
 en: The program is signed by {name}.
-es:
+es: El programa está firmado por {name}.
 
 en: The program has no valid signature.
-es:
+es: El programa no tiene una firma válida.
 
 en: The program could not be checked.
-es:
+es: No se pudo comprobar el programa.
 
 en: Program
-es:
+es: Programa
 
 en: Allow
-es:
+es: Permitir
 
 en: Don't allow
-es:
+es: No permitir
 
 en: It could then read what runs here and flag things for you. It can change nothing. Allow it only if this is the AI you have set up.
-es:
+es: Entonces podría leer lo que se ejecuta aquí y avisarte de cosas. No puede cambiar nada. Permítelo solo si esta es la IA que has configurado.
 
 [src/ui/notifications/foot.rs]
 
 en: Crashes
-es:
+es: Bloqueos
 
 en: Hanging apps
-es:
+es: Aplicaciones colgadas
 
 en: Uploads
-es:
+es: Subidas
 
 en: Heat
-es:
+es: Calor
 
 en: Disk space, health
-es:
+es: Espacio y estado del disco
 
 en: Sudden restarts
-es:
+es: Reinicios repentinos
 
 en: New programs
-es:
+es: Programas nuevos
 
 en: {name} looked just now
-es:
+es: {name} miró hace un momento
 
 en: {name} looked {n} minute ago
-es:
+es: {name} miró hace {n} minuto
 
 en: {name} looked {n} minutes ago
-es:
+es: {name} miró hace {n} minutos
 
 en: {name} looked {n} hour ago
-es:
+es: {name} miró hace {n} hora
 
 en: {name} looked {n} hours ago
-es:
+es: {name} miró hace {n} horas
 
 en: {name} looked {n} day ago
-es:
+es: {name} miró hace {n} día
 
 en: {name} looked {n} days ago
-es:
+es: {name} miró hace {n} días
 
 en: Last 7 days
-es:
+es: Últimos 7 días
 
 en: So far
-es:
+es: Hasta ahora
 
 en: {n} crash
-es:
+es: {n} bloqueo
 
 en: {n} crashes
-es:
+es: {n} bloqueos
 
 en: {n} app that hung
-es:
+es: {n} aplicación que se colgó
 
 en: {n} times an app hung
-es:
+es: {n} veces se colgó una aplicación
 
 en: {n} sudden restart
-es:
+es: {n} reinicio repentino
 
 en: {n} sudden restarts
-es:
+es: {n} reinicios repentinos
 
 en: no crash, nothing hung
-es:
+es: sin bloqueos ni cuelgues
 
 en: Your AI is switched off
-es:
+es: Tu IA está desactivada
 
 en: Your AI cannot look at this PC now
-es:
+es: Tu IA no puede ver este PC ahora
 
 en: {name} may look, and has not yet
-es:
+es: {name} puede mirar y aún no lo ha hecho
 
 en: {name} waits for your answer
-es:
+es: {name} espera tu respuesta
 
 en: {name} is set up, and has not looked yet
-es:
+es: {name} está configurado y aún no ha mirado
 
 en: Your AI is not allowed to look
-es:
+es: Tu IA no tiene permiso para mirar
 
 en: All is well
-es:
+es: Todo va bien
 
 en: Nothing waits for your decision.
-es:
+es: Nada espera tu decisión.
 
 en: Task Control has watched {n} apps since {day} and knows what is usual for them. When something is wrong or out of the ordinary, it tells you here and asks what to do.
-es:
+es: Task Control ha vigilado {n} aplicaciones desde el {day} y sabe lo que es habitual en ellas. Cuando algo va mal o se sale de lo normal, te avisa aquí y pregunta qué hacer.
 
 en: Task Control tells you here when something is wrong, and asks what to do. What is unusual for an app it can say after two days, when it knows what is usual.
-es:
+es: Task Control te avisa aquí cuando algo va mal y pregunta qué hacer. Lo que es inusual para una aplicación puede decirlo pasados dos días, cuando ya sabe lo que es habitual.
 
 en: Watched for you
-es:
+es: Vigilado por ti
 
 en: Show in Events
-es:
+es: Mostrar en Eventos
 
 en: Also tell me with a Windows notification
-es:
+es: Avisarme también con una notificación de Windows
 
 en: Let your own AI look too
-es:
+es: Deja que mire también tu propia IA
 
 en: Claude or another AI can read what runs here and flag what seems wrong. It changes nothing: only you decide.
-es:
+es: Claude u otra IA puede leer lo que se ejecuta aquí y avisar de lo que parezca ir mal. No cambia nada: solo decides tú.
 
 en(verb): Set up
-es:
+es: Configurar
 
 en: Set up your AI
-es:
+es: Configura tu IA
 
 [src/ui/notifications/part.rs]
 
 en: It saw:
-es:
+es: Vio:
 
 [src/ui/notifications/picture.rs]
 
 en: Written to disk
-es:
+es: Escrito en disco
 
 en: Sent to the network
-es:
+es: Enviado a la red
 
 en: Limit {value}
-es:
+es: Límite {value}
 
 en: Before {value}
-es:
+es: Antes {value}
 
 en: Usually up to {value}
-es:
+es: Normalmente hasta {value}
 
 en: {name}, now {value}
-es:
+es: {name}, ahora {value}
 
 en: {name}, at most {value}
-es:
+es: {name}, como máximo {value}
 
 en: From {start} to {end}
-es:
+es: De {start} a {end}
 
 [src/ui/overload.rs]
 
 en: Your PC is overloaded. Details are paused.
-es:
+es: Tu PC está sobrecargado. Los detalles están en pausa.
 
 en: End: {name}
-es:
+es: Finalizar: {name}
 
 en: The cause is not known yet
-es:
+es: Aún no se conoce la causa
 
 en: uses {text} of the processor
-es:
+es: usa {text} del procesador
 
 en: uses {text} of memory
-es:
+es: usa {text} de memoria
 
 en: reads and writes {text}
-es:
+es: lee y escribe {text}
 
 [src/ui/pagefile.rs]
 
 en: A page file is space on a drive that Windows uses as extra memory when the real memory is full.
-es:
+es: Un archivo de paginación es espacio de una unidad que Windows usa como memoria adicional cuando la memoria real está llena.
 
 en: Enter both sizes in GB.
-es:
+es: Escribe los dos tamaños en GB.
 
 en: None
-es:
+es: Ninguno
 
 en: No page file here
-es:
+es: Aquí no hay archivo de paginación
 
 en: Windows chooses
-es:
+es: Lo elige Windows
 
 en: Windows chooses the size
-es:
+es: Windows elige el tamaño
 
 en: Own size
-es:
+es: Tamaño propio
 
 en(page file): None
-es:
+es: Ninguno
 
 en: Set now\n{old}	After a restart\n{new}
-es:
+es: Ahora\n{old}	Tras reiniciar\n{new}
 
 en: Change the virtual memory?
-es:
+es: ¿Cambiar la memoria virtual?
 
 en: Go back to the setting before?
-es:
+es: ¿Volver al ajuste anterior?
 
 en: Go back
-es:
+es: Volver
 
 en: The old setting could not be kept, so nothing was changed. The history file of Task Control cannot be written now.
-es:
+es: No se pudo conservar el ajuste anterior, así que no se cambió nada. Ahora no se puede escribir en el archivo de historial de Task Control.
 
 en: This drive is not there now.
-es:
+es: Esta unidad no está ahora.
 
 en: Hard disk
-es:
+es: Disco duro
 
 en: {size} free
-es:
+es: {size} libres
 
 en: Counts after a restart
-es:
+es: Se aplica tras reiniciar
 
 en: Choose Restart in the Start menu. Shut down may not be enough.
-es:
+es: Elige Reiniciar en el menú Inicio. Apagar puede no ser suficiente.
 
 en: Windows uses a temporary page file
-es:
+es: Windows usa un archivo de paginación temporal
 
 en: It could not make the one that is set. Choose another drive or size.
-es:
+es: No pudo crear el configurado. Elige otra unidad u otro tamaño.
 
 en: What is set is not in use yet
-es:
+es: Lo configurado todavía no está en uso
 
 en: It counts after a restart. If you see this after one, Windows could not make the page file.
-es:
+es: Se aplica tras reiniciar. Si ves esto después de un reinicio, Windows no pudo crear el archivo de paginación.
 
 en: As it was before
-es:
+es: Como estaba antes
 
 en: Windows does not say what is in use.
-es:
+es: Windows no dice qué está en uso.
 
 en: No page file.
-es:
+es: Sin archivo de paginación.
 
 en: {used} of {size}
-es:
+es: {used} de {size}
 
 en: At most {size} since Windows started
-es:
+es: Como máximo {size} desde que se inició Windows
 
 en: Page file on {drive}: {label}
-es:
+es: Archivo de paginación en {drive}: {label}
 
 en: From
-es:
+es: De
 
 en(size range): to
-es:
+es: a
 
 en: Smallest size on {drive}: in GB
-es:
+es: Tamaño mínimo en {drive}: en GB
 
 en: Largest size on {drive}: in GB
-es:
+es: Tamaño máximo en {drive}: en GB
 
 en: This cannot be read now
-es:
+es: Ahora no se puede leer
 
 en: Drive and size
-es:
+es: Unidad y tamaño
 
 en: Task Control does not know this setting and leaves it alone until you choose something else:\n{words}
-es:
+es: Task Control no conoce este ajuste y no lo toca hasta que elijas otra cosa:\n{words}
 
 en: Recommended
-es:
+es: Recomendado
 
 en: It chooses the drive and lets the page file grow when it has to.
-es:
+es: Elige la unidad y deja que el archivo de paginación crezca cuando haga falta.
 
 en: By hand
-es:
+es: A mano
 
 en: You choose the drives and the sizes.
-es:
+es: Tú eliges las unidades y los tamaños.
 
 en: Saving…
-es:
+es: Guardando…
 
 en: Windows did not answer.
-es:
+es: Windows no respondió.
 
 en: Virtual memory
-es:
+es: Memoria virtual
 
 [src/ui/parts.rs]
 
 en: Remove filter: {text}
-es:
+es: Quitar filtro: {text}
 
 [src/ui/power.rs]
 
 en: Other parts
-es:
+es: Otras piezas
 
 en: Power supply
-es:
+es: Fuente de alimentación
 
 en: Turn on CPU temperature?
-es:
+es: ¿Activar la temperatura de la CPU?
 
 en: To read the CPU temperature, Task Control needs a driver (PawnIO, by namazso, signed by Microsoft). If it is not on this PC yet, it is installed now.\nIt can be removed at any time in Settings or by removing Task Control.
-es:
+es: Para leer la temperatura de la CPU, Task Control necesita un controlador (PawnIO, de namazso, firmado por Microsoft). Si aún no está en este PC, se instala ahora.\nSe puede quitar en cualquier momento en Configuración o quitando Task Control.
 
 en: Turn on
-es:
+es: Activar
 
 en: Turning on…
 es:
