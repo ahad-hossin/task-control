@@ -2332,7 +2332,7 @@ fn draw_row(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::mpsc::{channel, Receiver};
 
     use windows::Win32::UI::Input::KeyboardAndMouse::VK_RIGHT;
@@ -2415,7 +2415,7 @@ mod tests {
     }
 
     /// The sampler's part of a tick.
-    fn second(shared: &Shared, t: i64, full: bool, apps: &[Entry]) {
+    pub(crate) fn second(shared: &Shared, t: i64, full: bool, apps: &[Entry]) {
         let mut live = lock(&shared.live);
         live.ring.push_back(row(t, 1, full, apps));
         if live.ring.len() > 330 {
@@ -3874,7 +3874,7 @@ mod tests {
     ];
 
     /// A busy PC with `n` apps, 300 seconds of history and icons that are loaded already.
-    fn busy(n: u32) -> Monitor {
+    pub(crate) fn busy(n: u32) -> Monitor {
         let shared = Shared::new(None);
         let app = |id: u32| APPS[(id as usize - 1) % APPS.len()];
         {
