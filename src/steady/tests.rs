@@ -1,3 +1,5 @@
+use windows::Win32::System::Threading::NORMAL_PRIORITY_CLASS;
+
 use super::*;
 
 fn calm() -> Seen {
@@ -93,11 +95,15 @@ pub struct Load(std::process::Child);
 impl Load {
     pub fn start(high: bool) -> Load {
         use std::os::windows::process::CommandExt;
-        let class = if high { HIGH_PRIORITY_CLASS.0 } else { 0 };
+        // Not ours: GitHub starts everything below normal, and such programs do not count.
+        let class = match high {
+            true => HIGH_PRIORITY_CLASS,
+            false => NORMAL_PRIORITY_CLASS,
+        };
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "steady::tests::burn", "--ignored"])
             .env("TC_BURN", "8")
-            .creation_flags(class)
+            .creation_flags(class.0)
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();

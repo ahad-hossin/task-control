@@ -828,6 +828,10 @@ mod tests {
         let found = [find(&name), find(&format!("\"{name}\" a"))];
         reg::delete_key(Root::User, &key).unwrap();
         for found in found {
+            // With administrator rights Windows does not look at the user's names.
+            if is_elevated() && found.is_err() {
+                continue;
+            }
             let found = found.unwrap();
             assert!(found.writable && found.path.eq_ignore_ascii_case(&notepad));
         }

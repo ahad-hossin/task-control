@@ -426,13 +426,19 @@ mod tests {
     /// Eight threads for one processor: seven of them wait at any time.
     #[test]
     fn threads_that_wait_for_a_processor_are_counted() {
-        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadAffinityMask, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+        };
         let until = Instant::now() + std::time::Duration::from_millis(400);
         let threads: Vec<_> = (0..8)
             .map(|_| {
                 std::thread::spawn(move || {
-                    // SAFETY: plain call on the current thread.
-                    assert_ne!(unsafe { SetThreadAffinityMask(GetCurrentThread(), 1) }, 0);
+                    // GitHub starts everything below normal, and such threads do not count.
+                    // SAFETY: plain calls on the current thread.
+                    unsafe {
+                        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST).unwrap();
+                        assert_ne!(SetThreadAffinityMask(GetCurrentThread(), 1), 0);
+                    }
                     while Instant::now() < until {}
                 })
             })
