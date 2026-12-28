@@ -71,7 +71,8 @@ pub fn why(a: &Alert) -> String {
         }
         Cause::DiskFull => "Windows and programs need some free space, or they stop working well.",
         Cause::DiskHealth => {
-            "The drive itself says that something is wrong with it. It can fail without warning."
+            "It may stop working one day. Copy your important files to another disk now; after \
+             that there is time for everything else."
         }
         Cause::Restarted => {
             "The power was cut, or Windows itself crashed. It is running well again."

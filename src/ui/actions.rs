@@ -492,6 +492,8 @@ fn start(command: &str, donors: &[u32]) -> Result<(), String> {
     launch::run(&launch::find(command)?, false, donors).map(|_| ())
 }
 
+type Starting = (u64, u32, Verb, Option<Key>, Receiver<Result<(), String>>);
+
 pub struct Flow {
     pub shared: Arc<Shared>,
     out: Vec<Cmd>,
@@ -503,7 +505,7 @@ pub struct Flow {
     /// Requests to the control thread, and the entry in Alerts that each is about.
     sent: Vec<(u64, u32, Verb, Option<Key>)>,
     /// Programs that are being started: request ID, and the same.
-    starting: Vec<(u64, u32, Verb, Option<Key>, Receiver<Result<(), String>>)>,
+    starting: Vec<Starting>,
     start: Start,
     /// What the second button of the dialog with this tag does.
     after: Vec<(u32, After)>,

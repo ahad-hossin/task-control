@@ -111,13 +111,13 @@ fn follows(act: Act, cause: Cause) -> &'static str {
         (Act::Block, _) => "Blocked, it cannot use the network until you allow it again.",
         (Act::Storage, _) => "Windows shows what takes the space. Nothing is deleted.",
         (Act::Later, Cause::NotResponding) => {
-            "Many programs come back by themselves within a minute."
+            "Wait gives it time: many programs come back by themselves."
         }
         (Act::Later, _) => "Later puts it aside, without another reminder.",
         (Act::Normal, Cause::Unsafe) => "Keep leaves it alone and remembers that for this file.",
         (Act::Normal, Cause::Restarted) => "",
         (Act::Normal, Cause::Crash | Cause::DiskFull | Cause::DiskHealth) => "",
-        (Act::Normal, _) => "It is normal: you are not told about this again.",
+        (Act::Normal, _) => "With \"It is normal\" you are not told about this again.",
         (Act::SetLimit | Act::Details, _) => "",
     }
 }
@@ -258,17 +258,12 @@ impl Notifications {
         let back_again = a.cause == Cause::Crash && self.runs(a.app);
         if !decided && passes(a.cause) && !a.live {
             let since = when(&self.clock, a.last);
-            out.push(Part::Over(format!("Over since {}.", lower(&since))));
+            out.push(Part::Over(format!(
+                "Over since {}. Nothing needs to be done.",
+                lower(&since)
+            )));
         } else if !decided && back_again {
             out.push(Part::Over("It is running again.".into()));
-        }
-        if a.cause == Cause::DiskHealth && !decided {
-            out.push(Part::Verdict(
-                "Copy what you cannot lose to another drive now, your own files first. Then have \
-                 this drive replaced."
-                    .into(),
-                true,
-            ));
         }
         if decided {
             self.taken_back(a, &mut out);
@@ -302,7 +297,7 @@ impl Notifications {
     fn links(&self, a: &Alert, out: &mut Vec<Part>) {
         let mut all = Vec::new();
         if a.app.is_some() {
-            all.push(self.alert_button(a, On::App, "About this app"));
+            all.push(self.alert_button(a, On::App, "App details"));
             all.push(self.alert_button(a, On::Events, "Its events"));
         }
         // What a drive reports and what is new on the PC is not seen there.

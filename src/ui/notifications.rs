@@ -1107,6 +1107,8 @@ impl Notifications {
         // Said only of what is more than worth a look.
         let level = match e {
             _ if decided || e.level() == Level::Look => "",
+            // Open, the block of the AI says it.
+            Entry::Flag(_) if open => "",
             Entry::Flag(f) => flag::level_name(f.level),
             Entry::Alert(a) if a.level == Level::Dangerous => "Serious",
             Entry::Alert(_) => "",
@@ -1120,9 +1122,13 @@ impl Notifications {
             "" => 0.0,
             kind => g.text_width(kind, SMALL).ceil() + 9.0,
         };
+        let weight = match e.section() {
+            Section::Waiting => 600,
+            Section::Later | Section::Decided => 400,
+        };
         let title = e.title();
         let room = rect(r.x, r.y, (end - r.x - kind_w).max(40.0), r.h);
-        let look = (font(14, if decided { 400 } else { 600 }), t.text);
+        let look = (font(14, weight), t.text);
         let x = match e.app() {
             Some(app) => {
                 let path = e.path().unwrap_or_default();

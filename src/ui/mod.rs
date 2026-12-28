@@ -67,8 +67,9 @@ use windows::Win32::UI::Shell::{NIN_BALLOONUSERCLICK, NIN_SELECT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ai;
+use crate::alerts::Cause;
 use crate::place;
-use crate::recorder::{lock, Notice, Query, Shared, WriterMsg};
+use crate::recorder::{lock, NewAlert, Notice, Query, Shared, WriterMsg};
 use crate::sample::{self, SamplerCmd};
 use crate::setup::CLASS;
 use crate::single::{wide, Guard};
@@ -688,6 +689,9 @@ impl Controller {
             new.retain(of_ai);
         }
         drop(settings);
+        // Heat and the health of a disk have tray notifications of their own.
+        let twice = |a: &NewAlert| matches!(a.cause, Cause::Hot | Cause::DiskHealth);
+        new.retain(|n| !matches!(n, Notice::Alert(a) if twice(a)));
         if !seen && !new.is_empty() {
             self.tray.send(Job::OfAlerts(new));
         }

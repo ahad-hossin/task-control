@@ -244,8 +244,8 @@ impl Do {
             Do::Done => "I have dealt with it",
             Do::Show => "Show in System",
             Do::Event => "Open event",
-            Do::Details => "Details",
-            Do::Events => "Events",
+            Do::Details => "App details",
+            Do::Events => "Its events",
             Do::CopyPath | Do::CopyHash => "Copy",
         }
     }

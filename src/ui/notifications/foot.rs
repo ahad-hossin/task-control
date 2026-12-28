@@ -10,7 +10,7 @@ use crate::ui::events::unix_now;
 use super::*;
 
 /// Setting, "0" when new alerts are shown in the window only.
-pub(in crate::ui) const NOTIFY: &str = "alerts_notify";
+pub(in crate::ui) const NOTIFY: &str = "alert_notices";
 
 /// What is looked after: icon and name.
 const WATCHED: [(&str, &str); 10] = [

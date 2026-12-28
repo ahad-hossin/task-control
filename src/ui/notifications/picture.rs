@@ -148,7 +148,10 @@ impl Picture {
         match self.measure {
             // What it is compared with is no habit.
             Measure::Temp => format!("Limit {v}"),
-            _ => format!("Usually {v}"),
+            // As it was before it began to grow.
+            Measure::Mem => format!("Before {v}"),
+            // The most there was in 14 days.
+            _ => format!("Usually up to {v}"),
         }
     }
 
