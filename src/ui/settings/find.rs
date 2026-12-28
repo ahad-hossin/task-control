@@ -3,6 +3,7 @@
 use super::{Row, Settings, TAB_NAMES};
 #[cfg(test)]
 use super::{FIELDS, SHORTCUT};
+use crate::lang;
 use crate::place;
 use crate::recorder::lock;
 use crate::ui::cost::Price;
@@ -33,12 +34,12 @@ impl Topic {
 
     pub fn name(self) -> &'static str {
         match self {
-            Topic::Look => "Look",
-            Topic::Heat => "Temperature",
-            Topic::Power => "Power and cost",
-            Topic::History => "History",
-            Topic::Start => "Start and shortcuts",
-            Topic::Safety => "Safety",
+            Topic::Look => t!("Look", "appearance"),
+            Topic::Heat => t!("Temperature"),
+            Topic::Power => t!("Power and cost"),
+            Topic::History => t!("History"),
+            Topic::Start => t!("Start and shortcuts"),
+            Topic::Safety => t!("Safety"),
         }
     }
 
@@ -87,6 +88,7 @@ impl Row {
 
     /// What somebody may call it who does not know its name.
     fn everyday(self) -> &'static str {
+        // lang: no
         match self {
             Row::Start => "install setup start startup autostart boot login sign in automatic",
             Row::Updates => {
@@ -152,7 +154,7 @@ fn fits(asked: &str, said: &str) -> bool {
 impl Settings {
     /// The settings that `text` can mean, those with that name first.
     pub(super) fn found(&self, text: &str, t: &Theme) -> Vec<Row> {
-        let text = text.replace('\u{20ac}', " euro ").replace('$', " dollar ");
+        let text = text.replace('\u{20ac}', " euro ").replace('$', " dollar "); // lang: no
         let mut all: Vec<(bool, Row)> = Vec::new();
         for row in rows().filter(|r| self.there(*r)) {
             let name = self.words(row, t).1;
@@ -171,58 +173,71 @@ impl Settings {
             Topic::Look => {
                 let (mode, accent) = window::chosen(t);
                 let name = window::ACCENTS.iter().find(|a| a.2 == accent);
-                let name = name.map_or(String::new(), |a| a.1.to_lowercase());
+                let name = name.map_or(String::new(), |a| lang::get(a.1).to_lowercase());
                 let mut text = match mode {
-                    _ if high_contrast_theme(t) => "Windows' contrast colors".into(),
-                    Mode::Light => format!("Light, {name}"),
-                    Mode::Dark => format!("Dark, {name}"),
-                    Mode::System => format!("Like Windows, {name}"),
+                    _ if high_contrast_theme(t) => t!("Windows' contrast colors").into(),
+                    Mode::Light => tf!("Light, {name}", name = name),
+                    Mode::Dark => tf!("Dark, {name}", name = name),
+                    Mode::System => tf!("Like Windows, {name}", name = name),
                 };
                 let shown = self.tabs_shown();
                 if shown < TAB_NAMES.len() {
-                    text += &format!(", {shown} of {} tabs", TAB_NAMES.len());
+                    let tabs = tf!(
+                        "{shown} of {all} tabs",
+                        shown = shown,
+                        all = TAB_NAMES.len()
+                    );
+                    text = format!("{text}, {tabs}");
                 }
                 text
             }
             Topic::Heat => {
                 let limits = (0..3).filter_map(|i| Some((i, self.limit(i)?)));
                 let limits: Vec<_> = limits.collect();
-                let names = ["the CPU", "the GPU", "a disk"];
                 match limits[..] {
-                    [] if self.setting("cpu_temp") != "1" => "CPU temperature is off".into(),
-                    [] => "No warnings".into(),
+                    [] if self.setting("cpu_temp") != "1" => t!("CPU temperature is off").into(),
+                    [] => t!("No warnings").into(),
                     [(i, v)] => {
                         let v = fmt::temp(u64::from(v) * 10);
-                        format!("Warns when {} is above {v}", names[i])
+                        match i {
+                            0 => tf!("Warns when the CPU is above {v}", v = v),
+                            1 => tf!("Warns when the GPU is above {v}", v = v),
+                            _ => tf!("Warns when a disk is above {v}", v = v),
+                        }
                     }
-                    [(a, _), (b, _)] => format!("Warns about {} and {}", names[a], names[b]),
-                    _ => "Warns about CPU, GPU and disks".into(),
+                    [(0, _), (1, _)] => t!("Warns about the CPU and the GPU").into(),
+                    [(0, _), _] => t!("Warns about the CPU and a disk").into(),
+                    [_, _] => t!("Warns about the GPU and a disk").into(),
+                    _ => t!("Warns about CPU, GPU and disks").into(),
                 }
             }
             Topic::Power => match self.price() {
-                Some(price) => format!("{} per kWh", price.exact()),
-                None => "No electricity price yet".into(),
+                Some(price) => tf!("{price} per kWh", price = price.exact()),
+                None => t!("No electricity price yet").into(),
             },
             Topic::History => return self.history_summary(),
             Topic::Start => {
                 let start = match self.logon {
-                    _ if !self.installed => "Not installed yet",
-                    Some(Ok(true)) => "Starts with Windows",
-                    Some(Ok(false)) => "Starts when you open it",
-                    _ => "Installed",
+                    _ if !self.installed => t!("Not installed yet"),
+                    Some(Ok(true)) => t!("Starts with Windows"),
+                    Some(Ok(false)) => t!("Starts when you open it"),
+                    _ => t!("Installed"),
                 };
                 match self.chord(0) {
-                    Some(c) => format!("{start}\n{} opens it", keys::show(c)),
+                    Some(c) => {
+                        let opens = tf!("{keys} opens it", keys = keys::show(c));
+                        format!("{start}\n{opens}")
+                    }
                     None => start.into(),
                 }
             }
             Topic::Safety => {
                 let on = |key| self.setting(key) != "0";
                 let text = match (on("confirm_kill"), on("confirm_disable")) {
-                    (true, true) => "Asks first, before ending or disabling an app",
-                    (true, false) => "Asks before ending an app",
-                    (false, true) => "Asks before disabling an app",
-                    _ => "Does not ask first",
+                    (true, true) => t!("Asks first, before ending or disabling an app"),
+                    (true, false) => t!("Asks before ending an app"),
+                    (false, true) => t!("Asks before disabling an app"),
+                    _ => t!("Does not ask first"),
                 };
                 text.into()
             }
@@ -233,21 +248,27 @@ impl Settings {
     pub(super) fn history_summary(&self) -> (String, bool) {
         if let Some(m) = place::shown() {
             let part = m.done as f64 / m.total.max(1) as f64;
-            return (format!("Moving, {:.0}%", part.min(1.0) * 100.0), false);
+            let percent = fmt::decimal(part.min(1.0) * 100.0, 0);
+            return (tf!("Moving, {percent}%", percent = percent), false);
         }
         let place = self.place();
         if place.trouble.is_some() || self.shared.data_dir.is_none() {
-            return ("Not recording. See why".into(), true);
+            return (t!("Not recording. See why").into(), true);
         }
         let dir = place.dir.to_string_lossy();
-        let drive = match dir.as_bytes() {
-            [letter, b':', ..] => format!("on drive {}", letter.to_ascii_uppercase() as char),
-            _ => "on another PC".into(),
+        let letter = match dir.as_bytes() {
+            [letter, b':', ..] => Some(letter.to_ascii_uppercase() as char),
+            _ => None,
         };
-        match self.size {
-            Some(Some(bytes)) => (format!("{} {drive}", fmt::bytes(bytes)), false),
-            _ => (format!("Kept {drive}"), false),
-        }
+        let text = match (self.size.flatten().map(fmt::bytes), letter) {
+            (Some(size), Some(letter)) => {
+                tf!("{size} on drive {letter}", size = size, letter = letter)
+            }
+            (Some(size), None) => tf!("{size} on another PC", size = size),
+            (None, Some(letter)) => tf!("Kept on drive {letter}", letter = letter),
+            (None, None) => t!("Kept on another PC").into(),
+        };
+        (text, false)
     }
 
     pub(super) fn tabs_shown(&self) -> usize {
@@ -286,18 +307,18 @@ impl Settings {
             return all;
         }
         if !self.installed {
-            let why = "Then it starts with Windows and records from then on.";
-            all.push((Row::Start, "Install Task Control", why));
+            let why = t!("Then it starts with Windows and records from then on.");
+            all.push((Row::Start, t!("Install Task Control"), why));
         }
         let off = matches!(*lock(&self.shared.cpu_temp), State::Off | State::Working);
         if off && self.setting("cpu_temp") != "1" {
-            let why = "Needs a small driver, which comes with Task Control.";
-            all.push((Row::CpuTemp, "Read the CPU temperature", why));
+            let why = t!("Needs a small driver, which comes with Task Control.");
+            all.push((Row::CpuTemp, t!("Read the CPU temperature"), why));
         }
         // It has to be installed for this.
         if self.redirect == Some(Redirect::Off) {
-            let why = "Ctrl+Shift+Esc then opens Task Control.";
-            all.push((Row::Taskmgr, "Replace Task Manager", why));
+            let why = t!("Ctrl+Shift+Esc then opens Task Control.");
+            all.push((Row::Taskmgr, t!("Replace Task Manager"), why));
         }
         all
     }

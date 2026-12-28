@@ -6,7 +6,7 @@ use super::{
     Welcome, AGAIN, ALERTS, BACK, CANCEL, COST, CURRENCY, FOLDER, INSTALL, KEEP, KEEPS, LATER,
     LINE, LOOK, NEXT, PRICE, READY, REPLACE, SKIP, SPAN, STEPS, TEMP, TEXTS, TRY, WATCH, WAY,
 };
-use crate::place::{self, Plan};
+use crate::place;
 use crate::ui::cost::Price;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::kit::{self, edge, faded, font, lit, rect, Look};
@@ -44,28 +44,28 @@ fn words(task: &Task, sign: &str) -> Words {
     let (icon, name, text): (_, String, String) = match task {
         Task::Price(price, currency) => {
             let name = match Price::new(price, currency, || sign.into()) {
-                Some(p) => format!("Count with {} per kWh", p.exact()),
-                None => "Show no cost, only kWh".into(),
+                Some(p) => tf!("Count with {price} per kWh", price = p.exact()),
+                None => t!("Show no cost, only kWh").into(),
             };
             ("dollar_minimalistic", name, String::new())
         }
         Task::Notify(true) => (
             "bell",
-            "Show alerts as Windows notifications".into(),
+            t!("Show alerts as Windows notifications").into(),
             String::new(),
         ),
         Task::Notify(false) => (
             "bell",
-            "Show alerts only in Task Control".into(),
+            t!("Show alerts only in Task Control").into(),
             String::new(),
         ),
         Task::Keep(long) => match choices::split_keep(long) {
-            (n, _) if n.is_empty() => ("calendar", "Keep all history".into(), String::new()),
+            (n, _) if n.is_empty() => ("calendar", t!("Keep all history").into(), String::new()),
             (n, unit) => (
                 "calendar",
-                format!(
-                    "Delete history older than {} for good",
-                    choices::span(&n, unit)
+                tf!(
+                    "Delete history older than {long} for good",
+                    long = choices::span(&n, unit)
                 ),
                 String::new(),
             ),
@@ -74,61 +74,65 @@ fn words(task: &Task, sign: &str) -> Words {
             let to = plan.to.display();
             let (name, text) = match (plan.there, plan.begin) {
                 (true, _) => (
-                    "Use the history that is there",
-                    format!("In {to}. The one of now stays where it is."),
+                    t!("Use the history that is there"),
+                    tf!("In {to}. The one of now stays where it is.", to = to),
                 ),
-                (_, true) => ("Begin a history in another folder", format!("In {to}.")),
-                _ => (
-                    "Move the history",
-                    format!("To {to}, {}{}.", fmt::bytes(plan.bytes), dumps(plan)),
+                (_, true) => (
+                    t!("Begin a history in another folder"),
+                    tf!("In {to}.", to = to),
                 ),
+                _ => {
+                    let size = fmt::bytes(plan.bytes);
+                    let text = match plan.dumps {
+                        true => tf!(
+                            "To {to}, {size}, with the memory dumps.",
+                            to = to,
+                            size = size
+                        ),
+                        false => tf!("To {to}, {size}.", to = to, size = size),
+                    };
+                    (t!("Move the history"), text)
+                }
             };
             ("database", name.into(), text)
         }
         Task::Temp(true) => (
             "temperature",
-            "Read the CPU temperature".into(),
-            "Installs the driver PawnIO.".into(),
+            t!("Read the CPU temperature").into(),
+            t!("Installs the driver PawnIO.").into(),
         ),
         Task::Temp(false) => (
             "temperature",
-            "Stop reading the CPU temperature".into(),
-            "Removes the driver PawnIO, unless another program has installed it.".into(),
+            t!("Stop reading the CPU temperature").into(),
+            t!("Removes the driver PawnIO, unless another program has installed it.").into(),
         ),
         Task::Replace(true) => (
             "speedometer_middle",
-            "Replace Windows Task Manager".into(),
-            "Also from the taskbar and with Ctrl+Shift+Esc.".into(),
+            t!("Replace Windows Task Manager").into(),
+            t!("Also from the taskbar and with Ctrl+Shift+Esc.").into(),
         ),
         Task::Replace(false) => (
             "speedometer_middle",
-            "Use Windows Task Manager again".into(),
-            "Ctrl+Shift+Esc then opens it, as before.".into(),
+            t!("Use Windows Task Manager again").into(),
+            t!("Ctrl+Shift+Esc then opens it, as before.").into(),
         ),
         Task::Install => (
             "power",
-            "Install Task Control".into(),
-            "Starts with Windows from then on. This window closes and opens again.".into(),
+            t!("Install Task Control").into(),
+            t!("Starts with Windows from then on. This window closes and opens again.").into(),
         ),
     };
     (icon, name, text)
 }
 
-fn dumps(plan: &Plan) -> &'static str {
-    match plan.dumps {
-        true => ", with the memory dumps",
-        false => "",
-    }
-}
-
 /// Where a choice is found later.
 fn later(task: &Task) -> &'static str {
     match task {
-        Task::Price(..) => "Later: Settings, Power and cost.",
-        Task::Notify(_) => "Later: at the end of the page Alerts.",
-        Task::Folder(_) | Task::Keep(_) => "Later: Settings, History.",
-        Task::Temp(_) => "Later: Settings, Temperature.",
-        Task::Replace(_) | Task::Install => "Later: Settings, Start and shortcuts.",
+        Task::Price(..) => t!("Later: Settings, Power and cost."),
+        Task::Notify(_) => t!("Later: at the end of the page Alerts."),
+        Task::Folder(_) | Task::Keep(_) => t!("Later: Settings, History."),
+        Task::Temp(_) => t!("Later: Settings, Temperature."),
+        Task::Replace(_) | Task::Install => t!("Later: Settings, Start and shortcuts."),
     }
 }
 
@@ -148,7 +152,11 @@ impl Welcome {
         }
         self.focused = ui.focus;
         let (title, says) = self.head();
-        let head = format!("Step {} of {STEPS}", self.step + 1);
+        let head = tf!(
+            "Step {step} of {steps}",
+            step = self.step + 1,
+            steps = STEPS
+        );
         ui.dialog = format!("{head}. {title}. {says}");
         self.draw_way(g, ui, card, &head, t);
 
@@ -177,23 +185,23 @@ impl Welcome {
         let (title, says) = match self.step {
             LOOK => (
                 if self.again {
-                    "Set up Task Control"
+                    t!("Set up Task Control")
                 } else {
-                    "Welcome to Task Control"
+                    t!("Welcome to Task Control")
                 },
-                "It shows which apps use your PC, now and earlier. First, choose how it looks.",
+                t!("It shows which apps use your PC, now and earlier. First, choose how it looks."),
             ),
             WAY => (
-                "How do you want to use it?",
-                "Nothing is changed on this PC until you click Start on the last step.",
+                t!("How do you want to use it?"),
+                t!("Nothing is changed on this PC until you click Start on the last step."),
             ),
             WATCH => (
-                "What should it watch?",
-                "Processor, memory, disks, network and graphics card are always recorded.",
+                t!("What should it watch?"),
+                t!("Processor, memory, disks, network and graphics card are always recorded."),
             ),
             COST => (
-                "What does your electricity cost?",
-                "Then you see what your PC costs. Leave it empty if you do not know it.",
+                t!("What does your electricity cost?"),
+                t!("Then you see what your PC costs. Leave it empty if you do not know it."),
             ),
             _ => return self.end_head(),
         };
@@ -203,11 +211,11 @@ impl Welcome {
     fn end_head(&self) -> (String, String) {
         let Some(run) = &self.run else {
             let says = match self.tasks()[..] {
-                [] if self.again => "Everything stays as it is.",
-                [] => "Nothing is installed or changed on this PC. Recording has begun.",
-                _ => "None of this happens until you click Start.",
+                [] if self.again => t!("Everything stays as it is."),
+                [] => t!("Nothing is installed or changed on this PC. Recording has begun."),
+                _ => t!("None of this happens until you click Start."),
             };
-            return ("Ready".into(), says.into());
+            return (t!("Ready").into(), says.into());
         };
         let lines = run.lines();
         let failed = lines.iter().filter(|l| matches!(l.1, State::Failed(_)));
@@ -216,22 +224,26 @@ impl Welcome {
                 let long =
                     |l: &(Task, State)| matches!(l.0, Task::Folder(_)) && l.1 == State::Working;
                 let says = match lines.iter().any(long) {
-                    true => "Moving a large history can take some minutes.".into(),
-                    false => "This takes a few seconds.".into(),
+                    true => t!("Moving a large history can take some minutes.").into(),
+                    false => t!("This takes a few seconds.").into(),
                 };
-                ("Working on it", says)
+                (t!("Working on it"), says)
             }
             0 => (
-                "All set",
-                "You can change all of it in Settings.".to_string(),
+                t!("All set"),
+                t!("You can change all of it in Settings.").to_string(),
             ),
             1 => (
-                "One thing did not work",
-                "Everything else is done, and Task Control works without it.".into(),
+                t!("One thing did not work"),
+                t!("Everything else is done, and Task Control works without it.").into(),
             ),
             n => (
-                "Some things did not work",
-                format!("{n} of {}. Task Control works without them.", lines.len()),
+                t!("Some things did not work"),
+                tf!(
+                    "{n} of {all}. Task Control works without them.",
+                    n = n,
+                    all = lines.len()
+                ),
             ),
         };
         (title.into(), says)
@@ -257,7 +269,11 @@ impl Welcome {
         g.text(head, at, font(12, 400), t.text_secondary, Align::Left);
         ui.add(Widget::new(STEP_OF, Role::Text, at, head));
         if self.run.is_none() {
-            let text = if self.again { "Close" } else { "Skip setup" };
+            let text = if self.again {
+                t!("Close")
+            } else {
+                t!("Skip setup")
+            };
             let wide = parts::plain_width(g, text);
             let at = rect(x + w - wide + 8.0, card.y + 32.0, wide, 28.0);
             parts::plain(g, ui, SKIP, at, text, None, text, t);
@@ -267,17 +283,17 @@ impl Welcome {
     fn draw_foot(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         let working = self.working();
         let main = match &self.run {
-            Some(_) => "Done",
-            None if self.step < READY => "Next",
-            None if self.again && self.tasks().is_empty() => "Done",
-            None => "Start",
+            Some(_) => t!("Done"),
+            None if self.step < READY => t!("Next"),
+            None if self.again && self.tasks().is_empty() => t!("Done"),
+            None => t!("Start", "verb"),
         };
         if self.step > LOOK && self.run.is_none() {
-            let w = kit::button_width(g, "Back").max(88.0);
+            let w = kit::button_width(g, t!("Back")).max(88.0);
             let at = rect(r.x, r.y, w, r.h);
-            kit::button(g, ui, BACK, at, "Back", Look::Plain, true, t);
+            kit::button(g, ui, BACK, at, t!("Back"), Look::Plain, true, t);
         } else if self.step == LOOK {
-            let text = "You can change all of this later in Settings.";
+            let text = t!("You can change all of this later in Settings.");
             let at = rect(r.x, r.y, r.w - 124.0, r.h);
             g.text(text, at, font(12, 400), t.text_secondary, Align::Left);
             ui.add(Widget::new(FOOT, Role::Text, at, text));
@@ -325,19 +341,22 @@ impl Welcome {
 
     fn draw_look(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
         let at = rect(r.x, r.y, r.w, 20.0);
-        kit::heading(g, ui, THEME_TITLE, at, "Theme", t);
+        kit::heading(g, ui, THEME_TITLE, at, t!("Theme"), t);
         let mut y = choices::themes(g, ui, THEMES, rect(r.x, r.y + 26.0, r.w, 0.0), t);
         if high_contrast_theme(t) {
             y = say(
                 g,
                 ui,
-                (PLACE, "Seen once Windows' contrast theme is switched off."),
+                (
+                    PLACE,
+                    t!("Seen once Windows' contrast theme is switched off."),
+                ),
                 (r.x, y, r.w),
                 (SMALL, t.text_secondary),
             );
         }
         let at = rect(r.x, y + 14.0, r.w, 20.0);
-        kit::heading(g, ui, ACCENT_TITLE, at, "Accent color", t);
+        kit::heading(g, ui, ACCENT_TITLE, at, t!("Accent color"), t);
         choices::accents(g, ui, ACCENTS, rect(r.x, y + 40.0, r.w, 0.0), t)
     }
 
@@ -351,8 +370,8 @@ impl Welcome {
             g.icon("check", rect(r.x + 16.0, y + 22.0, 20.0, 20.0), t.accent);
             let (x, w) = (r.x + 16.0 + INDENT, r.w - 32.0 - INDENT);
             let (name, text) = (
-                "Task Control is installed",
-                "To remove it, open Installed apps in the Settings of Windows.",
+                t!("Task Control is installed"),
+                t!("To remove it, open Installed apps in the Settings of Windows."),
             );
             let at = rect(x, y + 12.0, w, 20.0);
             g.text(name, at, NAME, t.text, Align::Left);
@@ -367,21 +386,21 @@ impl Welcome {
             let cards = [
                 (
                     INSTALL,
-                    "Install it",
+                    t!("Install it"),
                     [
-                        "Starts with Windows",
-                        "Records from the start",
-                        "Is in the Start menu",
+                        t!("Starts with Windows"),
+                        t!("Records from the start"),
+                        t!("Is in the Start menu"),
                     ],
                     install,
                 ),
                 (
                     TRY,
-                    "Just try it",
+                    t!("Just try it"),
                     [
-                        "Installs nothing",
-                        "Records until you exit it",
-                        "Can be installed later",
+                        t!("Installs nothing"),
+                        t!("Records until you exit it"),
+                        t!("Can be installed later"),
                     ],
                     !install,
                 ),
@@ -396,11 +415,13 @@ impl Welcome {
 
         let can = self.want.install && !self.taken();
         let text = match () {
-            _ if self.taken() => "Another program does this already. Switch it off there first.",
-            _ if !self.want.install => "Choose \"Install it\" above to use this.",
-            _ => "In the taskbar menu too. Some antivirus programs report this.",
+            _ if self.taken() => {
+                t!("Another program does this already. Switch it off there first.")
+            }
+            _ if !self.want.install => t!("Choose \"Install it\" above to use this."),
+            _ => t!("In the taskbar menu too. Some antivirus programs report this."),
         };
-        let name = "Replace Windows Task Manager";
+        let name = t!("Replace Windows Task Manager");
         let on = self.want.replace && can;
         let at = rect(r.x, y, r.w, 0.0);
         y = draw_switch(
@@ -427,14 +448,17 @@ impl Welcome {
         let left = choices::draw_spans(g, ui, SPAN, self.unit, end, t) - 8.0;
         ui.widgets[from..].reverse();
         let field = rect(left - 60.0, end.1, 60.0, 28.0);
-        let name = ("Days or months that are kept", "All");
+        let name = (t!("Days or months that are kept"), t!("All", "kept"));
         let on = ui.focus == Some(KEEP);
         choices::field(g, ui, KEEP, field, name, &self.keep, on, t);
         // Placed from the right, but Tab goes from the left.
         ui.widgets[from..].reverse();
         g.icon("calendar", rect(r.x, r.y + 10.0, 20.0, 20.0), t.text);
         let (x, w) = (r.x + INDENT, field.x - r.x - INDENT - 12.0);
-        let (name, text) = ("Delete history older than", "Empty: all of it is kept.");
+        let (name, text) = (
+            t!("Delete history older than"),
+            t!("Empty: all of it is kept."),
+        );
         g.text(name, rect(x, r.y, w, 20.0), NAME, t.text, Align::Left);
         let below = rect(x, r.y + 20.0, w, 20.0);
         g.text(text, below, SMALL, t.text_secondary, Align::Left);
@@ -475,7 +499,7 @@ impl Welcome {
         draw_tick(g, mark, part, t);
         if good {
             x += g.text_width(name, font(16, 600)).ceil() + 10.0;
-            parts::mark(g, (x, at.y + 11.0), "Recommended", t);
+            parts::mark(g, (x, at.y + 11.0), t!("Recommended"), t);
         }
         let mut y = r.y + 46.0;
         for line in lines {
@@ -483,11 +507,14 @@ impl Welcome {
             g.text(line, at, TEXT, t.text_secondary, Align::Left);
             y += 27.0;
         }
-        let good = if good { ". Recommended" } else { "" };
+        let mut value = lines.join(". ");
+        if good {
+            value = format!("{value}. {}", t!("Recommended"));
+        }
         ui.add(Widget {
             action: id,
             selected: on,
-            value: format!("{}{good}", lines.join(". ")),
+            value,
             ..Widget::new(id, Role::Radio, r, name)
         });
     }
@@ -500,23 +527,23 @@ impl Welcome {
             None => place.dir.display().to_string(),
         };
         let name = match &self.want.folder {
-            Some(plan) if plan.there => "There is a history here already. It is used then.",
-            Some(_) => "Your history will be kept in",
-            None if self.shared.data_dir.is_none() => "Your history is not recorded now",
-            None => "Your history is kept in",
+            Some(plan) if plan.there => t!("There is a history here already. It is used then."),
+            Some(_) => t!("Your history will be kept in"),
+            None if self.shared.data_dir.is_none() => t!("Your history is not recorded now"),
+            None => t!("Your history is kept in"),
         };
         let mut wide = 0.0;
         // As in Settings: where something is wrong with the folder, there is more to say about it.
         if !place.given && place.trouble.is_none() && self.shared.data_dir.is_some() {
             let (text, ready) = match self.choosing {
-                Some(_) => ("Choosing\u{2026}", false),
-                None => ("Change\u{2026}", true),
+                Some(_) => (t!("Choosing\u{2026}"), false),
+                None => (t!("Change\u{2026}"), true),
             };
             wide = kit::button_width(g, text);
             let at = rect(r.x + r.w - wide, r.y + 6.0, wide, 28.0);
             kit::button(g, ui, FOLDER, at, text, Look::Plain, ready, t);
             if let Some(w) = ui.widgets.last_mut() {
-                w.name = "Change the folder of the history".into();
+                w.name = t!("Change the folder of the history").into();
             }
         }
         g.icon("database", rect(r.x, r.y + 10.0, 20.0, 20.0), t.text);
@@ -543,26 +570,26 @@ impl Welcome {
         let temp = match self.readable {
             true => (
                 self.want.temp,
-                "Windows does not tell programs this, so it needs a small driver: PawnIO by namazso, signed by Microsoft. It comes with Task Control, and switching this off removes it.",
-                "Recommended for temperatures. The rest works without it.",
+                t!("Windows does not tell programs this, so it needs a small driver: PawnIO by namazso, signed by Microsoft. It comes with Task Control, and switching this off removes it."),
+                t!("Recommended for temperatures. The rest works without it."),
             ),
             false => (
                 false,
-                "Task Control cannot read the temperature of this processor yet. Those of disks and graphics card are shown.",
+                t!("Task Control cannot read the temperature of this processor yet. Those of disks and graphics card are shown."),
                 "",
             ),
         };
         let mut y = r.y;
         for (id, icon, name, (on, text, more), can) in [
-            (TEMP, "temperature", "CPU temperature", temp, self.readable),
+            (TEMP, "temperature", t!("CPU temperature"), temp, self.readable),
             (
                 ALERTS,
                 "bell",
-                "Windows notifications for alerts",
+                t!("Windows notifications for alerts"),
                 (
                     self.want.notify,
-                    "When an app crashes, hangs or uses far more than usual. At most one in 10 minutes.",
-                    "Without them, alerts still wait for you in Task Control.",
+                    t!("When an app crashes, hangs or uses far more than usual. At most one in 10 minutes."),
+                    t!("Without them, alerts still wait for you in Task Control."),
                 ),
                 true,
             ),
@@ -603,18 +630,18 @@ impl Welcome {
             t.text,
         );
         let at = rect(r.x + INDENT, row.y, 240.0, 20.0);
-        g.text("Price for one kWh", at, NAME, t.text, Align::Left);
+        g.text(t!("Price for one kWh"), at, NAME, t.text, Align::Left);
         let at = rect(at.x, row.y + 20.0, 240.0, 20.0);
-        let from = "It is on your electricity bill.";
+        let from = t!("It is on your electricity bill.");
         g.text(from, at, SMALL, t.text_secondary, Align::Left);
         ui.add(Widget::new(ABOUT + PRICE % 0x100, Role::Text, at, from));
         let sign = rect(r.x + r.w - 72.0, row.y + 2.0, 72.0, 36.0);
         let price = rect(sign.x - 8.0 - 104.0, sign.y, 104.0, 36.0);
         let has = |id| ui.focus == Some(id);
         let (on_price, on_sign) = (has(PRICE), has(CURRENCY));
-        let name = ("Price for one kWh", "None");
+        let name = (t!("Price for one kWh"), t!("None"));
         choices::field(g, ui, PRICE, price, name, &self.price, on_price, t);
-        let name = ("Currency", self.sign.as_str());
+        let name = (t!("Currency"), self.sign.as_str());
         choices::field(g, ui, CURRENCY, sign, name, &self.currency, on_sign, t);
         let mut y = row.y + row.h + 8.0;
         if let Some(why) = &self.note {
@@ -652,7 +679,7 @@ impl Welcome {
                 ui,
                 (
                     FOOT,
-                    "Your own AI can look at this PC too, if you want: Settings, Your AI.",
+                    t!("Your own AI can look at this PC too, if you want: Settings, Your AI."),
                 ),
                 (r.x + INDENT + 4.0, y, r.w - INDENT - 4.0),
                 (SMALL, t.text_secondary),
@@ -702,14 +729,18 @@ impl Welcome {
             State::Later => (later(task).into(), t.text_secondary),
             State::Working => match moving {
                 Some(m) => (
-                    format!("{} of {}", fmt::bytes(m.done), fmt::bytes(m.total)),
+                    tf!(
+                        "{done} of {total}",
+                        done = fmt::bytes(m.done),
+                        total = fmt::bytes(m.total)
+                    ),
                     t.text_secondary,
                 ),
                 None if *task == Task::Install => (
-                    "This window closes and opens again.".into(),
+                    t!("This window closes and opens again.").into(),
                     t.text_secondary,
                 ),
-                None => ("Working on it\u{2026}".into(), t.text_secondary),
+                None => (t!("Working on it\u{2026}").into(), t.text_secondary),
             },
             State::Done => (String::new(), t.text_secondary),
             State::Waiting => (text, t.text_secondary),
@@ -718,9 +749,9 @@ impl Welcome {
         y += g.paragraph(&text, (x, y), w, SMALL, Some(ink));
         let said = match state {
             _ if planned => text.clone(),
-            State::Done => "Done".into(),
-            State::Waiting => "Waits".into(),
-            State::Working => format!("Working on it. {text}"),
+            State::Done => t!("Done", "state").into(),
+            State::Waiting => t!("Waits").into(),
+            State::Working => tf!("Working on it. {text}", text = text),
             _ => text.clone(),
         };
         ui.add(Widget {
@@ -740,13 +771,13 @@ impl Welcome {
             g.rrect(done, 2.0, Some(t.accent), None);
             ui.add(Widget {
                 value: format!("{:.0} %", part * 100.0),
-                ..Widget::new(BAR, Role::Text, bar, "Copied")
+                ..Widget::new(BAR, Role::Text, bar, t!("Copied"))
             });
             y += 10.0;
             if !m.last {
-                let at = rect(x, y + 6.0, kit::button_width(g, "Cancel"), 28.0);
-                kit::button(g, ui, CANCEL, at, "Cancel", Look::Plain, true, t);
-                name_last(ui, "Cancel the move of the history".into());
+                let at = rect(x, y + 6.0, kit::button_width(g, t!("Cancel")), 28.0);
+                kit::button(g, ui, CANCEL, at, t!("Cancel"), Look::Plain, true, t);
+                name_last(ui, t!("Cancel the move of the history").into());
                 y += 34.0;
             }
         }
@@ -756,16 +787,16 @@ impl Welcome {
             // What only waits for the installation has nothing to try by itself.
             let alone = !matches!(task, Task::Replace(_)) || self.installed;
             if alone {
-                let w = kit::button_width(g, "Try again");
+                let w = kit::button_width(g, t!("Try again"));
                 let at = rect(x, y, w, 28.0);
-                kit::button(g, ui, AGAIN + i, at, "Try again", Look::Plain, true, t);
-                name_last(ui, format!("Try again: {name}"));
+                kit::button(g, ui, AGAIN + i, at, t!("Try again"), Look::Plain, true, t);
+                name_last(ui, tf!("Try again: {name}", name = name));
                 x += w + 8.0;
             }
-            let w = parts::plain_width(g, "Later in Settings");
+            let w = parts::plain_width(g, t!("Later in Settings"));
             let at = rect(if alone { x } else { x - 8.0 }, y, w, 28.0);
-            parts::plain(g, ui, LATER + i, at, "Later in Settings", None, "", t);
-            name_last(ui, format!("Later in Settings: {name}"));
+            parts::plain(g, ui, LATER + i, at, t!("Later in Settings"), None, "", t);
+            name_last(ui, tf!("Later in Settings: {name}", name = name));
             y += 28.0;
         }
         y + 12.0
