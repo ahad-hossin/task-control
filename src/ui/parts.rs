@@ -97,7 +97,7 @@ pub fn field(
     });
     if own.w < r.w {
         let at = rect(r.x + r.w - 30.0, r.y + (r.h - 28.0) / 2.0, 28.0, 28.0);
-        kit::icon_button(g, ui, clear, at, ("close", 14.0), "Clear search", t);
+        kit::icon_button(g, ui, clear, at, ("close", 14.0), t!("Clear search"), t);
     }
 }
 
@@ -145,7 +145,12 @@ pub fn chip(
     g.icon("close", rect(x + w - 24.0, y + 8.0, 12.0, 12.0), t.text);
     ui.add(Widget {
         action,
-        ..Widget::new(id, Role::Button, at, format!("Remove filter: {text}"))
+        ..Widget::new(
+            id,
+            Role::Button,
+            at,
+            tf!("Remove filter: {text}", text = text),
+        )
     });
     x + w
 }

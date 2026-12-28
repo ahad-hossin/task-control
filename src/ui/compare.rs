@@ -303,41 +303,51 @@ fn both(now: &[Pt], step: i64, before: &[(i64, i64, f64)]) -> (i64, f64, f64, i6
 
 fn period(len: i64) -> &'static str {
     match len {
-        300 => "the 5 minutes before",
-        3600 => "the hour before",
-        10_800 => "the 3 hours before",
-        DAY => "the day before",
-        259_200 => "the 3 days before",
-        2_592_000 => "the 30 days before",
-        31_536_000 => "the year before",
-        _ => "the time before",
+        300 => t!("the 5 minutes before"),
+        3600 => t!("the hour before"),
+        10_800 => t!("the 3 hours before"),
+        DAY => t!("the day before"),
+        259_200 => t!("the 3 days before"),
+        2_592_000 => t!("the 30 days before"),
+        31_536_000 => t!("the year before"),
+        _ => t!("the time before"),
     }
 }
 
 /// The graph now against the line, in words. `kb`: the installed memory, of which the memory is a
 /// share.
 fn words(measure: Measure, now: f64, before: f64, kb: Option<u64>) -> String {
-    let same = "now about the same".to_string();
-    let more = if now > before { "more" } else { "less" };
+    let same = t!("now about the same").to_string();
+    let more = now > before;
     let diff = (now - before).abs();
     match measure {
         // A share of the memory, told as a size; under 0.05 GB is nothing.
         Measure::Mem => match kb {
             Some(kb) if diff / 10_000.0 * kb as f64 >= 52_429.0 => {
-                format!("now {} {more}", graph::size_text(diff, kb))
+                let size = graph::size_text(diff, kb);
+                match more {
+                    true => tf!("now {size} more", size = size),
+                    false => tf!("now {size} less", size = size),
+                }
             }
             _ => same,
         },
         // A share of degrees says nothing.
         Measure::Temp => {
             let t = |v: f64| fmt::temp(v.round() as u64);
-            format!("then {}, now {}", t(before), t(now))
+            tf!("then {then}, now {now}", then = t(before), now = t(now))
         }
         _ if before > 0.0 => match (diff / before * 100.0).round() {
             p if p < 1.0 => same,
-            p => format!("now {p:.0}% {more}"),
+            p => {
+                let p = fmt::decimal(p, 0);
+                match more {
+                    true => tf!("now {p}% more", p = p),
+                    false => tf!("now {p}% less", p = p),
+                }
+            }
         },
-        _ if now > 0.0 => "now more".into(),
+        _ if now > 0.0 => t!("now more").into(),
         _ => same,
     }
 }
@@ -349,15 +359,15 @@ pub fn item(m: &Monitor, contrast: bool) -> Option<Item> {
     let before: Vec<_> = runs(have, &m.axis()).into_iter().flatten().collect();
     let (secs, now, then, all) = both(m.points(), m.step(), &before);
     let value = if secs == 0 || secs < all / 10 {
-        "not enough recorded".into()
+        t!("not enough recorded").into()
     } else {
         words(have.of.measure, now, then, m.sys.v[S_MEM_TOTAL])
     };
     // In high contrast the line is dashed and in the color of the text.
     let line = match contrast {
-        _ if drawn(m).is_none() => "Compared with",
-        true => "Dashed line:",
-        false => "Gray line:",
+        _ if drawn(m).is_none() => t!("Compared with"),
+        true => t!("Dashed line:"),
+        false => t!("Gray line:"),
     };
     Some(Item {
         label: format!("{line} {}", period(to - from)).into(),
@@ -369,7 +379,7 @@ pub fn item(m: &Monitor, contrast: bool) -> Option<Item> {
 
 /// The line "Compare with the time before" of the menu "More".
 pub fn menu_item(m: &Monitor) -> Option<MenuItem> {
-    let item = MenuItem::new("Compare with the time before", MENU);
+    let item = MenuItem::new(t!("Compare with the time before"), MENU);
     offered(m).then(|| item.checked(m.compare.on))
 }
 

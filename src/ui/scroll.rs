@@ -180,7 +180,7 @@ impl Scroll {
         let part = (self.y / self.most() * 100.0).round();
         ui.add(Widget {
             value: format!("{part}%"),
-            ..Widget::new(id, Role::Text, track, "Scroll position")
+            ..Widget::new(id, Role::Text, track, t!("Scroll position"))
         });
     }
 }

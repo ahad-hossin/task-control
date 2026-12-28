@@ -52,6 +52,7 @@ fn unsupported(what: impl Into<String>) -> IconError {
 }
 
 /// Colors in the file are ignored: the caller draws with the theme color.
+// lang: no
 pub fn parse(xml: &str) -> Result<Icon, IconError> {
     let mut viewport = None;
     let mut paths = Vec::new();
@@ -111,6 +112,7 @@ fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     Some(&tag[from..from + len])
 }
 
+// lang: no
 fn number_attr(tag: &str, name: &str) -> Result<Option<f32>, IconError> {
     match attr(tag, name) {
         None => Ok(None),
@@ -143,6 +145,7 @@ impl Scanner<'_> {
         matches!(self.s.get(self.i), Some(b'0'..=b'9' | b'-' | b'+' | b'.'))
     }
 
+    // lang: no
     fn number(&mut self) -> Result<f32, IconError> {
         self.skip_separators();
         let start = self.i;
@@ -179,6 +182,7 @@ impl Scanner<'_> {
     }
 
     /// Arc flags are one digit and may be written without a separator, as in `01`.
+    // lang: no
     fn flag(&mut self) -> Result<bool, IconError> {
         self.skip_separators();
         let flag = match self.s.get(self.i) {
@@ -196,6 +200,7 @@ impl Scanner<'_> {
     }
 }
 
+// lang: no
 fn path_data(data: &str) -> Result<Vec<Seg>, IconError> {
     let mut p = Scanner {
         s: data.as_bytes(),
