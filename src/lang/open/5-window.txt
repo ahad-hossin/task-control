@@ -1,4 +1,3 @@
-src/ui/event_panel.rs
 src/ui/events.rs
 src/ui/mod.rs
 src/ui/pagefile.rs
