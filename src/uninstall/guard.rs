@@ -11,7 +11,10 @@ use std::sync::OnceLock;
 use windows::core::{GUID, HSTRING, PWSTR};
 use windows::Management::Deployment::PackageManager;
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS};
-use windows::Win32::Foundation::{HANDLE, UNICODE_STRING};
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_UNSUPPORTED_TYPE, HANDLE,
+    STATUS_INVALID_CID, UNICODE_STRING,
+};
 use windows::Win32::Storage::FileSystem::{
     GetDriveTypeW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
 };
@@ -876,8 +879,7 @@ impl World {
                 if own {
                     continue;
                 }
-                // A value of an odd type tells nothing.
-                let text = |name: &str| reg::text(root, &key, name).ok().flatten();
+                let text = |name: &str| text_of(root, &key, name);
                 for value in [
                     "InstallLocation",
                     "DisplayIcon",
@@ -886,18 +888,18 @@ impl World {
                     "ModifyPath",
                     "Inno Setup: App Path",
                 ] {
-                    let text = text(value).unwrap_or_default();
+                    let text = text(value)?.unwrap_or_default();
                     match env.expand(&text) {
                         Some(text) => self.others.extend(folders(&text)),
                         None => self.unread.push(unknown(&text)),
                     }
                 }
-                let Some(name) = text("DisplayName").filter(|n| !n.trim().is_empty()) else {
+                let Some(name) = text("DisplayName")?.filter(|n| !n.trim().is_empty()) else {
                     continue;
                 };
                 self.names.push(name);
                 self.makers
-                    .extend(makers(&text("Publisher").unwrap_or_default()));
+                    .extend(makers(&text("Publisher")?.unwrap_or_default()));
             }
         }
         Ok(())
@@ -930,13 +932,18 @@ impl World {
             {
                 self.family = None;
             }
-            // One that is damaged has no folder.
-            if let Ok(path) = package.InstalledPath() {
-                self.others.push(path.to_string_lossy().into());
+            match package.InstalledPath() {
+                Ok(path) => self.others.push(path.to_string_lossy().into()),
+                Err(e) if has_no_folder(&e) => {}
+                Err(e) => return Err(format!("{full}: {}", e.message())),
             }
             if !package.IsFramework().unwrap_or(false) {
                 let name = package.DisplayName().map(|n| n.to_string_lossy());
-                self.names.extend(name.ok().filter(|n| !n.is_empty()));
+                // Without it the name for programs: `Maker.App`.
+                let name = name.ok().filter(|n| !n.is_empty());
+                let id = id.Name().map_err(failed)?.to_string_lossy();
+                self.names
+                    .push(name.unwrap_or_else(|| id.rsplit('.').next().unwrap_or_default().into()));
             }
         }
         Ok(())
@@ -946,9 +953,12 @@ impl World {
         let failed = |e: windows::core::Error| e.message();
         let mut snap = Snapshot::default();
         for p in snap.take().map_err(failed)? {
-            self.busy.extend(image_of(p.key.pid));
+            let file = image_of(p.key.pid);
+            self.busy
+                .extend(file.map_err(|e| format!("{}: {e}", p.image))?);
         }
         for s in services::list().map_err(failed)? {
+            // Without a command it is a driver of Windows, or cannot start.
             let command = self.service_command(&s.id)?.unwrap_or_default();
             let files = programs(&command);
             // One of the app itself that stands still goes with it.
@@ -965,7 +975,7 @@ impl World {
                 continue;
             }
             // The DLL of one that runs in a shared process.
-            if let Some(dll) = services::service_dll(&s.id, &s.id) {
+            if let Some(dll) = service_dll(&s.id)? {
                 self.busy.push(services::full(&self.expand(&dll)?).into());
             }
         }
@@ -1062,6 +1072,36 @@ fn all_inside(files: &[PathBuf], folder: &Path) -> bool {
     !files.is_empty() && files.iter().all(|f| inside(f, folder))
 }
 
+/// A text of an entry. A value of another type is none: Windows does not read it either.
+fn text_of(root: Root, key: &str, name: &str) -> Done<Option<String>> {
+    match reg::text(root, key, name) {
+        Err(e) if e.code() == ERROR_UNSUPPORTED_TYPE.to_hresult() => Ok(None),
+        text => text.map_err(|e| format!("{key}: {}", e.message())),
+    }
+}
+
+/// Said of a damaged Store app, whose folder is gone.
+fn has_no_folder(e: &windows::core::Error) -> bool {
+    [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_NOT_FOUND]
+        .iter()
+        .any(|none| e.code() == none.to_hresult())
+}
+
+/// The DLL of a service that runs in a process with others.
+fn service_dll(id: &str) -> Done<Option<String>> {
+    /// Parts of Windows whose keys not everybody can read. Their DLLs are in its own folder.
+    const CLOSED: [&str; 2] = ["lmhosts", "nsi"];
+    let key = format!(r"SYSTEM\CurrentControlSet\Services\{id}");
+    for key in [format!(r"{key}\Parameters"), key] {
+        match text_of(Root::Machine, &key, "ServiceDll") {
+            Ok(Some(dll)) if !dll.is_empty() => return Ok(Some(dll)),
+            Err(_) if CLOSED.iter().any(|c| c.eq_ignore_ascii_case(id)) => {}
+            other => drop(other?),
+        }
+    }
+    Ok(None)
+}
+
 fn unknown(text: &str) -> String {
     format!("A name in {text} is not known")
 }
@@ -1077,8 +1117,10 @@ fn family_of(full: &str) -> Option<String> {
     }
 }
 
-/// The file of a process, without opening that. `None` for parts of Windows that have none.
-fn image_of(pid: u32) -> Option<PathBuf> {
+/// The file of a process, without opening that: so it is told of protected ones too. `None`: it has
+/// ended; or it is a part of Windows without a file, such as "System", "Secure System", "Registry"
+/// and "Memory Compression"; or the file is on a volume without a letter, where nothing is offered.
+fn image_of(pid: u32) -> Done<Option<PathBuf>> {
     #[repr(C)]
     struct Ask {
         pid: usize,
@@ -1103,9 +1145,13 @@ fn image_of(pid: u32) -> Option<PathBuf> {
             std::ptr::null_mut(),
         )
     };
-    status.ok().ok()?;
-    let native = String::from_utf16_lossy(buf.get(..ask.name.Length as usize / 2)?);
-    control::dos_path(&native).map(PathBuf::from)
+    if status == STATUS_INVALID_CID {
+        return Ok(None);
+    }
+    status.ok().map_err(|e| e.message())?;
+    let native = buf.get(..ask.name.Length as usize / 2).unwrap_or_default();
+    let native = String::from_utf16_lossy(native);
+    Ok(control::dos_path(&native).map(PathBuf::from))
 }
 
 #[cfg(test)]
@@ -1450,6 +1496,32 @@ pub(super) mod tests {
         fs::remove_dir(&away).unwrap();
         assert!(!is_gone(&dir.0.join(r"link\x.exe")));
         assert!(!is_gone(&dir.0.join(r"link\in\x.exe")));
+    }
+
+    /// Only what is known to mean nothing is passed over.
+    #[test]
+    fn what_cannot_be_read_is_told() {
+        let lab = Lab::new("Unread");
+        let key = &lab.top;
+        reg::set_number(Root::User, key, "InstallLocation", 7).unwrap();
+        reg::set_text(Root::User, key, "DisplayName", "Foo").unwrap();
+        let text = |key: &str, name| text_of(Root::User, key, name);
+        assert_eq!(text(key, "InstallLocation"), Ok(None), "of another type");
+        assert_eq!(text(key, "DisplayName"), Ok(Some("Foo".into())));
+        assert_eq!(text(key, "none"), Ok(None));
+        assert_eq!(text(&format!(r"{key}\none"), "x"), Ok(None));
+        // One that nobody but Windows can read.
+        assert!(text_of(Root::Machine, r"SECURITY", "x").is_err());
+
+        let me = image_of(std::process::id()).unwrap().unwrap();
+        assert!(same_path(&me, &std::env::current_exe().unwrap()));
+        assert_eq!(image_of(4), Ok(None), "Windows itself");
+        assert_eq!(image_of(0x7fff_fffc), Ok(None), "ended");
+        let error = |e: windows::Win32::Foundation::WIN32_ERROR| windows::core::Error::from(e);
+        assert!(has_no_folder(&error(ERROR_NOT_FOUND)));
+        assert!(!has_no_folder(&error(
+            windows::Win32::Foundation::ERROR_ACCESS_DENIED
+        )));
     }
 
     /// Endings in the names of folders, and what other programs write in odd ways.
