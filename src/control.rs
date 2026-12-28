@@ -3754,6 +3754,12 @@ mod tests {
         assert!(line.ends_with("control::tests::child --ignored"), "{line}");
         let old = ProcKey { start: 1, ..key };
         assert_eq!(do_job(&mut w, Job::CommandLine(a, old)).failed.len(), 1);
+        // The table of processes asks for the same, and never gets it of another process.
+        let seen = glance(key, true).unwrap();
+        assert!(seen.line.starts_with(&quoted) && !seen.user.is_empty());
+        assert_eq!(seen.admin, Some(crate::single::is_elevated()));
+        assert_eq!(glance(key, false).unwrap().line, "");
+        assert_eq!(glance(old, true), None);
         let t = Target::open(key, &app(&p.path), true, PROCESS_QUERY_LIMITED_INFORMATION);
         assert_eq!(t.unwrap().elevated(), Some(crate::single::is_elevated()));
     }
