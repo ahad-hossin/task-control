@@ -15,6 +15,7 @@ use crate::facts::Sign;
 use crate::model::{Entry, ProcKey, ProcNow, Row, SysVals, A_CPU, A_DISK_W, A_MEM, A_NET_TX};
 use crate::model::{S_CPU_TEMP, S_MEM, S_MEM_TOTAL};
 use crate::recorder::{lock, WriterMsg};
+use std::time::Instant;
 
 const GB: u64 = 1 << 20;
 const MB: u64 = 1 << 10;
@@ -825,6 +826,63 @@ fn unsafe_is_remembered_for_the_file() {
     let last = all(db, NOW).remove(0).id;
     store::decide(db, last, FlagState::Kept, Some(Act::Normal), NOW).unwrap();
     assert!(put_one(db, &of(None), NOW).unwrap().is_some());
+
+    // One that was found while it ran has the file that the history knows.
+    db.execute(
+        "INSERT INTO app(id,path,first_seen,sha256) VALUES(5,'C:\\r.exe',1,?1)",
+        [[9u8; 32]],
+    )
+    .unwrap();
+    let mut runs = found(Cause::Unsafe, r"C:\r.exe", NOW);
+    (runs.app, runs.path) = (Some(5), Some(r"C:\r.exe".into()));
+    let id = put_one(db, &runs, NOW).unwrap().unwrap();
+    store::decide(db, id, FlagState::Kept, Some(Act::Normal), NOW).unwrap();
+    assert_eq!(put_one(db, &runs, NOW).unwrap(), None);
+    db.execute("UPDATE app SET sha256=zeroblob(32) WHERE id=5", [])
+        .unwrap();
+    assert!(put_one(db, &runs, NOW).unwrap().is_some());
+}
+
+#[test]
+fn an_unsigned_file_that_starts_with_windows_is_told_once_it_was_read() {
+    let (shared, dir, thread) = test_writer("alerts-startup");
+    let path = dir.join("tc starts.exe");
+    std::fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+    let ev = |path: &str| Event {
+        kind: Kind::StartupAdded,
+        who: Who::Nobody,
+        key: format!("RunUser\\{path}"),
+        subject: "Starts".into(),
+        detail: format!("Command: \"{path}\" /tray\nPlace: Registry"),
+        ..crash_of("x")
+    };
+    // One of Windows itself, which is signed, one that is not there, and the new one.
+    record(
+        &shared,
+        ev(&format!(
+            r"{}\System32\where.exe",
+            crate::apps::windows_dir()
+        )),
+    );
+    record(&shared, ev(r"C:\nowhere\at all.exe"));
+    record(&shared, ev(path.to_str().unwrap()));
+    let begun = Instant::now();
+    let told = loop {
+        let told = on_db(&shared, |db| list(db).unwrap()).unwrap();
+        if !told.is_empty() || begun.elapsed().as_secs() > 60 {
+            break told;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(told.len(), 1, "{told:?}");
+    let a = &told[0];
+    assert_eq!((a.cause, a.path.as_deref()), (Cause::Unsafe, path.to_str()));
+    assert!(a.app.is_some() && a.event.is_some());
+    assert_eq!(a.acts(), [Act::Disable, Act::End, Act::Normal]);
+    assert!(a.why().starts_with("It starts together with Windows"));
+    shared.writer.get().unwrap().send(WriterMsg::Stop).unwrap();
+    thread.join().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -1131,7 +1189,6 @@ fn crashes_are_told_for_what_the_user_works_in() {
     assert!(told[0].event.is_some());
     assert_eq!(shared.alerts_waiting.load(Relaxed), 1);
     assert_ne!(shared.alerts_gen.load(Relaxed), gen);
-    // One notice, and not one more so soon.
     record(&shared, crash_of(hidden));
     record(&shared, crash_of(seen));
     let told = list();
@@ -1140,8 +1197,8 @@ fn crashes_are_told_for_what_the_user_works_in() {
     let helper = told.iter().find(|a| a.count == 3).unwrap();
     // Nobody can open it by hand.
     assert_eq!(helper.acts(), [Act::Details, Act::Normal]);
-    let said = lock(&shared.notices).clone();
-    assert_eq!(said.len(), 1, "{said:?}");
+    // The page tells it in the tray, and nobody else.
+    assert!(lock(&shared.notices).is_empty());
 
     // One that is old is history, and so is one that goes on.
     let old = Event {
@@ -1312,6 +1369,232 @@ fn seconds_become_an_alert_with_what_the_history_says_is_usual() {
     second(&mut watch, t - 7200, 5000);
     let told = list();
     assert_eq!((told.len(), told[0].live), (1, false));
+    shared.writer.get().unwrap().send(WriterMsg::Stop).unwrap();
+    thread.join().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ----- Real windows, on the hidden desktop -----
+
+/// A program whose window stops for good after a moment. `TC_HANG` says for how many seconds.
+#[test]
+#[ignore = "started by another test"]
+fn child_with_a_window() {
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DispatchMessageW, PeekMessageW, PostMessageW, MSG, PM_REMOVE,
+        WINDOW_STYLE, WM_NULL, WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    };
+    let Ok(secs) = std::env::var("TC_HANG") else {
+        return;
+    };
+    let style = WINDOW_STYLE(WS_OVERLAPPEDWINDOW.0 | WS_VISIBLE.0);
+    unsafe {
+        let hwnd = CreateWindowExW(
+            WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!("Hangs"),
+            style,
+            0,
+            0,
+            90,
+            90,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let mut msg = MSG::default();
+        let pump = |msg: &mut MSG, ms: u64| {
+            let until = Instant::now() + std::time::Duration::from_millis(ms);
+            while Instant::now() < until {
+                while PeekMessageW(msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(msg);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        pump(&mut msg, 500);
+        // Something waits for it, as when somebody clicks.
+        PostMessageW(Some(hwnd), WM_NULL, Default::default(), Default::default()).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(secs.parse().unwrap()));
+        pump(&mut msg, 6000);
+    }
+}
+
+#[test]
+#[ignore = "shows a window for 30 seconds: hidden desktop only"]
+fn a_window_that_hangs_is_told_while_it_does() {
+    let (shared, dir, thread) = test_writer("alerts-hang");
+    let exe = std::env::current_exe().unwrap();
+    // A copy: our own program is never told.
+    let copy = dir.join("tc hangs.exe");
+    std::fs::copy(exe, &copy).unwrap();
+    let mut child = std::process::Command::new(&copy)
+        .args(["--exact", "alerts::tests::child_with_a_window", "--ignored"])
+        .env("TC_HANG", "22")
+        .spawn()
+        .unwrap();
+    let id = lock(&shared.apps).intern(copy.to_str().unwrap());
+    let key = ProcKey {
+        pid: child.id(),
+        start: 1,
+    };
+    let apps = HashMap::from([(key, id)]);
+    let procs = [ProcNow {
+        key,
+        parent: 0,
+        app: id,
+        cpu: 0,
+        mem_kb: 0,
+    }];
+    let sys = SysVals {
+        n: 1,
+        ..SysVals::default()
+    };
+    let mut watch = Watch::default();
+    let begun = Instant::now();
+    let (mut told, mut over) = (None, None);
+    let mut slowest = std::time::Duration::ZERO;
+    while begun.elapsed().as_secs() < 27 {
+        let now = Now {
+            t: unix_now(),
+            cores: 8,
+            sys: &sys,
+            dev: &[],
+            cur: &[Entry {
+                id,
+                ..Entry::default()
+            }],
+            apps: &apps,
+            procs: &procs,
+            net: true,
+        };
+        let one = Instant::now();
+        watch.tick(&shared, &now);
+        slowest = slowest.max(one.elapsed());
+        let all = on_db(&shared, |db| list(db).unwrap()).unwrap();
+        match (all.first(), told) {
+            (Some(a), None) => {
+                assert_eq!(
+                    (a.cause, a.live, a.app),
+                    (Cause::NotResponding, true, Some(id))
+                );
+                assert_eq!(a.acts(), [Act::Later, Act::End, Act::Restart]);
+                told = Some(begun.elapsed().as_secs());
+            }
+            // Less than a minute, and it answers again.
+            (None, Some(_)) if over.is_none() => over = Some(begun.elapsed().as_secs()),
+            _ => {}
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    println!("told after {told:?} s, over after {over:?} s, the slowest look {slowest:?}");
+    assert!(told.is_some_and(|s| (13..=18).contains(&s)), "{told:?}");
+    assert!(over.is_some_and(|s| (22..=27).contains(&s)), "{over:?}");
+    let _ = child.kill();
+    let _ = child.wait();
+    shared.writer.get().unwrap().send(WriterMsg::Stop).unwrap();
+    thread.join().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What a second and a minute cost with many apps, on this desktop, and a day of the history.
+/// Run it in a release build.
+#[test]
+#[ignore = "measures"]
+fn cost() {
+    let (shared, dir, thread) = test_writer("alerts-cost");
+    let mut dice = Dice(3);
+    let (mut apps, mut procs, mut cur) = (HashMap::new(), Vec::new(), Vec::new());
+    for i in 0..300u32 {
+        let app = lock(&shared.apps).intern(&format!(r"D:\nowhere\{}.exe", i % 180));
+        let key = ProcKey {
+            pid: 4_000_000 + i * 4,
+            start: i64::from(i),
+        };
+        apps.insert(key, app);
+        procs.push(ProcNow {
+            key,
+            parent: 4_000_000,
+            app,
+            cpu: 0,
+            mem_kb: 0,
+        });
+        if i < 180 {
+            let mut e = Entry {
+                id: app,
+                mask: 0xFF,
+                ..Entry::default()
+            };
+            // A few busy ones and large ones, which are looked at closely.
+            e.v[A_CPU] = if i < 6 { 2000 } else { dice.about(20) };
+            e.v[A_MEM] = if i < 20 { 700 * MB } else { 60 * MB };
+            e.v[A_DISK_W] = dice.about(50_000);
+            cur.push(e);
+        }
+    }
+    let now = unix_now().div_euclid(300) * 300;
+    let blob = crate::pack::encode(&cur, true);
+    let rows: Vec<Row> = (0..14 * 288)
+        .map(|i| Row {
+            t: now - 14 * DAY + i * 300,
+            sys: SysVals {
+                n: 300,
+                ..SysVals::default()
+            },
+            apps: blob.clone(),
+            ..Row::default()
+        })
+        .collect();
+    on_db(&shared, |_| ());
+    shared.write_db(Box::new(move |db| {
+        db.write_rows(crate::model::Level::M5, &rows)?;
+        Ok(crate::recorder::Reply::Done)
+    }));
+    on_db(&shared, |_| ());
+    let sys = SysVals {
+        n: 1,
+        ..SysVals::default()
+    };
+    let mut watch = Watch::default();
+    let at = |t: i64| Now {
+        t,
+        cores: 16,
+        sys: &sys,
+        dev: &[],
+        cur: &cur,
+        apps: &apps,
+        procs: &procs,
+        net: true,
+    };
+    // The history first.
+    let (mut t, begun) = (now, Instant::now());
+    while !watch.ready() {
+        watch.tick(&shared, &at(t));
+        on_db(&shared, |_| ());
+        t += 1;
+    }
+    println!(
+        "14 days of history: {:?} in {} parts",
+        begun.elapsed(),
+        t - now
+    );
+    let (n, begun) = (3600, Instant::now());
+    for i in 0..n {
+        watch.tick(&shared, &at(t + i));
+    }
+    let all = begun.elapsed();
+    let each = all / n as u32;
+    let share = each.as_secs_f64() / 16.0 * 100.0;
+    println!(
+        "a second: {each:?}, {share:.4}% of a PC with 16 processors, {:.4}% with 4",
+        share * 4.0
+    );
+    let begun = Instant::now();
+    (0..1000).for_each(|_| drop(std::hint::black_box(super::hang::hung())));
+    println!("windows that hang: {:?} a look", begun.elapsed() / 1000);
     shared.writer.get().unwrap().send(WriterMsg::Stop).unwrap();
     thread.join().unwrap();
     let _ = std::fs::remove_dir_all(dir);

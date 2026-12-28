@@ -3977,6 +3977,63 @@ mod tests {
         assert!(p.runs(new));
     }
 
+    #[test]
+    fn an_app_is_opened_again_only_from_the_same_file() {
+        let dir = crate::recorder::test_dir("open-again");
+        let path = dir.join("tc open.exe").to_str().unwrap().to_owned();
+        std::fs::copy(format!(r"{}\System32\where.exe", windows_dir()), &path).unwrap();
+        let known = || facts::sha256(&mut std::fs::File::open(&path).unwrap());
+        let ended = |failed: &[&str]| Report {
+            app: 7,
+            done: 2,
+            failed: failed.iter().map(|f| (1, f.to_string())).collect(),
+            ..Report::default()
+        };
+        let started = std::cell::Cell::new(0);
+        let start = |found: &launch::Found| {
+            started.set(started.get() + 1);
+            // It runs although we hold it, and until then nobody can change it.
+            assert!(
+                std::fs::write(&path, "other").is_err() && std::fs::remove_file(&path).is_err()
+            );
+            let made = Command::new(&found.path)
+                .creation_flags(CREATE_NO_WINDOW.0)
+                .output();
+            made.map(|_| Rights::User).map_err(|e| e.to_string())
+        };
+        type Kill = fn() -> Report;
+        let never: Kill = || panic!("it was ended");
+
+        let r = open_again(7, &app(&path), known(), None::<Kill>, start);
+        assert_eq!((r.app, r.done, r.failed, started.get()), (7, 1, vec![], 1));
+        let r = open_again(7, &app(&path), known(), Some(|| ended(&[])), start);
+        assert_eq!((r.done, r.failed.len(), started.get()), (2, 0, 2));
+        // It did not end, so there is no second one.
+        let r = open_again(7, &app(&path), known(), Some(|| ended(&["no"])), start);
+        assert_eq!((r.failed.len(), started.get()), (1, 2));
+
+        // Nothing is ended for something that will not start.
+        let refused = |meta: AppMeta, known| {
+            let r = open_again(7, &meta, known, Some(never), start);
+            assert_eq!((r.done, r.failed.len(), started.get()), (0, 1, 2));
+            r.failed[0].1.clone()
+        };
+        assert!(refused(app(&path), None).contains("not been checked"));
+        assert!(refused(app(&path), Some([1; 32])).contains("has changed"));
+        assert!(refused(app(r"C:\nowhere\a.exe"), Some([1; 32])).contains("cannot be read"));
+        assert!(refused(app("a.exe"), Some([1; 32])).contains("cannot be read"));
+        assert!(refused(app(own_path()), known()).contains("Task Control"));
+        let store = AppMeta {
+            package: "Maker.App_1".into(),
+            ..app(&path)
+        };
+        assert!(refused(store, known()).contains("Start menu"));
+        let before = known();
+        std::fs::write(&path, "another program").unwrap();
+        assert!(refused(app(&path), before).contains("has changed"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn short_path(path: &str) -> Option<String> {
         use windows::Win32::Storage::FileSystem::GetShortPathNameW;
         let (w, mut buf) = (wide(path)?, [0u16; 600]);

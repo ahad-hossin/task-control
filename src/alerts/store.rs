@@ -113,18 +113,11 @@ pub(super) fn put(shared: &Arc<Shared>, db: &Connection, all: &[Found], now: i64
         return Ok(());
     }
     let tx = db.unchecked_transaction()?;
-    let mut new = Vec::new();
     for f in all {
-        new.extend(put_one(db, f, now)?);
+        put_one(db, f, now)?;
     }
     tx.commit()?;
-    refresh(shared, db)?;
-    for id in new {
-        if let Some(alert) = one(db, id)? {
-            super::news::notice(shared, &alert);
-        }
-    }
-    Ok(())
+    refresh(shared, db)
 }
 
 struct Known {
@@ -141,6 +134,14 @@ struct Known {
 /// The ID, if it is a new alert.
 pub(super) fn put_one(db: &Connection, f: &Found, now: i64) -> Result<Option<i64>> {
     let cause = f.cause as i64;
+    let mut f = f.clone();
+    if let (Cause::Unsafe, None, Some(app)) = (f.cause, f.sha256, f.app) {
+        // As the history knows the file, or "Keep" could not be remembered.
+        let sql = "SELECT sha256 FROM app WHERE id=?1";
+        let known = db.query_row(sql, [app], |r| r.get(0)).optional()?;
+        f.sha256 = known.flatten();
+    }
+    let f = &f;
     if f.n > 0 && f.cause.remembered() && normal(db, f)? {
         return Ok(None);
     }
@@ -345,11 +346,6 @@ pub(super) fn list(db: &Connection, now: i64) -> Result<Vec<Alert>> {
         out.extend(read(r));
     }
     Ok(out)
-}
-
-fn one(db: &Connection, id: i64) -> Result<Option<Alert>> {
-    let mut stmt = db.prepare_cached(&format!("{SELECT} WHERE id=?1"))?;
-    Ok(stmt.query_row([id], |r| Ok(read(r))).optional()?.flatten())
 }
 
 pub(super) fn count_waiting(db: &Connection) -> Result<u32> {
