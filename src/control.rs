@@ -238,7 +238,7 @@ fn own_path() -> &'static str {
 }
 
 /// The folders of Defender. Only Windows and administrators can write to them.
-fn defender() -> &'static [String] {
+pub(crate) fn defender() -> &'static [String] {
     static DIRS: OnceLock<Vec<String>> = OnceLock::new();
     DIRS.get_or_init(|| {
         let places = [

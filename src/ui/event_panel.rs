@@ -17,7 +17,7 @@ use crate::ui::fmt;
 use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::kit::{self, font, rect, Look};
 use crate::ui::parts::{self, NAME, SMALL, TEXT};
-use crate::ui::screens::{self, Cmd, Panel, Screen, Title, TitleIcon};
+use crate::ui::screens::{self, Cmd, Page, Panel, Screen, Title, TitleIcon};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{Event, Role, Ui, Widget};
 
@@ -258,15 +258,19 @@ impl Screen for EventPanel {
                 let State::Shown(s) = &self.state else {
                     return false;
                 };
-                let cmd = match (action, s.app) {
-                    (GRAPH, _) => Cmd::Moment {
-                        t: s.ev.t,
-                        measure: measure(s),
-                    },
-                    (APP, Some(app)) => Cmd::Open(Panel::App(app)),
+                match (action, s.app) {
+                    (GRAPH, app) => {
+                        self.out.push(Cmd::Moment {
+                            t: s.ev.t,
+                            measure: measure(s),
+                        });
+                        // Its row is shown also when the list would leave it out.
+                        let row = app.map(|app| Cmd::Filter(Page::Monitor, app));
+                        self.out.extend(row);
+                    }
+                    (APP, Some(app)) => self.out.push(Cmd::Open(Panel::App(app))),
                     _ => return false,
-                };
-                self.out.push(cmd);
+                }
                 true
             }
             _ => false,
@@ -460,7 +464,8 @@ mod tests {
             t: noon(),
             measure: Measure::Mem,
         };
-        assert_eq!(b.press("Show on graph"), [moment]);
+        let row = Cmd::Filter(Page::Monitor, 2);
+        assert_eq!(b.press("Show on graph"), [moment, row]);
     }
 
     #[test]

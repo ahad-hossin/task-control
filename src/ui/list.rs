@@ -25,7 +25,7 @@ use std::mem::take;
 use std::ops::Range as Lines;
 use std::sync::atomic::Ordering::Acquire;
 use std::sync::mpsc::{sync_channel, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -40,19 +40,19 @@ use crate::dump;
 use crate::facts::Sign;
 use crate::model::*;
 use crate::pack;
-use crate::recorder::{lock, Query, Reply, Shared, Unknown};
+use crate::recorder::{lock, Query, Reply, Shared, Unknown, WriterMsg};
 use crate::ui::actions::{why_not, Verb};
 use crate::ui::dialog;
 use crate::ui::fmt;
-use crate::ui::gfx::{Align, Gfx, Rect};
+use crate::ui::gfx::{Align, Font, Gfx, Rect};
 use crate::ui::graph::{self, Pt, Scale};
 use crate::ui::kit::{self, edge, faded, font, mix, rect, Look};
-use crate::ui::monitor::{Monitor, Part, View, DEVICE, LIST_IDS, LIST_PROCS, LIST_ROWS};
+use crate::ui::monitor::{worth, Monitor, Part, View, DEVICE, LIST_IDS, LIST_PROCS, LIST_ROWS};
 use crate::ui::parts::{self, COUNT, HEADING, INDENT, NAME, SMALL, TEXT};
 use crate::ui::procs::{self, Procs, FEW, LINE_H};
 use crate::ui::screens::{Cmd, Panel};
 use crate::ui::scroll::Scroll;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{Color, Theme};
 use crate::ui::timebar::{app_text, app_value, from_ring, Range};
 use crate::ui::widgets::{
     high_contrast_theme, inside, Event, Menu, MenuItem, Role, TextBox, Ui, Widget, SEARCH_ID,
@@ -89,6 +89,9 @@ const DUMP_STOP: u32 = SORT + 31;
 /// The line above a list about one device, and its button.
 const HEADLINE: u32 = SORT + 32;
 const SHOW_ALL: u32 = SORT + 33;
+/// The check box that leaves out the programs of Windows, and the line that stands for them.
+const HIDE: u32 = SORT + 34;
+const WINDOWS: u32 = SORT + 35;
 const SORTS: [SortBy; 4] = [
     SortBy::Measure,
     SortBy::Publisher,
@@ -110,6 +113,10 @@ const RING_SECS: i64 = 300;
 const RETRY: Duration = Duration::from_secs(10);
 /// How long the use of a microphone and the like is shown after it ended, in seconds.
 const RECENT: i64 = 3600;
+/// Setting for all lists: "0" once the programs of Windows are listed like all others.
+const HIDE_KEY: &str = "hide_windows";
+const HIDE_TEXT: &str = "Hide Windows programs";
+
 /// One list row.
 #[derive(Clone, PartialEq, Debug)]
 pub struct RowVm {
@@ -120,6 +127,7 @@ pub struct RowVm {
     /// `publisher` is a warning.
     pub unsigned: bool,
     pub path: String,
+    /// By `apps::kind`.
     pub kind: AppKind,
     /// What is in force for it now, also in a list of the past.
     pub state: control::State,
@@ -159,6 +167,8 @@ enum Line {
     MoreProcs(usize),
     /// Stands for this many apps that use next to nothing.
     Quiet(usize),
+    /// Stands for the programs of Windows. When they are shown, they follow it.
+    Windows,
 }
 
 impl Line {
@@ -230,6 +240,12 @@ pub struct State {
     anchor: Rect,
     /// Apps that use next to nothing are listed too.
     show_quiet: bool,
+    /// The setting `HIDE_KEY`, as the lines were made with it.
+    hide: bool,
+    /// The programs of Windows are shown all the same, until the setting changes.
+    show_windows: bool,
+    /// They use the most, so their line stands above all others.
+    windows_first: bool,
     /// What the bars are a share of, in the unit of the values. `None`: not known, so no bars.
     whole: Option<u64>,
     /// An app with a value below this is quiet. 0: none is.
@@ -239,12 +255,11 @@ pub struct State {
     /// A frame was drawn since the last tick; none is while the window is minimized.
     drawn: bool,
 
-    /// Wakes the thread that looks for windows.
-    look: Option<SyncSender<()>>,
-    /// The apps it has found with a window, when that has changed.
-    found: Arc<Mutex<Option<HashSet<u32>>>>,
+    looker: Looker,
     /// Apps with a window now, and all that had one since this window was opened.
     windowed: HashSet<u32>,
+    /// `windowed` is known.
+    looked: bool,
     had_window: HashSet<u32>,
 }
 
@@ -651,6 +666,7 @@ fn fill_minis(m: &mut Monitor, rows: &[Row], level: Level) {
 
 /// Brings the rows up to date. Called for each frame, but does something only after a change.
 fn update(m: &mut Monitor) {
+    m.list.take_hide(&m.shared);
     if m.shared.rules_gen.load(Acquire) != m.list.rules_gen {
         // At once, also while the list is paused: it is what the user has just asked for.
         m.list.mark(&m.shared);
@@ -745,7 +761,7 @@ fn new_row(app: u32, reg: &Registry) -> RowVm {
     let meta = reg.meta(app).cloned().unwrap_or_default();
     RowVm {
         app,
-        kind: apps::kind(&meta.path, false),
+        kind: apps::kind(&meta, false),
         publisher: meta.by().into(),
         unsigned: unsigned(&meta),
         name: meta.name,
@@ -841,15 +857,7 @@ impl State {
                         }
                     }
                     row.unsigned = unsigned(meta);
-                }
-                if row.kind != AppKind::Windows {
-                    let window = self.windowed.contains(&e.id)
-                        || !row.running && self.had_window.contains(&e.id);
-                    row.kind = if window {
-                        AppKind::App
-                    } else {
-                        AppKind::Background
-                    };
+                    row.kind = self.kind_of(e.id, meta, row.running);
                 }
                 self.rows.push(row);
             }
@@ -909,13 +917,79 @@ impl State {
         if self.own.is_some() {
             self.quiet_below = 0; // each of them has used it
         }
+        if !hold {
+            self.windows_first = self.windows_lead(measure);
+        }
         if let Some(app) = self.open {
             self.procs.update(shared, app, hold);
         }
     }
 
+    /// What an app is here. One that has ended keeps the window it had.
+    fn kind_of(&self, app: u32, meta: &AppMeta, running: bool) -> AppKind {
+        let had = !running && self.had_window.contains(&app);
+        apps::kind(meta, had || self.windowed.contains(&app))
+    }
+
+    /// `kind_of` for an app of the time the list shows.
+    pub fn kind_now(&self, app: u32, meta: &AppMeta) -> AppKind {
+        let running = self.snap.at.is_none() || self.snap.running.contains(&app);
+        self.kind_of(app, meta, running)
+    }
+
+    /// Whether Windows itself uses more than any app, and so much that it matters.
+    fn windows_lead(&self, measure: Measure) -> bool {
+        let worth = match measure {
+            Measure::Procs => return false, // it always has the most
+            Measure::Mem => 0,
+            Measure::Power => 150,
+            _ if self.own.as_ref().is_some_and(|o| o.sums) => 0,
+            _ => worth(measure),
+        };
+        let (mut all, mut windows, mut most) = (0, 0, 0);
+        for row in &self.rows {
+            let v = row.value.unwrap_or(0);
+            all += v;
+            match row.kind {
+                // Packed memory is that of all apps.
+                AppKind::Windows if row.path != apps::COMPRESSED => windows += v,
+                AppKind::Windows => {}
+                _ => most = v.max(most),
+            }
+        }
+        all >= worth && windows > most
+    }
+
+    /// The row is one of those that the line `Line::Windows` stands for. The open row stays where
+    /// it was opened.
+    fn is_left_out(&self, row: &RowVm) -> bool {
+        self.hide
+            && row.kind == AppKind::Windows
+            && (self.show_windows || self.open != Some(row.app))
+    }
+
+    /// How many programs of Windows are left out, and what they use together. `None`: not known.
+    fn left_out(&self) -> (usize, Option<u64>) {
+        let rows = self.rows.iter().filter(|r| self.is_left_out(r));
+        let values = rows.clone().filter_map(|r| r.value);
+        (rows.count(), values.reduce(|a, b| a + b))
+    }
+
+    /// Takes the setting, which another list may have changed.
+    fn take_hide(&mut self, shared: &Shared) {
+        let hide = hides_windows(shared);
+        if hide != self.hide {
+            (self.hide, self.show_windows) = (hide, false);
+            match self.open {
+                Some(app) => self.relist_around(app),
+                None => self.relist(),
+            }
+        }
+    }
+
     /// Makes the lines from the rows, after the rows, the search or what is open have changed.
-    /// Quiet apps are left out unless they are searched for, but never all apps.
+    /// Quiet apps are left out unless they are searched for, but never all apps. The programs of
+    /// Windows are one line at the end, or at the top while they lead.
     fn relist(&mut self) {
         let mut lines = take(&mut self.lines);
         lines.clear();
@@ -927,7 +1001,15 @@ impl State {
         let mut folded = 0;
         let mut all = self.rows.iter().enumerate();
         let mut head = None;
+        let mut windows = Vec::new();
         for hit in filter(&self.rows, query) {
+            let Some((i, _)) = all.find(|(_, r)| std::ptr::eq(*r, hit)) else {
+                break;
+            };
+            if query.is_empty() && self.is_left_out(hit) {
+                windows.push(i);
+                continue;
+            }
             if fold && quiet(hit) {
                 folded += 1;
                 if !self.show_quiet {
@@ -938,27 +1020,18 @@ impl State {
                 head = Some(hit.kind);
                 lines.push(Line::Head(hit.kind));
             }
-            let Some((i, _)) = all.find(|(_, r)| std::ptr::eq(*r, hit)) else {
-                break;
-            };
-            lines.push(Line::Row(i));
-            if Some(hit.app) == open {
-                lines.push(Line::Actions(i));
-                if self.procs.dump.is_some() {
-                    lines.push(Line::Dump);
-                }
-                let n = self.procs.shown(false).len();
-                let most = if self.all_procs { usize::MAX } else { FEW };
-                let shown = self.procs.shown(self.all_procs && n > FEW);
-                let shown = shown.into_iter().take(most);
-                lines.extend(shown.map(|(i, depth)| Line::Proc(i, depth)));
-                if n > FEW {
-                    lines.push(Line::MoreProcs(n));
-                }
-            }
+            self.push_row(i, &mut lines);
         }
         if folded > 0 {
             lines.push(Line::Quiet(folded));
+        }
+        if !windows.is_empty() {
+            let mut part = vec![Line::Windows];
+            for i in windows.into_iter().filter(|_| self.show_windows) {
+                self.push_row(i, &mut part);
+            }
+            let at = if self.windows_first { 0 } else { lines.len() };
+            lines.splice(at..at, part);
         }
         self.tops.clear();
         self.tops.push(0.0);
@@ -970,6 +1043,26 @@ impl State {
         self.lines = lines;
         if let Some(at) = self.line_of(self.selected) {
             self.at = at;
+        }
+    }
+
+    /// Adds the line of a row, and those below it if it is open.
+    fn push_row(&self, i: usize, lines: &mut Vec<Line>) {
+        lines.push(Line::Row(i));
+        if Some(self.rows[i].app) != self.open {
+            return;
+        }
+        lines.push(Line::Actions(i));
+        if self.procs.dump.is_some() {
+            lines.push(Line::Dump);
+        }
+        let n = self.procs.shown(false).len();
+        let most = if self.all_procs { usize::MAX } else { FEW };
+        let shown = self.procs.shown(self.all_procs && n > FEW);
+        let shown = shown.into_iter().take(most);
+        lines.extend(shown.map(|(i, depth)| Line::Proc(i, depth)));
+        if n > FEW {
+            lines.push(Line::MoreProcs(n));
         }
     }
 
@@ -1148,13 +1241,13 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
         Event::Tick => {
             s.old = true;
             if take(&mut s.drawn) {
-                s.look_for_windows(&m.shared);
+                s.looker.look(&m.shared);
             }
             false // the next frame does the work, and there is one if there is a new row
         }
         Event::QueryDone => {
             let ruled = m.shared.rules_gen.load(Acquire) != s.rules_gen;
-            s.take_results() | ruled
+            s.take_results(&m.shared) | ruled
         }
         Event::Action(SHOW_ALL) => {
             s.grab = Some(DEVICE);
@@ -1185,6 +1278,32 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
         Event::Action(QUIET) => {
             s.show_quiet = !s.show_quiet;
             s.relist();
+            true
+        }
+        Event::Action(HIDE) => {
+            hide_windows(&m.shared, !hides_windows(&m.shared));
+            true // the next frame takes it, and every other list
+        }
+        Event::Action(WINDOWS) => {
+            s.show_windows = !s.show_windows;
+            s.relist();
+            if let Some(at) = s.lines.iter().position(|l| *l == Line::Windows) {
+                // At the lower end of the list one would not see that something has opened.
+                let end = (at + 4).min(s.lines.len());
+                s.scroll.set(list, s.height());
+                s.scroll.reveal(s.top(at), s.top(end));
+            }
+            true
+        }
+        // Something leads to this app: its row is opened, wherever it is and if it is left out.
+        Event::Filter(app) => {
+            s.search.clear();
+            s.open = Some(app);
+            s.all_procs = false;
+            s.procs = Procs::default();
+            s.procs.update(&m.shared, app, false);
+            s.relist();
+            s.select(app);
             true
         }
         Event::Action(DUMP_STOP) => {
@@ -1284,7 +1403,7 @@ pub fn on_event(m: &mut Monitor, ev: &Event) -> bool {
             // The arrow keys also go on from the buttons of the open row.
             let in_rows = focus.is_none_or(|id| {
                 app_of(id).is_some()
-                    || id == QUIET
+                    || [QUIET, WINDOWS].contains(&id)
                     || (END..=ALL_PROCS).contains(&id)
                     || id == DUMP_STOP
             });
@@ -1419,12 +1538,20 @@ impl State {
 
 // --- Looking for windows ---
 
-impl State {
-    /// Has the thread look which apps have a window. It ends when `look` is dropped.
-    fn look_for_windows(&mut self, shared: &Arc<Shared>) {
-        if self.look.is_none() {
+/// Has a thread look which apps have a window. It ends when this is dropped.
+#[derive(Default)]
+pub struct Looker(Option<SyncSender<()>>);
+
+impl Looker {
+    pub fn started(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// `WM_QUERY_DONE` is posted when `Shared::windowed` has changed.
+    pub fn look(&mut self, shared: &Arc<Shared>) {
+        if self.0.is_none() {
             let (tx, rx) = sync_channel(1);
-            let (found, shared) = (self.found.clone(), shared.clone());
+            let shared = shared.clone();
             let run = move || {
                 let mut last = None;
                 while rx.recv().is_ok() {
@@ -1435,32 +1562,78 @@ impl State {
                         with.map(|p| *p.1).collect()
                     };
                     if last.as_ref() != Some(&ids) {
-                        *lock(&found) = Some(ids.clone());
+                        *lock(&shared.windowed) = Some(ids.clone());
                         last = Some(ids);
                         shared.post(WM_QUERY_DONE);
                     }
                 }
             };
             let thread = thread::Builder::new().name("app windows".into());
-            self.look = thread.spawn(run).ok().map(|_| tx);
+            self.0 = thread.spawn(run).ok().map(|_| tx);
         }
-        if let Some(look) = &self.look {
+        if let Some(look) = &self.0 {
             let _ = look.try_send(()); // full when it is still at it
         }
     }
+}
 
-    /// Takes what the thread has found. True when it is something new.
-    fn take_results(&mut self) -> bool {
-        let Some(ids) = lock(&self.found).take() else {
+impl State {
+    /// Takes what a thread has found. True when it is something new.
+    fn take_results(&mut self, shared: &Shared) -> bool {
+        let Some(ids) = lock(&shared.windowed).clone() else {
             return false;
         };
-        self.resort |= self.windowed.is_empty(); // the first answer
+        let first = !std::mem::replace(&mut self.looked, true);
+        if !first && ids == self.windowed {
+            return false;
+        }
+        self.resort |= first;
         self.had_window.extend(&ids);
         self.windowed = ids;
         self.changed = !self.paused;
         self.old |= self.paused;
         true
     }
+}
+
+// --- The programs of Windows ---
+
+/// Whether the lists leave out the programs of Windows. They do until the user wants something
+/// else: nobody ends one by mistake then.
+pub fn hides_windows(shared: &Shared) -> bool {
+    lock(&shared.settings)
+        .get(HIDE_KEY)
+        .is_none_or(|v| v != "0")
+}
+
+pub fn hide_windows(shared: &Shared, on: bool) {
+    let value = String::from(if on { "1" } else { "0" });
+    // It holds for this run also when it cannot be stored.
+    lock(&shared.settings).insert(HIDE_KEY.into(), value.clone());
+    if let Some(writer) = shared.writer.get() {
+        let _ = writer.send(WriterMsg::Setting(HIDE_KEY.into(), value));
+    }
+}
+
+/// The check box for it, 28 high, with its right end at `right`. Returns its left end.
+pub fn draw_hide(
+    g: &mut Gfx,
+    ui: &mut Ui,
+    id: u32,
+    (right, y): (f32, f32),
+    on: bool,
+    t: &Theme,
+) -> f32 {
+    let w = g.text_width(HIDE_TEXT, TEXT).ceil() + 29.0;
+    let at = rect(right - w, y, w, 28.0);
+    kit::check(g, ui, id, at, HIDE_TEXT, on, t);
+    at.x
+}
+
+/// What stands for `n` of them.
+pub fn windows_text(n: usize) -> String {
+    let many = if n == 1 { "" } else { "s" };
+    format!("Windows, {n} program{many}")
 }
 
 // --- Drawing ---
@@ -1502,10 +1675,10 @@ const NARROW: f32 = 700.0;
 /// The rows, in `r`. The search and sort line above them is `Monitor::layout.search`.
 pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     m.list.drawn = true;
-    if m.list.look.is_none() {
+    if !m.list.looker.started() {
         // The first frame does not wait for a tick.
         m.list.old = true;
-        m.list.look_for_windows(&m.shared);
+        m.list.looker.look(&m.shared);
     }
     let asks = dialog::CHECK..dialog::BUTTON + 0x10;
     let asking = ui.menu.is_some() || ui.focus.is_some_and(|id| asks.contains(&id));
@@ -1526,7 +1699,8 @@ pub fn draw(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
         ui.keyboard |= id != SEARCH_ID;
     }
     s.draw_search(g, ui, search, view.measure, t);
-    if take(&mut s.reveal) {
+    // A row that something has led to can still be on its way from the history.
+    if !waiting && take(&mut s.reveal) {
         if let Some(at) = s.line_of(s.selected) {
             // With the heading, if it is the first row.
             let first = s.stops().next().is_some_and(|f| f.0 == at);
@@ -1609,7 +1783,7 @@ impl State {
         let text = format!("Sort by: {}", sort_name(self.by, measure));
         let w = kit::choice_width(g, &text);
         let sort = rect(r.x + r.w - w, r.y + 2.0, w, 28.0);
-        let mut end = sort.x - parts::GAP;
+        let mut end = draw_hide(g, ui, HIDE, (sort.x - 12.0, sort.y), self.hide, t) - 12.0;
         let paused = self.paused.then(|| {
             let w = g.text_width("Paused", COUNT).ceil() + 35.0;
             let pill = rect(end - w, r.y + 4.0, w, 24.0);
@@ -1709,7 +1883,11 @@ impl State {
                     let chosen = ui.focus == Some(id) && self.open != Some(row.app);
                     parts::ground(g, ui, id, all, chosen, t);
                     let uses = activity_icons(&row.activity, now);
-                    let line = (row, &uses[..]);
+                    // Only where it is not said by the line above it.
+                    let marked = self.hide
+                        && row.kind == AppKind::Windows
+                        && (!self.show_windows || !self.search.text.trim().is_empty());
+                    let line = (row, &uses[..], marked);
                     let sums = self.own.as_ref().is_some_and(|o| o.sums);
                     let unit = (measure, sums);
                     draw_row(g, ui, all, &columns, line, (unit, self.whole), t);
@@ -1800,29 +1978,65 @@ impl State {
                     }
                 }
                 Line::Quiet(n) => {
-                    parts::ground(g, ui, QUIET, all, ui.focus == Some(QUIET), t);
                     let many = if n == 1 { "app" } else { "apps" };
                     let verb = if self.show_quiet { "Hide" } else { "Show" };
                     let text = format!("{verb} {n} quiet {many}");
-                    let icon = if self.show_quiet {
-                        "alt_arrow_up"
-                    } else {
-                        "alt_arrow_down"
-                    };
-                    let at = rect(r.x + 1.0, y + ROW_H / 2.0 - 7.0, 14.0, 14.0);
-                    g.icon(icon, at, t.text_secondary);
-                    let at = rect(indent, y, (columns.right - indent).max(0.0), ROW_H);
-                    g.text(&text, at, TEXT, t.text_secondary, Align::Left);
+                    let look = (TEXT, t.text_secondary);
+                    draw_fold(g, ui, (QUIET, self.show_quiet), all, &text, look, t);
                     ui.add(Widget {
                         action: QUIET,
                         ..Widget::new(QUIET, Role::Button, seen, text)
                     });
                     set_expanded(ui, self.show_quiet);
                 }
+                Line::Windows => {
+                    let (n, sum) = self.left_out();
+                    let sums = self.own.as_ref().is_some_and(|o| o.sums);
+                    let unit = (measure, sums);
+                    let look = match self.windows_first {
+                        true => (NAME, t.text),
+                        false => (TEXT, t.text_secondary),
+                    };
+                    let text = windows_text(n);
+                    draw_fold(g, ui, (WINDOWS, self.show_windows), all, &text, look, t);
+                    draw_value(g, all, &columns, sum, (unit, self.whole), look.1, t);
+                    let value = sum.map_or("unknown".into(), |v| unit_text(unit, v));
+                    ui.add(Widget {
+                        action: WINDOWS,
+                        value: format!("{} {value}", measure_name(measure)),
+                        ..Widget::new(WINDOWS, Role::Button, seen, text)
+                    });
+                    set_expanded(ui, self.show_windows);
+                }
             }
         }
         g.pop_clip();
     }
+}
+
+/// A line that stands for other rows: an arrow that says whether they are shown, and its text.
+fn draw_fold(
+    g: &mut Gfx,
+    ui: &Ui,
+    (id, open): (u32, bool),
+    r: Rect,
+    text: &str,
+    (font, ink): (Font, Color),
+    t: &Theme,
+) {
+    parts::ground(g, ui, id, r, ui.focus == Some(id), t);
+    let icon = if open {
+        "alt_arrow_down"
+    } else {
+        "alt_arrow_right"
+    };
+    g.icon(
+        icon,
+        rect(r.x + 3.0, r.y + r.h / 2.0 - 7.0, 14.0, 14.0),
+        ink,
+    );
+    let at = rect(r.x + INDENT, r.y, (r.w - INDENT).max(0.0), r.h);
+    g.text(text, at, font, ink, Align::Left);
 }
 
 /// Whether the last widget is open in place. `Ui::add` takes `expanded` for that of a menu.
@@ -1989,6 +2203,9 @@ fn spoken(row: &RowVm, uses: &[Use], unit: (Measure, bool)) -> String {
     if !row.publisher.is_empty() {
         out = format!("{out}, {}", row.publisher);
     }
+    if row.kind == AppKind::Windows {
+        out += ", part of Windows";
+    }
     if measure != Measure::Procs && row.procs > 0 {
         let many = if row.procs == 1 { "" } else { "es" };
         out = format!("{out}, {} process{many}", row.procs);
@@ -2026,36 +2243,29 @@ fn draw_mini(g: &mut Gfx, area: Rect, points: &[Pt], measure: Measure, t: &Theme
     graph::draw(g, area, points, &Scale { top, mid: None }, kind, 1, &pale);
 }
 
-/// Icon, name, what is out of the ordinary, the share of the whole as a bar, and the value. The
-/// rest is in the open row and in the details. Returns whether there was room for the activity
-/// icons and for "Unsigned".
-fn draw_row(
+/// The value at the right end of a line, and its share of the whole as a bar.
+fn draw_value(
     g: &mut Gfx,
-    ui: &mut Ui,
     r: Rect,
     columns: &Columns,
-    (row, uses): (&RowVm, &[Use]),
+    value: Option<u64>,
     (unit, whole): ((Measure, bool), Option<u64>),
+    ink: Color,
     t: &Theme,
-) -> (bool, bool) {
-    let mid = r.y + r.h / 2.0;
-    let scale = g.scale();
-    let snap = |v: f32| (v * scale).round() / scale;
-
-    // Value.
-    let level = row.value.map_or(0, |v| match unit {
+) {
+    let level = value.map_or(0, |v| match unit {
         (_, true) => 0,
         (measure, _) => heat(measure, v),
     });
-    let text = row.value.map_or("\u{2013}".into(), |v| unit_text(unit, v));
+    let text = value.map_or("\u{2013}".into(), |v| unit_text(unit, v));
     let value_font = font(13, [400, 500, 700][level]);
     let (bar_x, bar_w) = columns.bar;
     let at = rect(bar_x + bar_w, r.y, columns.right - bar_x - bar_w, r.h);
-    g.text(&text, at, value_font, t.text, Align::Right);
+    g.text(&text, at, value_font, ink, Align::Right);
 
     // Share of the whole. Nothing where one of the two is not known.
-    if let (Some(v), Some(whole)) = (row.value, whole) {
-        let track = rect(bar_x, snap(mid - 2.0), bar_w, 4.0);
+    if let (Some(v), Some(whole)) = (value, whole) {
+        let track = rect(bar_x, parts::snap(g, r.y + r.h / 2.0 - 2.0), bar_w, 4.0);
         g.rrect(track, 2.0, Some(faded(t.text, 0.08)), edge(t));
         let part = (v as f32 / whole as f32).clamp(0.0, 1.0) * bar_w;
         if v > 0 {
@@ -2064,11 +2274,27 @@ fn draw_row(
             g.rrect(fill, 2.0, Some(t.accent), None);
         }
     }
+}
+
+/// Icon, name, what is out of the ordinary, the share of the whole as a bar, and the value. The
+/// rest is in the open row and in the details. `marked` says that it is a program of Windows.
+/// Returns whether there was room for the activity icons and for "Unsigned" or "Windows".
+fn draw_row(
+    g: &mut Gfx,
+    ui: &mut Ui,
+    r: Rect,
+    columns: &Columns,
+    (row, uses, marked): (&RowVm, &[Use], bool),
+    unit: ((Measure, bool), Option<u64>),
+    t: &Theme,
+) -> (bool, bool) {
+    let mid = r.y + r.h / 2.0;
+    draw_value(g, r, columns, row.value, unit, t.text, t);
 
     // From the left: the name, then what is in force and "Unsigned". The icons are at the right.
     // In a narrow list they go first when there is no room, then "Unsigned".
     let x = r.x + INDENT;
-    let mut end = bar_x - 16.0;
+    let mut end = columns.bar.0 - 16.0;
     let icons = activity_width(uses);
     let wide = r.w >= NARROW;
     if wide && !uses.is_empty() {
@@ -2081,11 +2307,12 @@ fn draw_row(
         0 => 0.0,
         _ => (marks_width(g, &words) + 10.0).min((end - x) * 0.5),
     };
-    let tag = if row.unsigned {
-        parts::mark_width(g, UNSIGNED) + 10.0
-    } else {
-        0.0
+    let word = match (row.unsigned, marked) {
+        (true, _) => Some("Unsigned"),
+        (_, true) => Some(group_name(AppKind::Windows)),
+        _ => None,
     };
+    let tag = word.map_or(0.0, |word| parts::mark_width(g, word) + 10.0);
     let room = (end - x - marks - tag).max(0.0);
     let line = rect(r.x, r.y, INDENT + room, r.h);
     let app = (row.app, row.path.as_str(), row.name.as_str());
@@ -2093,18 +2320,16 @@ fn draw_row(
     if !words.is_empty() {
         x = draw_marks(g, (x + 10.0, mid), end, &words, t);
     }
-    let tagged = row.unsigned && x + tag <= end;
-    if tagged {
-        x = parts::mark(g, (x + 10.0, mid), UNSIGNED, t);
+    let word = word.filter(|_| x + tag <= end);
+    if let Some(word) = word {
+        x = parts::mark(g, (x + 10.0, mid), word, t);
     }
     let icons_shown = wide || x + 8.0 + icons <= end;
     if !wide && icons_shown {
         draw_activity(g, (end, mid), uses, t);
     }
-    (icons_shown, tagged)
+    (icons_shown, word.is_some())
 }
-
-const UNSIGNED: &str = "Unsigned";
 
 #[cfg(test)]
 mod tests {
@@ -2114,12 +2339,11 @@ mod tests {
 
     use super::*;
     use crate::facts;
-    use crate::recorder::WriterMsg;
     use crate::ui::actions::Flow;
     use crate::ui::axis::Axis;
     use crate::ui::gfx::testutil::*;
 
-    use crate::ui::theme::{resolve, Accent, Color, Mode};
+    use crate::ui::theme::{resolve, Accent, Mode};
 
     const T0: i64 = 1_800_000_000; // a full minute
     const LIST: Rect = Rect {
@@ -2625,6 +2849,235 @@ mod tests {
         assert_eq!(order(&m), [3]);
     }
 
+    /// Makes these apps programs of Windows, by path and signature.
+    fn sign(shared: &Shared, ids: &[u32]) {
+        let mut reg = lock(&shared.apps);
+        for id in ids {
+            let facts = facts::Facts {
+                name: format!("Part {id:03}"),
+                sign: Sign::Valid,
+                signer: "Microsoft Windows".into(),
+                ..facts::Facts::default()
+            };
+            reg.set_facts(*id, &facts);
+        }
+    }
+
+    /// Apps 1 and 2 are the user's. 3 and 4 belong to Windows, 5 only stands in its folder and
+    /// 6 is the kernel.
+    fn with_windows() -> Arc<Shared> {
+        let shared = shared(2);
+        {
+            let mut reg = lock(&shared.apps);
+            for (id, file) in [(3, "svchost.exe"), (4, "notepad.exe"), (5, "svch0st.exe")] {
+                let path = format!(r"{}\System32\{file}", apps::windows_dir());
+                assert_eq!(reg.intern(&path), id);
+            }
+            reg.set_info(5, "Service Host", "Microsoft Windows");
+            assert_eq!(reg.intern("System"), 6);
+        }
+        sign(&shared, &[3, 4]);
+        shared
+    }
+
+    /// The window as the user sees it: the lines, a row as its app.
+    fn lines(m: &Monitor) -> Vec<String> {
+        let line = |l: &Line| match l {
+            Line::Row(i) => m.list.rows[*i].app.to_string(),
+            other => format!("{other:?}"),
+        };
+        m.list.lines.iter().map(line).collect()
+    }
+
+    fn act(m: &mut Monitor, action: u32) {
+        assert!(m.on_event(&Event::Action(action)));
+        update(m);
+    }
+
+    #[test]
+    fn programs_of_windows_are_one_line() {
+        let shared = with_windows();
+        second(&shared, T0, true, &cpu(&[500, 5, 300, 2, 100, 40]));
+        let mut m = screen(&shared);
+        assert_eq!(lines(&m), ["1", "5", "Quiet(1)", "Windows"]);
+        assert_eq!(m.list.left_out(), (3, Some(342)));
+        act(&mut m, WINDOWS);
+        let open = ["1", "5", "Quiet(1)", "Windows", "3", "6", "4"];
+        assert_eq!(lines(&m), open);
+        assert_eq!(m.list.left_out(), (3, Some(342)), "the line stays as it is");
+        act(&mut m, WINDOWS);
+
+        // The sum follows the values and the measure, also while the rows keep their place.
+        m.on_event(&Event::MouseMove { x: 100.0, y: 510.0 });
+        tick(&mut m, T0 + 1, &cpu(&[500, 5, 100, 2, 100, 50]));
+        assert_eq!(m.list.left_out().1, Some(152));
+        show(&mut m, |v| v.measure = Measure::Mem);
+        assert_eq!(m.list.left_out().1, Some(13_000));
+        lock(&shared.live).unknown.net = true;
+        m.list.old = true;
+        show(&mut m, |v| v.measure = Measure::Net);
+        assert_eq!(m.list.left_out(), (3, None), "unknown is not zero");
+        // At an earlier time.
+        show(&mut m, |v| (v.measure, v.pinned) = (Measure::Cpu, Some(T0)));
+        assert_eq!(lines(&m), ["1", "5", "Quiet(1)", "Windows"]);
+        assert_eq!(m.list.left_out(), (3, Some(342)));
+    }
+
+    #[test]
+    fn windows_goes_first_when_it_uses_the_most() {
+        let shared = with_windows();
+        second(&shared, T0, true, &cpu(&[900, 5, 500, 2, 100, 600]));
+        let mut m = screen(&shared);
+        assert_eq!(lines(&m), ["Windows", "1", "5", "Quiet(1)"]);
+        act(&mut m, WINDOWS);
+        assert_eq!(lines(&m)[..5], ["Windows", "6", "3", "4", "1"]);
+        act(&mut m, WINDOWS);
+        // Not while the pointer is at work, and not for what is not worth a word.
+        m.on_event(&Event::MouseMove { x: 100.0, y: 510.0 });
+        tick(&mut m, T0 + 1, &cpu(&[20, 5, 500, 2, 10, 600]));
+        assert_eq!(lines(&m)[0], "Windows");
+        settle(&mut m);
+        tick(&mut m, T0 + 2, &cpu(&[20, 5, 500, 2, 10, 600]));
+        assert_eq!(lines(&m).last().unwrap(), "Windows");
+        // Windows always has most processes. Memory that is packed is not its own.
+        show(&mut m, |v| v.measure = Measure::Procs);
+        assert_eq!(lines(&m).last().unwrap(), "Windows");
+        show(&mut m, |v| v.measure = Measure::Mem);
+        assert_eq!(lines(&m)[0], "Windows");
+        let packed = lock(&shared.apps).intern(apps::COMPRESSED);
+        assert_eq!(packed, 7);
+        let mb = |id, mb: u64| entry(id, &[(A_MEM, mb << 10), (A_PROCS, 1)]);
+        tick(&mut m, T0 + 3, &[mb(1, 900), mb(3, 500), mb(7, 4000)]);
+        assert_eq!(lines(&m), ["1", "Windows"]);
+        assert_eq!(m.list.left_out(), (2, Some(4500 << 10)));
+    }
+
+    #[test]
+    fn a_window_keeps_a_program_of_windows_in_sight() {
+        let shared = with_windows();
+        second(&shared, T0, true, &cpu(&[500, 20, 300, 20, 100, 40]));
+        let mut m = screen(&shared);
+        assert_eq!(order(&m), [1, 5, 2]);
+        *lock(&shared.windowed) = Some(HashSet::from([4]));
+        assert!(m.on_event(&Event::QueryDone));
+        update(&mut m);
+        assert_eq!(order(&m), [1, 5, 2, 4]);
+        // It has ended since: at a time when it ran it is still what the user had opened.
+        *lock(&shared.windowed) = Some(HashSet::new());
+        m.on_event(&Event::QueryDone);
+        lock(&shared.live).now = cpu(&[500]);
+        show(&mut m, |v| v.pinned = Some(T0));
+        m.on_event(&Event::Tick);
+        update(&mut m);
+        assert_eq!(order(&m), [1, 5, 2, 4]);
+        show(&mut m, |v| v.pinned = None);
+        assert_eq!(order(&m), [1]);
+    }
+
+    #[test]
+    fn the_switch_is_one_for_all_lists_and_is_stored() {
+        let shared = with_windows();
+        second(&shared, T0, true, &cpu(&[500, 20, 300, 20, 100, 40]));
+        let rx = with_writer(&shared);
+        let stored = || {
+            rx.try_iter().find_map(|msg| match msg {
+                WriterMsg::Setting(key, value) => Some((key, value)),
+                _ => None,
+            })
+        };
+        let (mut m, mut other) = (screen(&shared), screen(&shared));
+        // While the pointer is on the list and a row of Windows is open below the line.
+        m.on_event(&Event::MouseMove { x: 100.0, y: 510.0 });
+        act(&mut m, WINDOWS);
+        act(&mut m, LIST_ROWS.start + 3);
+        assert_eq!(lines(&m)[3..6], ["Windows", "3", "Actions(1)"]);
+        act(&mut m, HIDE);
+        assert_eq!(stored(), Some((HIDE_KEY.into(), "0".into())));
+        assert_eq!(lines(&m)[..3], ["1", "3", "Actions(1)"]);
+        assert_eq!(order(&m), [1, 3, 5, 6, 2, 4]);
+        update(&mut other);
+        assert_eq!(order(&other), [1, 3, 5, 6, 2, 4]);
+        assert_eq!(order(&screen(&shared)).len(), 6, "a new window has it too");
+        // The open row stays until it is closed.
+        act(&mut m, HIDE);
+        assert_eq!(stored(), Some((HIDE_KEY.into(), "1".into())));
+        assert_eq!(order(&m), [1, 3, 5, 2]);
+        assert_eq!(m.list.left_out().0, 2);
+        act(&mut m, LIST_ROWS.start + 3);
+        assert_eq!(lines(&m), ["1", "5", "2", "Windows"]);
+        // Also while Ctrl holds the list.
+        key(&mut m, VK_CONTROL);
+        act(&mut m, HIDE);
+        assert_eq!(order(&m).len(), 6);
+    }
+
+    #[test]
+    fn search_finds_what_is_left_out_and_says_whose_it_is() {
+        let shared = with_windows();
+        second(&shared, T0, true, &cpu(&[500, 20, 300, 20, 100, 40]));
+        let mut m = Monitor::new(shared.clone());
+        let mut g = Gfx::offscreen(853, 959, 96.0).unwrap();
+        let mut ui = Ui::default();
+        drawn(&mut m, &mut g, &mut ui);
+        let line = ui.get(WINDOWS).unwrap();
+        assert_eq!(line.name, "Windows, 3 programs");
+        assert_eq!(
+            (line.value.as_str(), line.expanded),
+            ("CPU 3.6%", Some(false))
+        );
+        let switch = ui.get(HIDE).unwrap();
+        assert_eq!((switch.role, switch.selected), (Role::Switch, true));
+        assert!(switch.focusable());
+
+        typed(&mut m, "svch");
+        drawn(&mut m, &mut g, &mut ui);
+        assert_eq!(lines(&m), ["3", "5"]);
+        assert!(ui.get(WINDOWS).is_none());
+        let said = |ui: &Ui, app| ui.get(LIST_ROWS.start + app).unwrap().value.clone();
+        assert!(said(&ui, 3).contains("part of Windows"));
+        assert!(
+            !said(&ui, 5).contains("part of Windows"),
+            "only looks like it"
+        );
+        m.on_event(&Event::Action(CLEAR));
+        assert_eq!(lines(&m).last().unwrap(), "Windows");
+    }
+
+    #[test]
+    fn what_leads_to_a_program_of_windows_shows_it() {
+        let shared = with_windows();
+        second(&shared, T0, true, &cpu(&[500, 20, 300, 20, 100, 40]));
+        let rx = with_writer(&shared);
+        let mut m = Monitor::new(shared.clone());
+        let mut g = Gfx::offscreen(853, 959, 96.0).unwrap();
+        let mut ui = Ui::default();
+        drawn(&mut m, &mut g, &mut ui);
+        typed(&mut m, "something else");
+        // As the window does for the link of an event.
+        let (t, measure) = (T0 - 9000, Measure::Cpu);
+        m.on_event(&Event::Moment { t, measure });
+        m.on_event(&Event::Filter(4));
+        drawn(&mut m, &mut g, &mut ui);
+        let ids = std::iter::from_fn(|| asked(&rx)).filter_map(|(q, id)| match q {
+            Query::Moment { .. } => Some(id),
+            _ => None,
+        });
+        // The history answers later. App 4 is so far down that it has to be scrolled to.
+        let mut all = cpu(&[500, 20, 300, 0, 100, 40]);
+        all.extend((10..60).map(|id| entry(id, &[(A_CPU, 60), (A_PROCS, 1)])));
+        let row = row(t, 1, true, &all);
+        let answers = ids.collect::<Vec<_>>();
+        assert!(answers.into_iter().any(|id| {
+            let reply = Reply::Moment(Some((row.clone(), all.clone())));
+            m.on_reply(id, reply)
+        }));
+        drawn(&mut m, &mut g, &mut ui);
+        assert!(order(&m).contains(&4) && !order(&m).contains(&3));
+        let row = ui.get(LIST_ROWS.start + 4).expect("it is in view");
+        assert_eq!(row.expanded, Some(true));
+        assert!(row.selected);
+    }
+
     #[test]
     fn columns_at_three_widths() {
         let t = resolve(Mode::Light, Accent::Teal);
@@ -2640,7 +3093,7 @@ mod tests {
             assert!(c.right <= r.x + r.w && c.bar.0 + c.bar.1 < c.right - 42.0);
             assert!(c.bar.0 > r.x + PAD + 150.0, "{w}");
             g.begin(t.bg_bottom);
-            let line = (row, &uses[..]);
+            let line = (row, &uses[..], false);
             let out = draw_row(
                 &mut g,
                 &mut ui,
@@ -3328,10 +3781,11 @@ mod tests {
         let shared = shared(3);
         lock(&shared.apps).intern("System");
         second(&shared, T0, true, &cpu(&[10, 20, 30, 40]));
+        hide_windows(&shared, false);
         let mut m = screen(&shared);
         m.on_event(&Event::Action(SORT_BY + 2));
         let see = |m: &mut Monitor, ids: &[u32]| {
-            *lock(&m.list.found) = Some(ids.iter().copied().collect());
+            *lock(&m.shared.windowed) = Some(ids.iter().copied().collect());
             assert!(m.on_event(&Event::QueryDone));
             assert!(!m.on_event(&Event::QueryDone));
             update(m);

@@ -150,6 +150,8 @@ pub struct Shared {
     pub rules_gen: AtomicU32,
     /// Last use per app, by `control::Activity`, in Unix seconds. 0 is never, `i64::MAX` is now.
     pub activity: Mutex<HashMap<u32, [i64; 4]>>,
+    /// Apps with a window, as `list::Looker` last saw them. `None` before it has looked.
+    pub windowed: Mutex<Option<HashSet<u32>>>,
     /// Events that have not been read, and a number that goes up whenever an event changes. Set
     /// by `events::store`.
     pub unread: AtomicU32,
@@ -195,6 +197,7 @@ impl Shared {
             rules: Mutex::default(),
             rules_gen: AtomicU32::new(0),
             activity: Mutex::default(),
+            windowed: Mutex::default(),
             unread: AtomicU32::new(0),
             events_gen: AtomicU32::new(0),
             cpu_temp: Mutex::default(),

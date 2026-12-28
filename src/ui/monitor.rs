@@ -46,7 +46,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_END, VK_HOME, VK_LEFT, VK_RIGHT,
 };
 
-use crate::apps::COMPRESSED;
+use crate::apps::{AppKind, COMPRESSED};
 use crate::model::*;
 use crate::pack;
 use crate::recorder::{lock, DbJob, Details, Notice, Query, Reply, Shared, DEV_DISK, DEV_GPU};
@@ -1046,13 +1046,29 @@ impl Monitor {
         );
         if let (true, None, Some(t)) = (by_app, self.view.device, at) {
             let shared = self.shared.clone();
-            if let Some((sys, apps)) = self.apps_at(t) {
+            let found = self.apps_at(t).is_some();
+            let kept = self.apps_at.as_ref().and_then(|a| a.1.as_ref());
+            if let Some((sys, apps)) = kept.filter(|_| found) {
                 let each = apps.iter().map(|e| (e.id, app_value(e, measure, sys.n)));
                 sum = Some(each.clone().fold(0, |a: u64, e| a.saturating_add(e.1)));
                 let names = lock(&shared.apps);
                 let app = |id| names.meta(id).is_none_or(|m| m.path != COMPRESSED);
-                let most = each.filter(|e| e.1 > 0 && app(e.0)).max_by_key(|e| e.1);
+                let each = each.filter(|e| e.1 > 0 && app(e.0));
+                let most = each.clone().max_by_key(|e| e.1);
                 top = most.and_then(|(id, v)| Some((names.meta(id)?.name.clone(), v)));
+                if let (Some((most, v)), true) = (most, list::hides_windows(&shared)) {
+                    // They are one line in the list then, and one user here, unless one of them
+                    // tells more.
+                    let own = |id| {
+                        let meta = names.meta(id);
+                        meta.is_some_and(|m| self.list.kind_now(id, m) == AppKind::Windows)
+                    };
+                    let windows: u64 = each.filter(|e| own(e.0)).map(|e| e.1).sum();
+                    let half = sum.unwrap_or(0).div_ceil(2);
+                    if v < half && (windows >= half || windows > v && !own(most)) {
+                        top = Some(("Windows".into(), windows));
+                    }
+                }
             }
         }
         let total = self.sys.v[S_MEM_TOTAL].map(|kb| fmt::bytes(kb.saturating_mul(1024)));
@@ -1813,6 +1829,15 @@ fn sentence(w: &Words) -> String {
     }
 }
 
+/// From here on a use of the whole PC is worth a word about who uses it.
+pub fn worth(measure: Measure) -> u64 {
+    match measure {
+        Measure::Disk => 5 << 20,
+        Measure::Net => 500 << 10,
+        _ => 1500,
+    }
+}
+
 fn what(w: &Words, past: bool) -> String {
     let Some(value) = w.value else {
         return "Not known".into();
@@ -1831,12 +1856,7 @@ fn what(w: &Words, past: bool) -> String {
             }
         }
         Measure::Cpu | Measure::Gpu | Measure::Disk | Measure::Net => {
-            let worth = match w.measure {
-                Measure::Disk => 5 << 20,
-                Measure::Net => 500 << 10,
-                _ => 1500,
-            };
-            if value < worth {
+            if value < worth(w.measure) {
                 return nothing();
             }
             let Some(sum) = w.sum else {
@@ -2648,6 +2668,44 @@ pub(crate) mod tests {
         assert!(
             text.contains(&format!("{name} held the most at ")),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn headline_names_windows_when_it_uses_the_most() {
+        // Apps 1 and 2 are the user's, 3 and 4 belong to Windows. Values in 0.01%.
+        let says = |values: [u64; 4], hide: bool| {
+            let apps: Vec<_> = (1..)
+                .zip(values)
+                .map(|(i, v)| entry(i, &[(A_CPU, v)]))
+                .collect();
+            let rows = busy_rows(300).into_iter().map(|mut r| {
+                r.sys.v[S_CPU] = Some(6000);
+                r.apps = pack::encode(&apps, true);
+                r
+            });
+            let shared = shared(rows);
+            for path in [r"C:\Apps\One.exe", r"C:\Apps\Two.exe", "System", "Registry"] {
+                lock(&shared.apps).intern(path);
+            }
+            list::hide_windows(&shared, hide);
+            Monitor::new(shared).headline().1
+        };
+        assert_eq!(says([900, 100, 4000, 100], true), "System uses most of it");
+        assert_eq!(says([900, 100, 700, 700], true), "Windows uses most of it");
+        assert_eq!(
+            says([900, 900, 1000, 500], true),
+            "Several apps use it, System the most"
+        );
+        assert_eq!(
+            says([900, 800, 600, 600], true),
+            "Several apps use it, Windows the most"
+        );
+        assert_eq!(says([2000, 100, 600, 600], true), "One uses most of it");
+        // Shown like all others, each stands for itself.
+        assert_eq!(
+            says([900, 800, 600, 600], false),
+            "Several apps use it, One the most"
         );
     }
 
