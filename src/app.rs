@@ -41,6 +41,7 @@ use crate::update::fetch;
 /// `crash.log` starts again from empty before it would pass this size.
 const CRASH_MAX: u64 = 256 * 1024;
 
+// lang: no
 const USAGE: &str =
     "usage: taskcontrol [--headless | --dbinfo] [--data <dir>] [--dpi <n>] [--measure] [--tray]
        taskcontrol --install | --uninstall | --restore [--quiet]
@@ -146,9 +147,17 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
             // An AI client starts this without rights: no folder, no guard, no window.
             Some("--mcp") => return crate::ai::mcp::run(),
             // For the user, once: which frames Windows reports of each game. Not in `USAGE`.
-            Some(frames::probe::SWITCH) => return frames::probe::run(data.as_deref()),
+            Some(frames::probe::SWITCH) => {
+                lang::choose("");
+                return frames::probe::run(data.as_deref());
+            }
             // Our own copy asks for a file or folder: see `system::locks::pick`.
-            Some("--pick") => return locks::pick_child(args.next().is_some_and(|k| k == "folder")),
+            Some("--pick") => {
+                let folder = args.next().is_some_and(|k| k == "folder");
+                let said = args.next().and_then(|l| l.into_string().ok());
+                lang::choose(&said.unwrap_or_default());
+                return locks::pick_child(folder);
+            }
             // Our own copy does something for an uninstallation: see `uninstall::run`.
             Some(kind) if uninstall::run::is_job(kind) => {
                 return uninstall::run::job(kind, args.next(), args.next());
@@ -158,7 +167,10 @@ pub(crate) fn start(main: fn(Copy) -> i32) -> i32 {
             // Our own copy asks the network: see `update::fetch`.
             Some(fetch::CHILD) => return fetch::child(args),
             // Ends here: what follows `--taskmgr` comes from any program and is never read.
-            Some("--taskmgr") => return setup::taskmgr::answer_redirect(),
+            Some("--taskmgr") => {
+                lang::choose("");
+                return setup::taskmgr::answer_redirect();
+            }
             _ => false,
         };
         if !known {
@@ -326,7 +338,7 @@ static CRASH_LOG: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// Windows' scheduled task starts a program again only if it could not be started, not after a
 /// crash. So a crashing copy starts its successor, which waits for it to be gone.
 fn start_again_after_crash() {
-    let line = format!("\"{}\" --after-crash {}", setup::EXE, std::process::id());
+    let line = format!("\"{}\" --after-crash {}", setup::EXE, std::process::id()); // lang: no
     let _ = AGAIN.set(single::wide(line));
     // SAFETY: the filter is a function that lives as long as the program.
     unsafe { SetUnhandledExceptionFilter(Some(on_exception)) };
@@ -346,7 +358,7 @@ unsafe extern "system" fn on_exception(info: *const EXCEPTION_POINTERS) -> i32 {
         let base = &raw const IMAGE as usize;
         let mut msg = [0u8; 64];
         let mut text = Cursor::new(&mut msg[..]);
-        let _ = write!(text, "exception {code:#x}");
+        let _ = write!(text, "exception {code:#x}"); // lang: no
         let len = text.position() as usize;
         let msg = std::str::from_utf8(&msg[..len]).unwrap_or("?");
         crash_line(log, "?", msg, ("offset", at.wrapping_sub(base) as u32));
@@ -411,7 +423,7 @@ pub(crate) fn out_of_memory(size: usize) {
     }
     start_again(false);
     let at = ("bytes", size.min(u32::MAX as usize) as u32);
-    with_log(|log| crash_line(log, "?", "out of memory", at));
+    with_log(|log| crash_line(log, "?", "out of memory", at)); // lang: no
     etw::stop_all();
 }
 
@@ -426,7 +438,7 @@ fn with_log(write: impl FnOnce(&Path)) {
 /// The window thread hangs, as `what` says. Not counted as a crash: the line begins with a word.
 pub(crate) fn log_hang(what: &str) {
     let version = env!("CARGO_PKG_VERSION");
-    let line = format!("hang {} v{version} {what}\n", unix_now());
+    let line = format!("hang {} v{version} {what}\n", unix_now()); // lang: no
     with_log(|log| append(log, line.as_bytes()));
 }
 
@@ -436,7 +448,7 @@ pub(crate) fn leave_hang() {
     if AGAIN.get().is_none() {
         return;
     }
-    with_log(|log| crash_line(log, "ui", "the window did not answer", ("?", 0)));
+    with_log(|log| crash_line(log, "ui", "the window did not answer", ("?", 0))); // lang: no
     start_again(true);
     // SAFETY: plain call. Not `exit`, which waits for libraries that the thread may be stuck in.
     let _ = unsafe { TerminateProcess(GetCurrentProcess(), 1) };
@@ -565,7 +577,7 @@ fn crash_line(path: &Path, thread: &str, msg: &str, at: (&str, u32)) {
     let version = env!("CARGO_PKG_VERSION");
     let _ = writeln!(
         line,
-        "{now} v{version} [{thread}] {msg} at {}:{}",
+        "{now} v{version} [{thread}] {msg} at {}:{}", // lang: no
         at.0, at.1
     );
     let len = line.position() as usize;
@@ -611,19 +623,20 @@ pub(crate) fn info(path: &Path) -> rusqlite::Result<String> {
     wal.push("-wal");
     let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
     let mut out = String::new();
-    let _ = writeln!(out, "file {}", path.display());
-    let _ = writeln!(out, "size {} bytes", size(path) + size(Path::new(&wal)));
+    let _ = writeln!(out, "file {}", path.display()); // lang: no
+    let _ = writeln!(out, "size {} bytes", size(path) + size(Path::new(&wal))); // lang: no
     for level in [Level::S1, Level::M1, Level::M5] {
         let table = level.table();
         let sql = format!("SELECT count(*), min(t), max(t) FROM {table}");
         let (rows, first, last): (i64, Option<i64>, Option<i64>) =
             conn.query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        let _ = writeln!(out, "{table} rows {rows} first {first:?} last {last:?}");
+        let _ = write!(out, "{table} rows {rows}"); // lang: no
+        let _ = writeln!(out, " first {first:?} last {last:?}"); // lang: no
     }
     let apps: i64 = conn.query_row("SELECT count(*) FROM app", [], |r| r.get(0))?;
-    let _ = writeln!(out, "apps {apps}");
+    let _ = writeln!(out, "apps {apps}"); // lang: no
     let check: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
-    let _ = writeln!(out, "quick_check {check}");
+    let _ = writeln!(out, "quick_check {check}"); // lang: no
     Ok(out)
 }
 

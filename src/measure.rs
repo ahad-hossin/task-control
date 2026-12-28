@@ -133,6 +133,7 @@ impl Meter {
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let (private, private_ws) = memory();
         let mut line = format!(
+            // lang: no
             "{total:.1} ms/s = {:.2}% of the PC, {:.1} MB private, {:.1} MB private working set, {:.1} frames/s;",
             total / 10.0 / cores as f64,
             private as f64 / 1048576.0,
