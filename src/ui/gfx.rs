@@ -188,6 +188,9 @@ struct Item {
     /// Pixels it covers so that nothing under it is seen, when these are many.
     covers: Option<RECT>,
     op: Op,
+    /// Who has drawn it.
+    #[cfg(test)]
+    from: &'static std::panic::Location<'static>,
 }
 
 /// The memory that is drawn in, and what it is read through. Both are as wide as the window.
@@ -366,6 +369,9 @@ pub struct Gfx {
     page: Option<Dib>,
     drawing: bool,
     clips: Vec<[f32; 4]>,
+    /// What does not fit in this frame: see `gallery::tests`.
+    #[cfg(test)]
+    pub(crate) misfits: Vec<crate::ui::gallery::tests::Misfit>,
     /// Last, so it runs after everything above is released.
     _trim: TrimHeaps,
 }
@@ -553,6 +559,8 @@ impl Gfx {
                 page: None,
                 drawing: false,
                 clips: Vec::new(),
+                #[cfg(test)]
+                misfits: Vec::new(),
                 _trim: TrimHeaps,
             })
         }
@@ -827,6 +835,7 @@ impl Gfx {
     }
 
     /// Writes down `op`, which touches nothing outside `r`.
+    #[cfg_attr(test, track_caller)]
     fn add(&mut self, op: Op, r: Rect) {
         if !self.drawing || self.alpha <= 0.0 {
             return;
@@ -868,6 +877,8 @@ impl Gfx {
             clip: self.clip(),
             covers: covers.filter(|r| area(r) > 10_000),
             op,
+            #[cfg(test)]
+            from: std::panic::Location::caller(),
         });
     }
 
@@ -896,6 +907,8 @@ impl Gfx {
             return false;
         }
         self.clips.clear();
+        #[cfg(test)]
+        crate::ui::gallery::tests::look(self);
         let old = take(&mut self.old);
         let parts = match self.whole {
             true => vec![self.bounds()],
@@ -1412,13 +1425,17 @@ impl Gfx {
 
     /// One line, centered vertically in `r`, clipped to it, ending in an ellipsis when too long.
     /// Characters outside Roboto come from Windows fonts.
+    #[cfg_attr(test, track_caller)]
     pub fn text(&mut self, s: &str, r: Rect, font: Font, color: Color, align: Align) {
+        #[cfg(test)]
+        let s = &*crate::lang::tests::longer(s);
         if self.drawing && !s.is_empty() && r.drawable() {
             self.add(Op::Text(utf16(s).into(), r, font, color, align), r);
         }
     }
 
     /// `text` at the right of `r`. Returns the width of what is seen of it.
+    #[cfg_attr(test, track_caller)]
     pub fn text_right(&mut self, s: &str, r: Rect, font: Font, color: Color) -> f32 {
         if !self.drawing || s.is_empty() || !r.drawable() {
             return 0.0;
@@ -1429,6 +1446,8 @@ impl Gfx {
 
     /// Width in DIPs of `s` on one line, untrimmed. 0 when it cannot be measured.
     pub fn text_width(&mut self, s: &str, font: Font) -> f32 {
+        #[cfg(test)]
+        let s = &*crate::lang::tests::longer(s);
         self.measured((s, font, 0), |g| {
             let format = g.format(font)?;
             let mut metrics = DWRITE_TEXT_METRICS::default();
@@ -1462,6 +1481,7 @@ impl Gfx {
 
     /// Text of any length, wrapped at `w`, with `\n` as a new line. Returns its height; with `None`
     /// as the color it is only measured. Words longer than a line, such as paths, are broken.
+    #[cfg_attr(test, track_caller)]
     pub fn paragraph(
         &mut self,
         s: &str,
@@ -1470,6 +1490,8 @@ impl Gfx {
         font: Font,
         color: Option<Color>,
     ) -> f32 {
+        #[cfg(test)]
+        let s = &*crate::lang::tests::longer(s);
         if s.is_empty() || !finite((x, y)) || !w.is_finite() || w < 1.0 {
             return 0.0;
         }
@@ -2139,7 +2161,27 @@ pub(crate) mod testutil {
     };
     use windows::Win32::UI::WindowsAndMessaging::*;
 
-    use super::Gfx;
+    use super::{Align, Gfx, Op, DWRITE_TEXT_METRICS};
+
+    /// A text as it is seen. Places are left, top, right and bottom in DIPs of the window.
+    pub(crate) struct Drawn {
+        /// What has a higher number lies over it.
+        pub order: usize,
+        pub text: String,
+        pub seen: [f32; 4],
+        /// Width of the text, or of the longest word where it is wrapped.
+        pub need: f32,
+        pub room: f32,
+        pub cut: bool,
+        /// The surfaces over it, with their numbers.
+        pub over: Vec<(usize, [f32; 4])>,
+        pub from: &'static std::panic::Location<'static>,
+    }
+
+    /// Whether all of `a` is inside of `b`.
+    pub(crate) fn within(a: [f32; 4], b: [f32; 4]) -> bool {
+        a[0] >= b[0] && a[1] >= b[1] && a[2] <= b[2] && a[3] <= b[3]
+    }
 
     impl Gfx {
         /// Draws into memory instead of a window. `w` and `h` are in pixels.
@@ -2172,6 +2214,100 @@ pub(crate) mod testutil {
             }
         }
 
+        /// Every text that is seen of the last frame, with what may lie over it.
+        pub(crate) fn texts(&mut self) -> Vec<Drawn> {
+            let items = std::mem::take(&mut self.items);
+            let scale = self.scale();
+            let edge = [
+                0.0,
+                0.0,
+                self.size.0 as f32 / scale,
+                self.size.1 as f32 / scale,
+            ];
+            let mut out = Vec::new();
+            for (order, item) in items.iter().enumerate() {
+                // On its way in or out: it is looked at when it is there.
+                if item.alpha < 1.0 {
+                    continue;
+                }
+                // Where its letters are, how wide it is, and how much of that has room.
+                let (text, at, need, room) = match &item.op {
+                    Op::Text(text, r, font, _, align) => {
+                        let text = String::from_utf16_lossy(text);
+                        let need = self.text_width(&text, *font);
+                        let (w, high) = (need.min(r.w), f32::from(font.size));
+                        let x = match align {
+                            Align::Left => r.x,
+                            Align::Center => r.x + (r.w - w) / 2.0,
+                            Align::Right => r.x + r.w - w,
+                        };
+                        let y = r.y + (r.h - high) / 2.0;
+                        (text, [x, y, x + w, y + high], need, r.w)
+                    }
+                    Op::Paragraph(text, (x, y), w, font, _) => {
+                        let Some(lines) = self.lines(text, *w, *font) else {
+                            continue;
+                        };
+                        let mut m = DWRITE_TEXT_METRICS::default();
+                        // SAFETY: plain COM calls; `m` outlives them.
+                        let word = unsafe {
+                            let _ = lines.GetMetrics(&mut m);
+                            lines.DetermineMinWidth().unwrap_or(0.0)
+                        };
+                        let text = String::from_utf16_lossy(text);
+                        // A word that is broken is cut too.
+                        (text, [*x, *y, x + m.width, y + m.height], word, *w)
+                    }
+                    _ => continue,
+                };
+                let (zoom, dx, dy) = item.way;
+                let at = [
+                    at[0] * zoom + dx,
+                    at[1] * zoom + dy,
+                    at[2] * zoom + dx,
+                    at[3] * zoom + dy,
+                ];
+                let clip = [
+                    item.clip[0].max(edge[0]),
+                    item.clip[1].max(edge[1]),
+                    item.clip[2].min(edge[2]),
+                    item.clip[3].min(edge[3]),
+                ];
+                let seen = [
+                    at[0].max(clip[0]),
+                    at[1].max(clip[1]),
+                    at[2].min(clip[2]),
+                    at[3].min(clip[3]),
+                ];
+                let over = items[order + 1..].iter().zip(order + 1..);
+                let over = over.filter_map(|(i, n)| {
+                    let r = i.covers?;
+                    let r = [r.left, r.top, r.right, r.bottom].map(|v| v as f32 / scale);
+                    Some((n, r))
+                });
+                let over: Vec<_> = over.collect();
+                if seen[0] >= seen[2]
+                    || seen[1] >= seen[3]
+                    || over.iter().any(|(_, r)| within(seen, *r))
+                {
+                    continue;
+                }
+                let beside = (seen[0] - at[0]).max(at[2] - seen[2]);
+                out.push(Drawn {
+                    order,
+                    text,
+                    seen,
+                    need,
+                    room: room.min(need - beside),
+                    cut: need > room + 0.5 || beside > 0.5,
+                    over,
+                    from: item.from,
+                });
+            }
+            self.items = items;
+            out
+        }
+
         /// Puts `ground`, laid out as the window, under what was drawn with an alpha.
         pub(crate) fn lay_over(&mut self, ground: &[u8]) {
             self.forget();
@@ -2187,6 +2323,9 @@ pub(crate) mod testutil {
 
         /// Writes what was drawn as a 24-bit BMP. Call after `end`.
         pub(crate) fn save_bmp(&self, path: &Path) {
+            if crate::ui::gallery::tests::write(path, &self.misfits) {
+                return;
+            }
             let (w, h) = (self.size.0 as usize, self.size.1 as usize);
             let px = self.drawn();
             let row = (w * 3).div_ceil(4) * 4;
@@ -2621,6 +2760,7 @@ mod tests {
             alpha: 1.0,
             clip: [0.0; 4],
             covers: None,
+            from: std::panic::Location::caller(),
             op: Op::Round(rect(0.0, 0.0, 1.0, 1.0), 0.0, Color(color), None),
         };
         let old: Vec<Item> = (0..100).map(|i| item(i * 10, 1)).collect();

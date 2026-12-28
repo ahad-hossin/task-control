@@ -113,8 +113,18 @@ fn unmarked(s: &str) -> Option<String> {
     let (texts, patterns) = LOOSE.get_or_init(|| {
         let all = sources().into_iter().flat_map(|s| s.loose).map(|l| l.1);
         let (patterns, texts): (HashSet<_>, HashSet<_>) = all.partition(|t| t.contains('{'));
+        // `{} of {}` fits many a name.
+        let letters = |p: &str| {
+            let (holes, end) = holes(p);
+            let fixed = holes.iter().map(|h| h.0).chain([end]);
+            fixed
+                .flat_map(str::chars)
+                .filter(|c| c.is_alphabetic())
+                .count()
+        };
+        let patterns = patterns.into_iter().filter(|p| letters(p) > 3);
         // More fixed text says more surely what it is.
-        let mut patterns: Vec<_> = patterns.into_iter().collect();
+        let mut patterns: Vec<_> = patterns.collect();
         patterns.sort_by_key(|p| (std::cmp::Reverse(p.len()), p.clone()));
         (texts, patterns)
     });
