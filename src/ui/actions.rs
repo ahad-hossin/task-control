@@ -492,7 +492,7 @@ fn start(command: &str, donors: &[u32]) -> Result<(), String> {
     launch::run(&launch::find(command)?, false, donors).map(|_| ())
 }
 
-type Starting = (u64, u32, Verb, Option<Key>, Receiver<Result<(), String>>);
+type Starting = (u64, Receiver<Result<(), String>>);
 
 pub struct Flow {
     pub shared: Arc<Shared>,
@@ -721,7 +721,7 @@ impl Flow {
             Verb::Events => return self.out.push(Cmd::Filter(Page::Events, app)),
             Verb::RestartShell => return self.ask_restart(),
             Verb::CancelDump => return dump::cancel(),
-            Verb::Storage => return self.launch(app, verb, None),
+            Verb::Storage => return self.open_storage(),
             _ => {}
         }
         let Some(s) = Subject::of(&self.shared, app) else {
@@ -841,35 +841,15 @@ impl Flow {
         }
     }
 
-    /// Starts the file of `app`, or the page of Windows, without administrator rights.
-    fn launch(&mut self, app: u32, verb: Verb, entry: Option<Key>) {
-        let path = lock(&self.shared.apps).meta(app).map(|m| m.path.clone());
-        let command = match verb {
-            Verb::Storage => "explorer.exe ms-settings:storagesense".into(),
-            _ => format!("\"{}\"", path.unwrap_or_default()),
-        };
+    /// Opens the page of Windows that shows what takes the space, without administrator rights.
+    fn open_storage(&mut self) {
         let (id, (tx, rx)) = (Shared::new_id(OWNER), channel());
         let (start, donors) = (self.start, donors(&self.shared));
-        self.starting.push((id, app, verb, entry, rx));
+        self.starting.push((id, rx));
         self.shared.work(id, move || {
-            let _ = tx.send(start(&command, &donors));
+            let _ = tx.send(start("explorer.exe ms-settings:storagesense", &donors));
             Reply::Done
         });
-    }
-
-    fn started(&mut self, app: u32, verb: Verb, entry: Option<Key>, done: Result<(), String>) {
-        let Err(why) = done else {
-            return self.decided(verb, entry);
-        };
-        let name = lock(&self.shared.apps)
-            .meta(app)
-            .map_or("The app".into(), |m| short(&m.name));
-        let title = match verb {
-            Verb::Restart => format!("{name} was ended, but could not be opened again"),
-            Verb::Storage => "The page of Windows could not be opened".into(),
-            _ => format!("{name} could not be opened"),
-        };
-        self.tell(title, why);
     }
 
     /// `verb` has worked, so the entry it came from is dealt with.
@@ -890,8 +870,8 @@ impl Flow {
 
     fn send(&mut self, app: u32, verb: Verb, entry: Option<Key>) {
         let job = match verb {
-            Verb::Start => return self.launch(app, verb, entry),
-            Verb::Restart => Job::Kill { app, only: None },
+            Verb::Start => Job::Open(app),
+            Verb::Restart => Job::Restart(app),
             Verb::Kill => Job::Kill { app, only: None },
             Verb::KillOne(key) => Job::Kill {
                 app,
@@ -1038,6 +1018,8 @@ impl Flow {
             // The rule was made. Only ending what runs did not work.
             lines.push("It cannot start again, but some of it still runs.".to_string());
             format!("{name} is disabled, but not ended")
+        } else if verb == Verb::Restart && r.done > 0 && !whole.is_empty() {
+            format!("{name} was ended, but could not be opened again")
         } else {
             let state = s.as_ref().map(|s| &s.state);
             let part = match verb {
@@ -1080,7 +1062,7 @@ impl Flow {
 
 /// Whether all of it is done, so that an entry in Alerts is dealt with.
 fn worked(verb: Verb, r: &Report) -> bool {
-    r.failed.is_empty() && (!matches!(verb, Verb::Kill | Verb::Restart) || r.done > 0)
+    r.failed.is_empty() && (!matches!(verb, Verb::Kill | Verb::Restart | Verb::Start) || r.done > 0)
 }
 
 /// Puts text on the clipboard. False when another program holds it.
@@ -1188,9 +1170,11 @@ impl Screen for Flow {
 
     fn on_reply(&mut self, id: u64, reply: Reply) -> bool {
         if let Some(at) = self.starting.iter().position(|s| s.0 == id) {
-            let (_, app, verb, entry, rx) = self.starting.swap_remove(at);
-            let gone = || Err("It is not known whether this worked".into());
-            self.started(app, verb, entry, rx.try_recv().unwrap_or_else(|_| gone()));
+            let (_, rx) = self.starting.swap_remove(at);
+            let gone = |_| Err("It is not known whether this worked".into());
+            if let Err(why) = rx.try_recv().unwrap_or_else(gone) {
+                self.tell("The page of Windows could not be opened".into(), why);
+            }
             return true;
         }
         // Otherwise it was asked by a window that has been closed.
@@ -1200,11 +1184,6 @@ impl Screen for Flow {
         let (_, app, verb, entry) = self.sent.swap_remove(at);
         match &reply {
             Reply::Action(report) if !worked(verb, report) => {}
-            // The half of it that can fail is still to come.
-            Reply::Action(_) if verb == Verb::Restart => {
-                self.launch(app, verb, entry);
-                return true;
-            }
             Reply::Action(_) => self.decided(verb, entry),
             _ => {}
         }
@@ -2053,70 +2032,60 @@ mod tests {
     }
 
     #[test]
-    fn an_app_is_opened_again_once_it_has_ended() {
+    fn an_app_is_opened_again_only_by_the_way_that_checks_its_file() {
+        use crate::alerts::Act;
         let decided = || notifications::tests::DECIDED.take();
         let key = Key::Alert(7);
-        let ends = |f: &mut Flow, id, done| {
-            let report = Report {
-                done,
-                ..Report::default()
-            };
-            f.on_reply(id, Reply::Action(report));
+        let failed = |done, why: &str| Report {
+            done,
+            failed: vec![(0, why.into())],
+            ..Report::default()
         };
-        // The thread that starts it has answered.
-        let started = |f: &mut Flow| {
-            let id = f.starting[0].0;
-            for _ in 0..500 {
-                if lock(&f.shared.replies).iter().any(|r| r.0 == id) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            assert!(f.on_reply(id, Reply::Done));
+        let went = || Report {
+            done: 1,
+            ..Report::default()
         };
-        for works in [true, false] {
-            let (mut f, rx) = flow();
-            f.start = match works {
-                true => |line, _| {
-                    assert!(line.starts_with('"') && line.ends_with(".exe\""), "{line}");
-                    Ok(())
-                },
-                false => |_, _| Err("The file is gone".into()),
-            };
-            f.act_for(key, NOTES, Verb::Restart, false);
-            let d = dialog(&mut f);
-            assert!(d.title.starts_with("End Notes and open it again?"), "{d:?}");
-            answer(&mut f, d.tag, 1, false);
-            let (id, job) = job(&rx);
-            assert_eq!(
-                job,
-                Job::Kill {
-                    app: NOTES,
-                    only: None
-                }
-            );
-            ends(&mut f, id, 1);
-            assert_eq!(decided(), [], "it is not open yet");
-            started(&mut f);
-            if works {
-                let act = Some(crate::alerts::Act::Restart);
-                assert_eq!(decided(), [Choice::Alert(7, FlagState::Acted, act)]);
-                assert!(f.commands().is_empty());
-            } else {
-                assert_eq!(decided(), []);
-                assert_eq!(dialog(&mut f).text, "The file is gone");
-            }
-        }
-        // What did not end is not started a second time.
+        // Ending asks first, opening alone does not.
         let (mut f, rx) = flow();
         f.act_for(key, NOTES, Verb::Restart, false);
-        let tag = dialog(&mut f).tag;
-        answer(&mut f, tag, 1, false);
-        ends(&mut f, job(&rx).0, 0);
-        assert!(f.starting.is_empty() && decided().is_empty());
+        let d = dialog(&mut f);
+        assert!(d.title.starts_with("End Notes and open it again?"), "{d:?}");
+        answer(&mut f, d.tag, 1, false);
+        let (id, asked) = job(&rx);
+        assert_eq!(asked, Job::Restart(NOTES));
+        assert!(f.on_reply(id, Reply::Action(went())));
+        let acted = |act| [Choice::Alert(7, FlagState::Acted, Some(act))];
+        assert_eq!(decided(), acted(Act::Restart));
+        assert!(f.commands().is_empty());
+        // What did not work leaves the alert, and says why.
+        for (done, why, title) in [
+            (0, "Its file has changed", "Notes could not be restarted"),
+            (
+                1,
+                "The start failed",
+                "Notes was ended, but could not be opened again",
+            ),
+        ] {
+            let (mut f, rx) = flow();
+            f.act_for(key, NOTES, Verb::Restart, false);
+            let tag = dialog(&mut f).tag;
+            answer(&mut f, tag, 1, false);
+            f.on_reply(job(&rx).0, Reply::Action(failed(done, why)));
+            assert_eq!(decided(), []);
+            let d = dialog(&mut f);
+            assert_eq!(d.title, title);
+            assert!(d.text.starts_with(why), "{}", d.text);
+        }
         // One that runs is not opened again, and one without a file cannot be.
         assert!(why_not(&f.shared, NOTES, Verb::Start).is_some());
         assert!(why_not(&f.shared, BARE, Verb::Start).is_some());
+        let (mut f, rx) = flow();
+        lock(&f.shared.live).procs.clear();
+        f.act_for(key, NOTES, Verb::Start, false);
+        let (id, asked) = job(&rx);
+        assert_eq!(asked, Job::Open(NOTES));
+        assert!(f.on_reply(id, Reply::Action(went())));
+        assert_eq!(decided(), acted(Act::Open));
     }
 
     #[test]
