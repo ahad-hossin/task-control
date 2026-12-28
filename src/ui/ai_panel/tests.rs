@@ -87,6 +87,7 @@ fn what_is_given_is_said_before_the_switch() {
     let switch = at("Let my AI look").unwrap();
     for text in [
         "open connections",
+        "hosts file changes",
         "goes to the company that runs the AI",
         "Task Control cannot stop that",
     ] {
@@ -165,8 +166,11 @@ fn an_ai_is_added_once_and_its_text_is_not_kept() {
     p.to.send(Got::Key(Some([1; 16]))).unwrap();
     assert!(p.on_reply(id, Reply::Done));
     assert!(says(&mut p, "claude mcp add"));
+    assert!(says(&mut p, "stays out of the clipboard history"));
     press(&mut p, "Copy");
     assert!(says(&mut p, "Copied"));
+    let (text, secret) = actions::COPIED.take();
+    assert!(text.contains("claude mcp add") && secret);
     press(&mut p, "Done");
     assert!(!says(&mut p, "claude mcp add"));
 

@@ -271,7 +271,7 @@ impl AiPanel {
                 let Some(setup) = &mut self.setup else {
                     return false;
                 };
-                setup.copied = actions::copy(&setup.text);
+                setup.copied = actions::copy_secret(&setup.text);
                 if !setup.copied {
                     self.message = "It was not copied: another program is using the clipboard. \
                                     Try again."
@@ -450,8 +450,9 @@ impl AiPanel {
         kit::button(g, ui, CLOSE, at, "Done", Look::Plain, true, t);
         y += 32.0 + 10.0;
         let mut text = String::from(
-            "The text is shown only now, as it has the key for this AI. Then ask the AI to look at \
-             your PC. When it comes for the first time, Alerts asks you whether it may.",
+            "The text has the key for this AI: it is shown only now, and stays out of the clipboard \
+             history. Then ask the AI to look at your PC. When it comes for the first time, Alerts \
+             asks you whether it may.",
         );
         if !setup::installed() {
             text += "\n\nThis copy of Task Control is not installed. If you install or move it, \

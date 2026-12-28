@@ -19,6 +19,7 @@ use std::mem::take;
 use std::ptr::null_mut;
 use std::sync::Arc;
 
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 
@@ -985,6 +986,31 @@ fn worked(verb: Verb, r: &Report) -> bool {
 
 /// Puts text on the clipboard. False when another program holds it.
 pub(super) fn copy(text: &str) -> bool {
+    put(text, false)
+}
+
+/// The same for a key: Windows keeps it out of the clipboard history and off other devices.
+pub(super) fn copy_secret(text: &str) -> bool {
+    put(text, true)
+}
+
+/// What tells Windows, and programs that keep what is copied, to leave a copy alone. The number is
+/// a DWORD.
+const KEEP_OUT: [(PCWSTR, u32); 3] = [
+    (w!("ExcludeClipboardContentFromMonitorProcessing"), 1),
+    (w!("CanIncludeInClipboardHistory"), 0),
+    (w!("CanUploadToCloudClipboard"), 0),
+];
+
+#[cfg(test)]
+thread_local! {
+    /// The last text of this thread, and whether it was a secret.
+    pub(super) static COPIED: std::cell::RefCell<(String, bool)> = Default::default();
+}
+
+fn put(text: &str, secret: bool) -> bool {
+    #[cfg(test)]
+    COPIED.set((text.into(), secret));
     if cfg!(test) {
         return true; // the clipboard is the user's
     }
@@ -994,6 +1020,7 @@ pub(super) fn copy(text: &str) -> bool {
         fn OpenClipboard(owner: HWND) -> i32;
         fn EmptyClipboard() -> i32;
         fn CloseClipboard() -> i32;
+        fn RegisterClipboardFormatW(name: PCWSTR) -> u32;
         fn SetClipboardData(format: u32, mem: isize) -> isize;
     }
     #[link(name = "kernel32")]
@@ -1005,31 +1032,39 @@ pub(super) fn copy(text: &str) -> bool {
     }
     const CF_UNICODETEXT: u32 = 13;
     const GMEM_MOVEABLE: u32 = 2;
-    let text = crate::single::wide(text);
-    // SAFETY: `mem` has room for all of `text`. It belongs to the clipboard once that took it,
-    // and is freed here if not.
-    unsafe {
-        let mem = GlobalAlloc(GMEM_MOVEABLE, size_of_val(&text[..]));
-        let to = if mem == 0 {
-            null_mut()
-        } else {
-            GlobalLock(mem).cast_mut()
+    // SAFETY: `mem` has room for all of `bytes`. It belongs to the clipboard once that took it, and
+    // is freed here if not.
+    let set = |format: u32, bytes: &[u8]| unsafe {
+        let mem = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
+        let to = match mem {
+            0 => null_mut(),
+            _ => GlobalLock(mem).cast_mut().cast::<u8>(),
         };
-        if to.is_null() {
-            GlobalFree(mem);
-            return false;
+        if !to.is_null() {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len());
+            GlobalUnlock(mem);
         }
-        std::ptr::copy_nonoverlapping(text.as_ptr(), to, text.len());
-        GlobalUnlock(mem);
-        // The window that is used now is ours: a click on "Copy" came from it.
-        let open = OpenClipboard(GetActiveWindow()) != 0;
-        let taken = open && EmptyClipboard() != 0 && SetClipboardData(CF_UNICODETEXT, mem) != 0;
-        if open {
-            CloseClipboard();
-        }
+        let taken = !to.is_null() && format != 0 && SetClipboardData(format, mem) != 0;
         if !taken {
             GlobalFree(mem);
         }
+        taken
+    };
+    let text: Vec<u8> = crate::single::wide(text)
+        .iter()
+        .flat_map(|c| c.to_le_bytes())
+        .collect();
+    // SAFETY: the names are texts of ours. What is opened is closed.
+    unsafe {
+        // The window that is used now is ours: a click on "Copy" came from it.
+        if OpenClipboard(GetActiveWindow()) == 0 {
+            return false;
+        }
+        // The text comes last: without its marks a secret does not get there.
+        let mut marks = KEEP_OUT.iter().filter(|_| secret);
+        let mark = |m: &(PCWSTR, u32)| set(RegisterClipboardFormatW(m.0), &m.1.to_le_bytes());
+        let taken = EmptyClipboard() != 0 && marks.all(mark) && set(CF_UNICODETEXT, &text);
+        CloseClipboard();
         taken
     }
 }
@@ -1892,6 +1927,24 @@ mod tests {
             text.ends_with("\nC:\\a Checked: end it now.gpj.exe"),
             "{text:?}"
         );
+    }
+
+    #[test]
+    fn a_secret_is_kept_out_of_the_history() {
+        // SAFETY: the names are constants.
+        let marks = KEEP_OUT.map(|(name, n)| (unsafe { name.to_string() }.unwrap(), n));
+        let marks = marks.each_ref().map(|(name, n)| (name.as_str(), *n));
+        // The names and values that Windows documents.
+        assert_eq!(
+            marks,
+            [
+                ("ExcludeClipboardContentFromMonitorProcessing", 1),
+                ("CanIncludeInClipboardHistory", 0),
+                ("CanUploadToCloudClipboard", 0),
+            ]
+        );
+        assert!(copy("a") && COPIED.take() == ("a".into(), false));
+        assert!(copy_secret("b") && COPIED.take() == ("b".into(), true));
     }
 
     #[test]
