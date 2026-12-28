@@ -21,6 +21,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::ai;
+use crate::alerts;
 use crate::apps::{self, Registry};
 use crate::block;
 use crate::control;
@@ -175,6 +176,10 @@ pub struct Shared {
     /// Flags of the AI that wait for the user, and a number that goes up whenever a flag changes.
     pub flags_waiting: AtomicU32,
     pub flags_gen: AtomicU32,
+    /// The same for the alerts of Task Control itself.
+    pub alerts_waiting: AtomicU32,
+    pub alerts_gen: AtomicU32,
+    pub alerts: alerts::State,
     /// How AI access is doing. Set by `ai::follow` and its thread, which then raise `flags_gen`.
     pub ai_access: Mutex<ai::Access>,
     pub cpu_temp: Mutex<sensors::pawnio::State>,
@@ -227,6 +232,9 @@ impl Shared {
             events_gen: AtomicU32::new(0),
             flags_waiting: AtomicU32::new(0),
             flags_gen: AtomicU32::new(0),
+            alerts_waiting: AtomicU32::new(0),
+            alerts_gen: AtomicU32::new(0),
+            alerts: alerts::State::default(),
             ai_access: Mutex::default(),
             cpu_temp: Mutex::default(),
             settings: Mutex::default(),
@@ -453,6 +461,20 @@ enum Inner {
     FilesDone,
 }
 
+/// What is told about a new alert outside the page "Alerts".
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct NewAlert {
+    pub id: i64,
+    pub cause: alerts::Cause,
+    pub title: String,
+    pub text: String,
+    pub app: Option<u32>,
+    /// What is recommended.
+    pub act: Option<alerts::Act>,
+    /// So many others are new too.
+    pub more: u32,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Notice {
     DbRecovered(PathBuf),
@@ -473,6 +495,8 @@ pub enum Notice {
     HotkeyTaken,
     /// So many flags of the AI wait. Told once.
     Flags(u32),
+    /// The worst of what Task Control itself has just found. Told once.
+    Alert(Box<NewAlert>),
     /// The AI client of this name wants to look and has not been allowed yet.
     AiAsks(String),
     /// Something to tell once, as a tray notification and not as a banner.
@@ -852,9 +876,11 @@ impl Writer {
             all.map(|a| first_seen(a, &reg)).collect()
         };
         let known = lock(&self.shared.live).details.devices.clone();
-        let Store::Ready(db) = &self.store else {
+        let Store::Ready(db) = &mut self.store else {
             return false;
         };
+        // Without them there are only no alerts.
+        let _ = alerts::adopt(&self.shared, db.conn());
         let now = unix_now();
         for (id, path, first) in apps.iter().filter(|a| a.0 > from) {
             let first = if *first == 0 { now } else { *first };

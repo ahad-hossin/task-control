@@ -2,9 +2,15 @@
 //!
 //! Widget IDs and actions from `0xC000_0000`, requests with owner 12: see `screens.rs`.
 //!
-//! What the AI says stands in a block of its own, named "From your AI" and never mixed with what
-//! Task Control knows itself. Nothing is done but by a button here and, for ending and disabling,
-//! the question of `actions::Flow` after it. Right before that the file is read once more.
+//! One list for what Task Control finds itself (`alert.rs`) and what the user's AI has flagged
+//! (`flag.rs`). Nothing is done but by a button here and, where something can be lost, the
+//! question of `actions::Flow` after it.
+
+mod alert;
+mod flag;
+mod foot;
+mod part;
+mod picture;
 
 use std::mem::take;
 use std::sync::atomic::Ordering::Relaxed;
@@ -15,25 +21,30 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_DOWN, VK_END, VK_HOME, VK_NEXT, VK_PRIOR, VK_UP,
 };
 
-use crate::ai::{flags, About, Client, ClientState, Flag, FlagState, Level, Suggest};
-use crate::apps::{self, clean, fold, AppMeta};
-use crate::control::{guard_of, Guard};
-use crate::events::{Group, Kind};
-use crate::facts::{self, Sign};
+use crate::ai::{flags, Client, ClientState, Flag, FlagState, Level};
+use crate::alerts::{Act, Alert, Quiet};
+use crate::apps::clean;
+use crate::control::Prio;
+use crate::db::Db;
 use crate::recorder::{lock, Notice, Reply, Shared};
-use crate::system::startup;
-use crate::ui::actions::{self, Verb};
+use crate::ui::actions::Verb;
 use crate::ui::ai_panel;
-use crate::ui::apps::{used, Used, ACTIVITIES};
 use crate::ui::events::{unix_now, Clock};
 use crate::ui::fmt;
-use crate::ui::gfx::{Align, Font, Gfx, Rect};
+use crate::ui::gfx::{Align, Gfx, Rect};
+use crate::ui::graph::Pt;
 use crate::ui::kit::{self, edge, faded, font, rect, Look};
-use crate::ui::parts::{self, HEADING, INDENT, MARGIN, NAME, SMALL, TEXT};
+use crate::ui::parts::{self, INDENT, MARGIN, NAME, SMALL, TEXT};
 use crate::ui::screens::{Cmd, Page, Panel, Screen};
 use crate::ui::scroll::Scroll;
 use crate::ui::theme::Theme;
-use crate::ui::widgets::{high_contrast_theme, Event, Role, Ui, Widget};
+use crate::ui::widgets::{Event, Role, Ui, Widget};
+
+pub(super) use alert::act_of;
+use alert::{engine, On};
+use flag::{app_of, look, sort_of, File, Seen, DOS};
+pub(super) use foot::NOTIFY;
+use part::{draw_level, Card};
 
 pub const READY: bool = true;
 
@@ -44,14 +55,21 @@ pub fn open(shared: &Arc<Shared>) -> Option<Box<dyn Screen>> {
 const OWNER: u8 = 12;
 const IDS: u32 = 0xC000_0000;
 const HEAD: u32 = IDS + 0x100;
+/// The card or line about the user's AI.
 const YOUR_AI: u32 = IDS + 0x101;
 const NOTE: u32 = IDS + 0x102;
 const BAR: u32 = IDS + 0x103;
-/// The button in place of the rows when there are none.
-const SETUP: u32 = IDS + 0x104;
+const ABOUT_AI: u32 = IDS + 0x104;
 const MESSAGE: u32 = IDS + 0x105;
+/// Takes back the decision that was just made.
+const UNDO: u32 = IDS + 0x106;
+const ALL: u32 = IDS + 0x107;
+const TRAY: u32 = IDS + 0x108;
+const TO_EVENTS: u32 = IDS + 0x109;
 /// Plus the group.
 const GROUPS: u32 = IDS + 0x110;
+/// Four texts.
+const WATCH: u32 = IDS + 0x120;
 /// The texts of the open entry.
 const TEXTS: u32 = IDS + 0x200;
 /// 32 for each client: `ALLOW`, `REFUSE`, and from `CLIENT_TEXTS` its texts.
@@ -64,31 +82,41 @@ const CLIENT_TEXTS: u32 = 8;
 const BUTTONS: u32 = IDS + 0x100_0000;
 const BUTTON_IDS: i64 = 0x10_0000;
 /// The row of a flag has this plus its ID.
+/// The same for alerts, 32 for each.
+const ALERT_BUTTONS: u32 = IDS + 0x200_0000;
+const ALERT_ROWS: u32 = IDS + 0x400_0000;
+const ALERT_ROW_IDS: i64 = 0x400_0000;
+/// The row of a flag has this plus its ID.
 const ROWS: u32 = IDS + 0x800_0000;
 const ROW_IDS: i64 = 0x800_0000;
 
-/// Rows that wait have two lines; decided ones have one.
-const ROW_H: f32 = 56.0;
+const ROW_H: f32 = 44.0;
 const PAD: f32 = 16.0;
 /// Room at the right in an open entry.
 const SIDE: f32 = 8.0;
-/// Width of the names of the facts.
-const LABEL_W: f32 = 132.0;
-/// Between the buttons that do something and those that leave it alone.
-const APART: f32 = 24.0;
+/// So many of those decided are listed at first.
+const FEW: usize = 5;
 const NAME_MAX: usize = 200;
 const PATH_MAX: usize = 1000;
+
+/// One entry of the page.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Key {
+    Flag(i64),
+    Alert(i64),
+}
 
 /// What the user decides, here or in the panel "Your AI".
 #[derive(Clone, PartialEq, Debug)]
 pub(super) enum Choice {
     Flag(i64, FlagState, Option<Verb>),
+    Alert(i64, FlagState, Option<Act>),
     Allow(i64),
     Refuse(i64),
     Remove(i64),
 }
 
-/// The only way from a click to `ai::decide`.
+/// The only way from a click to `ai::decide` and `alerts::decide`.
 pub(super) fn decide(shared: &Arc<Shared>, choice: Choice) {
     #[cfg(test)]
     {
@@ -100,6 +128,7 @@ pub(super) fn decide(shared: &Arc<Shared>, choice: Choice) {
         use crate::ai::decide;
         match choice {
             Choice::Flag(id, state, verb) => decide::flag(shared, id, state, verb),
+            Choice::Alert(id, state, act) => engine::decide(shared, id, state, act),
             Choice::Allow(id) => decide::allow(shared, id),
             Choice::Refuse(id) => decide::refuse(shared, id),
             Choice::Remove(id) => decide::remove(shared, id),
@@ -107,187 +136,78 @@ pub(super) fn decide(shared: &Arc<Shared>, choice: Choice) {
     }
 }
 
-/// What the strip over another page says about `notice`.
-pub(super) fn strip_text(notice: &Notice) -> Option<String> {
-    match notice {
-        Notice::Flags(0 | 1) => Some("Your AI flagged something".into()),
-        Notice::Flags(n) => Some(format!("{n} flags of your AI wait for you")),
-        Notice::AiAsks(name) => Some(format!("{} wants to look at this PC", clean(name, 60))),
-        _ => None,
-    }
-}
-
-// --- What is known ---
-
-/// What the file of an entry is now, compared with when it was flagged.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum File {
-    Same,
-    Changed,
-    Gone,
-    Unknown,
-}
-
-/// What a look at the file has found.
+/// What the strip over another page says, and what it offers beside "Show".
 #[derive(Clone, PartialEq, Debug)]
-struct Seen {
-    flag: i64,
-    file: File,
-    sign: Sign,
-    signer: String,
-    sha256: Option<[u8; 32]>,
-    /// It is among what starts with Windows, and on. `None`: Windows did not say.
-    starts: Option<bool>,
+pub(super) struct Strip {
+    pub text: String,
+    /// The entry it is about.
+    pub key: Option<Key>,
+    pub act: Option<(&'static str, u32, Verb)>,
 }
 
-/// Reads the whole file, so only on a thread of its own.
-fn look(flag: &Flag) -> Seen {
-    let mut seen = Seen {
-        flag: flag.id,
-        file: File::Unknown,
-        sign: Sign::Unknown,
-        signer: String::new(),
-        sha256: None,
-        starts: None,
+pub(super) fn strip(notice: &Notice) -> Option<Strip> {
+    let (text, key, act) = match notice {
+        Notice::Flags(0 | 1) => ("Your AI flagged something".into(), None, None),
+        Notice::Flags(n) => (format!("{n} flags of your AI wait for you"), None, None),
+        Notice::AiAsks(name) => {
+            let text = format!("{} wants to look at this PC", clean(name, 60));
+            (text, None, None)
+        }
+        Notice::Alert(new) => {
+            let act = new.act.zip(new.app);
+            let act = act.and_then(|(act, app)| {
+                Some((alert::label(act, new.cause), app, alert::verb(act)?))
+            });
+            (new.title.clone(), Some(Key::Alert(new.id)), act)
+        }
+        _ => return None,
     };
-    let Some(path) = flag.subject.path.as_deref() else {
-        return seen;
+    Some(Strip { text, key, act })
+}
+
+/// The highest ID of an alert that was told outside the page.
+const TOLD: &str = "alerts_told";
+
+/// Tells the worst of the alerts that are new since the last time. Runs on the writer thread.
+pub(super) fn tell_new(shared: &Shared, db: &mut Db) -> rusqlite::Result<()> {
+    let told = db.get_setting(TOLD)?;
+    let told = told.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    let mut new = engine::list(db.conn())?;
+    new.retain(|a| a.id > told && a.state == FlagState::Waiting);
+    let Some(last) = new.iter().map(|a| a.id).max() else {
+        return Ok(());
     };
-    match crate::open::look(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => seen.file = File::Gone,
-        Err(_) => {}
-        Ok(_) => {
-            let facts = facts::read(path);
-            seen.file = match (flag.subject.sha256, facts.sha256) {
-                (Some(then), Some(now)) if then == now => File::Same,
-                (Some(_), Some(_)) => File::Changed,
-                _ => File::Unknown,
-            };
-            (seen.sign, seen.signer, seen.sha256) = (facts.sign, facts.signer, facts.sha256);
-        }
+    db.set_setting(TOLD, &last.to_string())?;
+    // What is over already is no news.
+    new.retain(|a| a.live || !alert::passes(a.cause));
+    new.sort_by_key(|a| (std::cmp::Reverse(a.level as u8), std::cmp::Reverse(a.last)));
+    if let Some(a) = new.first() {
+        shared.notify(Notice::Alert(Box::new(crate::recorder::NewAlert {
+            id: a.id,
+            cause: a.cause,
+            title: clean(&a.title(), NAME_MAX),
+            text: clean(&a.why(), NAME_MAX),
+            app: a.app,
+            act: a.acts().first().copied(),
+            more: new.len() as u32 - 1,
+        })));
     }
-    if matches!(flag.about, About::App(_)) {
-        let all = startup::list().ok();
-        seen.starts = all.map(|all| {
-            let mine = |i: &startup::Item| {
-                let file = i.file.as_ref().map(|f| fold(&f.to_string_lossy()));
-                i.enabled && file == Some(fold(path))
-            };
-            all.iter().any(mine)
-        });
-    }
-    seen
+    Ok(())
 }
 
-/// What Task Control itself says about a file, in a sentence, and whether that is a warning.
-/// `app`: it is about the program itself, and not about something that is started through it.
-fn verdict(meta: &AppMeta, guard: Option<Guard>, app: bool) -> (String, bool) {
-    let signer = clean(&meta.signer, 100);
-    let valid = meta.sign == Sign::Valid;
-    let microsoft = [
-        "Microsoft Windows",
-        "Microsoft Windows Publisher",
-        "Microsoft Corporation",
-    ];
-    let microsoft = valid && microsoft.contains(&meta.signer.as_str());
-    let defender = microsoft && meta.path.contains(r"\Windows Defender");
-    // The folder alone is no proof of who made a file.
-    let windows = !apps::is_file_path(&meta.path) || apps::under(&meta.path, apps::windows_dir());
-    let file = meta.path.rsplit('\\').next().unwrap_or_default();
-    let host = windows && apps::runs_others(&meta.path);
-    let fine = |s: &str| (s.to_string(), false);
-    match (guard, meta.sign) {
-        _ if host && !app => (
-            format!(
-                "It is started through {file}, a part of Windows that runs what others give it. \
-                 So the signature of that file says nothing about this."
-            ),
-            true,
-        ),
-        (Some(Guard::Own), _) => fine("This is Task Control itself."),
-        (Some(Guard::Security), _) => fine("This is security software. It protects your PC."),
-        (Some(_), _) if defender => fine("This is part of Windows and protects your PC."),
-        (Some(Guard::Core | Guard::Critical | Guard::NoPath), _) if !host => {
-            fine("This is part of Windows, and Windows does not work without it.")
-        }
-        _ if windows && microsoft => {
-            let more = match host {
-                true => " But it runs what other programs give it, so see what has started it.",
-                false => "",
-            };
-            (
-                format!("This is part of Windows, signed by {signer}.{more}"),
-                false,
-            )
-        }
-        _ if valid && meta.signer.contains("Hardware Compatibility") => {
-            fine("Microsoft has signed it for the company that made it. It is not part of Windows.")
-        }
-        _ if valid && signer.is_empty() => fine("Its app package has a valid signature."),
-        _ if valid => (
-            format!("Signed by {signer}. That says who made it, not what it does."),
-            false,
-        ),
-        (_, Sign::None) if windows => (
-            "It lies in the folder of Windows, but nobody has signed it.".into(),
-            true,
-        ),
-        (_, Sign::None) => {
-            fine("Nobody has signed it, so its maker is not known. That is common for small tools.")
-        }
-        (_, Sign::Bad) => (
-            "Its signature is not valid. The file may have been changed after it was signed."
-                .into(),
-            true,
-        ),
-        _ => fine("Its signature could not be checked."),
+/// The worst that waits about `app`: for its details. Runs on the writer thread.
+pub(super) fn about_app(db: &mut Db, app: u32) -> rusqlite::Result<Option<(Key, String)>> {
+    if cfg!(test) {
+        return Ok(None); // the engine of the tests has no database
     }
-}
-
-fn level_name(level: Level) -> &'static str {
-    match level {
-        Level::Look => "Worth a look",
-        Level::Suspicious => "Suspicious",
-        Level::Dangerous => "Dangerous",
-    }
-}
-
-fn suggestion(s: Suggest) -> &'static str {
-    match s {
-        Suggest::Nothing => "",
-        Suggest::End => "It suggests: End.",
-        Suggest::Disable => "It suggests: Disable.",
-        Suggest::Block => "It suggests: Block network.",
-    }
-}
-
-/// What became of an entry, for its row.
-fn outcome(f: &Flag) -> &'static str {
-    match (f.state, f.verb) {
-        (FlagState::Acted, Some(Suggest::End)) => "Ended",
-        (FlagState::Acted, Some(Suggest::Disable)) => "Disabled",
-        (FlagState::Acted, Some(Suggest::Block)) => "Network blocked",
-        (FlagState::Acted, _) => "Dealt with",
-        (FlagState::Kept, _) => "Kept",
-        (FlagState::Waiting | FlagState::Later, _) => "",
-    }
-}
-
-/// The kind of the event a flag is about: our key begins with its number.
-fn event_kind(f: &Flag) -> Option<Kind> {
-    let number = f.subject.key.split_once(':')?.0.parse::<u8>().ok()?;
-    Kind::ALL.into_iter().find(|k| *k as u8 == number)
-}
-
-/// Icon, and what it is if it is no app.
-fn sort_of(f: &Flag) -> (&'static str, &'static str) {
-    match f.about {
-        About::App(_) => ("widget", ""),
-        About::Startup(_) => ("power", "Starts with Windows"),
-        About::Service(_) => ("server_square", "Service"),
-        About::Driver(_) => ("cpu", "Driver"),
-        About::Event(_) => event_kind(f).map_or(("history", "Event"), |k| (k.icon(), k.title())),
-    }
+    let mut all: Vec<Entry> = engine::list(db.conn())?
+        .into_iter()
+        .map(Entry::Alert)
+        .collect();
+    all.extend(flags::list(db.conn())?.into_iter().map(Entry::Flag));
+    all.retain(|e| e.app() == Some(app) && e.state() == FlagState::Waiting);
+    let worst = all.iter().max_by_key(|e| (e.level() as u8, e.time()));
+    Ok(worst.map(|e| (e.key(), clean(&e.title(), NAME_MAX))))
 }
 
 /// `Today, 14:30`.
@@ -295,338 +215,105 @@ fn when(clock: &Clock, t: i64) -> String {
     format!("{}, {}", clock.day_of(t), fmt::axis_time(t, 86_400))
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-// --- The entry that is open ---
-
-/// What a button of an entry does.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
-enum Do {
-    End,
-    Disable,
-    Block,
-    Enable,
-    Unblock,
-    Keep,
-    Later,
-    Again,
-    Done,
-    Show,
-    Event,
-    Details,
-    Events,
-    CopyPath,
-    CopyHash,
-}
-
-const DOS: [Do; 15] = [
-    Do::End,
-    Do::Disable,
-    Do::Block,
-    Do::Enable,
-    Do::Unblock,
-    Do::Keep,
-    Do::Later,
-    Do::Again,
-    Do::Done,
-    Do::Show,
-    Do::Event,
-    Do::Details,
-    Do::Events,
-    Do::CopyPath,
-    Do::CopyHash,
-];
-
-impl Do {
-    fn label(self) -> &'static str {
-        match self {
-            Do::End => "End",
-            Do::Disable => "Disable",
-            Do::Block => "Block network",
-            Do::Enable => "Enable",
-            Do::Unblock => "Allow network",
-            Do::Keep => "Keep",
-            Do::Later => "Later",
-            Do::Again => "Decide again",
-            Do::Done => "I have dealt with it",
-            Do::Show => "Show in System",
-            Do::Event => "Open event",
-            Do::Details => "Details",
-            Do::Events => "Events",
-            Do::CopyPath | Do::CopyHash => "Copy",
-        }
-    }
-
-    fn verb(self) -> Option<Verb> {
-        match self {
-            Do::End => Some(Verb::Kill),
-            Do::Disable => Some(Verb::Disable),
-            Do::Block => Some(Verb::Block),
-            Do::Enable => Some(Verb::Enable),
-            Do::Unblock => Some(Verb::Unblock),
-            _ => None,
-        }
-    }
-}
-
-fn button_id(flag: i64, what: Do) -> u32 {
-    BUTTONS + flag.rem_euclid(BUTTON_IDS) as u32 * 16 + what as u32
-}
-
-fn row_id(flag: i64) -> u32 {
-    ROWS + flag.rem_euclid(ROW_IDS) as u32
-}
-
 #[derive(Clone, PartialEq, Debug)]
-struct Button {
-    id: u32,
-    label: &'static str,
-    /// For a screen reader.
-    name: String,
-    enabled: bool,
+enum Entry {
+    Flag(Flag),
+    Alert(Alert),
 }
 
-/// One thing in an entry. All of them are measured before the ground is drawn.
-#[derive(Clone, PartialEq, Debug)]
-enum Part {
-    /// Everything that comes from the AI: who, how bad, why, what it saw, what it would do.
-    Ai {
-        who: String,
-        level: Level,
-        reason: String,
-        evidence: Vec<String>,
-        suggests: &'static str,
-    },
-    Head(&'static str),
-    /// Our own word on it, and whether it is a warning.
-    Verdict(String, bool),
-    Fact(&'static str, String, Option<Button>),
-    /// Side by side; a group stays together. The first are the ones that do something.
-    Buttons(Vec<Vec<Button>>, Line),
-    Hint(String),
-}
-
-/// How a line of buttons looks.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Line {
-    /// Decisions.
-    Full,
-    /// What only shows something.
-    Quiet,
-}
-
-type Card = Vec<(Part, f32)>;
-
-const REASON: Font = TEXT;
-const AI_PAD: f32 = 12.0;
-
-impl Part {
-    /// Space above it.
-    fn gap(&self) -> f32 {
+impl Entry {
+    fn key(&self) -> Key {
         match self {
-            Part::Ai { .. } => 4.0,
-            Part::Head(_) => 20.0,
-            Part::Verdict(..) => 4.0,
-            Part::Fact(..) => 4.0,
-            Part::Buttons(_, Line::Full) => 20.0,
-            Part::Buttons(_, Line::Quiet) => 8.0,
-            Part::Hint(_) => 10.0,
+            Entry::Flag(f) => Key::Flag(f.id),
+            Entry::Alert(a) => Key::Alert(a.id),
         }
     }
 
-    /// Draws it into `r`, whose height does not count, or only measures it. Returns its height.
-    fn draw(&self, g: &mut Gfx, ui: Option<&mut Ui>, id: u32, r: Rect, t: &Theme) -> f32 {
-        let ink = |c| ui.is_some().then_some(c);
-        let (text, gray) = (ink(t.text), ink(t.text_secondary));
+    fn state(&self) -> FlagState {
         match self {
-            Part::Ai {
-                who,
-                level,
-                reason,
-                evidence,
-                suggests,
-            } => {
-                let inner = rect(
-                    r.x + AI_PAD + 4.0,
-                    r.y + AI_PAD,
-                    r.w - 2.0 * AI_PAD - 4.0,
-                    0.0,
-                );
-                let mut y = inner.y + 20.0 + 8.0;
-                let mut all = format!("{who}: {}. {reason}", level_name(*level));
-                // Measured first, as the ground lies under it.
-                let mut h = 28.0 + g.paragraph(reason, (0.0, 0.0), inner.w, REASON, None);
-                let points = |g: &mut Gfx, s: &str| {
-                    g.paragraph(s, (0.0, 0.0), inner.w - 16.0, SMALL, None) + 4.0
-                };
-                if !evidence.is_empty() {
-                    h += 6.0 + evidence.iter().map(|s| points(g, s)).sum::<f32>();
-                }
-                if !suggests.is_empty() {
-                    h += 26.0;
-                }
-                h += 2.0 * AI_PAD;
-                let Some(ui) = ui else { return h };
-                let ground = rect(r.x, r.y, r.w, h);
-                g.rrect(ground, 8.0, Some(faded(t.accent, 0.08)), edge(t));
-                let bar = rect(r.x, r.y + 8.0, 3.0, h - 16.0);
-                g.rrect(bar, 1.5, Some(t.accent), None);
-                let tag_w = parts::mark_width(g, level_name(*level));
-                let line = rect(inner.x, inner.y, inner.w - tag_w - 8.0, 20.0);
-                g.text(who, line, HEADING, t.text, Align::Left);
-                let at = (inner.x + inner.w - tag_w, inner.y + 10.0);
-                draw_level(g, at, *level, t);
-                y += g.paragraph(reason, (inner.x, y), inner.w, REASON, text);
-                if !evidence.is_empty() {
-                    y += 6.0;
-                    all += " It saw: ";
-                }
-                for s in evidence {
-                    let dot = rect(inner.x + 4.0, y + 7.0, 4.0, 4.0);
-                    g.rrect(dot, 2.0, Some(t.text_secondary), None);
-                    let x = inner.x + 16.0;
-                    y += g.paragraph(s, (x, y), inner.w - 16.0, SMALL, text) + 4.0;
-                    all += s;
-                    all += ". ";
-                }
-                if !suggests.is_empty() {
-                    let at = rect(inner.x, y + 6.0, inner.w, 20.0);
-                    g.text(suggests, at, SMALL, t.text_secondary, Align::Left);
-                    all += " ";
-                    all += suggests;
-                }
-                ui.add(Widget::new(id, Role::Text, ground, all));
-                h
-            }
-            Part::Head(name) => {
-                if let Some(ui) = ui {
-                    kit::heading(g, ui, id, rect(r.x, r.y, r.w, 20.0), name, t);
-                }
-                24.0
-            }
-            Part::Verdict(words, warns) => {
-                let w = r.w - INDENT;
-                let h = g.paragraph(words, (r.x + INDENT, r.y), w, NAME, text);
-                if let Some(ui) = ui {
-                    let icon = if *warns {
-                        "danger_triangle"
-                    } else {
-                        "info_circle"
-                    };
-                    g.icon(icon, rect(r.x, r.y + 1.0, 18.0, 18.0), t.text);
-                    let at = rect(r.x, r.y, r.w, h);
-                    ui.add(Widget::new(id, Role::Text, at, words.clone()));
-                }
-                h + 4.0
-            }
-            Part::Fact(label, value, button) => {
-                let button_w = match button {
-                    Some(b) => parts::plain_width(g, b.label),
-                    None => 0.0,
-                };
-                let x = r.x + LABEL_W;
-                let w = (r.w - LABEL_W - button_w).max(40.0);
-                // One line stands in the middle of its button.
-                let top = if button.is_some() { 5.0 } else { 0.0 };
-                let h = g.paragraph(value, (x, r.y + top), w - 8.0, SMALL, text);
-                if let Some(ui) = ui {
-                    let at = rect(r.x, r.y + top, LABEL_W - 8.0, 18.0);
-                    g.text(label, at, SMALL, t.text_secondary, Align::Left);
-                    let at = rect(r.x, r.y + top, r.w - button_w, h);
-                    ui.add(Widget::new(id, Role::Text, at, format!("{label}: {value}")));
-                    if let Some(b) = button {
-                        let at = rect(r.x + r.w - button_w, r.y, button_w, 28.0);
-                        let name = b.name.clone();
-                        parts::plain(g, ui, b.id, at, b.label, None, name, t);
-                    }
-                }
-                match button {
-                    Some(_) => (h + 10.0).max(28.0),
-                    None => h,
-                }
-            }
-            Part::Buttons(groups, line) => {
-                let width = |g: &mut Gfx, b: &Button| match line {
-                    Line::Full => kit::button_width(g, b.label),
-                    Line::Quiet => parts::plain_width(g, b.label),
-                };
-                let high = if *line == Line::Full { 32.0 } else { 28.0 };
-                let sizes: Vec<Vec<f32>> = groups
-                    .iter()
-                    .map(|all| all.iter().map(|b| width(g, b)).collect())
-                    .collect();
-                let wide = |s: &[f32]| s.iter().sum::<f32>() + 8.0 * (s.len().max(1) - 1) as f32;
-                let gaps = APART * (groups.len().max(1) - 1) as f32;
-                let one_line = sizes.iter().map(|s| wide(s)).sum::<f32>() + gaps <= r.w;
-                // The words of a quiet button stand in line with the rest.
-                let r = match line {
-                    Line::Full => r,
-                    Line::Quiet => rect(r.x - 8.0, r.y, r.w + 8.0, r.h),
-                };
-                let (mut x, mut y) = (r.x, r.y);
-                let mut ui = ui;
-                for (i, (all, sizes)) in groups.iter().zip(&sizes).enumerate() {
-                    if i > 0 && one_line {
-                        x += APART - 8.0;
-                    } else if i > 0 {
-                        (x, y) = (r.x, y + high + 8.0);
-                    }
-                    for (b, w) in all.iter().zip(sizes) {
-                        if x > r.x && x + w > r.x + r.w {
-                            (x, y) = (r.x, y + high + 8.0);
-                        }
-                        let at = rect(x, y, *w, high);
-                        if let Some(ui) = ui.as_deref_mut() {
-                            match line {
-                                Line::Full => {
-                                    let plain = Look::Plain;
-                                    kit::button(g, ui, b.id, at, b.label, plain, b.enabled, t);
-                                    if let Some(w) = ui.widgets.last_mut() {
-                                        w.name.clone_from(&b.name);
-                                    }
-                                }
-                                Line::Quiet => {
-                                    let name = b.name.clone();
-                                    parts::plain(g, ui, b.id, at, b.label, None, name, t);
-                                }
-                            }
-                        }
-                        x += w + 8.0;
-                    }
-                }
-                y + high - r.y
-            }
-            Part::Hint(words) => {
-                let h = g.paragraph(words, (r.x, r.y), r.w, SMALL, gray);
-                if let Some(ui) = ui {
-                    let at = rect(r.x, r.y, r.w, h);
-                    ui.add(Widget::new(id, Role::Text, at, words.clone()));
-                }
-                h
-            }
+            Entry::Flag(f) => f.state,
+            Entry::Alert(a) => a.state,
         }
     }
 
-    fn has(&self, id: u32) -> bool {
+    fn level(&self) -> Level {
         match self {
-            Part::Fact(_, _, Some(b)) => b.id == id,
-            Part::Buttons(all, _) => all.iter().flatten().any(|b| b.id == id),
-            _ => false,
+            Entry::Flag(f) => f.level,
+            Entry::Alert(a) => a.level,
+        }
+    }
+
+    /// When it was noticed last.
+    fn time(&self) -> i64 {
+        match self {
+            Entry::Flag(f) => f.made,
+            Entry::Alert(a) => a.last,
+        }
+    }
+
+    fn decided(&self) -> Option<i64> {
+        match self {
+            Entry::Flag(f) => f.decided,
+            Entry::Alert(a) => a.decided,
+        }
+    }
+
+    fn live(&self) -> bool {
+        matches!(self, Entry::Alert(a) if a.live)
+    }
+
+    /// The app it is about, not one that it only belongs to.
+    fn app(&self) -> Option<u32> {
+        match self {
+            Entry::Flag(f) => app_of(f),
+            Entry::Alert(a) => a.app,
+        }
+    }
+
+    fn path(&self) -> Option<&str> {
+        match self {
+            Entry::Flag(f) => f.subject.path.as_deref(),
+            Entry::Alert(a) => a.path.as_deref(),
+        }
+    }
+
+    /// What happened, in one line.
+    fn title(&self) -> String {
+        match self {
+            Entry::Flag(f) => format!("Your AI flagged {}", f.subject.name),
+            Entry::Alert(a) => a.title(),
+        }
+    }
+
+    fn outcome(&self) -> &'static str {
+        match self {
+            Entry::Flag(f) => flag::outcome(f),
+            Entry::Alert(a) => alert::outcome(a),
+        }
+    }
+
+    fn section(&self) -> Section {
+        match self.state() {
+            FlagState::Waiting => Section::Waiting,
+            FlagState::Later => Section::Later,
+            FlagState::Kept | FlagState::Acted => Section::Decided,
+        }
+    }
+
+    /// As it is stored after `state` was chosen.
+    fn set(&mut self, state: FlagState, now: i64) {
+        let done = matches!(state, FlagState::Kept | FlagState::Acted).then_some(now);
+        match self {
+            Entry::Flag(f) => (f.state, f.verb, f.decided) = (state, None, done),
+            Entry::Alert(a) => (a.state, a.done, a.decided) = (state, None, done),
         }
     }
 }
 
-/// How bad the AI finds it. Red is only for the worst.
-fn draw_level(g: &mut Gfx, at: (f32, f32), level: Level, t: &Theme) -> f32 {
-    let name = level_name(level);
-    match level {
-        Level::Look => parts::mark(g, at, name, t),
-        Level::Suspicious => kit::tag(g, at, name, (t.unsigned, t.on_unsigned), t),
-        Level::Dangerous if high_contrast_theme(t) => parts::mark(g, at, name, t),
-        Level::Dangerous => kit::tag(g, at, name, (t.clear_all, t.on_clear_all), t),
+fn row_id(key: Key) -> u32 {
+    match key {
+        Key::Flag(id) => ROWS + id.rem_euclid(ROW_IDS) as u32,
+        Key::Alert(id) => ALERT_ROWS + id.rem_euclid(ALERT_ROW_IDS) as u32,
     }
 }
 
@@ -636,24 +323,32 @@ fn draw_level(g: &mut Gfx, at: (f32, f32), level: Level, t: &Theme) -> f32 {
 #[derive(Clone, Default, PartialEq, Debug)]
 struct Stored {
     flags: Vec<Flag>,
+    alerts: Vec<Alert>,
     clients: Vec<Client>,
+    quiet: Quiet,
 }
 
 /// The answer to the request with the same number in `asked`.
 enum Got {
     Stored(u64, Stored),
     Seen(u64, Seen),
+    /// Of the alert with this ID.
+    Picture(u64, i64, Vec<Pt>),
 }
+
+/// `flags_gen` and `alerts_gen`.
+type Gens = (u32, u32);
 
 /// What a request was for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Ask {
-    /// With `flags_gen` at that time.
-    Stored(u32),
+    /// With the numbers at that time.
+    Stored(Gens),
     Look,
+    Picture,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Section {
     Waiting,
     Later,
@@ -663,11 +358,17 @@ enum Section {
 /// What stands on the page, from top to bottom.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Item {
+    /// Nothing waits.
+    Well,
+    Watch,
     Heading(Section, usize),
     /// Place in `clients`.
     Client(usize),
-    /// Place in `flags`.
-    Flag(usize),
+    /// Place in `all`.
+    Entry(usize),
+    /// Shows all of those decided, or only the latest.
+    More(usize),
+    Foot,
 }
 
 struct Placed {
@@ -682,13 +383,14 @@ struct Placed {
 
 struct Notifications {
     shared: Arc<Shared>,
-    flags: Vec<Flag>,
+    all: Vec<Entry>,
     /// Those that wait for a yes.
     clients: Vec<Client>,
-    /// Name of every client, by its ID.
-    names: Vec<(i64, String)>,
-    /// `flags_gen` that `flags` belong to.
-    loaded: Option<u32>,
+    /// Every client.
+    ais: Vec<Client>,
+    quiet: Quiet,
+    /// What the entries belong to.
+    loaded: Option<Gens>,
     /// Request ID, our own number for it, and what it is.
     asked: Vec<(u64, u64, Ask)>,
     turn: u64,
@@ -702,14 +404,23 @@ struct Notifications {
     from: Receiver<Got>,
     to: Sender<Got>,
     /// The entry that shows everything, and what a look at its file has found.
-    open: Option<i64>,
+    open: Option<Key>,
+    /// The entry to open once it is known.
+    wanted: Option<Key>,
     seen: Option<Seen>,
+    /// The values of the open alert, with its ID.
+    pts: Option<(i64, Vec<Pt>)>,
     /// What to do with the open entry once its file has been read again.
     acting: Option<Verb>,
+    /// The one that was just decided. It keeps its place in this group and says what became of
+    /// it, until the user goes on.
+    settled: Option<(Key, Section)>,
     /// The client the user has allowed, as it was on the screen.
     allowing: Option<Client>,
     /// The copy button that was used, and for how many ticks it says so.
     copied: Option<(u32, u8)>,
+    /// Every one of those decided is listed.
+    every: bool,
     message: String,
     /// Ticks since the page was last drawn.
     unseen: u32,
@@ -728,9 +439,10 @@ impl Notifications {
         let (to, from) = channel();
         Notifications {
             shared: shared.clone(),
-            flags: Vec::new(),
+            all: Vec::new(),
             clients: Vec::new(),
-            names: Vec::new(),
+            ais: Vec::new(),
+            quiet: Quiet::default(),
             loaded: None,
             asked: Vec::new(),
             turn: 0,
@@ -741,10 +453,14 @@ impl Notifications {
             from,
             to,
             open: None,
+            wanted: None,
             seen: None,
+            pts: None,
             acting: None,
+            settled: None,
             allowing: None,
             copied: None,
+            every: false,
             message: String::new(),
             unseen: 0,
             scroll: Scroll::default(),
@@ -759,13 +475,36 @@ impl Notifications {
 
     // --- Data ---
 
+    fn gens(&self) -> Gens {
+        let s = &self.shared;
+        (s.flags_gen.load(Relaxed), s.alerts_gen.load(Relaxed))
+    }
+
     fn load(&mut self) {
-        let gen = self.shared.flags_gen.load(Relaxed);
+        let gens = self.gens();
         let asking = self.asked.iter().any(|a| matches!(a.2, Ask::Stored(_)));
-        if self.hold || asking || self.loaded == Some(gen) && !self.stale {
+        if self.hold || asking || self.loaded == Some(gens) && !self.stale {
             return;
         }
         self.stale = false;
+        self.ask(Ask::Stored(gens), |to, turn, db| {
+            let stored = Stored {
+                flags: flags::list(db.conn())?,
+                alerts: engine::list(db.conn())?,
+                clients: crate::ai::clients::list(db.conn())?,
+                quiet: engine::quiet(db.conn())?,
+            };
+            let _ = to.send(Got::Stored(turn, stored));
+            Ok(())
+        });
+    }
+
+    /// Has the writer thread run `read`, which sends what it finds.
+    fn ask(
+        &mut self,
+        what: Ask,
+        read: impl FnOnce(Sender<Got>, u64, &mut Db) -> rusqlite::Result<()> + Send + 'static,
+    ) {
         self.turn += 1;
         let turn = self.turn;
         let id = if cfg!(test) {
@@ -773,19 +512,13 @@ impl Notifications {
             Some(Shared::new_id(OWNER))
         } else {
             let to = self.to.clone();
-            let job = Box::new(move |db: &mut crate::db::Db| {
-                let stored = Stored {
-                    flags: flags::list(db.conn())?,
-                    clients: crate::ai::clients::list(db.conn())?,
-                };
-                let _ = to.send(Got::Stored(turn, stored));
-                Ok(Reply::Done)
-            });
+            let job = Box::new(move |db: &mut Db| read(to, turn, db).map(|()| Reply::Done));
             self.shared.ask_db(OWNER, job)
         };
-        match id {
-            Some(id) => self.asked.push((id, turn, Ask::Stored(gen))),
-            None => (self.failed, self.hold) = (true, true),
+        match (id, what) {
+            (Some(id), _) => self.asked.push((id, turn, what)),
+            (None, Ask::Stored(_)) => (self.failed, self.hold) = (true, true),
+            (None, _) => {}
         }
     }
 
@@ -797,42 +530,68 @@ impl Notifications {
     }
 
     fn take_stored(&mut self, new: Stored) {
+        let looks = !take(&mut self.fresh) && self.unseen <= 1;
         // Nothing moves while somebody looks: what waits keeps its place, and new ones follow.
-        let old: Vec<i64> = match take(&mut self.fresh) || self.unseen > 1 {
-            true => Vec::new(),
-            false => self.flags.iter().map(|f| f.id).collect(),
-        };
-        self.names = new
-            .clients
-            .iter()
-            .map(|c| (c.id, clean(&c.name, 60)))
+        let old: Vec<Entry> = take(&mut self.all);
+        let asks = |c: &&Client| c.state == ClientState::Asked;
+        self.clients = new.clients.iter().filter(asks).cloned().collect();
+        self.ais = new.clients;
+        self.quiet = new.quiet;
+        let alerts = new.alerts.into_iter().map(Entry::Alert);
+        self.all = new
+            .flags
+            .into_iter()
+            .map(Entry::Flag)
+            .chain(alerts)
             .collect();
-        let asks = |c: &Client| c.state == ClientState::Asked;
-        self.clients = new.clients.into_iter().filter(asks).collect();
-        self.flags = new.flags;
-        for f in &mut self.flags {
+        for e in &mut self.all {
+            let Entry::Flag(f) = e else { continue };
             f.reason = clean(&f.reason, 600);
             f.evidence = f.evidence.iter().map(|s| clean(s, 200)).collect();
             f.evidence.retain(|s| !s.is_empty());
             f.subject.name = clean(&f.subject.name, NAME_MAX);
             if f.subject.name.is_empty() {
-                f.subject.name = "Without a name".into();
+                f.subject.name = "something without a name".into();
             }
         }
-        self.flags.sort_by_cached_key(|f| {
-            let place = old.iter().position(|id| *id == f.id);
-            match f.state {
-                // The worst first, and of those the newest.
-                FlagState::Waiting => (0, place.unwrap_or(old.len()), 9 - f.level as i64, -f.made),
-                FlagState::Later => (1, 0, 0, -f.made),
-                _ => (2, 0, 0, -f.decided.unwrap_or(f.made)),
+        if looks {
+            // What was done through `Flow` is known only now.
+            for e in &self.all {
+                let was = old.iter().find(|o| o.key() == e.key()).map(Entry::section);
+                let Some(was) = was.filter(|w| *w < e.section()) else {
+                    continue;
+                };
+                if self.open == Some(e.key()) {
+                    self.settled = Some((e.key(), was));
+                }
             }
-        });
-        if self.open.is_some_and(|id| self.flag(id).is_none()) {
+        } else {
+            self.settled = None;
+        }
+        let known = |k: Key| self.all.iter().any(|e| e.key() == k);
+        self.settled = self.settled.filter(|s| known(s.0));
+        let old: Vec<Key> = match looks {
+            true => old.iter().map(Entry::key).collect(),
+            false => Vec::new(),
+        };
+        self.arrange(&old);
+        let gone = |k: Key| {
+            let settled = self.settled.is_some_and(|s| s.0 == k);
+            self.entry(k).is_none() || settled
+        };
+        if self.open.is_some_and(gone) {
+            if self.settled.map(|s| s.0) == self.open {
+                self.grab = self.open.map(|k| self.neighbor(k));
+            }
             self.show(None);
         }
-        if self.open.is_none() && old.is_empty() {
+        if let Some(key) = self.wanted.take().filter(|k| self.entry(*k).is_some()) {
+            self.show(Some(key));
+            self.reveal = Some(row_id(key));
+        } else if self.open.is_none() && old.is_empty() {
             self.show_first();
+        } else if self.opened().is_some_and(Entry::live) {
+            self.ask_picture();
         }
         if let Some(shown) = self.allowing.take() {
             match self.clients.iter().find(|c| c.id == shown.id) {
@@ -846,36 +605,74 @@ impl Notifications {
         }
     }
 
-    fn flag(&self, id: i64) -> Option<&Flag> {
-        self.flags.iter().find(|f| f.id == id)
+    /// The group an entry stands in. One that was just decided stays where it was.
+    fn group_of(&self, e: &Entry) -> Section {
+        let settled = self.settled.filter(|s| s.0 == e.key());
+        settled.map_or(e.section(), |s| s.1)
     }
 
-    fn opened(&self) -> Option<&Flag> {
-        self.open.and_then(|id| self.flag(id))
+    /// Puts the entries in order; `old` are those that keep their place.
+    fn arrange(&mut self, old: &[Key]) {
+        let mut all = take(&mut self.all);
+        all.sort_by_cached_key(|e| {
+            let place = old.iter().position(|k| *k == e.key());
+            let group = self.group_of(e);
+            let settled = self.settled.is_some_and(|s| s.0 == e.key());
+            let time = -e.decided().unwrap_or(e.time());
+            match group {
+                // The worst first, of those what goes on now, and then the newest.
+                Section::Waiting => (
+                    group,
+                    place.unwrap_or(old.len()),
+                    9 - e.level() as i64,
+                    !e.live(),
+                    -e.time(),
+                ),
+                _ if settled => (group, place.unwrap_or(0), 0, false, time),
+                _ => (group, usize::MAX, 0, false, time),
+            }
+        });
+        self.all = all;
     }
 
-    fn show(&mut self, id: Option<i64>) {
-        if self.open == id {
+    fn entry(&self, key: Key) -> Option<&Entry> {
+        self.all.iter().find(|e| e.key() == key)
+    }
+
+    fn opened(&self) -> Option<&Entry> {
+        self.open.and_then(|k| self.entry(k))
+    }
+
+    fn show(&mut self, key: Option<Key>) {
+        if self.open == key {
             return;
         }
-        (self.open, self.seen, self.acting) = (id, None, None);
-        self.asked.retain(|a| a.2 != Ask::Look);
-        if self.opened().is_some_and(|f| f.subject.path.is_some()) {
-            self.look();
+        (self.open, self.seen, self.acting) = (key, None, None);
+        self.asked.retain(|a| matches!(a.2, Ask::Stored(_)));
+        if key.is_some() {
+            // The user goes on.
+            self.settled = None;
+            let keys: Vec<Key> = self.all.iter().map(Entry::key).collect();
+            self.arrange(&keys);
+        }
+        match self.opened() {
+            Some(Entry::Flag(f)) if f.subject.path.is_some() => self.look(),
+            Some(Entry::Alert(_)) => self.ask_picture(),
+            _ => {}
         }
     }
 
     fn show_first(&mut self) {
-        let waits = self.flags.first().filter(|f| f.state == FlagState::Waiting);
+        let waits = self.all.first().filter(|e| e.section() == Section::Waiting);
         // What asks to be let in comes first.
-        if let Some(id) = waits.map(|f| f.id).filter(|_| self.clients.is_empty()) {
-            self.show(Some(id));
+        if let Some(key) = waits.map(Entry::key).filter(|_| self.clients.is_empty()) {
+            self.show(Some(key));
         }
     }
 
     /// Reads the file of the open entry.
     fn look(&mut self) {
-        let Some(flag) = self.opened().cloned() else {
+        let Some(Entry::Flag(flag)) = self.opened().cloned() else {
             return;
         };
         let id = Shared::new_id(OWNER);
@@ -893,16 +690,33 @@ impl Notifications {
         });
     }
 
+    /// Reads the values of the open alert, if it has a picture.
+    fn ask_picture(&mut self) {
+        let Some(Entry::Alert(a)) = self.opened().cloned() else {
+            return;
+        };
+        if picture::measure(a.cause).is_none() || self.asked.iter().any(|q| q.2 == Ask::Picture) {
+            return;
+        }
+        let devices = lock(&self.shared.live).details.devices.clone();
+        self.ask(Ask::Picture, move |to, turn, db| {
+            let pts = picture::read(db, &a, unix_now(), &devices)?;
+            let _ = to.send(Got::Picture(turn, a.id, pts));
+            Ok(())
+        });
+    }
+
     fn take_seen(&mut self, seen: Seen) {
-        if self.open != Some(seen.flag) {
+        let key = Key::Flag(seen.flag);
+        if self.open != Some(key) {
             return;
         }
         let changed = seen.file == File::Changed;
         self.seen = Some(seen);
-        let app = self.opened().and_then(app_of);
-        if let (Some(flag), Some(app), Some(verb)) = (self.open, app, self.acting.take()) {
+        let app = self.opened().and_then(Entry::app);
+        if let (Some(app), Some(verb)) = (app, self.acting.take()) {
             self.out.push(Cmd::ActFor {
-                flag,
+                key,
                 app,
                 verb,
                 changed,
@@ -915,65 +729,106 @@ impl Notifications {
     fn choose(&mut self, choice: Choice) {
         decide(&self.shared, choice.clone());
         match choice {
-            Choice::Flag(id, state, _) => {
-                let next = self.neighbor(id);
-                let now = unix_now();
-                if let Some(f) = self.flags.iter_mut().find(|f| f.id == id) {
-                    // As it is stored. The answer to `load_again` puts it into its place.
-                    let done = matches!(state, FlagState::Kept | FlagState::Acted);
-                    (f.state, f.verb) = (state, None);
-                    f.decided = done.then_some(now);
-                }
-                let place = |f: &Flag| match f.state {
-                    FlagState::Waiting => 0,
-                    FlagState::Later => 1,
-                    _ => 2,
-                };
-                self.flags.sort_by_key(place);
-                if state == FlagState::Waiting {
-                    self.reveal = Some(row_id(id));
-                } else {
-                    self.show(None);
-                    self.grab = Some(next);
-                }
-            }
+            Choice::Flag(id, state, _) => self.settle(Key::Flag(id), state),
+            Choice::Alert(id, state, _) => self.settle(Key::Alert(id), state),
             Choice::Allow(id) | Choice::Refuse(id) | Choice::Remove(id) => {
                 self.clients.retain(|c| c.id != id);
-                self.grab = Some(self.flags.first().map_or(YOUR_AI, |f| row_id(f.id)));
+                self.grab = Some(self.all.first().map_or(YOUR_AI, |e| row_id(e.key())));
             }
         }
         self.load_again();
     }
 
-    /// What gets the focus when the entry `id` goes away.
-    fn neighbor(&self, id: i64) -> u32 {
-        let waits = |f: &&Flag| f.state == FlagState::Waiting && f.id != id;
-        let at = self.flags.iter().position(|f| f.id == id).unwrap_or(0);
-        let after = self.flags[at.min(self.flags.len())..].iter().find(waits);
-        let next = after.or_else(|| self.flags.iter().find(waits));
-        next.map_or(YOUR_AI, |f| row_id(f.id))
+    /// Shows a decision as it will be stored.
+    fn settle(&mut self, key: Key, state: FlagState) {
+        let Some(at) = self.all.iter().position(|e| e.key() == key) else {
+            return;
+        };
+        let was = self.group_of(&self.all[at]);
+        self.all[at].set(state, unix_now());
+        let keys: Vec<Key> = self.all.iter().map(Entry::key).collect();
+        if state == FlagState::Waiting {
+            self.settled = None;
+            self.arrange(&keys);
+            self.show(Some(key));
+            (self.grab, self.reveal) = (Some(row_id(key)), Some(row_id(key)));
+        } else {
+            self.settled = Some((key, was));
+            self.arrange(&keys);
+            self.show(None);
+            self.grab = Some(self.neighbor(key));
+        }
+    }
+
+    /// What gets the focus when the entry `key` is decided.
+    fn neighbor(&self, key: Key) -> u32 {
+        let waits = |e: &&Entry| e.section() == Section::Waiting && e.key() != key;
+        let at = self.all.iter().position(|e| e.key() == key).unwrap_or(0);
+        let after = self.all[at.min(self.all.len())..].iter().find(waits);
+        let next = after.or_else(|| self.all.iter().find(waits));
+        let undo = self.entry(key).is_some_and(|e| self.can_undo(e));
+        let none = if undo { UNDO } else { YOUR_AI };
+        next.map_or(none, |e| row_id(e.key()))
+    }
+
+    fn take_back(&mut self) {
+        let settled = self.settled.and_then(|s| self.entry(s.0)).cloned();
+        match settled {
+            Some(Entry::Alert(a)) => self.press_alert(On::Undo, &a),
+            Some(Entry::Flag(f)) => match (self.flag_undo(&f), app_of(&f)) {
+                (Some(verb), Some(app)) => self.out.push(Cmd::ActFor {
+                    key: Key::Flag(f.id),
+                    app,
+                    verb,
+                    changed: false,
+                }),
+                _ => self.choose(Choice::Flag(f.id, FlagState::Waiting, None)),
+            },
+            None => {}
+        }
     }
 
     fn act(&mut self, action: u32) -> bool {
         self.message.clear();
         match action {
-            YOUR_AI | SETUP => self.out.push(Cmd::Open(Panel::Ai)),
-            ROWS.. => {
-                let row = self.flags.iter().find(|f| row_id(f.id) == action);
-                let Some(id) = row.map(|f| f.id) else {
+            YOUR_AI => self.out.push(Cmd::Open(Panel::Ai)),
+            TO_EVENTS => self.out.push(Cmd::Go(Page::Events)),
+            TRAY => self.switch_notify(),
+            UNDO => self.take_back(),
+            ALL => {
+                self.every = !self.every;
+                self.grab = Some(ALL);
+            }
+            ALERT_ROWS.. => {
+                let row = self
+                    .all
+                    .iter()
+                    .map(Entry::key)
+                    .find(|k| row_id(*k) == action);
+                let Some(key) = row else {
                     return false;
                 };
-                let id = (self.open != Some(id)).then_some(id);
-                self.show(id);
+                let key = (self.open != Some(key)).then_some(key);
+                self.show(key);
                 self.reveal = Some(action);
+            }
+            ALERT_BUTTONS.. => {
+                let on = alert::on_of(action);
+                let mine = |a: &Alert| on.is_some_and(|on| alert::button_id(a.id, on) == action);
+                match (on, self.opened().cloned()) {
+                    (Some(on), Some(Entry::Alert(a))) if mine(&a) => self.press_alert(on, &a),
+                    _ => return false,
+                }
             }
             BUTTONS.. => {
                 let what = DOS.get((action % 16) as usize).copied();
-                let mine = |f: &&Flag| what.is_some_and(|w| button_id(f.id, w) == action);
-                let (Some(what), Some(f)) = (what, self.opened().filter(mine).cloned()) else {
-                    return false;
-                };
-                self.press(what, &f, action);
+                let mine = |f: &Flag| what.is_some_and(|w| flag::button_id(f.id, w) == action);
+                match (what, self.opened().cloned()) {
+                    (Some(what), Some(Entry::Flag(f))) if mine(&f) => {
+                        self.press_flag(what, &f, action);
+                    }
+                    _ => return false,
+                }
             }
             CLIENTS.. => {
                 let n = action - CLIENTS;
@@ -999,464 +854,80 @@ impl Notifications {
         }
         true
     }
-
-    fn press(&mut self, what: Do, f: &Flag, id: u32) {
-        let flag = |state| Choice::Flag(f.id, state, None);
-        match what {
-            Do::End | Do::Disable | Do::Block => {
-                self.acting = what.verb();
-                self.look();
-            }
-            // Taking back needs no look at the file.
-            Do::Enable | Do::Unblock => {
-                if let (Some(app), Some(verb)) = (app_of(f), what.verb()) {
-                    self.out.push(Cmd::ActFor {
-                        flag: f.id,
-                        app,
-                        verb,
-                        changed: false,
-                    });
-                }
-            }
-            Do::Keep => self.choose(flag(FlagState::Kept)),
-            Do::Later => self.choose(flag(FlagState::Later)),
-            Do::Again => self.choose(flag(FlagState::Waiting)),
-            Do::Done => self.choose(flag(FlagState::Acted)),
-            Do::Show => {
-                let name = f.subject.name.clone();
-                self.out.push(Cmd::Find(f.about.clone(), name));
-            }
-            Do::Event => {
-                if let About::Event(event) = f.about {
-                    self.out.push(Cmd::Open(Panel::Event(event)));
-                }
-            }
-            Do::Details => {
-                let app = f.subject.app.map(|app| Cmd::Open(Panel::App(app)));
-                self.out.extend(app);
-            }
-            Do::Events => {
-                let app = f.subject.app.map(|app| Cmd::Filter(Page::Events, app));
-                self.out.extend(app);
-            }
-            Do::CopyPath | Do::CopyHash => {
-                let text = match what {
-                    Do::CopyPath => f.subject.path.clone(),
-                    _ => self.hash(f).map(|h| hex(&h)),
-                };
-                if actions::copy(&text.unwrap_or_default()) {
-                    self.copied = Some((id, 3));
-                } else {
-                    self.message = "It was not copied: another program is using the clipboard. \
-                                    Try again."
-                        .into();
-                }
-            }
-        }
-    }
-
-    /// Of the file as it is now, or as it was when it was flagged.
-    fn hash(&self, f: &Flag) -> Option<[u8; 32]> {
-        let now = self.seen.as_ref().and_then(|s| s.sha256);
-        now.or(f.subject.sha256)
-    }
-
-    // --- What an entry says ---
-
-    fn button(&self, f: &Flag, what: Do, name: impl Into<String>, enabled: bool) -> Button {
-        let id = button_id(f.id, what);
-        let copied = self.copied.is_some_and(|c| c.0 == id);
-        Button {
-            id,
-            label: if copied { "Copied" } else { what.label() },
-            name: match copied {
-                true => "Copied".into(),
-                false => name.into(),
-            },
-            enabled,
-        }
-    }
-
-    /// The file of the open entry is being read.
-    fn looking(&self) -> bool {
-        self.asked.iter().any(|a| a.2 == Ask::Look)
-    }
-
-    fn card(&self, f: &Flag) -> Vec<Part> {
-        let name = &f.subject.name;
-        let client = self.names.iter().find(|n| n.0 == f.client);
-        let who = match client {
-            Some((_, client)) => format!("From your AI, {client}"),
-            None => "From your AI".into(),
-        };
-        let mut out = vec![
-            Part::Ai {
-                who,
-                level: f.level,
-                reason: f.reason.clone(),
-                evidence: f.evidence.clone(),
-                suggests: suggestion(f.suggest),
-            },
-            Part::Head("What Task Control knows"),
-        ];
-        self.own_facts(f, &mut out);
-        let mut quiet = Vec::new();
-        if matches!(f.about, About::Event(_)) {
-            quiet.push(self.button(f, Do::Event, "Open event", true));
-        }
-        if f.subject.app.is_some() {
-            quiet.push(self.button(f, Do::Details, format!("Details of {name}"), true));
-            quiet.push(self.button(f, Do::Events, format!("Events of {name}"), true));
-        }
-        if !quiet.is_empty() {
-            out.push(Part::Buttons(vec![quiet], Line::Quiet));
-        }
-        self.choices(f, &mut out);
-        out
-    }
-
-    fn own_facts(&self, f: &Flag, out: &mut Vec<Part>) {
-        let known = f
-            .subject
-            .app
-            .and_then(|app| lock(&self.shared.apps).meta(app).cloned());
-        let app = app_of(f);
-        let path = f.subject.path.clone().unwrap_or_default();
-        let mut meta = known.clone().unwrap_or_default();
-        if app.is_none() || known.is_none() {
-            meta.path.clone_from(&path);
-        }
-        let seen = self.seen.as_ref();
-        if let Some(seen) = seen.filter(|s| s.sign != Sign::Unknown) {
-            (meta.sign, meta.signer) = (seen.sign, seen.signer.clone());
-        }
-        let file = seen.map(|s| s.file);
-        // Of a file that is gone and never was checked there is nothing to say.
-        let blank = meta.path.is_empty() || file == Some(File::Gone) && meta.sign == Sign::Unknown;
-        if let About::Event(_) = f.about {
-            // The app is only what the event belongs to, such as the browser of an extension.
-            let what = event_kind(f).map_or("", |k| k.about());
-            if !what.is_empty() {
-                out.push(Part::Verdict(what.into(), false));
-            }
-            if let Some(meta) = &known {
-                let by = meta.by();
-                let text = match by.is_empty() {
-                    true => meta.name.clone(),
-                    false => format!("{}, {by}", meta.name),
-                };
-                out.push(Part::Fact("App", clean(&text, NAME_MAX), None));
-            }
-        } else if !blank {
-            let state = app.and_then(|app| lock(&self.shared.rules).apps.get(&app)?.guard);
-            let guard = guard_of(&meta, true).or(state).filter(|_| app.is_some());
-            let (words, warns) = match seen {
-                None if meta.sign == Sign::Unknown && guard.is_none() && self.looking() => {
-                    ("Reading its file\u{2026}".into(), false)
-                }
-                _ => verdict(&meta, guard, app.is_some()),
-            };
-            out.push(Part::Verdict(words, warns));
-        }
-        match file {
-            Some(File::Changed) => out.push(Part::Verdict(actions::CHANGED.into(), true)),
-            Some(File::Gone) => out.push(Part::Verdict("The file is gone.".into(), true)),
-            _ => {}
-        }
-        if let Some(app) = app {
-            let running = lock(&self.shared.live)
-                .procs
-                .values()
-                .filter(|a| **a == app)
-                .count();
-            let text = match running {
-                0 => "Not now".into(),
-                1 => "Yes, 1 process".into(),
-                n => format!("Yes, {n} processes"),
-            };
-            out.push(Part::Fact("Running", text, None));
-            let rules = lock(&self.shared.rules)
-                .apps
-                .get(&app)
-                .cloned()
-                .unwrap_or_default();
-            let force: Vec<&str> = [
-                (rules.disabled == Some(true), "Disabled"),
-                (rules.blocked == Some(true), "Network blocked"),
-            ]
-            .into_iter()
-            .filter(|r| r.0)
-            .map(|r| r.1)
-            .collect();
-            if !force.is_empty() {
-                out.push(Part::Fact("Your rules", force.join(", "), None));
-            }
-            if meta.first_seen > 0 {
-                let day = self.clock.day_of(meta.first_seen);
-                out.push(Part::Fact("First seen", day, None));
-            }
-            let starts = match seen.map(|s| s.starts) {
-                None if self.looking() => "Reading\u{2026}",
-                Some(Some(true)) => "Yes",
-                Some(Some(false)) => "No",
-                _ => "Not known",
-            };
-            out.push(Part::Fact("Starts with Windows", starts.into(), None));
-            let last = lock(&self.shared.activity).get(&app).copied();
-            let last = self.has_used(last.unwrap_or_default());
-            out.push(Part::Fact("Has used", last, None));
-        }
-        if !path.is_empty() {
-            let copy = self.button(f, Do::CopyPath, "Copy path", true);
-            out.push(Part::Fact("File", clean(&path, PATH_MAX), Some(copy)));
-        } else if app.is_some() {
-            out.push(Part::Fact("File", "Not known".into(), None));
-        }
-        if let Some(hash) = self.hash(f) {
-            let copy = self.button(f, Do::CopyHash, "Copy SHA-256 hash", true);
-            let short = format!("{}\u{2026}", hex(&hash[..12]));
-            out.push(Part::Fact("SHA-256", short, Some(copy)));
-        }
-        if file == Some(File::Unknown) {
-            out.push(Part::Fact("Changed since", "Not known".into(), None));
-        }
-    }
-
-    /// `Network now, Microphone yesterday`.
-    fn has_used(&self, last: [i64; 4]) -> String {
-        let now = unix_now();
-        let all = last.into_iter().zip(ACTIVITIES);
-        let all = all.filter_map(|(last, (_, name))| match used(last, now) {
-            Used::Never => None,
-            Used::Now => Some(format!("{name}: now")),
-            _ => Some(format!(
-                "{name}: {}",
-                self.clock.day_of(last).to_lowercase()
-            )),
-        });
-        let all: Vec<String> = all.collect();
-        match all.is_empty() {
-            true => "No network, microphone, camera or location so far".into(),
-            false => all.join(", "),
-        }
-    }
-
-    fn choices(&self, f: &Flag, out: &mut Vec<Part>) {
-        let name = &f.subject.name;
-        let of = |what: Do| self.button(f, what, format!("{}: {name}", what.label()), true);
-        let app = app_of(f);
-        let rules = app.and_then(|app| lock(&self.shared.rules).apps.get(&app).cloned());
-        let rules = rules.unwrap_or_default();
-        if matches!(f.state, FlagState::Kept | FlagState::Acted) {
-            let mut all = Vec::new();
-            match f.verb {
-                Some(Suggest::Disable) if rules.disabled == Some(true) => all.push(of(Do::Enable)),
-                Some(Suggest::Block) if rules.blocked == Some(true) => all.push(of(Do::Unblock)),
-                _ => {}
-            }
-            let back = !all.is_empty();
-            all.push(of(Do::Again));
-            out.push(Part::Buttons(vec![all], Line::Full));
-            out.push(Part::Hint(match (f.state, f.verb) {
-                (FlagState::Kept, _) => {
-                    "You kept this. Your AI can flag it again only when something about it has changed \
-                     or cannot be checked."
-                        .into()
-                }
-                (_, Some(Suggest::End)) => {
-                    "You ended this. That cannot be taken back; start it again if you need it."
-                        .into()
-                }
-                _ if back => "After you take it back, this waits again.".into(),
-                _ => "Decide again puts it back to what waits.".into(),
-            }));
-            return;
-        }
-        let gone = self.seen.as_ref().is_some_and(|s| s.file == File::Gone);
-        let leave = |later: bool| {
-            let mut all = vec![of(Do::Keep)];
-            if later && f.state == FlagState::Waiting && !gone {
-                all.push(of(Do::Later));
-            }
-            all
-        };
-        let this = match f.about {
-            About::App(_) => " for this file",
-            _ => "",
-        };
-        let keep = format!("Keep leaves it alone and remembers that{this}.");
-        let hint = match f.state {
-            _ if gone => "Keep leaves it as it is and moves this to Decided.".into(),
-            FlagState::Later => keep,
-            _ => format!("{keep} Later puts it aside, without another reminder."),
-        };
-        let Some(app) = app else {
-            let (show, words) = match f.about {
-                About::Startup(_) => (true, "You can switch it off in System."),
-                About::Service(_) => (true, "In System you see what it does, and can stop it."),
-                About::Driver(_) => (
-                    true,
-                    "Task Control removes no drivers, as that can keep Windows from starting. If \
-                     you do not want it, uninstall the program it came with.",
-                ),
-                _ => match event_kind(f) {
-                    Some(k) if k.group() == Group::Browser => {
-                        (false, "An extension is removed in the browser itself.")
-                    }
-                    Some(Kind::Hosts) => (false, "Task Control does not change the hosts file."),
-                    _ => (false, ""),
-                },
-            };
-            let mut act = Vec::new();
-            if show {
-                act.push(of(Do::Show));
-            }
-            act.push(of(Do::Done));
-            out.push(Part::Buttons(vec![act, leave(true)], Line::Full));
-            let words = match words {
-                "" => hint,
-                words => format!("{words}\n{hint}"),
-            };
-            out.push(Part::Hint(words));
-            return;
-        };
-        let mut act = Vec::new();
-        let mut whys: Vec<(&str, String)> = Vec::new();
-        for what in [Do::End, Do::Disable, Do::Block] {
-            let Some(verb) = what.verb() else { continue };
-            let why = actions::why_not(&self.shared, app, verb);
-            // A file that is gone cannot start again, but what runs of it can be ended.
-            if gone && (what != Do::End || why.is_some()) {
-                continue;
-            }
-            let why = why.or_else(|| match what {
-                Do::Disable if rules.disabled == Some(true) => Some("It is disabled".into()),
-                Do::Block if rules.blocked == Some(true) => Some("It is blocked".into()),
-                _ => None,
-            });
-            let mut b = of(what);
-            b.enabled = why.is_none() && self.acting.is_none();
-            if let Some(why) = why {
-                b.name = format!("{}, not possible: {why}", b.name);
-                whys.push((what.label(), why));
-            }
-            act.push(b);
-        }
-        let mut groups = vec![act, leave(true)];
-        groups.retain(|all| !all.is_empty());
-        out.push(Part::Buttons(groups, Line::Full));
-        let mut words = Vec::new();
-        if self.acting.is_some() {
-            words.push("Reading the file once more\u{2026}".to_string());
-        }
-        // Protected in every way is said once.
-        if whys.len() == 3 && whys.iter().all(|w| w.1 == whys[0].1) {
-            let why = &whys[0].1;
-            words.push(format!("Cannot be ended, disabled or blocked. {why}."));
-        } else {
-            words.extend(whys.iter().map(|(what, why)| format!("{what}: {why}.")));
-        }
-        words.push(hint);
-        out.push(Part::Hint(words.join("\n")));
-    }
-
-    /// A client that wants to look for the first time, or from another program than before.
-    fn client_card(&self, c: &Client) -> Vec<Part> {
-        let id = |part| client_id(c.id, part);
-        let button = |part, label: &'static str| Button {
-            id: id(part),
-            label,
-            name: format!("{label}: {}", clean(&c.name, 60)),
-            enabled: self.allowing.is_none(),
-        };
-        let signed = match (&c.signer, c.sha256) {
-            (Some(by), _) => {
-                let by = clean(by, 100);
-                // PowerShell, Python and the like: whoever wrote the script has no signature.
-                match c.path.as_deref().is_some_and(apps::runs_others) {
-                    true => (
-                        format!(
-                            "The program is signed by {by}. But it runs what others give it, so \
-                             that does not say who asks."
-                        ),
-                        true,
-                    ),
-                    false => (format!("The program is signed by {by}."), false),
-                }
-            }
-            (None, Some(_)) => ("The program has no valid signature.".into(), true),
-            (None, None) => ("The program could not be checked.".into(), true),
-        };
-        let path = match &c.path {
-            Some(path) => clean(path, PATH_MAX),
-            None => "Not known".into(),
-        };
-        vec![
-            Part::Verdict(signed.0, signed.1),
-            Part::Fact("Program", path, None),
-            Part::Buttons(
-                vec![vec![
-                    button(ALLOW, "Allow"),
-                    button(REFUSE, "Don't allow"),
-                ]],
-                Line::Full,
-            ),
-            Part::Hint(
-                "It could then read what runs here and flag things for you. It can change nothing. \
-                 Allow it only if this is the AI you have set up."
-                    .into(),
-            ),
-            Part::Buttons(vec![vec![button(SEES, "What it can see")]], Line::Quiet),
-        ]
-    }
-
     // --- Layout ---
 
     fn items(&self) -> Vec<Item> {
         let mut out = Vec::new();
-        for section in [Section::Waiting, Section::Later, Section::Decided] {
-            let mine = |f: &Flag| match f.state {
-                FlagState::Waiting => section == Section::Waiting,
-                FlagState::Later => section == Section::Later,
-                _ => section == Section::Decided,
-            };
-            let first = section == Section::Waiting;
-            let asks = if first { self.clients.len() } else { 0 };
-            let all: Vec<usize> = (0..self.flags.len())
-                .filter(|i| mine(&self.flags[*i]))
-                .collect();
-            if asks + all.len() > 0 {
-                out.push(Item::Heading(section, asks + all.len()));
-            }
-            out.extend((0..asks).map(Item::Client));
-            out.extend(all.into_iter().map(Item::Flag));
+        let of = |section| {
+            let mine = move |i: &usize| self.group_of(&self.all[*i]) == section;
+            (0..self.all.len()).filter(mine).map(Item::Entry)
+        };
+        let calm = self.waiting() == 0;
+        if calm {
+            out.push(Item::Well);
         }
+        out.extend((0..self.clients.len()).map(Item::Client));
+        out.extend(of(Section::Waiting));
+        for section in [Section::Later, Section::Decided] {
+            if section == Section::Decided && calm {
+                out.push(Item::Watch);
+            }
+            let all: Vec<Item> = of(section).collect();
+            if all.is_empty() {
+                continue;
+            }
+            out.push(Item::Heading(section, all.len()));
+            let few = section == Section::Decided && !self.every && all.len() > FEW + 1;
+            let n = if few { FEW } else { all.len() };
+            out.extend(&all[..n]);
+            if section == Section::Decided && all.len() > FEW + 1 {
+                out.push(Item::More(all.len()));
+            }
+        }
+        out.push(Item::Foot);
         out
+    }
+
+    /// How many wait for the user.
+    fn waiting(&self) -> usize {
+        let waits = |e: &&Entry| e.section() == Section::Waiting;
+        self.all.iter().filter(waits).count() + self.clients.len()
     }
 
     /// Where everything stands for the width `w`, and how high all of it is.
     fn layout(&self, g: &mut Gfx, w: f32, t: &Theme) -> (Vec<Placed>, f32) {
         let mut top = 0.0;
         let mut out: Vec<Placed> = Vec::new();
+        let whole = rect(0.0, 0.0, w, 0.0);
         for item in self.items() {
-            let (row_h, parts) = match item {
+            let mut parts = Vec::new();
+            let row_h = match item {
+                Item::Well => self.well(g, None, whole, t),
+                Item::Watch => self.watch(g, None, whole, t),
+                Item::Foot => {
+                    // At the foot of the page, unless that is further down.
+                    let h = self.foot(g, None, whole, t);
+                    top = f32::max(top, self.view.h - h - PAD);
+                    h
+                }
                 Item::Heading(..) => {
                     top += if top > 0.0 { 12.0 } else { 0.0 };
-                    (parts::ROW_H, Vec::new())
+                    parts::ROW_H
                 }
-                Item::Client(i) => (ROW_H - 8.0, self.client_card(&self.clients[i])),
-                Item::Flag(i) => {
-                    let f = &self.flags[i];
-                    let decided = matches!(f.state, FlagState::Kept | FlagState::Acted);
-                    let row_h = if decided || self.open == Some(f.id) {
-                        44.0
-                    } else {
-                        ROW_H
-                    };
-                    match self.open == Some(f.id) {
-                        true => (row_h, self.card(f)),
-                        false => (row_h, Vec::new()),
+                Item::More(_) => parts::ROW_H,
+                Item::Client(i) => {
+                    parts = self.client_card(&self.clients[i]);
+                    ROW_H
+                }
+                Item::Entry(i) => {
+                    let e = &self.all[i];
+                    if self.open == Some(e.key()) {
+                        parts = match e {
+                            Entry::Flag(f) => self.flag_card(f),
+                            Entry::Alert(a) => self.alert_card(a),
+                        };
                     }
+                    ROW_H
                 }
             };
             let mut h = row_h;
@@ -1484,10 +955,18 @@ impl Notifications {
     /// Top and bottom of the widget `id`.
     fn place_of(&self, all: &[Placed], id: u32) -> Option<(f32, f32)> {
         for p in all {
-            if let Item::Flag(i) = p.item {
-                if row_id(self.flags[i].id) == id {
-                    return Some((p.top, p.top + p.h));
+            let whole = Some((p.top, p.top + p.h));
+            match p.item {
+                Item::Entry(i) if row_id(self.all[i].key()) == id => return whole,
+                Item::Entry(i) if id == UNDO => {
+                    if self.settled.is_some_and(|s| s.0 == self.all[i].key()) {
+                        return whole;
+                    }
                 }
+                Item::Foot if [YOUR_AI, TRAY].contains(&id) => return whole,
+                Item::More(_) if id == ALL => return whole,
+                Item::Watch if id == TO_EVENTS => return whole,
+                _ => {}
             }
             let mut y = p.top + p.row_h;
             for (part, h) in &p.card {
@@ -1503,136 +982,177 @@ impl Notifications {
 
     // --- Drawing ---
 
+    /// What stays in place while the rest scrolls.
     fn draw_head(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) -> f32 {
-        let w = kit::button_width(g, "Your AI");
-        let at = rect(r.x + r.w - w, r.y + 2.0, w, 28.0);
-        kit::button(g, ui, YOUR_AI, at, "Your AI", Look::Plain, true, t);
-        let waits = self.flags.iter().filter(|f| f.state == FlagState::Waiting);
-        let text = match waits.count() + self.clients.len() {
-            _ if self.loaded.is_none() && self.flags.is_empty() => String::new(),
-            // Said where the rows would be.
-            0 if self.flags.is_empty() => String::new(),
-            0 => "Nothing waits for your decision".into(),
+        let text = match self.waiting() {
+            // Said by the page itself.
+            0 => String::new(),
             1 => "One thing waits for your decision".into(),
             n => format!("{n} things wait for your decision"),
         };
-        let mut y = r.y + parts::SEARCH_H;
+        let mut y = r.y;
         if !text.is_empty() {
-            let line = rect(r.x, r.y, r.w - w - 12.0, parts::SEARCH_H);
-            g.text(&text, line, font(16, 500), t.text, Align::Left);
+            let line = rect(r.x, r.y, r.w, parts::SEARCH_H);
+            g.text(&text, line, font(16, 600), t.text, Align::Left);
             ui.add(Widget::new(HEAD, Role::Text, line, text));
+            y += parts::SEARCH_H + 4.0;
         }
         if !self.message.is_empty() {
             let h = g.paragraph(&self.message, (r.x, y + 4.0), r.w, NAME, Some(t.text));
             let at = rect(r.x, y + 4.0, r.w, h);
             ui.add(Widget::new(MESSAGE, Role::Text, at, self.message.clone()));
-            y += h + 8.0;
+            y += h + 12.0;
         }
-        y + 4.0
+        y
     }
 
-    /// What to say in place of the rows.
-    fn note(&self) -> (&'static str, &'static str, Option<(u32, &'static str)>) {
-        if self.failed && self.loaded.is_none() {
-            return (
-                "Alerts cannot be read now",
-                "The history file cannot be used. This page tries again by itself.",
-                None,
-            );
+    /// The row of an entry that was just decided: what became of it, and the way back.
+    fn draw_settled(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, e: &Entry, t: &Theme) {
+        let words = match e {
+            Entry::Alert(a) => alert::settled(a),
+            Entry::Flag(f) if f.state == FlagState::Later => "Put aside",
+            Entry::Flag(_) => e.outcome(),
+        };
+        let mut end = r.x + r.w;
+        if self.can_undo(e) {
+            let w = kit::button_width(g, "Undo");
+            let at = rect(end - w, r.y + 8.0, w, 28.0);
+            kit::button(g, ui, UNDO, at, "Undo", Look::Plain, true, t);
+            if let Some(w) = ui.widgets.last_mut() {
+                w.name = format!("Undo: {}, {words}", e.title());
+            }
+            end -= w + 12.0;
         }
-        if self.loaded.is_none() {
-            return ("Reading\u{2026}", "", None);
-        }
-        if self.names.is_empty() {
-            return (
-                "Let your AI look for you",
-                "Connect Claude or another AI. It can look at what runs on this PC and flag what \
-                 seems wrong. What it flags waits here, and only you decide what happens.",
-                Some((SETUP, "Set up your AI")),
-            );
-        }
-        if !ai_panel::is_on(&self.shared) {
-            return (
-                "Nothing waits for your decision",
-                "Your AI cannot look at this PC now: its access is switched off.",
-                Some((SETUP, "Open Your AI")),
-            );
-        }
-        (
-            "Nothing waits for your decision",
-            "Your AI has not flagged anything. What it flags waits here for you.",
-            None,
-        )
+        let w = g.text_width(words, NAME).ceil() + 1.0;
+        g.text(
+            words,
+            rect(end - w, r.y, w, r.h),
+            NAME,
+            t.text,
+            Align::Right,
+        );
+        end -= w + 12.0;
+        let mid = parts::snap(g, r.y + r.h / 2.0 - 9.0);
+        g.icon("check", rect(r.x - 1.0, mid, 18.0, 18.0), t.accent);
+        let title = e.title();
+        let line = rect(r.x + INDENT, r.y, (end - r.x - INDENT).max(0.0), r.h);
+        g.text(&title, line, TEXT, t.text_secondary, Align::Left);
+        let at = rect(r.x, r.y, end + 12.0 + w - r.x, r.h);
+        ui.add(Widget::new(
+            row_id(e.key()),
+            Role::Text,
+            at,
+            format!("{title}: {words}"),
+        ));
     }
 
-    fn draw_flag(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, f: &Flag, t: &Theme) {
-        let id = row_id(f.id);
-        let open = self.open == Some(f.id);
-        let decided = matches!(f.state, FlagState::Kept | FlagState::Acted);
+    fn draw_entry(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, e: &Entry, t: &Theme) {
+        if self.settled.is_some_and(|s| s.0 == e.key()) {
+            return self.draw_settled(g, ui, r, e, t);
+        }
+        let id = row_id(e.key());
+        let open = self.open == Some(e.key());
+        let decided = e.section() == Section::Decided;
         if !open {
             parts::ground(g, ui, id, r, false, t);
         }
-        let (icon, kind) = sort_of(f);
-        let line = match decided || open {
-            true => r,
-            false => rect(r.x, r.y + 7.0, r.w, 22.0),
+        let (icon, kind) = match e {
+            Entry::Flag(f) => sort_of(f),
+            Entry::Alert(a) => (alert::icon(a.cause), ""),
         };
-        // When it was flagged, or what became of it.
-        let time = when(&self.clock, f.decided.filter(|_| decided).unwrap_or(f.made));
-        let time_w = g.text_width(&time, SMALL).ceil() + 1.0;
-        let at = rect(line.x + line.w - time_w, line.y, time_w, line.h);
-        g.text(&time, at, SMALL, t.text_secondary, Align::Right);
-        let mut end = at.x - 12.0;
-        let became = outcome(f);
+        let mid = r.y + r.h / 2.0;
+        // When it was noticed, for how long it goes on, or what became of it.
+        let time = match e {
+            Entry::Alert(a) if a.live && !decided => {
+                format!("Now, for {}", alert::lasting(a, unix_now()))
+            }
+            Entry::Alert(a) if !decided && alert::passes(a.cause) => {
+                format!("Over, {}", alert::lower(&when(&self.clock, a.last)))
+            }
+            _ => when(
+                &self.clock,
+                e.decided().filter(|_| decided).unwrap_or(e.time()),
+            ),
+        };
+        let live = e.live() && !decided;
+        let (look, ink) = match live {
+            true => (font(13, 600), t.text),
+            false => (SMALL, t.text_secondary),
+        };
+        let time_w = g.text_width(&time, look).ceil() + 1.0;
+        let mut end = r.x + r.w - time_w;
+        g.text(&time, rect(end, r.y, time_w, r.h), look, ink, Align::Right);
+        if live {
+            end -= 14.0;
+            g.rrect(
+                rect(end, mid - 4.0, 8.0, 8.0),
+                4.0,
+                Some(t.return_live),
+                None,
+            );
+        }
+        end -= 12.0;
+        let became = e.outcome();
         if !became.is_empty() {
             let w = g.text_width(became, SMALL).ceil() + 1.0;
-            let at = rect(end - w, line.y, w, line.h);
-            g.text(became, at, SMALL, t.text, Align::Right);
+            g.text(
+                became,
+                rect(end - w, r.y, w, r.h),
+                SMALL,
+                t.text,
+                Align::Right,
+            );
+            end -= w + 12.0;
+        }
+        // Said only of what is more than worth a look.
+        let level = match e {
+            _ if decided || e.level() == Level::Look => "",
+            // Open, the block of the AI says it.
+            Entry::Flag(_) if open => "",
+            Entry::Flag(f) => flag::level_name(f.level),
+            Entry::Alert(a) if a.level == Level::Dangerous => "Serious",
+            Entry::Alert(_) => "",
+        };
+        if !level.is_empty() {
+            let w = parts::mark_width(g, level);
+            draw_level(g, (end - w, mid), e.level(), level, t);
             end -= w + 12.0;
         }
         let kind_w = match kind {
             "" => 0.0,
-            kind => g.text_width(kind, SMALL).ceil() + 1.0,
+            kind => g.text_width(kind, SMALL).ceil() + 9.0,
         };
-        let room = (end - line.x - if kind_w > 0.0 { kind_w + 8.0 } else { 0.0 }).max(40.0);
-        let room = rect(line.x, line.y, room, line.h);
-        let look = (font(14, if decided { 400 } else { 600 }), t.text);
-        let path = f.subject.path.as_deref().unwrap_or_default();
-        let x = match app_of(f) {
-            Some(app) => parts::app(g, ui, room, (app, path, &f.subject.name), look, t),
+        let weight = match e.section() {
+            Section::Waiting => 600,
+            Section::Later | Section::Decided => 400,
+        };
+        let title = e.title();
+        let room = rect(r.x, r.y, (end - r.x - kind_w).max(40.0), r.h);
+        let look = (font(14, weight), t.text);
+        let x = match e.app() {
+            Some(app) => {
+                let path = e.path().unwrap_or_default();
+                parts::app(g, ui, room, (app, path, &title), look, t)
+            }
             None => {
-                let mid = line.y + line.h / 2.0;
                 let at = rect(room.x, parts::snap(g, mid - 8.0), 16.0, 16.0);
                 g.icon(icon, at, t.text);
-                let w = g.text_width(&f.subject.name, look.0).ceil() + 1.0;
-                let w = w.min(room.w - INDENT);
-                let at = rect(room.x + INDENT, room.y, w, room.h);
-                g.text(&f.subject.name, at, look.0, look.1, Align::Left);
-                at.x + w
+                let w = g.text_width(&title, look.0).ceil() + 1.0;
+                let at = rect(room.x + INDENT, room.y, w.min(room.w - INDENT), room.h);
+                g.text(&title, at, look.0, look.1, Align::Left);
+                at.x + at.w
             }
         };
         if kind_w > 0.0 {
-            let at = rect(x + 8.0, line.y, kind_w, line.h);
+            let at = rect(x + 8.0, r.y, kind_w - 8.0, r.h);
             g.text(kind, at, SMALL, t.text_secondary, Align::Left);
         }
-        if !decided && !open {
-            let y = r.y + 40.0;
-            let x = draw_level(g, (r.x + INDENT, y), f.level, t) + 8.0;
-            let text = format!("From your AI: {}", f.reason);
-            let at = rect(x, y - 10.0, (r.x + r.w - x).max(0.0), 20.0);
-            g.text(&text, at, SMALL, t.text_secondary, Align::Left);
-        }
-        let mut spoken = f.subject.name.clone();
-        for part in [kind, became] {
+        let mut spoken = title;
+        for part in [kind, level, became, &time] {
             if !part.is_empty() {
                 spoken += ", ";
                 spoken += part;
             }
-        }
-        spoken += &format!(", {time}");
-        if !decided {
-            let level = level_name(f.level);
-            spoken += &format!(", from your AI: {level}. {}", f.reason);
         }
         let at = if open { r } else { parts::row(r) };
         ui.add(Widget {
@@ -1664,11 +1184,10 @@ impl Notifications {
         let off = view.y - self.scroll.y;
         for p in all {
             let y = parts::snap(g, p.top + off);
-            if y + p.h <= view.y {
+            // Tab has to find what stands at the end, wherever the page is scrolled to.
+            let always = matches!(p.item, Item::Foot | Item::More(_));
+            if !always && (y + p.h <= view.y || y >= view.y + view.h) {
                 continue;
-            }
-            if y >= view.y + view.h {
-                break;
             }
             let side = if p.card.is_empty() { 0.0 } else { SIDE };
             let row = rect(view.x, y, view.w - side, p.row_h);
@@ -1682,6 +1201,28 @@ impl Notifications {
                 g.rrect(at, 12.0, Some(faded(t.text, 0.04)), edge(t));
             }
             let texts = match p.item {
+                Item::Well => {
+                    self.well(g, Some(ui), row, t);
+                    continue;
+                }
+                Item::Watch => {
+                    self.watch(g, Some(ui), row, t);
+                    continue;
+                }
+                Item::Foot => {
+                    self.foot(g, Some(ui), row, t);
+                    continue;
+                }
+                Item::More(n) => {
+                    let text = match self.every {
+                        true => "Show fewer".into(),
+                        false => format!("Show all {n}"),
+                    };
+                    let w = parts::plain_width(g, &text);
+                    let at = rect(row.x + INDENT - 8.0, row.y + 4.0, w, 28.0);
+                    parts::plain(g, ui, ALL, at, &text, None, text.clone(), t);
+                    continue;
+                }
                 Item::Heading(section, n) => {
                     let name = match section {
                         Section::Waiting => "Waiting",
@@ -1698,8 +1239,8 @@ impl Notifications {
                     self.draw_client(g, ui, row, c, t);
                     client_id(c.id, CLIENT_TEXTS + 1)
                 }
-                Item::Flag(i) => {
-                    self.draw_flag(g, ui, row, &self.flags[i], t);
+                Item::Entry(i) => {
+                    self.draw_entry(g, ui, row, &self.all[i], t);
                     TEXTS
                 }
             };
@@ -1716,7 +1257,12 @@ impl Notifications {
     // --- Keys ---
 
     fn key(&mut self, vk: VIRTUAL_KEY) -> bool {
-        let rows: Vec<u32> = self.flags.iter().map(|f| row_id(f.id)).collect();
+        let settled = self.settled.map(|s| s.0);
+        let shown = self.items().into_iter().filter_map(|i| match i {
+            Item::Entry(i) => Some(self.all[i].key()).filter(|k| Some(*k) != settled),
+            _ => None,
+        });
+        let rows: Vec<u32> = shown.map(row_id).collect();
         let on_page = self.focus.is_none_or(|id| id >> 28 == IDS >> 28);
         let here = rows.iter().position(|id| Some(*id) == self.focus);
         let to = match (vk, here) {
@@ -1737,14 +1283,6 @@ impl Notifications {
     }
 }
 
-/// The app that can be acted on. An event may only name the app it belongs to.
-fn app_of(f: &Flag) -> Option<u32> {
-    match f.about {
-        About::App(app) => Some(app),
-        _ => None,
-    }
-}
-
 fn client_id(client: i64, part: u32) -> u32 {
     CLIENTS + client.rem_euclid(0x4000) as u32 * 32 + part
 }
@@ -1760,7 +1298,8 @@ impl Screen for Notifications {
             (self.fresh, self.stale) = (true, true);
         }
         self.load();
-        if let Some(id) = self.grab.take() {
+        // The foot can be far away: it is of use only to who goes on with the keyboard.
+        if let Some(id) = self.grab.take().filter(|id| *id != YOUR_AI || ui.keyboard) {
             ui.focus = Some(id);
         }
         let head = rect(
@@ -1771,9 +1310,15 @@ impl Screen for Notifications {
         );
         let y = self.draw_head(g, ui, head, t);
         self.view = rect(head.x, y, head.w, (r.y + r.h - y).max(0.0));
-        if self.flags.is_empty() && self.clients.is_empty() {
-            let (title, text, button) = self.note();
-            parts::say(g, ui, NOTE, self.view, (title, text), button, t);
+        if self.loaded.is_none() && self.all.is_empty() && self.clients.is_empty() {
+            let note = match self.failed {
+                true => (
+                    "Alerts cannot be read now",
+                    "The history file cannot be used. This page tries again by itself.",
+                ),
+                false => ("Reading\u{2026}", ""),
+            };
+            parts::say(g, ui, NOTE, self.view, note, None, t);
             return;
         }
         let (all, height) = self.layout(g, self.view.w, t);
@@ -1804,14 +1349,22 @@ impl Screen for Notifications {
                     *left = left.saturating_sub(1);
                 }
                 let over = self.copied.take_if(|c| c.1 == 0).is_some();
-                self.load();
-                // What runs and what an app uses changes with each tick.
-                turned || over || self.open.is_some()
+                // While another page is shown only a client that asks is of interest, for the
+                // number in the rail. The alerts are counted without the page.
+                let flags = self.loaded.map(|l| l.0) != Some(self.gens().0);
+                if self.unseen <= 1 || flags {
+                    self.load();
+                }
+                // What runs, what an app uses and how long it goes on changes with each tick.
+                turned || over || self.open.is_some() || self.all.iter().any(Entry::live)
             }
             Event::Action(a) => self.act(a),
             Event::Focus(id) => {
                 self.focus = id;
-                if id.is_some_and(|id| id >= CLIENTS && id >> 28 == IDS >> 28) {
+                if id.is_some_and(|id| {
+                    let near = [UNDO, ALL, TRAY, YOUR_AI, TO_EVENTS].contains(&id);
+                    near || id >= CLIENTS && id >> 28 == IDS >> 28
+                }) {
                     self.reveal = id;
                 }
                 true
@@ -1833,19 +1386,20 @@ impl Screen for Notifications {
     fn on_reply(&mut self, id: u64, _reply: Reply) -> bool {
         let mut any = false;
         for got in self.from.try_iter().collect::<Vec<_>>() {
-            let (Got::Stored(turn, _) | Got::Seen(turn, _)) = got;
+            let (Got::Stored(turn, _) | Got::Seen(turn, _) | Got::Picture(turn, ..)) = got;
             // Else it is not wanted any more.
             let Some(at) = self.asked.iter().position(|a| a.1 == turn) else {
                 continue;
             };
             any = true;
             match (got, self.asked.swap_remove(at).2) {
-                (Got::Stored(_, new), Ask::Stored(gen)) => {
-                    (self.failed, self.loaded) = (false, Some(gen));
+                (Got::Stored(_, new), Ask::Stored(gens)) => {
+                    (self.failed, self.loaded) = (false, Some(gens));
                     self.take_stored(new);
                 }
                 (Got::Seen(_, seen), _) => self.take_seen(seen),
-                (Got::Stored(..), Ask::Look) => {}
+                (Got::Picture(_, id, pts), _) => self.pts = Some((id, pts)),
+                (Got::Stored(..), _) => {}
             }
         }
         // An answer that brought nothing is a failure.
@@ -1864,6 +1418,12 @@ impl Screen for Notifications {
                 self.message = "The file could not be read, so nothing was done.".into();
             }
             Ask::Look => {}
+            // Without a picture everything else still holds.
+            Ask::Picture => {
+                if let Some(Key::Alert(id)) = self.open {
+                    self.pts = Some((id, Vec::new()));
+                }
+            }
         }
         true
     }
@@ -1872,12 +1432,36 @@ impl Screen for Notifications {
         take(&mut self.out)
     }
 
-    fn badge(&self) -> u32 {
-        if self.loaded.is_none() && self.flags.is_empty() {
-            return self.shared.flags_waiting.load(Relaxed) + self.clients.len() as u32;
+    fn show_alert(&mut self, key: Key) {
+        if self.entry(key).is_some() {
+            self.show(Some(key));
+            self.reveal = Some(row_id(key));
+        } else {
+            // It may have come since the page was read last.
+            (self.wanted, self.stale) = (Some(key), true);
         }
-        let waits = self.flags.iter().filter(|f| f.state == FlagState::Waiting);
-        (waits.count() + self.clients.len()) as u32
+    }
+
+    fn badge(&self) -> u32 {
+        let s = &self.shared;
+        let (flags, alerts) = self.gens();
+        let of = |known: bool, stored: u32, mine: fn(&Entry) -> bool| match known {
+            true => {
+                let waits = |e: &&Entry| mine(e) && e.section() == Section::Waiting;
+                self.all.iter().filter(waits).count() as u32
+            }
+            false => stored,
+        };
+        let loaded = self.loaded;
+        of(
+            loaded.is_some_and(|l| l.0 == flags),
+            s.flags_waiting.load(Relaxed),
+            |e| matches!(e, Entry::Flag(_)),
+        ) + of(
+            loaded.is_some_and(|l| l.1 == alerts),
+            s.alerts_waiting.load(Relaxed),
+            |e| matches!(e, Entry::Alert(_)),
+        ) + self.clients.len() as u32
     }
 }
 

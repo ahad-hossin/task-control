@@ -1,13 +1,58 @@
 use std::cell::RefCell;
 
+use super::flag::{button_id, verdict, Do};
+use super::part::Part;
 use super::*;
-use crate::ai::Subject;
-use crate::control::State;
+use crate::ai::{About, Subject, Suggest};
+use crate::alerts::Cause;
+use crate::apps::AppMeta;
+use crate::control::{Guard, State};
+use crate::events::Kind;
+use crate::facts::Sign;
 use crate::ui::gallery::{self, desk, frame, frame_with, Front, DEFAULT, SMALLEST};
 
 thread_local! {
     /// What the user has decided, in place of `ai::decide`.
     pub static DECIDED: RefCell<Vec<Choice>> = const { RefCell::new(Vec::new()) };
+    /// What the engine has found.
+    static ENGINE: RefCell<Vec<Alert>> = const { RefCell::new(Vec::new()) };
+}
+
+// The engine of the tests. No test has it in a database.
+
+pub fn list(_: &rusqlite::Connection) -> rusqlite::Result<Vec<Alert>> {
+    Ok(ENGINE.with_borrow(Clone::clone))
+}
+
+pub fn quiet(_: &rusqlite::Connection) -> rusqlite::Result<Quiet> {
+    Ok(Quiet::default())
+}
+
+const HOUR: i64 = 3600;
+
+/// An alert about an app of `gallery::APPS`, noticed `ago` seconds ago.
+fn alert(shared: &Shared, id: i64, app: u32, cause: Cause, ago: i64) -> Alert {
+    let meta = lock(&shared.apps).meta(app).cloned().unwrap_or_default();
+    let last = unix_now() - ago;
+    Alert {
+        id,
+        cause,
+        level: Level::Suspicious,
+        app: Some(app),
+        event: None,
+        name: meta.name,
+        path: Some(meta.path),
+        first: last,
+        last,
+        count: 1,
+        live: false,
+        value: None,
+        usual: None,
+        facts: Vec::new(),
+        state: FlagState::Waiting,
+        decided: None,
+        done: None,
+    }
 }
 
 fn decided() -> Vec<Choice> {
@@ -104,11 +149,43 @@ fn page(shared: &Arc<Shared>, flags: Vec<Flag>, clients: Vec<Client>) -> Notific
 
 /// The database answers.
 fn answer(p: &mut Notifications, flags: Vec<Flag>, clients: Vec<Client>) {
+    let quiet = p.quiet.clone();
+    let alerts = ENGINE.with_borrow(Clone::clone);
     let stored = |a: &&(u64, u64, Ask)| matches!(a.2, Ask::Stored(_));
     let (id, turn, _) = *p.asked.iter().find(stored).expect("nothing was asked");
-    p.to.send(Got::Stored(turn, Stored { flags, clients }))
-        .unwrap();
+    let new = Stored {
+        flags,
+        alerts,
+        clients,
+        quiet,
+    };
+    p.to.send(Got::Stored(turn, new)).unwrap();
     assert!(p.on_reply(id, Reply::Done));
+}
+
+/// A page with these alerts, and nothing from an AI.
+fn told(shared: &Arc<Shared>, alerts: Vec<Alert>) -> Notifications {
+    ENGINE.set(alerts);
+    let mut p = Notifications::new(shared);
+    p.quiet = Quiet {
+        since: Some(unix_now() - 25 * 86_400),
+        apps: 84,
+        crashes: 2,
+        hangs: 1,
+        restarts: 0,
+        decided: 4,
+    };
+    p.load();
+    answer(&mut p, Vec::new(), Vec::new());
+    p
+}
+
+/// The engine has something new.
+fn news(p: &mut Notifications, alerts: Vec<Alert>) {
+    ENGINE.set(alerts);
+    p.shared.alerts_gen.fetch_add(1, Relaxed);
+    p.on_event(&Event::Tick);
+    answer(p, Vec::new(), Vec::new());
 }
 
 fn seen(flag: i64, file: File) -> Seen {
@@ -126,7 +203,10 @@ fn seen(flag: i64, file: File) -> Seen {
 fn looked(p: &mut Notifications, file: File) {
     let look = |a: &&(u64, u64, Ask)| a.2 == Ask::Look;
     let (id, turn, _) = *p.asked.iter().find(look).expect("nothing was looked at");
-    let seen = seen(p.open.unwrap(), file);
+    let Some(Key::Flag(open)) = p.open else {
+        panic!("no flag is open");
+    };
+    let seen = seen(open, file);
     p.to.send(Got::Seen(turn, seen)).unwrap();
     assert!(p.on_reply(id, Reply::Done));
 }
@@ -183,7 +263,7 @@ fn nothing_is_done_before_the_file_was_read_again() {
             assert!(!find(&draw(&mut p, DEFAULT), name).enabled);
             looked(&mut p, file);
             let act = Cmd::ActFor {
-                flag: 1,
+                key: Key::Flag(1),
                 app: NOTES,
                 verb,
                 changed,
@@ -215,16 +295,16 @@ fn choices_go_to_the_right_flag() {
     for (name, state) in [("Keep:", FlagState::Kept), ("Later:", FlagState::Later)] {
         let mut p = page(&shared, all(), Vec::new());
         // The worst is open.
-        assert_eq!(p.open, Some(2));
+        assert_eq!(p.open, Some(Key::Flag(2)));
         press(&mut p, name);
         assert_eq!(decided(), [Choice::Flag(2, state, None)]);
         assert_eq!((p.open, p.badge()), (None, 1));
         // The keyboard goes on with what still waits.
-        assert_eq!(p.grab, Some(row_id(1)));
+        assert_eq!(p.grab, Some(row_id(Key::Flag(1))));
     }
     // A click that comes late does not reach another flag.
     let mut p = page(&shared, all(), Vec::new());
-    p.show(Some(1));
+    p.show(Some(Key::Flag(1)));
     assert!(!p.on_event(&Event::Action(button_id(2, Do::Keep))));
     assert_eq!(decided(), []);
 }
@@ -232,7 +312,12 @@ fn choices_go_to_the_right_flag() {
 #[test]
 fn the_worst_comes_first_but_nothing_moves_while_somebody_looks() {
     let shared = desk(true);
-    let order = |p: &Notifications| p.flags.iter().map(|f| f.id).collect::<Vec<_>>();
+    let order = |p: &Notifications| -> Vec<i64> {
+        let id = |e: &Entry| match e.key() {
+            Key::Flag(id) | Key::Alert(id) => id,
+        };
+        p.all.iter().map(id).collect()
+    };
     let mut all = vec![
         flag(&shared, 3, BROWSER, Level::Look, "a"),
         flag(&shared, 4, NOTES, Level::Suspicious, "b"),
@@ -244,7 +329,7 @@ fn the_worst_comes_first_but_nothing_moves_while_somebody_looks() {
     shared.flags_gen.fetch_add(1, Relaxed);
     p.on_event(&Event::Tick);
     answer(&mut p, all.clone(), Vec::new());
-    assert_eq!((order(&p), p.open), (vec![4, 3, 5], Some(4)));
+    assert_eq!((order(&p), p.open), (vec![4, 3, 5], Some(Key::Flag(4))));
     // Back from another page.
     p.on_event(&Event::Tick);
     p.on_event(&Event::Tick);
@@ -410,12 +495,12 @@ fn a_decision_can_be_taken_back_where_the_action_can() {
     ] {
         let mut p = page(&shared, vec![done(verb)], Vec::new());
         assert_eq!((p.open, p.badge()), (None, 0));
-        press(&mut p, "Field Notes");
+        press(&mut p, "Your AI flagged Field Notes");
         press(&mut p, name);
         match back {
             Some(verb) => {
                 let act = Cmd::ActFor {
-                    flag: 1,
+                    key: Key::Flag(1),
                     app: NOTES,
                     verb,
                     changed: false,
@@ -535,6 +620,13 @@ fn every_number_of_entries_and_every_size() {
                 f
             })
             .collect();
+        let long = |i| {
+            let mut a = alert(&shared, i, DRIVE, Cause::ALL[i as usize % 11], i * 900);
+            a.name = "A very long name of an app that does not fit into any row ".repeat(3);
+            (a.live, a.level) = (i % 2 == 0, Level::ALL[i as usize % 3]);
+            a
+        };
+        ENGINE.set((0..n / 2).map(long).collect());
         let mut p = page(&shared, all, vec![client(1, ClientState::Allowed)]);
         for size in [DEFAULT, SMALLEST] {
             let ui = draw(&mut p, size);
@@ -588,10 +680,10 @@ fn keys_reach_everything() {
         assert!(w.rect.h > 20.0, "not in view: {w:?}");
         w.id
     };
-    assert_eq!(key(&mut p, VK_DOWN), row_id(p.flags[0].id));
-    assert_eq!(key(&mut p, VK_DOWN), row_id(p.flags[1].id));
-    assert_eq!(key(&mut p, VK_END), row_id(p.flags[29].id));
-    assert_eq!(key(&mut p, VK_HOME), row_id(p.flags[0].id));
+    assert_eq!(key(&mut p, VK_DOWN), row_id(p.all[0].key()));
+    assert_eq!(key(&mut p, VK_DOWN), row_id(p.all[1].key()));
+    assert_eq!(key(&mut p, VK_END), row_id(p.all[29].key()));
+    assert_eq!(key(&mut p, VK_HOME), row_id(p.all[0].key()));
     // Tab goes to each button of the open entry, and that comes into view.
     let mut ui = draw(&mut p, SMALLEST);
     let mut met = Vec::new();
@@ -627,7 +719,7 @@ fn shot(name: &str, p: &mut Notifications, size: (f32, f32), zoom: u32) {
 
 #[test]
 #[ignore = "writes pictures to the temp folder"]
-fn notifications_visual() {
+fn flags_visual() {
     let shared = desk(true);
     lock(&shared.activity).insert(NOTES, [i64::MAX, unix_now() - 90_000, 0, 0]);
     lock(&shared.apps).saw(NOTES, unix_now() - 40_000);
@@ -743,11 +835,11 @@ fn notifications_visual() {
     shot("many-small", &mut p, SMALLEST, 100);
     p.show(None);
     shot("closed", &mut p, DEFAULT, 150);
-    p.show(Some(4));
+    p.show(Some(Key::Flag(4)));
     shot("extension", &mut p, DEFAULT, 100);
-    p.show(Some(7));
+    p.show(Some(Key::Flag(7)));
     shot("driver", &mut p, DEFAULT, 100);
-    p.show(Some(6));
+    p.show(Some(Key::Flag(6)));
     shot("kept", &mut p, DEFAULT, 100);
     // Another program holds the clipboard, and the pointer is on a button.
     p.message = "It was not copied: another program is using the clipboard. Try again.".into();
@@ -759,6 +851,491 @@ fn notifications_visual() {
     frame_with(
         "ai-contrast",
         Page::Notifications,
+        &mut p,
+        None,
+        DEFAULT,
+        100,
+        &t,
+        front,
+    );
+}
+
+// --- What Task Control finds itself ---
+
+fn keys(p: &Notifications) -> Vec<Key> {
+    p.all.iter().map(Entry::key).collect()
+}
+
+fn state_of(p: &Notifications, id: i64) -> FlagState {
+    p.entry(Key::Alert(id)).unwrap().state()
+}
+
+#[test]
+fn alerts_and_flags_are_one_list_and_the_worst_opens() {
+    let shared = desk(true);
+    let mut p = told(&shared, vec![busy(&shared), crash(&shared), hangs(&shared)]);
+    // What goes on is before what is past.
+    assert_eq!(keys(&p), [2, 3, 1].map(Key::Alert));
+    assert_eq!((p.open, p.badge()), (Some(Key::Alert(2)), 3));
+    let worst = flag(&shared, 1, NOTES, Level::Dangerous, "a");
+    shared.flags_gen.fetch_add(1, Relaxed);
+    p.on_event(&Event::Tick);
+    answer(&mut p, vec![worst.clone()], Vec::new());
+    // It does not push away what is being read.
+    assert_eq!(p.open, Some(Key::Alert(2)));
+    assert_eq!(keys(&p)[3], Key::Flag(1));
+    p.fresh = true;
+    p.load_again();
+    answer(&mut p, vec![worst], Vec::new());
+    assert_eq!(keys(&p)[..2], [Key::Alert(2), Key::Flag(1)]);
+    let ui = draw(&mut p, DEFAULT);
+    find(&ui, "Your AI flagged Field Notes, Dangerous");
+    find(&ui, "Chatter is not answering, Serious, Now, for 2 min");
+    find(&ui, "4 things wait for your decision");
+}
+
+#[test]
+fn a_decision_settles_in_its_place_and_can_be_undone() {
+    let shared = desk(true);
+    let mut p = told(&shared, vec![busy(&shared), crash(&shared)]);
+    press(&mut p, "It is normal:");
+    assert_eq!(decided(), [Choice::Alert(3, FlagState::Kept, None)]);
+    assert_eq!((keys(&p)[0], p.badge()), (Key::Alert(3), 1));
+    assert_eq!(p.grab, Some(row_id(Key::Alert(1))));
+    let words = "Cloud Drive keeps the processor busy: You will not be told again";
+    find(&draw(&mut p, DEFAULT), words);
+    // The answer of the database moves nothing.
+    let mut kept = busy(&shared);
+    (kept.state, kept.decided) = (FlagState::Kept, Some(unix_now()));
+    ENGINE.set(vec![kept.clone(), crash(&shared)]);
+    answer(&mut p, Vec::new(), Vec::new());
+    find(&draw(&mut p, DEFAULT), words);
+    press(&mut p, "Undo:");
+    assert_eq!(decided(), [Choice::Alert(3, FlagState::Waiting, None)]);
+    assert_eq!((p.open, p.badge()), (Some(Key::Alert(3)), 2));
+
+    // Once the user goes on, it stands among those decided.
+    press(&mut p, "It is normal:");
+    decided();
+    answer(&mut p, Vec::new(), Vec::new());
+    p.show(Some(Key::Alert(1)));
+    assert_eq!(keys(&p), [1, 3].map(Key::Alert));
+    let ui = draw(&mut p, DEFAULT);
+    assert!(!names(&ui).iter().any(|n| n.starts_with("Undo")));
+    find(&ui, "Decided, 1");
+}
+
+#[test]
+fn what_was_done_is_said_and_undone_only_where_it_can_be() {
+    let shared = desk(true);
+    for (act, words, undo) in [
+        (Act::End, "Ended", None),
+        (
+            Act::LowerPriority,
+            "Lower priority",
+            Some(Verb::Priority(None)),
+        ),
+    ] {
+        let mut p = told(&shared, vec![busy(&shared)]);
+        press(&mut p, &format!("{}:", alert::label(act, Cause::Cpu)));
+        let verb = alert::verb(act).unwrap();
+        let run = |verb| Cmd::ActFor {
+            key: Key::Alert(3),
+            app: DRIVE,
+            verb,
+            changed: false,
+        };
+        assert_eq!((p.commands(), decided()), (vec![run(verb)], vec![]));
+        // `Flow` has done it.
+        let rules = State {
+            prio: Some(Prio::BelowNormal),
+            ..State::default()
+        };
+        lock(&shared.rules).apps.insert(DRIVE, rules);
+        let mut done = busy(&shared);
+        (done.state, done.done, done.decided) = (FlagState::Acted, Some(act), Some(unix_now()));
+        news(&mut p, vec![done]);
+        assert_eq!((p.open, p.badge()), (None, 0));
+        let ui = draw(&mut p, DEFAULT);
+        find(&ui, "All is well.");
+        find(
+            &ui,
+            &format!("Cloud Drive keeps the processor busy: {words}"),
+        );
+        match undo {
+            Some(verb) => {
+                press(&mut p, "Undo:");
+                assert_eq!(p.commands(), [run(verb)]);
+            }
+            None => assert!(!names(&ui).iter().any(|n| n.starts_with("Undo"))),
+        }
+    }
+}
+
+#[test]
+fn every_cause_can_be_read_and_every_button_does_something() {
+    let shared = desk(true);
+    lock(&shared.live).procs.retain(|_, app| *app != EDITOR);
+    for cause in Cause::ALL {
+        for live in [false, true] {
+            let mut a = alert(
+                &shared,
+                1,
+                if cause == Cause::Crash { EDITOR } else { DRIVE },
+                cause,
+                60,
+            );
+            a.live = live;
+            let mut p = told(&shared, vec![a.clone()]);
+            let ui = draw(&mut p, DEFAULT);
+            let of = |w: &&Widget| (ALERT_BUTTONS..ALERT_ROWS).contains(&w.action);
+            let all: Vec<Widget> = ui.widgets.iter().filter(of).cloned().collect();
+            assert!(!all.is_empty(), "{cause:?}");
+            for w in all.iter().filter(|w| w.enabled) {
+                let mut p = told(&shared, vec![a.clone()]);
+                assert!(p.on_event(&Event::Action(w.action)));
+                assert_ne!(p.commands().len() + decided().len(), 0, "{w:?}");
+            }
+            let main = p.alert_card(&a);
+            let main = main.iter().filter_map(|part| match part {
+                Part::Buttons(all, _) => Some(all.iter().flatten().filter(|b| b.main).count()),
+                _ => None,
+            });
+            assert!(main.sum::<usize>() < 2, "{cause:?}: one is recommended");
+        }
+    }
+    // A late click reaches no other alert.
+    let mut p = told(&shared, vec![busy(&shared), crash(&shared)]);
+    let other = alert::button_id(1, On::Act(Act::Open));
+    assert!(!p.on_event(&Event::Action(other)));
+}
+
+#[test]
+fn what_is_over_or_runs_again_is_not_asked_about_in_vain() {
+    let shared = desk(true);
+    let mut p = told(&shared, vec![hangs(&shared)]);
+    let ui = draw(&mut p, DEFAULT);
+    find(&ui, "Wait:");
+    let mut over = hangs(&shared);
+    (over.live, over.level) = (false, Level::Look);
+    news(&mut p, vec![over]);
+    let ui = draw(&mut p, DEFAULT);
+    find(&ui, "Over since today");
+    assert!(!names(&ui).iter().any(|n| n.contains("Now")));
+    press(&mut p, "OK:");
+    assert_eq!(decided(), [Choice::Alert(2, FlagState::Acted, None)]);
+    assert_eq!(state_of(&p, 2), FlagState::Acted);
+
+    // The user has started it again already.
+    let mut p = told(&shared, vec![crash(&shared)]);
+    let ui = draw(&mut p, DEFAULT);
+    find(&ui, "It is running again.");
+    assert!(!names(&ui).iter().any(|n| n.starts_with("Open again")));
+    lock(&shared.live).procs.retain(|_, app| *app != EDITOR);
+    find(&draw(&mut p, DEFAULT), "Open again:");
+}
+
+#[test]
+fn a_page_that_is_not_seen_reads_nothing_and_still_counts() {
+    let shared = desk(true);
+    let mut p = told(&shared, vec![busy(&shared)]);
+    draw(&mut p, DEFAULT);
+    p.on_event(&Event::Tick);
+    p.on_event(&Event::Tick);
+    p.asked.clear();
+    shared.alerts_waiting.store(4, Relaxed);
+    shared.alerts_gen.fetch_add(1, Relaxed);
+    p.on_event(&Event::Tick);
+    assert_eq!((p.asked.len(), p.badge()), (0, 4));
+    // A client that asks is known to nobody but the page.
+    shared.flags_gen.fetch_add(1, Relaxed);
+    p.on_event(&Event::Tick);
+    assert_eq!(p.asked.len(), 1);
+}
+
+#[test]
+fn an_entry_is_opened_from_elsewhere_even_before_it_is_known() {
+    let shared = desk(true);
+    let mut p = told(&shared, vec![hangs(&shared), crash(&shared)]);
+    p.show_alert(Key::Alert(1));
+    assert_eq!(p.open, Some(Key::Alert(1)));
+    p.show_alert(Key::Alert(3));
+    draw(&mut p, DEFAULT);
+    ENGINE.set(vec![hangs(&shared), crash(&shared), busy(&shared)]);
+    answer(&mut p, Vec::new(), Vec::new());
+    assert_eq!(p.open, Some(Key::Alert(3)));
+}
+
+#[test]
+fn each_alert_is_told_once_and_the_worst_of_several() {
+    let shared = desk(true);
+    let dir = crate::recorder::test_dir("alerts-told");
+    let mut db = crate::db::open(&dir).unwrap().0.unwrap();
+    let mut said = |all: Vec<Alert>| {
+        ENGINE.set(all);
+        tell_new(&shared, &mut db).unwrap();
+        let new = take(&mut *lock(&shared.notices));
+        let said = new.into_iter().map(|n| match n {
+            Notice::Alert(a) => (a.id, a.more, a.act),
+            other => panic!("{other:?}"),
+        });
+        said.collect::<Vec<_>>()
+    };
+    let all = vec![crash(&shared), hangs(&shared)];
+    assert_eq!(said(all.clone()), [(2, 1, Some(Act::Later))]);
+    assert_eq!(said(all), []);
+    // What is over or decided is no news.
+    let mut over = busy(&shared);
+    over.live = false;
+    let mut done = disk(&shared);
+    done.state = FlagState::Kept;
+    assert_eq!(said(vec![over, done]), []);
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_calm_page_says_only_what_is_known() {
+    let now = 1_800_000_000;
+    let week = |since, crashes, hangs| {
+        let q = Quiet {
+            since,
+            crashes,
+            hangs,
+            ..Quiet::default()
+        };
+        foot::week(&q, now)
+    };
+    let long = Some(now - 30 * 86_400);
+    assert_eq!(week(long, 2, 1), "Last 7 days: 2 crashes, 1 app that hung");
+    assert_eq!(week(long, 0, 0), "Last 7 days: no crash, nothing hung");
+    assert_eq!(week(Some(now - 86_400), 1, 0), "So far: 1 crash");
+    assert_eq!(week(None, 0, 0), "So far: no crash, nothing hung");
+
+    let with = |state, last| {
+        let mut c = client(1, state);
+        c.last = last;
+        c
+    };
+    let says = |c: Client, on, trouble| foot::ai_line(&[c], on, trouble, now);
+    let looked = with(ClientState::Allowed, Some(now - 7200));
+    assert_eq!(
+        says(looked.clone(), true, false),
+        "Claude Desktop looked 2 hours ago"
+    );
+    assert_eq!(
+        says(looked.clone(), false, false),
+        "Your AI is switched off"
+    );
+    assert_eq!(
+        says(looked, true, true),
+        "Your AI cannot look at this PC now"
+    );
+    let new = with(ClientState::New, None);
+    assert_eq!(
+        says(new, true, false),
+        "Claude Desktop is set up, and has not looked yet"
+    );
+
+    // One card until there is an AI, then one line. Both lead to "Your AI".
+    let shared = desk(true);
+    let mut p = told(&shared, Vec::new());
+    let ui = draw(&mut p, DEFAULT);
+    find(&ui, "All is well.");
+    find(&ui, "Let your own AI look too.");
+    press(&mut p, "Set up your AI");
+    looks_after(&mut p, 7200);
+    let ui = draw(&mut p, DEFAULT);
+    assert!(!names(&ui).iter().any(|n| n.starts_with("Let your own AI")));
+    press(&mut p, "Your AI: Claude Desktop looked");
+    assert_eq!(p.commands(), [Cmd::Open(Panel::Ai), Cmd::Open(Panel::Ai)]);
+}
+
+#[test]
+fn the_keyboard_reaches_the_foot_of_a_long_page() {
+    let shared = desk(true);
+    let all = (1..40).map(|i| alert(&shared, i, DRIVE, Cause::Unsafe, i * 60));
+    let mut p = told(&shared, all.collect());
+    let ui = draw(&mut p, SMALLEST);
+    let last = find(&ui, "Set up your AI");
+    assert!(last.rect.h == 0.0 && last.focusable(), "{last:?}");
+    p.on_event(&Event::Focus(Some(YOUR_AI)));
+    let ui = draw(&mut p, SMALLEST);
+    assert!(find(&ui, "Set up your AI").rect.h > 20.0);
+}
+
+/// The history answers with three hours of values.
+fn values(p: &mut Notifications, of: impl Fn(i64) -> f64) {
+    let picture = |a: &&(u64, u64, Ask)| a.2 == Ask::Picture;
+    let (id, turn, _) = *p
+        .asked
+        .iter()
+        .find(picture)
+        .expect("no picture was asked for");
+    let Some(Key::Alert(alert)) = p.open else {
+        panic!("no alert is open");
+    };
+    let from = unix_now() - 96 * 120;
+    let pts = (0..96).map(|i| Pt {
+        t: from + i * 120,
+        avg: of(i),
+        peak: of(i),
+        n: 120,
+    });
+    p.to.send(Got::Picture(turn, alert, pts.collect())).unwrap();
+    assert!(p.on_reply(id, Reply::Done));
+}
+
+const MAIL: u32 = 5;
+const EDITOR: u32 = 2;
+const DRIVE: u32 = 10;
+
+fn crash(shared: &Shared) -> Alert {
+    let mut a = alert(shared, 1, EDITOR, Cause::Crash, 480);
+    (a.count, a.first, a.event) = (3, a.last - 4 * HOUR, Some(7));
+    a.facts = vec![("Fault in".into(), "render.dll".into())];
+    a
+}
+
+fn hangs(shared: &Shared) -> Alert {
+    let mut a = alert(shared, 2, MAIL, Cause::NotResponding, 0);
+    (a.live, a.level, a.first) = (true, Level::Dangerous, unix_now() - 140);
+    a
+}
+
+fn busy(shared: &Shared) -> Alert {
+    let mut a = alert(shared, 3, DRIVE, Cause::Cpu, 0);
+    (a.live, a.first) = (true, unix_now() - 26 * 60);
+    (a.value, a.usual) = (Some(3810), Some(420));
+    a.facts = vec![("Runs since".into(), "Yesterday, 21:04".into())];
+    a
+}
+
+fn disk(shared: &Shared) -> Alert {
+    let mut a = alert(shared, 4, 0, Cause::DiskHealth, 3 * HOUR);
+    (a.app, a.path, a.level) = (None, None, Level::Dangerous);
+    a.name = "Disk 1, Samsung SSD 970".into();
+    a.facts = vec![
+        ("Spare space left".into(), "4%".into()),
+        ("In use for".into(), "6 years".into()),
+    ];
+    a
+}
+
+fn older(shared: &Shared) -> Vec<Alert> {
+    let mut all = vec![
+        alert(shared, 20, NOTES, Cause::Unsafe, 26 * HOUR),
+        alert(shared, 21, BROWSER, Cause::Memory, 50 * HOUR),
+        alert(shared, 22, EDITOR, Cause::Crash, 80 * HOUR),
+        alert(shared, 23, 0, Cause::Restarted, 130 * HOUR),
+    ];
+    let done = [
+        (FlagState::Acted, Some(Act::Disable)),
+        (FlagState::Acted, Some(Act::Restart)),
+        (FlagState::Acted, Some(Act::Open)),
+        (FlagState::Acted, None),
+    ];
+    for (a, (state, done)) in all.iter_mut().zip(done) {
+        (a.state, a.done, a.decided) = (state, done, Some(a.last + 600));
+    }
+    (all[3].app, all[3].path) = (None, None);
+    all
+}
+
+fn usual(i: i64) -> f64 {
+    let wave = (i * 7919 % 41) as f64;
+    match i {
+        ..80 => 180.0 + wave * 5.0,
+        i => (3500.0_f64).min((i - 79) as f64 * 900.0) + wave * 12.0,
+    }
+}
+
+fn looks_after(p: &mut Notifications, secs: i64) {
+    let mut c = client(1, ClientState::Allowed);
+    c.last = Some(unix_now() - secs);
+    p.ais = vec![c];
+    lock(&p.shared.settings).insert("ai_on".into(), "1".into());
+}
+
+#[test]
+#[ignore = "writes pictures to the temp folder"]
+fn alerts_visual() {
+    let shared = desk(true);
+    let shot = |name: &str, p: &mut Notifications, size, zoom| {
+        for (theme, t) in gallery::themes() {
+            let name = format!("alerts-{name}-{theme}");
+            frame(&name, Page::Notifications, p, None, size, zoom, &t);
+        }
+    };
+    let mut p = told(&shared, Vec::new());
+    shot("empty", &mut p, DEFAULT, 100);
+    shot("empty-small", &mut p, SMALLEST, 150);
+    p.quiet = Quiet::default();
+    shot("new", &mut p, DEFAULT, 100);
+
+    // The editor does not run any more.
+    lock(&shared.live).procs.retain(|_, app| *app != EDITOR);
+    let mut p = told(&shared, [vec![crash(&shared)], older(&shared)].concat());
+    shot("crash", &mut p, DEFAULT, 100);
+    shot("crash-small", &mut p, SMALLEST, 100);
+    shot("crash-150", &mut p, DEFAULT, 150);
+
+    let mut p = told(&shared, vec![busy(&shared)]);
+    values(&mut p, usual);
+    looks_after(&mut p, 2 * HOUR);
+    shot("odd", &mut p, DEFAULT, 100);
+    shot("odd-small", &mut p, SMALLEST, 150);
+
+    let several = || {
+        let mut aside = alert(&shared, 9, 0, Cause::DiskFull, 30 * HOUR);
+        (aside.app, aside.path, aside.state) = (None, None, FlagState::Later);
+        aside.name = "D: Data".into();
+        let mut over = alert(&shared, 8, BROWSER, Cause::NotResponding, 2 * HOUR);
+        over.level = Level::Look;
+        let mut all = vec![hangs(&shared), disk(&shared), crash(&shared), busy(&shared)];
+        all.extend([over, aside]);
+        all.extend(older(&shared));
+        all
+    };
+    let mut p = told(&shared, several());
+    p.all.push(Entry::Flag(suspicious(&shared)));
+    p.arrange(&[]);
+    looks_after(&mut p, 9 * 60);
+    shot("several", &mut p, DEFAULT, 100);
+    shot("several-small", &mut p, SMALLEST, 100);
+    shot("several-150", &mut p, DEFAULT, 150);
+    p.show(Some(Key::Alert(4)));
+    shot("disk", &mut p, DEFAULT, 100);
+    p.show(Some(Key::Alert(8)));
+    shot("over", &mut p, DEFAULT, 100);
+    p.show(None);
+    shot("closed", &mut p, DEFAULT, 100);
+
+    // The last one was just decided.
+    let mut p = told(&shared, [vec![busy(&shared)], older(&shared)].concat());
+    press(&mut p, "It is normal:");
+    looks_after(&mut p, 2 * HOUR);
+    decided();
+    shot("decided", &mut p, DEFAULT, 100);
+    p.show(Some(Key::Alert(20)));
+    shot("decided-open", &mut p, DEFAULT, 100);
+
+    let mut hot = alert(&shared, 5, EDITOR, Cause::Hot, 0);
+    (hot.live, hot.level, hot.first) = (true, Level::Dangerous, unix_now() - 400);
+    (hot.value, hot.usual) = (Some(970), Some(900));
+    let mut p = told(&shared, vec![hot]);
+    values(&mut p, |i| 480.0 + i as f64 * 5.1 + (i * 7919 % 23) as f64);
+    shot("hot", &mut p, DEFAULT, 100);
+    let mut p = told(&shared, several());
+    let t = crate::ui::events::tests::contrast();
+    let front = Front {
+        hot: Some(alert::button_id(2, On::Act(Act::End))),
+        ..Front::default()
+    };
+    let page = Page::Notifications;
+    frame_with(
+        "alerts-contrast",
+        page,
         &mut p,
         None,
         DEFAULT,

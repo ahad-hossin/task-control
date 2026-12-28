@@ -128,24 +128,6 @@ impl Run {
         self.look();
     }
 
-    /// Processes with the rights of the desktop user, best first.
-    fn donors(&self) -> Vec<u32> {
-        let path = format!(r"{}\System32\sihost.exe", windows_dir());
-        let live: Vec<(u32, u32)> = {
-            let live = lock(&self.shared.live);
-            live.procs.iter().map(|(k, app)| (k.pid, *app)).collect()
-        };
-        let apps = lock(&self.shared.apps);
-        let sihost = live.into_iter().filter(|(_, app)| {
-            let meta = apps.meta(*app);
-            meta.is_some_and(|m| m.path.eq_ignore_ascii_case(&path))
-        });
-        launch::shell_pid()
-            .into_iter()
-            .chain(sihost.map(|p| p.0))
-            .collect()
-    }
-
     fn run(&mut self) {
         if self.starting.is_some() || self.text.text.trim().is_empty() {
             return;
@@ -159,9 +141,27 @@ impl Run {
             return;
         };
         self.note = None;
-        let (start, admin, donors) = (self.start, self.admin, self.donors());
+        let (start, admin, donors) = (self.start, self.admin, donors(&self.shared));
         self.starting = Some(self.work(move || start(&found, admin, &donors).map(|r| r.1)));
     }
+}
+
+/// Processes with the rights of the desktop user, best first.
+pub(super) fn donors(shared: &Shared) -> Vec<u32> {
+    let path = format!(r"{}\System32\sihost.exe", windows_dir());
+    let live: Vec<(u32, u32)> = {
+        let live = lock(&shared.live);
+        live.procs.iter().map(|(k, app)| (k.pid, *app)).collect()
+    };
+    let apps = lock(&shared.apps);
+    let sihost = live.into_iter().filter(|(_, app)| {
+        let meta = apps.meta(*app);
+        meta.is_some_and(|m| m.path.eq_ignore_ascii_case(&path))
+    });
+    launch::shell_pid()
+        .into_iter()
+        .chain(sihost.map(|p| p.0))
+        .collect()
 }
 
 /// The arguments the program gets.

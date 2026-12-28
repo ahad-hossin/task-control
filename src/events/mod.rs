@@ -12,6 +12,7 @@ pub mod winlog;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
+use crate::alerts;
 use crate::recorder::{Reply, Shared};
 
 pub use store::{Mark, Stored};
@@ -323,6 +324,7 @@ fn send(shared: &Arc<Shared>, ev: Event, again: bool) {
         let res = store::put(conn, std::slice::from_ref(&ev));
         if res.is_ok() {
             store::refresh(&to, conn)?;
+            alerts::on_events(&to, conn, std::slice::from_ref(&ev));
         } else if again {
             // A damaged file is replaced after this job, and a busy one may be free by then.
             send(&to, ev, false);

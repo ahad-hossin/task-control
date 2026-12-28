@@ -36,6 +36,7 @@ use crate::ui::dialog::{self, Dialog};
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::kit::{self, edge, faded, font, rect, Look};
 use crate::ui::motion::{self, Animated};
+use crate::ui::notifications::Key;
 use crate::ui::screens::{self, owner, Cmd, Page, Panel, Screen, TitleIcon};
 use crate::ui::scroll::Scroll;
 use crate::ui::theme::{self, Accent, Color, Mode, Theme};
@@ -119,6 +120,7 @@ const DISMISS: u32 = WINDOW_IDS + 6;
 const STRIP: u32 = WINDOW_IDS + 7;
 const STRIP_SHOW: u32 = WINDOW_IDS + 8;
 const STRIP_CLOSE: u32 = WINDOW_IDS + 9;
+const STRIP_ACT: u32 = WINDOW_IDS + 10;
 /// First line of the About card.
 const CARD: u32 = WINDOW_IDS + 0x20;
 // Actions of the menu of Settings, for the settings panel too.
@@ -337,7 +339,7 @@ pub struct Window {
     /// The panel is scrolled to the widget with the focus.
     reveal: bool,
     /// What the strip over the page says, until it is closed or Notifications is opened.
-    strip: Option<String>,
+    strip: Option<notifications::Strip>,
     /// Numbers in the navigation bar, as last drawn.
     badges: [u32; 5],
     /// Made by the first paint, and again after it was lost.
@@ -686,7 +688,17 @@ impl Window {
             MAX => self.command(SC_MAXIMIZE),
             CLOSE => self.command(SC_CLOSE),
             DISMISS => self.dismiss(),
-            STRIP_SHOW => self.go(Page::Notifications),
+            STRIP_SHOW => {
+                let key = self.strip.as_ref().and_then(|s| s.key);
+                self.command_of_screen(key.map_or(Cmd::Go(Page::Notifications), Cmd::Alert));
+            }
+            STRIP_ACT => {
+                let strip = self.strip.as_ref();
+                let act = strip.and_then(|s| Some((s.key?, s.act?)));
+                if let Some((key, (_, app, verb))) = act {
+                    self.flow.act_for(key, app, verb, false);
+                }
+            }
             STRIP_CLOSE => {
                 self.strip = None;
                 self.restore = true;
@@ -833,11 +845,17 @@ impl Window {
             }
             Cmd::Act(app, verb) => self.flow.act(app, verb),
             Cmd::ActFor {
-                flag,
+                key,
                 app,
                 verb,
                 changed,
-            } => self.flow.act_for(flag, app, verb, changed),
+            } => self.flow.act_for(key, app, verb, changed),
+            Cmd::Alert(key) => {
+                self.go(Page::Notifications);
+                if self.page == Page::Notifications {
+                    self.screen.show_alert(key);
+                }
+            }
             Cmd::Find(about, name) => {
                 self.go(Page::System);
                 if self.page == Page::System {
@@ -881,7 +899,7 @@ impl Window {
             self.shared.flags_gen.fetch_add(1, Relaxed);
         }
         if self.page != Page::Notifications {
-            self.strip = notifications::strip_text(notice);
+            self.strip = notifications::strip(notice);
         }
         self.dirty = true;
     }
@@ -1012,7 +1030,10 @@ impl Window {
             Some((_, screen)) => screen.badge(),
             // Counted without the page, so that it need not be made for that.
             None if page == Page::Events => events::unread(&self.shared),
-            None if page == Page::Notifications => self.shared.flags_waiting.load(Relaxed),
+            None if page == Page::Notifications => {
+                let s = &self.shared;
+                s.flags_waiting.load(Relaxed) + s.alerts_waiting.load(Relaxed)
+            }
             None => 0,
         }
     }
@@ -1446,13 +1467,15 @@ impl Window {
     /// Over the lower edge of the page `r`, behind every menu and question.
     fn draw_strip(&mut self, g: &mut Gfx, r: Rect, t: &Theme) {
         self.ui.strip.clear();
-        let Some(text) = &self.strip else { return };
+        let Some(strip) = &self.strip else { return };
+        let (text, act) = (&strip.text, strip.act.map(|a| a.0));
         self.ui.strip.clone_from(text);
         let show_w = kit::button_width(g, "Show");
+        let act_w = act.map_or(0.0, |label| kit::button_width(g, label) + 8.0);
         let text_w = g.text_width(text, font(14, 500)).ceil() + 1.0;
         // Beside a panel in a small window there is no room for the words.
         let most = r.w - 32.0;
-        let fixed = 16.0 + 28.0 + 12.0 + show_w + 8.0 + 28.0 + 10.0;
+        let fixed = 16.0 + 28.0 + 12.0 + act_w + show_w + 8.0 + 28.0 + 10.0;
         let words = text_w.min(most - fixed);
         let (icon, words) = if words < 80.0 {
             (0.0, 0.0)
@@ -1473,6 +1496,10 @@ impl Window {
             .add(Widget::new(STRIP, Role::Text, at, text.clone()));
         let close = rect(x + w - 38.0, at.y + 10.0, 28.0, 28.0);
         let show = rect(close.x - 8.0 - show_w, at.y + 10.0, show_w, 28.0);
+        if let Some(label) = act {
+            let at = rect(show.x - act_w, show.y, act_w - 8.0, 28.0);
+            kit::button(g, &mut self.ui, STRIP_ACT, at, label, Look::Main, true, t);
+        }
         kit::button(
             g,
             &mut self.ui,
@@ -2062,6 +2089,14 @@ impl Window {
             WM_TICK => {
                 self.count_notifications();
                 self.send_all(&Event::Tick);
+                // It answers again, or was decided elsewhere: the strip would ask in vain.
+                let alert = |s: &notifications::Strip| matches!(s.key, Some(Key::Alert(_)));
+                if self.strip.as_ref().is_some_and(alert)
+                    && self.shared.alerts_waiting.load(Relaxed) == 0
+                {
+                    self.strip = None;
+                    self.dirty = true;
+                }
                 self.dirty |= self.badges != Page::ALL.map(|p| self.badge(p));
                 if let Some(gfx) = &mut self.gfx {
                     gfx.tick();
@@ -3275,7 +3310,7 @@ mod tests {
         let mut texts = |win: &mut Window, size: (f32, f32)| {
             win.frame(&mut g, size, false);
             assert!(!g.end());
-            let on = |w: &&Widget| (STRIP..=STRIP_CLOSE).contains(&w.id);
+            let on = |w: &&Widget| (STRIP..=STRIP_ACT).contains(&w.id);
             let all: Vec<Widget> = win.ui.widgets.iter().filter(on).cloned().collect();
             for w in &all {
                 let r = w.rect;
@@ -3307,6 +3342,33 @@ mod tests {
         // There it needs no strip.
         win.tell(&Notice::Flags(1));
         assert!(texts(&mut win, DEFAULT).is_empty());
+
+        // An alert of our own has what is recommended right there.
+        win.go(Page::Monitor);
+        let mut new = crate::recorder::NewAlert {
+            id: 4,
+            cause: crate::alerts::Cause::Cpu,
+            title: "Cloud Drive uses far more processor than usual".into(),
+            text: String::new(),
+            app: Some(1),
+            act: Some(crate::alerts::Act::End),
+            more: 0,
+        };
+        win.shared.alerts_waiting.store(1, Relaxed);
+        for size in [DEFAULT, MINIMUM] {
+            win.tell(&Notice::Alert(Box::new(new.clone())));
+            let all = texts(&mut win, size);
+            assert_eq!(all[1..], ["End", "Show in Alerts", "Close"], "{all:?}");
+        }
+        assert_eq!(win.badge(Page::Notifications), 1);
+        win.activate(STRIP_ACT);
+        // This app is not known here, so it is refused instead of asked about.
+        let said = win.flow.commands();
+        assert!(matches!(&said[..], [Cmd::Ask(_)]), "{said:?}");
+        // What cannot be done from here is only shown.
+        new.act = Some(crate::alerts::Act::Later);
+        win.tell(&Notice::Alert(Box::new(new)));
+        assert_eq!(texts(&mut win, DEFAULT)[1..], ["Show in Alerts", "Close"]);
     }
 
     #[test]
@@ -4056,6 +4118,19 @@ mod tests {
                     w.make.ready = Page::ALL.to_vec();
                     w.shared.flags_waiting.store(2, Relaxed);
                     w.tell(&Notice::Flags(2));
+                });
+                picture(&format!("{m}-{name}-alert"), size, 100, mode, |w| {
+                    w.make.ready = Page::ALL.to_vec();
+                    w.shared.alerts_waiting.store(1, Relaxed);
+                    w.tell(&Notice::Alert(Box::new(crate::recorder::NewAlert {
+                        id: 1,
+                        cause: crate::alerts::Cause::Crash,
+                        title: "Video Editor crashed 3 times today".into(),
+                        text: String::new(),
+                        app: Some(1),
+                        act: Some(crate::alerts::Act::Open),
+                        more: 0,
+                    })));
                 });
             }
         }

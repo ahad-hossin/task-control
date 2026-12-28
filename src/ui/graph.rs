@@ -54,6 +54,8 @@ pub struct Scale {
     pub top: f64,
     /// Value drawn at half height.
     pub mid: Option<f64>,
+    /// What 100% is, for a share that is told as a size: the installed memory in KB.
+    pub kb: Option<u64>,
 }
 
 impl Scale {
@@ -180,6 +182,36 @@ fn nice_bytes(v: f64) -> f64 {
     nice(v, 1024.0, 1024.0, &MULTS)
 }
 
+/// The scale of the memory in use, where `kb` are installed: the values are shares, but the top is
+/// a round number of GB, or all of it.
+pub fn scale_memory(pts: &[Pt], kb: Option<u64>) -> Scale {
+    let plain = scale(pts, Measure::Mem);
+    let Some(all) = kb.filter(|kb| *kb > 0) else {
+        return plain;
+    };
+    let gb = all as f64 / f64::from(1 << 20);
+    let peak = peak(pts) / 10_000.0 * gb;
+    // 1, 1.5, 2, 3, 4, 6, 8, 12, 16 and so on.
+    let top = nice(peak, 1.0, 2.0, &[1.0, 1.5]);
+    let top = if top < gb * 0.95 {
+        top / gb * 10_000.0
+    } else {
+        10_000.0
+    };
+    Scale { top, kb, ..plain }
+}
+
+/// The highest value on a graph of `pts`.
+fn peak(pts: &[Pt]) -> f64 {
+    let known = pts.iter().filter(|p| p.n > 0).map(|p| p.avg.max(p.peak));
+    known.filter(|v| v.is_finite()).fold(0.0, f64::max)
+}
+
+/// The size that is `share`, in 0.01%, of `kb`.
+pub fn size_text(share: f64, kb: u64) -> String {
+    fmt::bytes((share.max(0.0) / 10_000.0 * kb as f64 * 1024.0).round() as u64)
+}
+
 /// Scale for the visible points.
 ///
 /// CPU, memory and GPU are in 0.01% and get the smallest of 10, 20, 30, 50, 65, 80 and 100%
@@ -198,6 +230,7 @@ pub fn scale(pts: &[Pt], measure: Measure) -> Scale {
     let peak = values.last().copied().unwrap_or(0.0);
     match measure {
         Measure::Cpu | Measure::Mem | Measure::Gpu => Scale {
+            kb: None,
             top: PCT_TOPS
                 .into_iter()
                 .find(|top| *top >= peak)
@@ -205,6 +238,7 @@ pub fn scale(pts: &[Pt], measure: Measure) -> Scale {
             mid: None,
         },
         Measure::Temp => Scale {
+            kb: None,
             top: TEMP_TOPS
                 .into_iter()
                 .find(|top| *top >= peak)
@@ -212,6 +246,7 @@ pub fn scale(pts: &[Pt], measure: Measure) -> Scale {
             mid: None,
         },
         Measure::Procs | Measure::Power => Scale {
+            kb: None,
             top: nice(peak, 10.0, 10.0, &[1.0, 2.0, 5.0]),
             mid: None,
         },
@@ -222,7 +257,7 @@ pub fn scale(pts: &[Pt], measure: Measure) -> Scale {
             let mid = (p95 > 0.0 && top > 4.0 * p95)
                 .then(|| nice_bytes(p95))
                 .filter(|mid| *mid < top);
-            Scale { top, mid }
+            Scale { kb: None, top, mid }
         }
     }
 }
@@ -267,7 +302,11 @@ fn is_mini(r: Rect) -> bool {
 /// The part of `r` that `draw` plots in: `r` without the label column and the padding.
 /// A mini graph has neither.
 pub fn plot_rect(r: Rect) -> Rect {
-    if is_mini(r) {
+    plot_in(r, is_mini(r))
+}
+
+fn plot_in(r: Rect, mini: bool) -> Rect {
+    if mini {
         Rect {
             x: r.x + 1.0,
             y: r.y + 1.0,
@@ -492,7 +531,23 @@ pub fn draw_heat(
     draw_in(g, r, pts, scale, Measure::Temp, step, &hues, theme);
 }
 
-/// `hues` are the colors of the plot from its top (position 0) to its bottom (position 1).
+/// Line and fill only, edge to edge, whatever the size of `r`. Temperatures have a `critical`.
+pub fn draw_small(
+    g: &mut Gfx,
+    r: Rect,
+    pts: &[Pt],
+    scale: &Scale,
+    critical: Option<f64>,
+    step: i64,
+    theme: &Theme,
+) {
+    let (measure, hues) = match critical {
+        Some(c) => (Measure::Temp, heat_hues(0.0, scale.top, c, theme)),
+        None => (Measure::Cpu, hues(scale, false, theme.accent, theme.accent)),
+    };
+    draw_as(g, r, true, pts, scale, measure, step, &hues, theme);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_in(
     g: &mut Gfx,
@@ -504,12 +559,27 @@ fn draw_in(
     hues: &[(f32, Color)],
     theme: &Theme,
 ) {
+    draw_as(g, r, is_mini(r), pts, scale, measure, step, hues, theme);
+}
+
+/// `hues` are the colors of the plot from its top (position 0) to its bottom (position 1).
+#[allow(clippy::too_many_arguments)]
+fn draw_as(
+    g: &mut Gfx,
+    r: Rect,
+    mini: bool,
+    pts: &[Pt],
+    scale: &Scale,
+    measure: Measure,
+    step: i64,
+    hues: &[(f32, Color)],
+    theme: &Theme,
+) {
     let usable = [r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) && r.w > 0.0 && r.h > 0.0;
     if !usable {
         return;
     }
-    let mini = is_mini(r);
-    let plot = plot_rect(r);
+    let plot = plot_in(r, mini);
     let axis = Axis::of(pts, step, plot.w).unwrap_or(Axis::plain((0, 1), plot.w));
     let mut merged;
     let mut pts = pts;
@@ -539,7 +609,12 @@ fn draw_in(
                 w: GUTTER - 8.0,
                 h: 2.0 * PAD,
             };
-            g.text(&label(measure, v), at, font, gray, Align::Right);
+            let text = match scale.kb {
+                Some(_) if v <= 0.0 => "0 GB".into(),
+                Some(kb) => size_text(v, kb),
+                None => label(measure, v),
+            };
+            g.text(&text, at, font, gray, Align::Right);
             y
         };
         level(g, scale.top);
@@ -798,6 +873,27 @@ pub(crate) mod tests {
     // The plan's six tests.
 
     #[test]
+    fn memory_is_told_as_a_size_with_round_tops() {
+        const GB: u64 = 1 << 20; // in KB
+        let top = |share: f64, kb: u64| {
+            let s = scale_memory(&[pt(0, share)], Some(kb));
+            assert!(s.top >= share && s.top <= 10_000.0, "{s:?}");
+            size_text(s.top, kb)
+        };
+        // 14 of 32 GB, and nearly nothing, more than half and nearly all of it.
+        assert_eq!(top(4330.0, 32 * GB), "16 GB");
+        assert_eq!(top(100.0, 32 * GB), "1.0 GB");
+        assert_eq!(top(5100.0, 32 * GB), "24 GB");
+        assert_eq!(top(9900.0, 32 * GB), "32 GB");
+        // What Windows can use is a little less than what is built in.
+        assert_eq!(top(9900.0, 33_300_000), "32 GB");
+        assert_eq!(size_text(4330.0, 32 * GB), "14 GB");
+        // Nobody knows how much there is: a share, as before.
+        let s = scale_memory(&[pt(0, 4330.0)], None);
+        assert_eq!((s, s.kb), (scale(&[pt(0, 4330.0)], Measure::Mem), None));
+    }
+
+    #[test]
     fn downsample_merges_by_bucket() {
         let mut pts: Vec<Pt> = (0..10).map(|i| pt(i, (i + 1) as f64)).collect();
         pts[3].peak = 99.0;
@@ -895,26 +991,32 @@ pub(crate) mod tests {
     fn scale_height_is_always_a_fraction() {
         let scales = [
             Scale {
+                kb: None,
                 top: 100.0,
                 mid: None,
             },
             Scale {
+                kb: None,
                 top: 100.0,
                 mid: Some(10.0),
             },
             Scale {
+                kb: None,
                 top: 0.0,
                 mid: None,
             },
             Scale {
+                kb: None,
                 top: f64::NAN,
                 mid: Some(f64::NAN),
             },
             Scale {
+                kb: None,
                 top: -5.0,
                 mid: Some(7.0),
             },
             Scale {
+                kb: None,
                 top: f64::INFINITY,
                 mid: Some(0.0),
             },
@@ -973,6 +1075,7 @@ pub(crate) mod tests {
         h: 200.0,
     };
     const PCT: Scale = Scale {
+        kb: None,
         top: 10000.0,
         mid: None,
     };
@@ -1045,14 +1148,17 @@ pub(crate) mod tests {
         let scales = [
             PCT,
             Scale {
+                kb: None,
                 top: 0.0,
                 mid: None,
             },
             Scale {
+                kb: None,
                 top: f64::NAN,
                 mid: Some(f64::INFINITY),
             },
             Scale {
+                kb: None,
                 top: 20.0 * MB,
                 mid: Some(100.0 * KB),
             },
@@ -1220,6 +1326,7 @@ pub(crate) mod tests {
         assert_eq!(full[2], (1.0, accent));
         // A scale that tops out at 80% reaches half way to red at its top, at 60% as before.
         let s80 = Scale {
+            kb: None,
             top: 8000.0,
             mid: None,
         };
@@ -1228,13 +1335,23 @@ pub(crate) mod tests {
         assert!((part[1].0 - 0.25).abs() < 1e-6);
         // Below 60% there is no red, and never for measures without a fixed range.
         let s50 = Scale {
+            kb: None,
             top: 5000.0,
             mid: None,
         };
         assert!(hues(&s50, true, accent, red).iter().all(|s| s.1 == accent));
         assert!(hues(&PCT, false, accent, red).iter().all(|s| s.1 == accent));
         for top in [f64::NAN, f64::INFINITY, -1.0, 0.0] {
-            let odd = hues(&Scale { top, mid: None }, true, accent, red);
+            let odd = hues(
+                &Scale {
+                    kb: None,
+                    top,
+                    mid: None,
+                },
+                true,
+                accent,
+                red,
+            );
             assert!(odd.iter().all(|s| (0.0..=1.0).contains(&s.0)), "{top}");
             assert!(odd.windows(2).all(|w| w[0].0 <= w[1].0), "{top}");
         }
@@ -1727,10 +1844,12 @@ pub(crate) mod tests {
         let scales = [
             PCT,
             Scale {
+                kb: None,
                 top: f64::NAN,
                 mid: Some(-1.0),
             },
             Scale {
+                kb: None,
                 top: 0.0,
                 mid: None,
             },

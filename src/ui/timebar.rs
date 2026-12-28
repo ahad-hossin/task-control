@@ -43,7 +43,7 @@ use crate::ui::graph::{self, Pt};
 use crate::ui::kit::{self, edge, faded, font, rect, Look};
 use crate::ui::list::own;
 use crate::ui::monitor::{
-    value, value_text, Monitor, Part, View, CONTROL_H, GRAPH, LIVE, TIMEBAR_IDS,
+    total_text, value, value_text, Monitor, Part, View, CONTROL_H, GRAPH, LIVE, TIMEBAR_IDS,
 };
 use crate::ui::parts;
 use crate::ui::theme::{Color, Theme};
@@ -715,7 +715,7 @@ fn point(m: &Monitor, t: i64) -> Option<&Pt> {
 /// be of another measure.
 fn point_text(m: &Monitor, t: i64) -> Option<String> {
     let p = point(m, t).filter(|_| !m.timebar.waiting())?;
-    Some(value_text(m.view.measure, p.avg.round() as u64))
+    Some(total_text(m.view.measure, p.avg.round() as u64, &m.sys))
 }
 
 fn hover_at(m: &Monitor, x: f32) -> Option<Hover> {
@@ -1627,7 +1627,7 @@ fn draw_slider(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
     // It has no room for the peaks, so its height is that of the averages.
     let flat = |p: &Pt| Pt { peak: p.avg, ..*p };
     let pts: Vec<Pt> = pts.iter().map(flat).collect();
-    let scale = graph::scale(&pts, measure);
+    let scale = m.scale(&pts, measure);
     let at = rect(track.x, track.y + 6.0, track.w, track.h - 9.0);
     // Paler than the graph itself, so that the frame stands out.
     let pale = Theme {
@@ -1896,7 +1896,7 @@ fn tip(m: &Monitor, row: &Row, apps: &[Entry]) -> Tip {
         names.meta(id).map_or(none.into(), |a| a.name.clone())
     };
     Tip {
-        total: total.map(|v| value_text(measure, v)),
+        total: total.map(|v| total_text(measure, v, &row.sys)),
         none: used.is_empty().then_some(if total == Some(0) {
             "No app used it"
         } else {

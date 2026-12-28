@@ -1096,7 +1096,11 @@ pub fn draw_line(m: &mut Monitor, g: &mut Gfx, ui: &mut Ui, t: &Theme) -> Option
                 })
                 .collect();
             let top = (high - floor) * 1.2;
-            let scale = graph::Scale { top, mid: None };
+            let scale = graph::Scale {
+                top,
+                mid: None,
+                kb: None,
+            };
             graph::draw(g, area, &lowered, &scale, Measure::Procs, 1, t);
         }
         x += graph;

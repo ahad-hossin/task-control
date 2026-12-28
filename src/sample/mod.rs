@@ -29,6 +29,7 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, THREAD_PRIORITY_HIGHEST,
 };
 
+use crate::alerts;
 use crate::control;
 use crate::etw::{self, Source};
 use crate::events::slow::Slow;
@@ -851,6 +852,7 @@ struct Sampler {
     /// The app of each process while paused; the engine's own list stands still then.
     idle: HashMap<ProcKey, u32>,
     slow: Slow,
+    alerts: alerts::Watch,
     /// Processes first seen in this tick, with their paths, and then with their apps.
     fresh: Vec<(ProcKey, String)>,
     started: Vec<(ProcKey, u32)>,
@@ -891,6 +893,7 @@ impl Sampler {
             watch: control::Watch::default(),
             idle: HashMap::new(),
             slow: Slow::default(),
+            alerts: alerts::Watch::default(),
             fresh: Vec::new(),
             started: Vec::new(),
             running: HashSet::new(),
@@ -926,7 +929,7 @@ impl Sampler {
             }
             match cmd {
                 Some(SamplerCmd::Stop) => break,
-                Some(SamplerCmd::Suspend) => {}
+                Some(SamplerCmd::Suspend) => self.alerts.rest(&self.shared),
                 Some(SamplerCmd::Resume | SamplerCmd::Unpause) => {
                     (reset, next) = (true, Instant::now());
                 }
@@ -935,6 +938,7 @@ impl Sampler {
                     self.net = Trace::new(Some("net")); // ends the trace session
                     self.by_dev.stop();
                     self.idle = self.engine.procs.clone();
+                    self.alerts.rest(&self.shared);
                 }
                 None => {
                     match stand.paused {
@@ -1067,6 +1071,19 @@ impl Sampler {
         }
         if let Some(row) = &row {
             self.slow.tick(&self.shared, row.t, &row.sys, &row.dev, cur);
+            self.alerts.tick(
+                &self.shared,
+                &alerts::Now {
+                    t: row.t,
+                    cores: self.engine.cores,
+                    sys: &row.sys,
+                    dev: &row.dev,
+                    cur,
+                    apps: &self.engine.procs,
+                    procs: &self.engine.proc_now,
+                    net: net.is_some(),
+                },
+            );
         }
 
         if self.engine.exited {

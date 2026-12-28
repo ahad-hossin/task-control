@@ -34,6 +34,7 @@ use crate::ui::fmt;
 use crate::ui::gfx::{Align, Gfx, Rect};
 use crate::ui::kit::{self, edge, faded, font, rect, Look};
 use crate::ui::list::{draw_marks, state_marks};
+use crate::ui::notifications::{self, Key};
 use crate::ui::parts::{self, NAME, SMALL, TEXT};
 use crate::ui::procs::{self, Proc, Procs, DUMP_H, FEW, LINE_H};
 use crate::ui::screens::{Cmd, Screen, Title, TitleIcon};
@@ -51,6 +52,8 @@ const BLOCK: u32 = KILL + 2;
 const MORE: u32 = KILL + 3;
 const FOLDER: u32 = KILL + 4;
 pub const SEE_ALL: u32 = KILL + 5;
+/// Leads to what waits in Alerts about this app.
+const ALERT: u32 = KILL + 6;
 /// Plus the `RuleKind`.
 const REMOVE: u32 = KILL + 0x10;
 const AGAIN: u32 = KILL + 0x20;
@@ -83,6 +86,8 @@ struct Stored {
     country: String,
     sha256: String,
     mtime: Option<i64>,
+    /// What waits in Alerts about it, and what that says.
+    alert: Option<(Key, String)>,
 }
 
 fn stored(db: &mut Db, app: u32) -> rusqlite::Result<Stored> {
@@ -101,9 +106,13 @@ fn stored(db: &mut Db, app: u32) -> rusqlite::Result<Stored> {
                 .collect(),
             // 0 is stored for a file that could not be read.
             mtime: r.get::<_, Option<i64>>(3).ok().flatten().filter(|t| *t > 0),
+            alert: None,
         })
     });
-    Ok(row.optional()?.unwrap_or_default())
+    Ok(Stored {
+        alert: notifications::about_app(db, app).unwrap_or_default(),
+        ..row.optional()?.unwrap_or_default()
+    })
 }
 
 /// A lasting rule of this app.
@@ -152,6 +161,8 @@ struct Details {
     stored_asked: Option<(u64, Receiver<Stored>)>,
     /// It may have changed since it was asked for.
     stored_old: bool,
+    /// `flags_gen` and `alerts_gen` it belongs to.
+    stored_gens: (u32, u32),
     /// When the database last gave no answer, which it does while it is being opened.
     stored_failed: Option<Instant>,
 
@@ -202,6 +213,7 @@ impl Details {
             stored: None,
             stored_asked: None,
             stored_old: true,
+            stored_gens: (0, 0),
             stored_failed: None,
             cores: None,
             core_at: 0,
@@ -324,6 +336,9 @@ impl Details {
         };
         // Facts of this app may be among what has changed.
         self.stored_old |= std::mem::replace(&mut self.changes, changes) != changes;
+        let s = &self.shared;
+        let gens = (s.flags_gen.load(Acquire), s.alerts_gen.load(Acquire));
+        self.stored_old |= std::mem::replace(&mut self.stored_gens, gens) != gens;
         let retry = self.stored_failed.is_some_and(|t| t.elapsed() > RETRY);
         if self.stored_asked.is_none() && (self.stored_old || retry) {
             self.ask_stored();
@@ -1128,6 +1143,22 @@ impl Details {
         }
         y += 52.0 + 4.0;
 
+        if let Some((_, text)) = self.stored.as_ref().and_then(|s| s.alert.as_ref()) {
+            let at = rect(r.x, y + 4.0, r.w, 36.0);
+            let fill = faded(t.text, 0.05 + 0.05 * ui.heat(ALERT).min(1.0));
+            g.rrect(at, 8.0, Some(fill), edge(t));
+            g.icon("bell", rect(at.x + 12.0, at.y + 10.0, 16.0, 16.0), t.text);
+            let line = rect(at.x + 40.0, at.y, at.w - 40.0 - 36.0, at.h);
+            g.text(text, line, NAME, t.text, Align::Left);
+            let go = rect(at.x + at.w - 26.0, at.y + 11.0, 14.0, 14.0);
+            g.icon("alt_arrow_right", go, t.text_secondary);
+            ui.add(Widget {
+                action: ALERT,
+                ..Widget::new(ALERT, Role::Button, at, format!("Show in Alerts: {text}"))
+            });
+            y += 44.0;
+        }
+
         let why = match (guard, no_rule) {
             (Some(why), _) => Some(format!("{why}. It cannot be ended, disabled or blocked.")),
             (None, Some(why)) => Some(format!("{why}. It cannot be disabled or blocked.")),
@@ -1319,6 +1350,10 @@ impl Details {
                     .then(|| "Task Control is not ready".into());
             }
             SEE_ALL => self.all = !self.all,
+            ALERT => {
+                let alert = self.stored.as_ref().and_then(|s| s.alert.as_ref());
+                self.commands.extend(alert.map(|a| Cmd::Alert(a.0)));
+            }
             DUMP_STOP => dump::cancel(),
             CHANGE => {
                 let Some((mask, all)) = self.look.as_ref().and_then(|l| l.cores) else {
@@ -2049,6 +2084,7 @@ mod tests {
                 country: "US".into(),
                 sha256: "4392B223CDD48617".repeat(4),
                 mtime: Some(1_790_000_000),
+                alert: Some((Key::Alert(1), "Harbor is not responding".into())),
             });
             draw(&mut d, t, 100, Some(name));
             draw(&mut d, t, 150, Some(&format!("{name}-150")));
