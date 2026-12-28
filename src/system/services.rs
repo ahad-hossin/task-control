@@ -20,19 +20,20 @@ use windows::Win32::Security::Authorization::{
 };
 use windows::Win32::Security::{EqualSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
 use windows::Win32::System::Services::{
-    ControlServiceExW, EnumDependentServicesW, EnumServicesStatusExW, OpenSCManagerW, OpenServiceW,
-    QueryServiceConfig2W, QueryServiceConfigW, QueryServiceStatusEx, StartServiceW,
-    ENUM_SERVICE_STATUSW, ENUM_SERVICE_STATUS_PROCESSW, ENUM_SERVICE_TYPE, QUERY_SERVICE_CONFIGW,
-    SC_ENUM_PROCESS_INFO, SC_HANDLE, SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE,
-    SC_STATUS_PROCESS_INFO, SERVICE_ACCEPT_STOP, SERVICE_ACTIVE, SERVICE_CONFIG,
-    SERVICE_CONFIG_DESCRIPTION, SERVICE_CONFIG_LAUNCH_PROTECTED,
+    ControlServiceExW, DeleteService, EnumDependentServicesW, EnumServicesStatusExW,
+    OpenSCManagerW, OpenServiceW, QueryServiceConfig2W, QueryServiceConfigW, QueryServiceStatus,
+    QueryServiceStatusEx, StartServiceW, ENUM_SERVICE_STATUSW, ENUM_SERVICE_STATUS_PROCESSW,
+    ENUM_SERVICE_TYPE, QUERY_SERVICE_CONFIGW, SC_ENUM_PROCESS_INFO, SC_HANDLE, SC_MANAGER_CONNECT,
+    SC_MANAGER_ENUMERATE_SERVICE, SC_STATUS_PROCESS_INFO, SERVICE_ACCEPT_STOP, SERVICE_ACTIVE,
+    SERVICE_CONFIG, SERVICE_CONFIG_DESCRIPTION, SERVICE_CONFIG_LAUNCH_PROTECTED,
     SERVICE_CONTROL_STATUS_REASON_INFO, SERVICE_CONTROL_STATUS_REASON_PARAMSW,
     SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW, SERVICE_DISABLED, SERVICE_DRIVER,
     SERVICE_ENUMERATE_DEPENDENTS, SERVICE_LAUNCH_PROTECTED_INFO, SERVICE_PAUSED,
     SERVICE_PAUSE_PENDING, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_START,
-    SERVICE_START_PENDING, SERVICE_STATE_ALL, SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_PROCESS,
-    SERVICE_STOP, SERVICE_STOPPED, SERVICE_STOP_PENDING, SERVICE_STOP_REASON_FLAG_PLANNED,
-    SERVICE_STOP_REASON_MAJOR_NONE, SERVICE_STOP_REASON_MINOR_NONE, SERVICE_WIN32,
+    SERVICE_START_PENDING, SERVICE_STATE_ALL, SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE,
+    SERVICE_STATUS_PROCESS, SERVICE_STOP, SERVICE_STOPPED, SERVICE_STOP_PENDING,
+    SERVICE_STOP_REASON_FLAG_PLANNED, SERVICE_STOP_REASON_MAJOR_NONE,
+    SERVICE_STOP_REASON_MINOR_NONE, SERVICE_WIN32,
 };
 
 use crate::apps::{clean, under, windows_dir, MAX_NAME};
@@ -344,6 +345,29 @@ pub fn stop(id: &str, with_dependents: bool) -> Answer {
 }
 
 /// The decision before anything is touched. `first`: the running services that need `service`.
+/// Removes a service that stands still. The caller has checked that it may go.
+pub(crate) fn delete(id: &str) -> Answer {
+    let run = || -> Result<bool> {
+        // `DELETE`, the right.
+        let h = open(*manager()?, id, 0x1_0000 | SERVICE_QUERY_STATUS)?;
+        let mut now = SERVICE_STATUS::default();
+        // SAFETY: the handle is open.
+        unsafe {
+            QueryServiceStatus(*h, &mut now)?;
+            if now.dwCurrentState != SERVICE_STOPPED {
+                return Ok(false);
+            }
+            DeleteService(*h)?;
+        }
+        Ok(true)
+    };
+    match run() {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("It is still running".into()),
+        Err(e) => Err(why(&e)),
+    }
+}
+
 fn may_stop(service: &Service, first: &[&Service], with_dependents: bool) -> Answer {
     let refused = |s: &Service| match s.care {
         Care::Never(why) => Some(why),
@@ -742,10 +766,10 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use windows::Win32::System::Services::{
-        ChangeServiceConfigW, CreateServiceW, DeleteService, RegisterServiceCtrlHandlerExW,
-        SetServiceStatus, StartServiceCtrlDispatcherW, SC_MANAGER_ALL_ACCESS, SERVICE_ALL_ACCESS,
+        ChangeServiceConfigW, CreateServiceW, RegisterServiceCtrlHandlerExW, SetServiceStatus,
+        StartServiceCtrlDispatcherW, SC_MANAGER_ALL_ACCESS, SERVICE_ALL_ACCESS,
         SERVICE_DEMAND_START, SERVICE_ERROR, SERVICE_ERROR_NORMAL, SERVICE_NO_CHANGE,
-        SERVICE_RUNNING, SERVICE_STATUS, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
+        SERVICE_RUNNING, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
     };
 
     use super::*;

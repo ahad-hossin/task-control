@@ -2235,6 +2235,8 @@ impl Watch {
     }
 }
 
+pub(crate) use target::dos_path;
+
 /// The only code that acts on a process.
 mod target {
     use std::ffi::c_void;
@@ -2349,7 +2351,7 @@ mod target {
 
     /// The usual form of a path like `\Device\HarddiskVolume3\App\a.exe`. `None` for a volume
     /// without a letter.
-    fn dos_path(native: &str) -> Option<String> {
+    pub fn dos_path(native: &str) -> Option<String> {
         if let Some(share) = native.strip_prefix(r"\Device\Mup\") {
             // A mapped drive adds parts like `;LanmanRedirector`.
             let parts = share.split('\\').skip_while(|p| p.starts_with(';'));

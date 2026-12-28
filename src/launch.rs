@@ -32,18 +32,18 @@ use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
     CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcessId,
     InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken, ResumeThread,
-    TerminateProcess, UpdateProcThreadAttribute, CREATE_NEW_CONSOLE, CREATE_SUSPENDED,
-    CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROCESS_CREATE_PROCESS, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, STARTUPINFOW,
+    TerminateProcess, UpdateProcThreadAttribute, CREATE_NEW_CONSOLE, CREATE_NO_WINDOW,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+    LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_CREATE_PROCESS, PROCESS_CREATION_FLAGS,
+    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
 };
 use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows::Win32::UI::Shell::SHEvaluateSystemCommandTemplate;
 use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
 
 use crate::reg::{self, Root};
-use crate::single::{own_token, token_value, user_name, wide};
+use crate::single::{own_token, process_sid, token_value, user_name, wide};
 
 const NOT_A_PROGRAM: &str = "Type the name or path of a program";
 const HIGH_INTEGRITY: u32 = 0x3000;
@@ -74,6 +74,17 @@ pub enum Rights {
 /// the user's rights from, best first. Without `admin` the program never gets administrator rights.
 pub fn run(found: &Found, admin: bool, donors: &[u32]) -> Result<(u32, Rights), String> {
     start(found, admin, donors, CREATE_NEW_CONSOLE)
+}
+
+/// Like `run` without administrator rights, but keeps hold of the process, which has no window of
+/// its own. `sid`: the user it has to run as; as anybody else it is ended before its first line.
+pub(crate) fn run_held(
+    found: &Found,
+    donors: &[u32],
+    sid: &str,
+) -> Result<(u32, Owned<HANDLE>), String> {
+    let (pid, process, _) = start_limited(found, donors, CREATE_NO_WINDOW, Some(sid))?;
+    Ok((pid, process))
 }
 
 /// The process of the taskbar and desktop. `None` when no shell runs.
@@ -342,7 +353,19 @@ fn start(
         }
         return Ok((made.dwProcessId, Rights::Admin));
     }
+    start_limited(found, donors, flags, None).map(|(pid, _, rights)| (pid, rights))
+}
 
+/// Without administrator rights, and as the user `sid` if one is given.
+fn start_limited(
+    found: &Found,
+    donors: &[u32],
+    flags: PROCESS_CREATION_FLAGS,
+    sid: Option<&str>,
+) -> Result<(u32, Owned<HANDLE>, Rights), String> {
+    let (app, mut line) = (wide(&found.path), wide(&found.line));
+    let app = PCWSTR(app.as_ptr());
+    let failed = |e: windows::core::Error| e.message();
     // Suspended, so that it runs no line before its rights are checked.
     let flags = flags | CREATE_SUSPENDED;
     let (made, rights) = match donors.iter().find_map(|&pid| donor(pid)) {
@@ -361,14 +384,20 @@ fn start(
         }
     };
     // SAFETY: the handles are new and ours.
-    unsafe {
+    let process = unsafe {
         let (process, thread) = (Owned::new(made.hProcess), Owned::new(made.hThread));
-        if !limited(*process) || ResumeThread(*thread) == u32::MAX {
+        let user = sid.is_none_or(|sid| process_sid(*process).is_ok_and(|s| s == sid));
+        if !limited(*process) || !user || ResumeThread(*thread) == u32::MAX {
             let _ = TerminateProcess(*process, 1);
-            return Err("Could not start it without administrator rights".into());
+            return Err(if user {
+                "Could not start it without administrator rights".into()
+            } else {
+                "Could not start it as the user of this desktop".into()
+            });
         }
-    }
-    Ok((made.dwProcessId, rights))
+        process
+    };
+    Ok((made.dwProcessId, process, rights))
 }
 
 /// A process whose rights a new program may take: ours to open, in our session, not elevated.
@@ -605,7 +634,6 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
-    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
     use crate::single::is_elevated;
 

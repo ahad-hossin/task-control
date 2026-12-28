@@ -8,6 +8,7 @@
 
 pub mod find;
 pub mod guard;
+mod keys;
 pub mod list;
 pub mod remove;
 pub mod run;

@@ -1,9 +1,52 @@
-//! What is never offered and never removed.
+//! What is never offered and never removed. Every rule says no when it is not sure.
 
-use std::path::{Path, PathBuf};
+use std::ffi::c_void;
+use std::fs::{self, OpenOptions};
+use std::io::ErrorKind;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
+use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 
+use windows::core::{GUID, HSTRING, PWSTR};
+use windows::Management::Deployment::PackageManager;
+use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS};
+use windows::Win32::Foundation::{HANDLE, UNICODE_STRING};
+use windows::Win32::Storage::FileSystem::{
+    GetDriveTypeW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+};
+use windows::Win32::System::Com::{CoIncrementMTAUsage, CoTaskMemFree};
+use windows::Win32::UI::Shell::{
+    FOLDERID_CommonStartMenu, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads,
+    FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_Music, FOLDERID_Pictures,
+    FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
+    FOLDERID_PublicDesktop, FOLDERID_RoamingAppData, FOLDERID_SavedGames, FOLDERID_SkyDrive,
+    FOLDERID_StartMenu, FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY,
+};
+
+use super::keys::{self, below};
 use super::run::Desk;
-use super::{App, Hive, What};
+use super::{App, Hive, How, Origin, What, ENTRIES, ENTRIES_32};
+use crate::reg::{self, Root};
+use crate::sample::nt::Snapshot;
+use crate::single::{lower, real_path, same_path};
+use crate::system::services::{self, Care, Run};
+use crate::system::startup;
+use crate::{apps, control, place, setup};
+
+const UNREAD: &str = "Not everything on this PC could be read";
+const PLAIN: &str = "It is not a plain path";
+const GONE: &str = "It is not there any more";
+const DRIVE: &str = "It is not on a drive of this PC";
+const LINK: &str = "It is, or is in, a link or a synchronised folder";
+const SHARED: &str = "It is not a folder of only one app";
+const WINDOWS: &str = "It can belong to Windows";
+const OURS: &str = "Task Control needs it";
+const YOURS: &str = "Your own files can be in it";
+const OTHER: &str = "Another app uses it";
+const USED: &str = "A running program or a service uses it";
+const RIGHTS: &str = "An app of only one user has no say in it";
+const NOT_SAFE: &str = "It could not be told whose it is";
 
 /// A folder in which leftovers are looked for. It is never one itself.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -29,6 +72,13 @@ pub enum Place {
     Desktop,
 }
 
+impl Place {
+    fn only_links(self) -> bool {
+        use Place::*;
+        matches!(self, CommonMenu | CommonDesktop | Menu | Desktop)
+    }
+}
+
 /// What has to be known to tell whether something may go. A part that could not be read forbids
 /// everything.
 #[derive(Clone, Default, Debug)]
@@ -37,26 +87,1523 @@ pub struct World {
     pub places: Vec<(Place, PathBuf)>,
     /// Names of all other apps that are installed, as their entries give them.
     pub names: Vec<String>,
+    /// The parts that could not be read.
+    pub unread: Vec<String>,
+    /// Everything was tried, so that an empty `World` allows nothing.
+    pub(super) complete: bool,
+    /// The user whose hive and places these are.
+    pub(super) sid: String,
+    pub(super) windows: Vec<PathBuf>,
+    pub(super) ours: Vec<PathBuf>,
+    /// Folders with files of users.
+    pub(super) yours: Vec<PathBuf>,
+    /// Folders of the other apps.
+    pub(super) others: Vec<PathBuf>,
+    /// Files of running programs and of services.
+    pub(super) busy: Vec<PathBuf>,
+    /// Makers of the other apps, folded.
+    pub(super) makers: Vec<String>,
+    /// The app that goes: what its entry says.
+    pub(super) machine: bool,
+    pub(super) folder: Option<PathBuf>,
+    pub(super) entry: Option<(Hive, String)>,
+    /// Its icon or its uninstaller is in that folder: it is more than a claim.
+    pub(super) proven: bool,
+    /// Windows Installer keeps a list of its own, which its entry has to match.
+    pub(super) msi: bool,
+    /// The folder of the desktop user, `C:\Users\name`.
+    pub(super) profile: Option<PathBuf>,
+    pub(super) product: String,
+    pub(super) maker: Vec<String>,
+    /// Of a removed Store app that no other package of it needs.
+    pub(super) family: Option<String>,
+}
+
+type Yes = Result<(), &'static str>;
+
+/// Letters and digits in lower case, for comparing names.
+pub fn fold(name: &str) -> String {
+    let all = name.chars().filter(|c| c.is_alphanumeric());
+    all.flat_map(char::to_lowercase).collect()
+}
+
+/// The name of an app without its version and what follows that, folded.
+fn product(name: &str) -> String {
+    let version = |word: &&str| {
+        let word = word.trim_start_matches(['(', 'v', 'V']);
+        !word.starts_with(|c: char| c.is_ascii_digit()) && !word.is_empty()
+    };
+    let mut words = name.split_whitespace();
+    let first = words.next().unwrap_or_default().to_string();
+    fold(&words.take_while(version).fold(first, |a, b| a + b))
+}
+
+/// The names under which a maker may have folders and keys, folded: all of it without its legal
+/// form, and its first word.
+fn makers(publisher: &str) -> Vec<String> {
+    const FORMS: [&str; 14] = [
+        "inc",
+        "ltd",
+        "limited",
+        "gmbh",
+        "llc",
+        "corporation",
+        "corp",
+        "co",
+        "ab",
+        "ag",
+        "sa",
+        "bv",
+        "oy",
+        "kg",
+    ];
+    let words: Vec<String> = publisher.split_whitespace().map(fold).collect();
+    let end = words
+        .iter()
+        .rposition(|w| !w.is_empty() && !FORMS.contains(&w.as_str()));
+    let words = &words[..end.map_or(0, |i| i + 1)];
+    let mut names = vec![words.concat()];
+    names.extend(words.first().cloned());
+    names.retain(|n| !n.is_empty());
+    names.dedup();
+    names
+}
+
+/// `path` is `dir` or in it.
+fn inside(path: &Path, dir: &Path) -> bool {
+    lower(path).starts_with(lower(dir))
+}
+
+/// One is the other, or in it.
+fn touches(a: &Path, b: &Path) -> bool {
+    inside(a, b) || inside(b, a)
+}
+
+/// `X:\...` with names that mean the same to every function of Windows.
+fn is_plain(path: &Path) -> bool {
+    const DEVICES: [&str; 6] = ["con", "prn", "aux", "nul", "conin$", "conout$"];
+    let Some(text) = path.to_str() else {
+        return false; // half a character
+    };
+    let bytes = text.as_bytes();
+    if !matches!(*bytes, [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()) {
+        return false;
+    }
+    let rest = &text[3..];
+    rest.is_empty()
+        || rest.split('\\').all(|name| {
+            let odd = |c: char| c.is_control() || "<>:\"/|?*".contains(c);
+            let stem = name.split('.').next().unwrap_or_default().trim_end();
+            let stem = stem.to_lowercase();
+            let port = stem.strip_prefix("com").or(stem.strip_prefix("lpt"));
+            let device = DEVICES.contains(&stem.as_str())
+                || port
+                    .is_some_and(|n| n.chars().count() == 1 && !n.starts_with(char::is_alphabetic));
+            // `Name.{ID}` is something else than a folder for the shell.
+            !name.is_empty()
+                && !name.contains(".{")
+                && !name.ends_with(['.', ' '])
+                && !name.contains(odd)
+                && !device
+        })
+}
+
+fn on_fixed_drive(path: &Path) -> bool {
+    let root = HSTRING::from(&path.to_string_lossy()[..3]);
+    // SAFETY: plain call. 3: DRIVE_FIXED.
+    unsafe { GetDriveTypeW(&root) == 3 }
+}
+
+/// Where the file or folder is, by the name that Windows gives it. Of a link: the link.
+fn where_is(path: &Path) -> std::io::Result<PathBuf> {
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES.0)
+        .share_mode(7)
+        .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+        .open(path)?;
+    real_path(HANDLE(file.as_raw_handle())).ok_or(ErrorKind::Other.into())
+}
+
+/// A path with every link on it followed, or as it is if nothing is there.
+fn followed(path: &Path) -> PathBuf {
+    let real = fs::canonicalize(path).ok();
+    let real = real.and_then(|r| Some(PathBuf::from(r.to_str()?.strip_prefix(r"\\?\")?)));
+    real.unwrap_or_else(|| path.into())
+}
+
+/// Link, placeholder of a file in the internet, or kept on this PC by such a program. Windows hides
+/// the first mark of placeholders from programs, so the others count too.
+fn is_link(attributes: u32) -> bool {
+    const MARKS: u32 = 0x400 // reparse point
+        | 0x1000 // offline
+        | 0x4_0000 // recall on open
+        | 0x8_0000 // pinned
+        | 0x10_0000 // unpinned
+        | 0x40_0000; // recall on data access
+    attributes & MARKS != 0
+}
+
+/// Names that Windows, or what comes with it, has in the places. Also what is in them.
+fn of_windows(name: &str) -> bool {
+    const NAMES: [&str; 20] = [
+        "common files",
+        "windowsapps",
+        "modifiablewindowsapps",
+        "internet explorer",
+        "dotnet",
+        "msbuild",
+        "reference assemblies",
+        "package cache",
+        "packages",
+        "installshield installation information",
+        "uninstall information",
+        "ssh",
+        "virtualstore",
+        "windows",
+        "windowspowershell",
+        "$recycle.bin",
+        "system volume information",
+        "recovery",
+        "boot",
+        "efi",
+    ];
+    let name = name.to_lowercase();
+    let starts = ["microsoft", "windows ", "uso", "regid."];
+    NAMES.contains(&name.as_str()) || starts.iter().any(|s| name.starts_with(s))
+}
+
+/// Folders for many apps, by their names. An entry that names one means what is in it.
+fn is_common(name: &str) -> bool {
+    const NAMES: [&str; 27] = [
+        "app",
+        "apps",
+        "applications",
+        "backup",
+        "bin",
+        "common",
+        "data",
+        "desktop",
+        "documents",
+        "downloads",
+        "drivers",
+        "games",
+        "home",
+        "install",
+        "installs",
+        "program files",
+        "program files (x86)",
+        "programdata",
+        "programme",
+        "programs",
+        "software",
+        "steamapps",
+        "steamlibrary",
+        "temp",
+        "tmp",
+        "tools",
+        "users",
+    ];
+    NAMES.contains(&name.to_lowercase().as_str())
+}
+
+/// The paths that a text of an entry names: the folder of a file, else the folder itself. Rather
+/// one too many: they are only protected.
+fn paths_in(text: &str) -> Vec<PathBuf> {
+    // Lower case letters of one byte only, so the places fit both texts.
+    let small = text.to_ascii_lowercase();
+    let starts = small.match_indices(r":\").filter_map(|(at, _)| {
+        let start = at.checked_sub(1)?;
+        small.as_bytes()[start]
+            .is_ascii_alphabetic()
+            .then_some(start)
+    });
+    let found = starts.filter_map(|start| {
+        let end = text[start..].find('"').map_or(text.len(), |n| start + n);
+        let ends = [
+            ".exe", ".dll", ".msi", ".cmd", ".bat", ".com", ".ico", ".cpl",
+        ];
+        let file = ends.iter().filter_map(|e| small[start..end].find(e)).min();
+        let path = match file {
+            Some(n) => Path::new(&text[start..start + n]).parent()?,
+            None => Path::new(text[start..end].trim_end_matches(['\\', ' ', '.'])),
+        };
+        Some(path.to_path_buf())
+    });
+    found.collect()
+}
+
+/// The program that a command starts, by its text alone.
+fn program_in(command: &str) -> Option<PathBuf> {
+    let command = startup::expand(command);
+    let command = command.trim();
+    let path = match command.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"')?.0,
+        None => {
+            let small = command.to_ascii_lowercase();
+            let ends = [".exe", ".com", ".cmd", ".bat"];
+            let end = ends.iter().filter_map(|e| small.find(e)).min()?;
+            &command[..end + 4]
+        }
+    };
+    let path = PathBuf::from(path);
+    (is_plain(&path) && path.parent().is_some()).then_some(path)
+}
+
+/// Surely not there: the drive is, and says so.
+pub(super) fn is_gone(path: &Path) -> bool {
+    is_plain(path)
+        && on_fixed_drive(path)
+        && fs::symlink_metadata(&path.to_string_lossy()[..3]).is_ok()
+        && fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+}
+
+/// Whether the uninstaller of an app is surely gone.
+pub(super) fn uninstaller_gone(how: &How) -> bool {
+    match how {
+        How::Missing => true,
+        How::Command(command) => program_in(command).is_some_and(|p| is_gone(&p)),
+        _ => false,
+    }
 }
 
 impl World {
     /// Reads this PC. `app`: the one that goes, which alone does not protect its own folder.
     pub fn read(desk: &Desk, app: &App) -> World {
-        todo!("{desk:?} {app:?}")
+        let mut w = World::of(app, &desk.sid);
+        type Read = fn(&mut World, &Desk, &App) -> Done;
+        let parts: [(&str, Read); 6] = [
+            ("Folders of the user", World::read_folders),
+            ("User accounts", World::read_users),
+            ("Synchronised folders", World::read_clouds),
+            ("Installed apps", World::read_entries),
+            ("Store apps", World::read_packages),
+            ("Running programs and services", World::read_busy),
+        ];
+        for (name, read) in parts {
+            if let Err(why) = read(&mut w, desk, app) {
+                w.unread.push(format!("{name}: {why}"));
+            }
+        }
+        let windows = PathBuf::from(apps::windows_dir());
+        if windows.as_os_str().is_empty() {
+            w.unread.push("Windows".into());
+        }
+        w.windows = vec![windows];
+        // Wherever the data is, was, or is about to be.
+        w.ours = place::all();
+        w.ours.extend(place::given());
+        w.ours.push(setup::DIR.into());
+        let exe = std::env::current_exe().ok();
+        w.ours
+            .extend(exe.and_then(|e| Some(e.parent()?.to_path_buf())));
+        w.finish();
+        w
+    }
+
+    fn of(app: &App, sid: &str) -> World {
+        let maker = makers(&app.publisher);
+        let uninstaller = match &app.how {
+            How::Command(command) => program_in(command),
+            _ => None,
+        };
+        let mut files = app.icon.iter().chain(&uninstaller);
+        World {
+            proven: app
+                .folder
+                .as_ref()
+                .is_some_and(|folder| files.any(|f| inside(f, folder))),
+            msi: matches!(app.how, How::Msi(_)),
+            sid: sid.into(),
+            machine: matches!(app.origin, Origin::Machine | Origin::Machine32),
+            folder: app.folder.clone(),
+            entry: app.entry(sid),
+            product: product(&app.name),
+            maker,
+            ..World::default()
+        }
+    }
+
+    /// Adds the real path of everything that is protected, and marks the end.
+    fn finish(&mut self) {
+        for list in [
+            &mut self.windows,
+            &mut self.ours,
+            &mut self.yours,
+            &mut self.others,
+            &mut self.busy,
+        ] {
+            list.retain(|p| !p.as_os_str().is_empty());
+            let real: Vec<_> = list.iter().map(|p| followed(p)).collect();
+            list.extend(real);
+            list.sort();
+            list.dedup();
+        }
+        // An entry that names a whole place, or a drive, says nothing about its own app.
+        let places: Vec<_> = self.places.iter().map(|(_, p)| p.clone()).collect();
+        self.others
+            .retain(|o| o.parent().is_some() && !places.iter().any(|p| inside(p, o)));
+        self.complete = self.unread.is_empty();
     }
 
     /// Whether this file or folder may be offered and removed. Else why not.
-    pub fn may_offer(&self, path: &Path) -> Result<(), &'static str> {
-        todo!("{self:?} {path:?}")
+    pub fn may_offer(&self, path: &Path) -> Yes {
+        if !self.complete {
+            return Err(UNREAD);
+        }
+        if !is_plain(path) {
+            return Err(PLAIN);
+        }
+        if path.parent().is_none() {
+            return Err(SHARED); // a drive
+        }
+        if !on_fixed_drive(path) {
+            return Err(DRIVE);
+        }
+        for part in path.ancestors() {
+            match fs::symlink_metadata(part) {
+                // The mark of a drive means nothing.
+                Ok(m) if part.parent().is_some() && is_link(m.file_attributes()) => {
+                    return Err(LINK)
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => return Err(GONE),
+                Err(_) => return Err(NOT_SAFE),
+            }
+        }
+        if !where_is(path).is_ok_and(|real| same_path(&real, path)) {
+            return Err(PLAIN);
+        }
+
+        let own = self.folder.as_ref().is_some_and(|f| same_path(f, path));
+        self.belongs(path, own)?;
+        let any = |list: &[PathBuf]| list.iter().any(|p| touches(path, p));
+        if any(&self.windows) {
+            return Err(WINDOWS);
+        }
+        if any(&self.ours) {
+            return Err(OURS);
+        }
+        if any(&self.others) {
+            return Err(OTHER);
+        }
+        if self.busy.iter().any(|p| inside(p, path)) {
+            return Err(USED);
+        }
+        Ok(())
     }
 
-    /// The same for a registry key.
-    pub fn may_offer_key(&self, hive: &Hive, key: &str) -> Result<(), &'static str> {
-        todo!("{self:?} {hive:?} {key}")
+    /// The rules about places and names, and about files of users.
+    fn belongs(&self, path: &Path, own: bool) -> Yes {
+        if self.places.iter().any(|(_, p)| inside(p, path)) {
+            return Err(SHARED);
+        }
+        let place = self.places.iter().filter(|(_, p)| inside(path, p));
+        let place = place.max_by_key(|(_, p)| p.components().count());
+        let yours = self.yours.iter().any(|p| touches(path, p));
+        let Some((place, root)) = place else {
+            // Somewhere else only what the entry names, and nothing that holds more than one app.
+            let names = names_below(path, Path::new(&path.to_string_lossy()[..3]));
+            return match () {
+                _ if yours => Err(YOURS),
+                _ if !own => Err(SHARED),
+                _ if names.iter().any(|n| of_windows(n)) => Err(WINDOWS),
+                _ if names.last().is_none_or(|n| is_common(n)) => Err(SHARED),
+                _ => Ok(()),
+            };
+        };
+        if place.only_links() {
+            let link = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+            return if link && fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+                Ok(())
+            } else {
+                Err(YOURS)
+            };
+        }
+        if yours {
+            return Err(YOURS);
+        }
+        let names = names_below(path, root);
+        if *place == Place::Packages {
+            let family = self.family.as_ref().filter(|_| names.len() == 1);
+            let same = family.is_some_and(|f| f.to_lowercase() == names[0].to_lowercase());
+            return if same { Ok(()) } else { Err(OTHER) };
+        }
+        if names.iter().any(|n| of_windows(n)) {
+            return Err(WINDOWS);
+        }
+        if !self.machine && matches!(place, Place::ProgramFiles | Place::ProgramFiles32) {
+            return Err(RIGHTS);
+        }
+        let empty = || fs::read_dir(path).is_ok_and(|mut all| all.next().is_none());
+        self.names_allow(&names, own, &empty)
     }
 
-    /// The same for everything a find can be.
-    pub fn may_remove(&self, what: &What) -> Result<(), &'static str> {
-        todo!("{self:?} {what:?}")
+    /// The rules about names, for folders and keys. `names`: those below the place.
+    fn names_allow(&self, names: &[String], own: bool, empty: &dyn Fn() -> bool) -> Yes {
+        let last = fold(names.last().ok_or(SHARED)?);
+        if !own
+            && self
+                .names
+                .iter()
+                .any(|n| product(n) == last || fold(n) == last)
+        {
+            return Err(OTHER);
+        }
+        if names.len() == 1 {
+            if self.makers.contains(&last) {
+                return Err(OTHER);
+            }
+            // All that this maker has. Its only app can have the same name.
+            if !own && self.maker.contains(&last) && last != self.product && !empty() {
+                return Err(SHARED);
+            }
+        }
+        Ok(())
+    }
+
+    /// The same for a registry key with everything in it.
+    pub fn may_offer_key(&self, hive: &Hive, key: &str) -> Yes {
+        if !self.complete {
+            return Err(UNREAD);
+        }
+        if !keys::is_plain(key) {
+            return Err(PLAIN);
+        }
+        let rest = match hive {
+            Hive::Machine if !self.machine => return Err(RIGHTS),
+            Hive::Machine => below(key, r"SOFTWARE\WOW6432Node").or(below(key, "SOFTWARE")),
+            Hive::User(sid) if *sid != self.sid => return Err(YOURS),
+            Hive::User(_) => below(key, r"Software\WOW6432Node").or(below(key, "Software")),
+        };
+        let names: Vec<String> = match rest {
+            Some(rest) if !rest.is_empty() => rest.split('\\').map(Into::into).collect(),
+            _ => return Err(SHARED),
+        };
+        if names.len() > 2 {
+            return Err(SHARED);
+        }
+        const NAMES: [&str; 9] = [
+            "classes",
+            "policies",
+            "wow6432node",
+            "clients",
+            "registeredapplications",
+            "odbc",
+            "openssh",
+            "khronos",
+            "appdatalow",
+        ];
+        let known = |n: &String| NAMES.contains(&n.to_lowercase().as_str()) || of_windows(n);
+        if names.iter().any(known) {
+            return Err(WINDOWS);
+        }
+        let inside = keys::inside(hive, key).map_err(|_| LINK)?;
+        let empty = || inside.is_empty();
+        self.names_allow(&names, false, &empty)?;
+        // A maker's key, whoever that is, with a key of another app.
+        let other = |n: &String| {
+            let n = fold(n);
+            self.names.iter().any(|o| product(o) == n || fold(o) == n)
+        };
+        if inside.iter().any(other) {
+            return Err(OTHER);
+        }
+        match keys::read(hive, key) {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(GONE),
+            Err(_) => Err(LINK),
+        }
+    }
+
+    /// The same for everything a find can be: also the entries that start a program, if that is
+    /// gone or in the folder of the app.
+    pub fn may_remove(&self, what: &What) -> Yes {
+        match what {
+            What::Folder(path) => match fs::symlink_metadata(path) {
+                Ok(m) if !m.is_dir() => Err(NOT_SAFE),
+                _ => self.may_offer(path),
+            },
+            What::File(path) => match fs::symlink_metadata(path) {
+                Ok(m) if m.is_dir() => Err(NOT_SAFE),
+                _ => self.may_offer(path),
+            },
+            What::Key(hive, key) => self.may_remove_key(hive, key),
+            What::Value(hive, key, name) => {
+                self.may_change(hive)?;
+                let keys = [
+                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                    r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
+                ];
+                if !keys.iter().any(|k| k.eq_ignore_ascii_case(key)) {
+                    return Err(NOT_SAFE);
+                }
+                let value = keys::read_value(hive, key, name).map_err(|_| NOT_SAFE)?;
+                self.starts_ours(value.ok_or(GONE)?)
+            }
+            What::Service(id) => self.may_remove_service(id),
+        }
+    }
+
+    fn may_remove_key(&self, hive: &Hive, key: &str) -> Yes {
+        const PATHS: [&str; 2] = [
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths",
+        ];
+        let same = |(h, k): &(Hive, String)| h == hive && k.to_lowercase() == key.to_lowercase();
+        let entry = self.entry.as_ref().is_some_and(same);
+        let program = PATHS
+            .iter()
+            .find_map(|p| below(key, p))
+            .is_some_and(|name| !name.is_empty() && !name.contains('\\'));
+        if !entry && !program {
+            return self.may_offer_key(hive, key);
+        }
+        self.may_change(hive)?;
+        keys::read(hive, key).map_err(|_| LINK)?.ok_or(GONE)?;
+        if entry {
+            return if self.msi { Err(WINDOWS) } else { Ok(()) };
+        }
+        let value = keys::read_value(hive, key, "").map_err(|_| NOT_SAFE)?;
+        self.starts_ours(value.ok_or(NOT_SAFE)?)
+    }
+
+    fn may_change(&self, hive: &Hive) -> Yes {
+        match hive {
+            _ if !self.complete => Err(UNREAD),
+            Hive::Machine if !self.machine => Err(RIGHTS),
+            Hive::User(sid) if *sid != self.sid => Err(YOURS),
+            _ => Ok(()),
+        }
+    }
+
+    /// The program in this value is gone, or in the folder of the app.
+    fn starts_ours(&self, (kind, data): (u32, Vec<u8>)) -> Yes {
+        let units: Vec<u16> = data
+            .as_chunks()
+            .0
+            .iter()
+            .map(|b| u16::from_le_bytes(*b))
+            .collect();
+        let text = String::from_utf16(&units).map_err(|_| NOT_SAFE)?;
+        let text = text.split('\0').next().unwrap_or_default();
+        if !matches!(kind, 1 | 2) {
+            return Err(NOT_SAFE);
+        }
+        self.program_ours(&program_in(text).ok_or(NOT_SAFE)?)
+    }
+
+    fn program_ours(&self, program: &Path) -> Yes {
+        if self
+            .windows
+            .iter()
+            .chain(&self.ours)
+            .any(|w| inside(program, w))
+        {
+            return Err(WINDOWS);
+        }
+        if is_gone(program) || self.in_own_folder(program) {
+            Ok(())
+        } else {
+            Err(OTHER)
+        }
+    }
+
+    fn in_own_folder(&self, file: &Path) -> bool {
+        let own = |f: &PathBuf| !same_path(f, file) && inside(file, f) && self.may_offer(f).is_ok();
+        self.folder.as_ref().is_some_and(own)
+    }
+
+    fn may_remove_service(&self, id: &str) -> Yes {
+        self.may_change(&Hive::Machine)?;
+        let all = services::list().map_err(|_| NOT_SAFE)?;
+        let service = all.iter().find(|s| s.id == id).ok_or(GONE)?;
+        if service.driver || matches!(service.care, Care::Never(_)) {
+            return Err(WINDOWS);
+        }
+        if service.run != Run::Stopped {
+            return Err("It is still running");
+        }
+        let file = program_in(&services::full(service.path.trim())).ok_or(NOT_SAFE)?;
+        self.program_ours(&file)
+    }
+
+    /// Whether the entry of the app is one of the machine, so that our own rights may be used at
+    /// all, and the path is not one of the user.
+    pub(super) fn with_our_rights(&self, path: &Path) -> bool {
+        use Place::*;
+        let user = [
+            Local,
+            LocalPrograms,
+            Packages,
+            Roaming,
+            LocalLow,
+            Temp,
+            CrashDumps,
+            Menu,
+            Desktop,
+        ];
+        let theirs = |(p, root): &(Place, PathBuf)| user.contains(p) && inside(path, root);
+        let profile = self.profile.as_ref().is_some_and(|p| inside(path, p));
+        self.machine && !profile && !self.places.iter().any(theirs)
+    }
+
+    // ---- Reading this PC ----
+
+    fn read_folders(&mut self, desk: &Desk, _: &App) -> Done {
+        use Place::*;
+        let token = desk.token()?;
+        let folder = |id: &GUID| -> Done<PathBuf> {
+            // SAFETY: Windows allocates the text; it is freed once.
+            unsafe {
+                let text = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, token.as_deref().copied())
+                    .map_err(|e| e.message())?;
+                let path = String::from_utf16(text.as_wide());
+                CoTaskMemFree(Some(text.0 as _));
+                Ok(path.map_err(|e| e.to_string())?.into())
+            }
+        };
+        let local = folder(&FOLDERID_LocalAppData)?;
+        let all = [
+            (ProgramFiles, folder(&FOLDERID_ProgramFiles)?),
+            (ProgramFiles32, folder(&FOLDERID_ProgramFilesX86)?),
+            (ProgramData, folder(&FOLDERID_ProgramData)?),
+            (LocalPrograms, local.join("Programs")),
+            (Packages, local.join("Packages")),
+            (Temp, local.join("Temp")),
+            (CrashDumps, local.join("CrashDumps")),
+            (Local, local),
+            (Roaming, folder(&FOLDERID_RoamingAppData)?),
+            (LocalLow, folder(&FOLDERID_LocalAppDataLow)?),
+            (CommonMenu, folder(&FOLDERID_CommonStartMenu)?),
+            (CommonDesktop, folder(&FOLDERID_PublicDesktop)?),
+            (Menu, folder(&FOLDERID_StartMenu)?),
+            (Desktop, folder(&FOLDERID_Desktop)?),
+        ];
+        for (place, path) in all {
+            let path = followed(&path);
+            if fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
+                self.places.push((place, path));
+            }
+        }
+        for id in [
+            FOLDERID_Documents,
+            FOLDERID_Pictures,
+            FOLDERID_Music,
+            FOLDERID_Videos,
+            FOLDERID_Downloads,
+            FOLDERID_SavedGames,
+            FOLDERID_Desktop,
+            FOLDERID_PublicDesktop,
+        ] {
+            self.yours.push(folder(&id)?);
+        }
+        // Not there on a PC without OneDrive.
+        self.yours.extend(folder(&FOLDERID_SkyDrive).ok());
+        // What is above the places is refused already; this is for a profile without any.
+        let profile = folder(&FOLDERID_Profile)?;
+        self.yours
+            .extend(["OneDrive", "Dropbox"].map(|n| profile.join(n)));
+        self.profile = Some(followed(&profile));
+        Ok(())
+    }
+
+    /// Nothing in the profile of anybody else.
+    fn read_users(&mut self, desk: &Desk, _: &App) -> Done {
+        const LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
+        let failed = |e: windows::core::Error| e.message();
+        for sid in reg::subkeys(Root::Machine, LIST).map_err(failed)? {
+            if sid.eq_ignore_ascii_case(&desk.sid) {
+                continue;
+            }
+            let key = format!(r"{LIST}\{sid}");
+            let path = reg::text(Root::Machine, &key, "ProfileImagePath").map_err(failed)?;
+            self.yours.extend(path.map(|p| startup::expand(&p).into()));
+        }
+        for name in ["Public", "Default"] {
+            let path = reg::text(Root::Machine, LIST, name).map_err(failed)?;
+            self.yours.extend(path.map(|p| startup::expand(&p).into()));
+        }
+        Ok(())
+    }
+
+    fn read_clouds(&mut self, desk: &Desk, _: &App) -> Done {
+        const ROOTS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager";
+        let failed = |e: windows::core::Error| e.message();
+        for program in reg::subkeys(Root::Machine, ROOTS).map_err(failed)? {
+            let key = format!(r"{ROOTS}\{program}\UserSyncRoots");
+            for user in reg::values(Root::Machine, &key).map_err(failed)? {
+                let root = reg::text(Root::Machine, &key, &user).map_err(failed)?;
+                self.yours.extend(root.map(PathBuf::from));
+            }
+        }
+        let accounts = format!(r"{}\Software\Microsoft\OneDrive\Accounts", desk.sid);
+        for account in reg::subkeys(Root::Users, &accounts).map_err(failed)? {
+            let key = format!(r"{accounts}\{account}");
+            let root = reg::text(Root::Users, &key, "UserFolder").map_err(failed)?;
+            self.yours.extend(root.map(PathBuf::from));
+        }
+        self.yours.retain(|p| p.parent().is_some());
+        Ok(())
+    }
+
+    /// Every entry, also those that Windows does not show.
+    ///
+    /// shortcut: those of users who are not signed in cannot be read. Their profiles are protected;
+    /// what they have elsewhere is not known.
+    fn read_entries(&mut self, _: &Desk, _: &App) -> Done {
+        let failed = |e: windows::core::Error| e.message();
+        let mut lists = vec![
+            (Root::Machine, None, ENTRIES.to_string()),
+            (Root::Machine, None, ENTRIES_32.to_string()),
+        ];
+        for sid in reg::subkeys(Root::Users, "").map_err(failed)? {
+            for list in [ENTRIES, ENTRIES_32] {
+                lists.push((Root::Users, Some(sid.clone()), format!(r"{sid}\{list}")));
+            }
+        }
+        for (root, sid, list) in lists {
+            for name in reg::subkeys(root, &list).map_err(failed)? {
+                let key = format!(r"{list}\{name}");
+                let own = self
+                    .entry
+                    .as_ref()
+                    .is_some_and(|(hive, own)| match (hive, &sid) {
+                        (Hive::Machine, None) => own.eq_ignore_ascii_case(&key),
+                        (Hive::User(s), Some(sid)) => {
+                            s.eq_ignore_ascii_case(sid)
+                                && format!(r"{s}\{own}").eq_ignore_ascii_case(&key)
+                        }
+                        _ => false,
+                    });
+                if own {
+                    continue;
+                }
+                // A value of an odd type tells nothing.
+                let text = |name: &str| reg::text(root, &key, name).ok().flatten();
+                for value in [
+                    "InstallLocation",
+                    "DisplayIcon",
+                    "UninstallString",
+                    "QuietUninstallString",
+                    "ModifyPath",
+                    "Inno Setup: App Path",
+                ] {
+                    let text = text(value).map(|t| startup::expand(&t)).unwrap_or_default();
+                    self.others.extend(paths_in(&text));
+                }
+                let Some(name) = text("DisplayName").filter(|n| !n.trim().is_empty()) else {
+                    continue;
+                };
+                self.names.push(name);
+                self.makers
+                    .extend(makers(&text("Publisher").unwrap_or_default()));
+            }
+        }
+        Ok(())
+    }
+
+    fn read_packages(&mut self, desk: &Desk, app: &App) -> Done {
+        let failed = |e: windows::core::Error| e.message();
+        let manager = packages().map_err(failed)?;
+        let all = if crate::single::is_elevated() {
+            manager.FindPackages()
+        } else {
+            manager.FindPackagesByUserSecurityId(&HSTRING::from(&desk.sid))
+        };
+        let own = match &app.how {
+            How::Package(full) => Some(full.as_str()),
+            _ => None,
+        };
+        self.family = own.and_then(family_of);
+        for package in all.map_err(failed)? {
+            let id = package.Id().map_err(failed)?;
+            let full = id.FullName().map_err(failed)?.to_string_lossy();
+            let family = id.FamilyName().map_err(failed)?.to_string_lossy();
+            if own.is_some_and(|own| own.eq_ignore_ascii_case(&full)) {
+                continue;
+            }
+            if self
+                .family
+                .as_ref()
+                .is_some_and(|f| f.eq_ignore_ascii_case(&family))
+            {
+                self.family = None;
+            }
+            // One that is damaged has no folder.
+            if let Ok(path) = package.InstalledPath() {
+                self.others.push(path.to_string_lossy().into());
+            }
+            if !package.IsFramework().unwrap_or(false) {
+                let name = package.DisplayName().map(|n| n.to_string_lossy());
+                self.names.extend(name.ok().filter(|n| !n.is_empty()));
+            }
+        }
+        Ok(())
+    }
+
+    fn read_busy(&mut self, _: &Desk, _: &App) -> Done {
+        let failed = |e: windows::core::Error| e.message();
+        let mut snap = Snapshot::default();
+        for p in snap.take().map_err(failed)? {
+            self.busy.extend(image_of(p.key.pid));
+        }
+        for s in services::list().map_err(failed)? {
+            let path = services::full(s.path.trim());
+            let file = program_in(&path).unwrap_or_else(|| path.trim_matches('"').into());
+            // One of the app itself that stands still goes with it.
+            let own = |f: &PathBuf| self.proven && inside(&file, f);
+            if s.run == Run::Stopped && self.folder.as_ref().is_some_and(own) {
+                continue;
+            }
+            self.busy.push(file);
+            if s.driver {
+                continue;
+            }
+            // The DLL of one that runs in a shared process.
+            let dll = services::service_dll(&s.id, &s.id);
+            self.busy
+                .extend(dll.map(|d| PathBuf::from(services::full(&d))));
+        }
+        self.busy.retain(|p| p.is_absolute());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+impl World {
+    /// Places below `base`, with nothing else on the PC.
+    pub(super) fn test(base: &Path, app: &App) -> World {
+        use Place::*;
+        let mut w = World::of(app, &crate::single::user_sid().unwrap());
+        for (place, name) in [
+            (ProgramFiles, "PF"),
+            (ProgramFiles32, "PF32"),
+            (ProgramData, "ProgramData"),
+            (Local, "Local"),
+            (LocalPrograms, r"Local\Programs"),
+            (Packages, r"Local\Packages"),
+            (Temp, r"Local\Temp"),
+            (CrashDumps, r"Local\CrashDumps"),
+            (Roaming, "Roaming"),
+            (LocalLow, "LocalLow"),
+            (CommonMenu, r"ProgramData\Microsoft\Windows\Start Menu"),
+            (CommonDesktop, r"Public\Desktop"),
+            (Menu, r"Roaming\Microsoft\Windows\Start Menu"),
+            (Desktop, "Desktop"),
+        ] {
+            fs::create_dir_all(base.join(name)).unwrap();
+            w.places.push((place, base.join(name)));
+        }
+        for name in ["Documents", "Desktop"] {
+            fs::create_dir_all(base.join(name)).unwrap();
+            w.yours.push(base.join(name));
+        }
+        w.windows = vec![base.join("Windows")];
+        w.ours = vec![
+            base.join("Task Control Data"),
+            base.join(r"ProgramData\Task Control"),
+        ];
+        w.finish();
+        w
+    }
+
+    /// Another app that is installed.
+    pub(super) fn add_other(&mut self, name: &str, publisher: &str, folder: Option<PathBuf>) {
+        self.names.push(name.into());
+        self.makers.extend(makers(publisher));
+        self.others.extend(folder);
+    }
+}
+
+type Done<T = ()> = Result<T, String>;
+
+fn names_below(path: &Path, root: &Path) -> Vec<String> {
+    let parts = path.components().skip(root.components().count());
+    parts
+        .filter_map(|c| match c {
+            Component::Normal(n) => Some(n.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The list of Store apps. Use only this: the `windows` crate keeps a pointer to what makes it, and
+/// Windows drops that when the last thread is done with COM. So COM stays for good from here on.
+pub(super) fn packages() -> windows::core::Result<PackageManager> {
+    static KEPT: OnceLock<windows::core::Result<()>> = OnceLock::new();
+    // SAFETY: plain call; it is never undone.
+    let keep = || unsafe { CoIncrementMTAUsage() }.map(|_| ());
+    KEPT.get_or_init(keep).clone()?;
+    PackageManager::new()
+}
+
+/// `Name_1.2.3.4_x64__hash` belongs to `Name_hash`.
+fn family_of(full: &str) -> Option<String> {
+    let parts: Vec<_> = full.split('_').collect();
+    match parts[..] {
+        [name, _, _, _, hash] if !name.is_empty() && !hash.is_empty() => {
+            Some(format!("{name}_{hash}"))
+        }
+        _ => None,
+    }
+}
+
+/// The file of a process, without opening that. `None` for parts of Windows that have none.
+fn image_of(pid: u32) -> Option<PathBuf> {
+    #[repr(C)]
+    struct Ask {
+        pid: usize,
+        name: UNICODE_STRING,
+    }
+    let mut buf = vec![0u16; 32_767];
+    let mut ask = Ask {
+        pid: pid as usize,
+        name: UNICODE_STRING {
+            Length: 0,
+            MaximumLength: (buf.len() * 2) as u16,
+            Buffer: PWSTR(buf.as_mut_ptr()),
+        },
+    };
+    const PROCESS_ID_INFORMATION: SYSTEM_INFORMATION_CLASS = SYSTEM_INFORMATION_CLASS(88);
+    // SAFETY: the sizes are those of `ask` and of the buffer it names.
+    let status = unsafe {
+        NtQuerySystemInformation(
+            PROCESS_ID_INFORMATION,
+            (&raw mut ask).cast::<c_void>(),
+            size_of::<Ask>() as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    status.ok().ok()?;
+    let native = String::from_utf16_lossy(buf.get(..ask.name.Length as usize / 2)?);
+    control::dos_path(&native).map(PathBuf::from)
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::uninstall::keys::tests::Lab;
+    use crate::uninstall::remove::tests::{make_junction, Dir};
+    use crate::uninstall::{id, Origin};
+
+    pub(in super::super) fn app(origin: Origin, name: &str, folder: Option<PathBuf>) -> App {
+        App {
+            id: id(origin, name),
+            origin,
+            name: name.into(),
+            publisher: "Acme Software Inc.".into(),
+            version: "1.0".into(),
+            size: None,
+            date: None,
+            last_used: None,
+            icon: None,
+            folder,
+            how: How::Missing,
+        }
+    }
+
+    const YES: Yes = Ok(());
+
+    #[test]
+    fn the_table_of_folders() {
+        let dir = Dir::new("table");
+        let own = dir.folder(r"Drive\Games\Foo");
+        for name in [
+            r"PF\Foo",
+            r"PF\Foo.Net",
+            r"PF\Acme\Foo",
+            r"PF\Acme\Bar\x",
+            r"PF\Common Files\Foo",
+            r"PF\Microsoft Foo",
+            r"PF\Windows Foo",
+            r"PF\In Use\bin",
+            r"PF\Served",
+            r"PF\Bar",
+            r"PF\Beta",
+            r"PF\Holder\Inner\Bar2",
+            r"Local\Acme\Foo",
+            r"Local\Programs\Foo",
+            r"Local\Packages\Foo_abc",
+            r"Local\Packages\Other_abc",
+            r"Local\Temp\Foo",
+            r"Roaming\Foo",
+            r"Roaming\Empty Maker",
+            r"ProgramData\Microsoft\Foo",
+            r"ProgramData\Task Control",
+            r"ProgramData\Package Cache\x",
+            r"Windows\Foo",
+            r"Documents\Foo",
+            r"Desktop\Foo",
+            r"Drive\Other",
+            r"Task Control Data\removed",
+            r"victim\Foo",
+        ] {
+            dir.folder(name);
+        }
+        dir.file(r"Desktop\Foo.lnk");
+        dir.file(r"Desktop\Foo.txt");
+        dir.file(r"Local\CrashDumps\foo.exe.123.dmp");
+        dir.file(r"PF\In Use\bin\run.exe");
+        make_junction(&dir.folder(r"PF\Joined"), &dir.0.join("victim")).unwrap();
+        make_junction(&dir.folder(r"PF\link"), &dir.0.join("victim")).unwrap();
+
+        let mut w = World::test(&dir.0, &app(Origin::Machine, "Foo", Some(own)));
+        w.family = Some("Foo_abc".into());
+        w.add_other("Bar", "Acme Software", Some(dir.0.join(r"PF\Acme\Bar")));
+        w.add_other("Beta 2.0 (x64)", "Beta Ltd", None);
+        w.add_other("Third", "Other", Some(dir.0.join(r"PF\Holder\Inner")));
+        w.busy.push(dir.0.join(r"PF\In Use\bin\run.exe"));
+        w.busy.push(dir.0.join(r"PF\Served\service.exe"));
+
+        for (path, want) in [
+            (r"PF\Foo", YES),
+            (r"pf\FOO", YES),
+            (r"PF\Foo.Net", YES),
+            (r"PF\Acme\Foo", YES),
+            (r"Local\Acme\Foo", YES),
+            (r"Local\Programs\Foo", YES),
+            (r"Local\Packages\Foo_abc", YES),
+            (r"Local\Temp\Foo", YES),
+            (r"Local\CrashDumps\foo.exe.123.dmp", YES),
+            (r"Roaming\Foo", YES),
+            (r"Desktop\Foo.lnk", YES),
+            (r"Drive\Games\Foo", YES),
+            // Shared folders.
+            ("PF", Err(SHARED)),
+            ("Local", Err(SHARED)),
+            ("Roaming", Err(SHARED)),
+            (r"Local\Temp", Err(SHARED)),
+            (r"Local\Programs", Err(SHARED)),
+            (r"Local\Packages", Err(SHARED)),
+            (r"Local\CrashDumps", Err(SHARED)),
+            ("", Err(SHARED)),
+            (r"Drive\Games", Err(SHARED)),
+            (r"Drive\Other", Err(SHARED)),
+            // Not plain.
+            (r"PF\", Err(PLAIN)),
+            (r"PF\Foo\", Err(PLAIN)),
+            (r"PF\Foo\..\Bar", Err(PLAIN)),
+            (r"PF\.\Foo", Err(PLAIN)),
+            (r"PF\\Foo", Err(PLAIN)),
+            (r"PF/Foo", Err(PLAIN)),
+            (r"PF\Foo:x", Err(PLAIN)),
+            (r"PF\Foo::$INDEX_ALLOCATION", Err(PLAIN)),
+            (r"PF\Foo.", Err(PLAIN)),
+            (r"PF\Foo ", Err(PLAIN)),
+            (r"PF\Foo*", Err(PLAIN)),
+            (r"PF\nul", Err(PLAIN)),
+            (r"PF\Foo.{21EC2020-3AEA-1069-A2DD-08002B30309D}", Err(PLAIN)),
+            (r"PF\COM1.txt", Err(PLAIN)),
+            ("PF\\Foo\0", Err(PLAIN)),
+            // Windows and us.
+            (r"Windows\Foo", Err(SHARED)),
+            (r"PF\Common Files", Err(WINDOWS)),
+            (r"PF\Common Files\Foo", Err(WINDOWS)),
+            (r"PF\Microsoft Foo", Err(WINDOWS)),
+            (r"PF\Windows Foo", Err(WINDOWS)),
+            (r"ProgramData\Microsoft", Err(SHARED)), // the start menu is in it
+            (r"ProgramData\Microsoft\Foo", Err(WINDOWS)),
+            (r"ProgramData\Package Cache\x", Err(WINDOWS)),
+            (r"ProgramData\Task Control", Err(OURS)),
+            (r"Task Control Data\removed", Err(SHARED)),
+            // Other apps.
+            (r"PF\Acme", Err(OTHER)),
+            (r"PF\Acme\Bar", Err(OTHER)),
+            (r"PF\Acme\Bar\x", Err(OTHER)),
+            (r"PF\Bar", Err(OTHER)),
+            (r"PF\Beta", Err(OTHER)),
+            (r"PF\Holder", Err(OTHER)),
+            (r"PF\Holder\Inner", Err(OTHER)),
+            (r"PF\Holder\Inner\Bar2", Err(OTHER)),
+            (r"Local\Packages\Other_abc", Err(OTHER)),
+            // Files of the user.
+            ("Documents", Err(YOURS)),
+            (r"Documents\Foo", Err(YOURS)),
+            (r"Desktop\Foo", Err(YOURS)),
+            (r"Desktop\Foo.txt", Err(YOURS)),
+            // Links, in use, gone.
+            (r"PF\Joined", Err(LINK)),
+            (r"PF\link\Foo", Err(LINK)),
+            (r"PF\In Use", Err(USED)),
+            (r"PF\In Use\bin", Err(USED)),
+            (r"PF\In Use\bin\run.exe", Err(USED)),
+            (r"PF\Served", YES), // its file is not there, and so protects nothing: see below
+            (r"PF\Not there", Err(GONE)),
+        ] {
+            let full = PathBuf::from(format!(r"{}\{path}", dir.0.display()));
+            let full = if path.is_empty() { dir.0.clone() } else { full };
+            let got = w.may_offer(&full);
+            if path == r"PF\Served" {
+                assert_eq!(
+                    got,
+                    Err(USED),
+                    "a service whose file is missing still counts"
+                );
+                continue;
+            }
+            assert_eq!(got, want, "{path}");
+        }
+        for (path, want) in [
+            (r"C:\", SHARED),
+            ("C:", PLAIN),
+            ("", PLAIN),
+            ("Foo", PLAIN),
+            (r"\Foo", PLAIN),
+            (r"C:Foo", PLAIN),
+            (r"\\pc\share\Foo", PLAIN),
+            (r"\\?\C:\Foo", PLAIN),
+            (r"\\.\C:\Foo", PLAIN),
+            (r"\??\C:\Foo", PLAIN),
+        ] {
+            assert_eq!(w.may_offer(Path::new(path)), Err(want), "{path}");
+        }
+        assert!(w.may_offer(&dir.0.join(r"PF\FOO~1")).is_err());
+
+        // One part could not be read, or nothing was.
+        let foo = dir.0.join(r"PF\Foo");
+        w.unread.push("Services".into());
+        w.finish();
+        assert_eq!(w.may_offer(&foo), Err(UNREAD));
+        assert_eq!(World::default().may_offer(&foo), Err(UNREAD));
+    }
+
+    /// What an entry names is no reason to take a folder of everybody.
+    #[test]
+    fn folders_that_an_entry_claims() {
+        let dir = Dir::new("claimed");
+        for (path, want) in [
+            ("PF", Err(SHARED)),
+            ("Local", Err(SHARED)),
+            (r"Roaming\Microsoft", Err(SHARED)),
+            (r"Windows\System", Err(WINDOWS)),
+            ("Documents", Err(YOURS)),
+            (r"Documents\Foo", Err(YOURS)),
+            (r"Drive\Games", Err(SHARED)),
+            (r"Drive\Program Files", Err(SHARED)),
+            (r"Drive\Windows\x", Err(WINDOWS)),
+            (r"Drive\Common Files\x", Err(WINDOWS)),
+            (r"Task Control Data", Err(OURS)),
+            (r"Task Control Data\removed", Err(OURS)),
+            (r"Drive\Foo", YES),
+            // Only the folder itself, nothing in it.
+            (r"PF\Acme", YES),
+        ] {
+            let folder = dir.folder(path);
+            let w = World::test(&dir.0, &app(Origin::Machine, "Foo", Some(folder.clone())));
+            assert_eq!(w.may_offer(&folder), want, "{path}");
+        }
+        // Everything that is above one of ours, of the user, or of the places.
+        let above = World::test(&dir.0, &app(Origin::Machine, "Foo", Some(dir.0.clone())));
+        assert_eq!(above.may_offer(&dir.0), Err(SHARED));
+        // Another app is in it.
+        let folder = dir.folder(r"Drive\Foo");
+        let mut w = World::test(&dir.0, &app(Origin::Machine, "Foo", Some(folder.clone())));
+        w.add_other("Part", "Other", Some(folder.join(r"games\Part")));
+        assert_eq!(w.may_offer(&folder), Err(OTHER));
+        // An entry of one user has no say in what belongs to all.
+        dir.folder(r"PF\Antivirus");
+        let w = World::test(
+            &dir.0,
+            &app(Origin::User, "Foo", Some(dir.0.join(r"PF\Antivirus"))),
+        );
+        assert_eq!(w.may_offer(&dir.0.join(r"PF\Antivirus")), Err(RIGHTS));
+        assert!(!w.with_our_rights(&dir.0.join(r"PF\Antivirus")));
+    }
+
+    #[test]
+    fn our_own_rights_are_not_for_the_folders_of_the_user() {
+        let dir = Dir::new("rights");
+        let mut w = World::test(&dir.0, &app(Origin::Machine, "Foo", None));
+        w.profile = Some(dir.0.join("Profile"));
+        for (path, ours) in [
+            (r"PF\Foo", true),
+            (r"ProgramData\Foo", true),
+            (r"ProgramData\Microsoft\Windows\Start Menu\Foo.lnk", true),
+            (r"Drive\Foo", true),
+            (r"Local\Foo", false),
+            (r"Local\Temp\Foo", false),
+            (r"Roaming\Foo", false),
+            (r"Roaming\Microsoft\Windows\Start Menu\Foo.lnk", false),
+            (r"Desktop\Foo.lnk", false),
+            (r"Profile\Foo", false),
+        ] {
+            assert_eq!(w.with_our_rights(&dir.0.join(path)), ours, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_maker_is_not_an_app() {
+        let dir = Dir::new("maker");
+        let w = World::test(&dir.0, &app(Origin::Machine, "Foo", None));
+        let maker = dir.folder(r"Roaming\Acme");
+        assert_eq!(w.may_offer(&maker), YES, "empty");
+        dir.folder(r"Roaming\Acme\Anything");
+        assert_eq!(w.may_offer(&maker), Err(SHARED));
+        // The only app of a maker of the same name.
+        let mut same = app(Origin::Machine, "Acme 3.1 (x64)", None);
+        same.publisher = "Acme, Inc.".into();
+        let mut w = World::test(&dir.0, &same);
+        assert_eq!(w.may_offer(&maker), YES);
+        w.add_other("Something", "ACME GmbH", None);
+        assert_eq!(w.may_offer(&maker), Err(OTHER));
+    }
+
+    #[test]
+    fn what_an_entry_says_about_its_folder() {
+        let folder = PathBuf::from(r"C:\Program Files\Foo");
+        let mut a = app(Origin::Machine, "Foo", Some(folder));
+        let world = |a: &App| World::of(a, "S-1-1");
+        assert!(!world(&a).proven && !world(&a).msi);
+        a.icon = Some(r"C:\Program Files\Foobar\a.exe".into());
+        assert!(!world(&a).proven);
+        a.icon = Some(r"c:\program files\foo\a.exe".into());
+        assert!(world(&a).proven);
+        a.icon = None;
+        a.how = How::Command(r"C:\Program Files\Foo\bin\u.exe /S".into());
+        assert!(world(&a).proven);
+        a.how = How::Msi("{1}".into());
+        assert!(!world(&a).proven && world(&a).msi);
+    }
+
+    #[test]
+    fn names_and_makers() {
+        for (name, want) in [
+            ("Foo", "foo"),
+            ("Foo Bar 3.1.2 (x64)", "foobar"),
+            ("7-Zip 23.01 (x64)", "7zip"),
+            ("Foo v2", "foo"),
+            ("Visual Thing", "visualthing"),
+            ("", ""),
+        ] {
+            assert_eq!(product(name), want, "{name}");
+        }
+        assert_eq!(makers("Acme Software Inc."), ["acmesoftware", "acme"]);
+        assert_eq!(makers("Acme, Inc"), ["acme"]);
+        assert!(makers("Inc.").is_empty() && makers(" ").is_empty());
+    }
+
+    #[test]
+    fn texts_of_entries_become_folders() {
+        for (text, want) in [
+            (r"C:\Foo\", &[r"C:\Foo"][..]),
+            (
+                r#""C:\Program Files\Foo Bar\unins000.exe" /SILENT"#,
+                &[r"C:\Program Files\Foo Bar"],
+            ),
+            (
+                r"C:\Program Files\Foo Bar\unins000.exe /x",
+                &[r"C:\Program Files\Foo Bar"],
+            ),
+            (r"c:\foo\APP.EXE,0", &[r"c:\foo"]),
+            (r#"rundll32 "D:\a\b.dll",Run "E:\c""#, &[r"D:\a", r"E:\c"]),
+            ("MsiExec.exe /X{1}", &[]),
+            ("", &[]),
+            (r":\", &[]),
+            (r"ü:\x", &[]),
+        ] {
+            let want: Vec<PathBuf> = want.iter().map(PathBuf::from).collect();
+            assert_eq!(paths_in(text), want, "{text}");
+        }
+        for (text, want) in [
+            (r#""C:\Foo\a b.exe" /x"#, Some(r"C:\Foo\a b.exe")),
+            (r"C:\Foo\a b.EXE /x y.exe", Some(r"C:\Foo\a b.EXE")),
+            (r"foo.exe", None),
+            (r#""C:\Foo\a.exe"#, None),
+            (r"\\pc\a.exe", None),
+            (r"C:\Foo\..\a.exe", None),
+        ] {
+            assert_eq!(program_in(text), want.map(PathBuf::from), "{text}");
+        }
+        let full = "Maker.App_1.2.3.4_x64__8wekyb3d8bbwe";
+        assert_eq!(family_of(full).as_deref(), Some("Maker.App_8wekyb3d8bbwe"));
+        assert_eq!(family_of("Maker.App"), None);
+    }
+
+    #[test]
+    fn gone_means_that_its_drive_says_so() {
+        let dir = Dir::new("gone");
+        let file = dir.file("there.exe");
+        assert!(!is_gone(&file) && is_gone(&dir.0.join("not.exe")));
+        assert!(is_gone(&dir.0.join(r"no folder\not.exe")));
+        let free = ('D'..='Z').rev().map(|c| PathBuf::from(format!(r"{c}:\")));
+        for root in free.filter(|r| !r.exists()).take(1) {
+            assert!(!is_gone(&root.join("x.exe")), "{root:?}");
+        }
+        assert!(!is_gone(Path::new(r"\\pc\share\x.exe")) && !is_gone(Path::new("x.exe")));
+        let how = |p: &Path| How::Command(format!("\"{}\" /x", p.display()));
+        assert!(!uninstaller_gone(&how(&file)));
+        assert!(uninstaller_gone(&how(&dir.0.join("not.exe"))));
+        assert!(!uninstaller_gone(&How::Command("something".into())));
+        assert!(!uninstaller_gone(&How::Msi("{1}".into())));
+    }
+
+    #[test]
+    fn keys_of_the_registry() {
+        let lab = Lab::new("Guarded");
+        let name = lab.top.rsplit_once('\\').unwrap().1.to_string();
+        let dir = Dir::new("keys");
+        let mut mine = app(Origin::User, &name, None);
+        mine.publisher = "TaskControlTest".into();
+        let mut w = World::test(&dir.0, &mine);
+        let user = &lab.hive;
+        assert_eq!(w.may_offer_key(user, &lab.top), YES);
+        assert_eq!(w.may_offer_key(user, &lab.top.to_uppercase()), YES);
+        // The key of its maker, which has other keys.
+        assert_eq!(
+            w.may_offer_key(user, r"Software\TaskControlTest"),
+            Err(SHARED)
+        );
+        for (key, want) in [
+            ("Software", SHARED),
+            ("", PLAIN),
+            (r"Software\", PLAIN),
+            (r"Software\\x", PLAIN),
+            ("Environment", SHARED),
+            (r"Software\Microsoft", WINDOWS),
+            (r"Software\Microsoft\Foo", WINDOWS),
+            (r"software\classes\Foo", WINDOWS),
+            (r"Software\Policies", WINDOWS),
+            (r"Software\WOW6432Node", SHARED),
+            (r"Software\Clients\x", WINDOWS),
+            (r"Software\RegisteredApplications", WINDOWS),
+            (r"Software\a\b\c", SHARED),
+        ] {
+            assert_eq!(w.may_offer_key(user, key), Err(want), "{key}");
+        }
+        let deeper = lab.key("deeper");
+        assert_eq!(w.may_offer_key(user, &deeper), Err(SHARED));
+        assert_eq!(
+            w.may_offer_key(&Hive::User("S-1-5-21-1".into()), &lab.top),
+            Err(YOURS)
+        );
+        assert_eq!(
+            w.may_offer_key(&Hive::Machine, r"SOFTWARE\Foo"),
+            Err(RIGHTS)
+        );
+        assert_eq!(World::default().may_offer_key(user, &lab.top), Err(UNREAD));
+        // Another app has something in it, or its name.
+        lab.key("Second App");
+        w.add_other("Second App 2", "Other", None);
+        assert_eq!(w.may_offer_key(user, &lab.top), Err(OTHER));
+        let mut w = World::test(&dir.0, &mine);
+        w.add_other(&name, "Other", None);
+        assert_eq!(w.may_offer_key(user, &lab.top), Err(OTHER));
+        // A link in it.
+        lab.link("link", &lab.kernel(&deeper)).unwrap();
+        assert_eq!(
+            World::test(&dir.0, &mine).may_offer_key(user, &lab.top),
+            Err(LINK)
+        );
+
+        let w = World::test(&dir.0, &app(Origin::Machine, "Foo", None));
+        for key in [
+            r"SOFTWARE\Microsoft\Windows",
+            r"SOFTWARE\WOW6432Node\Microsoft",
+            r"SOFTWARE\WOW6432Node\Classes",
+            r"SYSTEM\CurrentControlSet\Services\Dhcp",
+            r"SOFTWARE",
+            r"SOFTWARE\WOW6432Node",
+            r"SOFTWARE\ODBC",
+        ] {
+            assert!(w.may_offer_key(&Hive::Machine, key).is_err(), "{key}");
+        }
+    }
+
+    #[test]
+    fn entries_only_if_their_program_is_gone_or_goes() {
+        let dir = Dir::new("entries");
+        let own = dir.folder(r"PF\Foo");
+        let there = dir.file(r"PF\Foo\foo.exe");
+        let other = dir.file(r"PF\Bar\bar.exe");
+        let mut w = World::test(&dir.0, &app(Origin::Machine, "Foo", Some(own)));
+        let value = |text: &str| {
+            let data = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes);
+            (1, data.collect::<Vec<u8>>())
+        };
+        let command = |p: &Path| value(&format!("\"{}\" -tray", p.display()));
+        assert_eq!(w.starts_ours(command(&there)), YES);
+        assert_eq!(w.starts_ours(command(&other)), Err(OTHER));
+        assert_eq!(w.starts_ours(command(&dir.0.join(r"PF\Bar\not.exe"))), YES);
+        assert_eq!(
+            w.starts_ours(command(&dir.0.join(r"Windows\not.exe"))),
+            Err(WINDOWS)
+        );
+        assert_eq!(w.starts_ours(value("foo.exe")), Err(NOT_SAFE));
+        assert_eq!(w.starts_ours((3, vec![1, 2])), Err(NOT_SAFE));
+        // Something else is in that folder too.
+        w.add_other("Part", "Other", Some(dir.0.join(r"PF\Foo\part")));
+        assert_eq!(w.starts_ours(command(&there)), Err(OTHER));
+
+        let user = Hive::User(w.sid.clone());
+        for key in [
+            r"Software\Foo",
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunX",
+        ] {
+            let what = What::Value(user.clone(), key.into(), "x".into());
+            assert_eq!(w.may_remove(&what), Err(NOT_SAFE), "{key}");
+        }
+        let run = r"software\microsoft\windows\currentversion\run";
+        let gone = What::Value(user.clone(), run.into(), "TaskControlTest none".into());
+        assert_eq!(w.may_remove(&gone), Err(GONE));
+        let paths = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";
+        for key in [paths.to_string(), format!(r"{paths}\a.exe\b")] {
+            assert!(w.may_remove(&What::Key(user.clone(), key)).is_err());
+        }
+        for (what, want) in [
+            (What::Service("Dhcp".into()), WINDOWS),
+            (What::Service("no such service".into()), GONE),
+            (What::File(dir.0.join(r"PF\Bar")), NOT_SAFE),
+            (What::Folder(other), NOT_SAFE),
+        ] {
+            assert!(
+                w.may_remove(&what)
+                    .is_err_and(|e| [want, "It is still running"].contains(&e)),
+                "{what:?}"
+            );
+        }
+        let w = World::test(&dir.0, &app(Origin::User, "Foo", None));
+        assert_eq!(w.may_remove(&What::Service("Dhcp".into())), Err(RIGHTS));
+    }
+
+    /// PF 6: reads this PC and changes nothing.
+    #[test]
+    fn this_pc() {
+        let desk = Desk::read().unwrap();
+        let begun = std::time::Instant::now();
+        let w = World::read(&desk, &app(Origin::Machine, "No such app", None));
+        println!(
+            "{:?}: {} places, {} names, {} folders of apps, {} of users, {} files in use, unread: {:?}",
+            begun.elapsed(),
+            w.places.len(),
+            w.names.len(),
+            w.others.len(),
+            w.yours.len(),
+            w.busy.len(),
+            w.unread
+        );
+        assert!(w.places.len() >= 6 && !w.busy.is_empty());
+        // Administrators can read all of it, or nothing would ever be offered.
+        assert!(
+            w.unread.is_empty() || !crate::single::is_elevated(),
+            "{:?}",
+            w.unread
+        );
+        let own = std::env::current_exe().unwrap();
+        assert!(
+            w.busy.iter().any(|b| same_path(b, &own)),
+            "our own file runs"
+        );
+        for id in [
+            "ProgramFiles",
+            "ProgramData",
+            "LOCALAPPDATA",
+            "SystemRoot",
+            "USERPROFILE",
+        ] {
+            let path = PathBuf::from(std::env::var(id).unwrap());
+            assert!(w.may_offer(&path).is_err(), "{path:?}");
+        }
     }
 }

@@ -9,7 +9,6 @@ use std::sync::PoisonError;
 
 use windows::core::HSTRING;
 use windows::ApplicationModel::{Package, PackageSignatureKind};
-use windows::Management::Deployment::PackageManager;
 
 use super::{App, How, Origin, ENTRIES, ENTRIES_32};
 use crate::apps::clean;
@@ -312,7 +311,7 @@ pub fn store(desk: &Desk) -> Result<Vec<App>, String> {
     // Empty stands for our own user, which needs no administrator rights.
     let own = single::user_sid().is_ok_and(|s| s == desk.sid);
     let sid = HSTRING::from(if own { "" } else { desk.sid.as_str() });
-    let manager = PackageManager::new().map_err(plain)?;
+    let manager = super::guard::packages().map_err(plain)?;
     let packages = manager.FindPackagesByUserSecurityId(&sid).map_err(plain)?;
     Ok(packages
         .into_iter()

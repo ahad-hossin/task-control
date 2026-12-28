@@ -112,6 +112,12 @@ struct Page {
     grab: Option<u32>,
 }
 
+/// The list with when each was seen running last.
+fn used(mut apps: Vec<App>, shared: &Shared) -> Vec<App> {
+    uninstall::list::last_used(&mut apps, shared);
+    apps
+}
+
 impl Page {
     fn new(shared: &Arc<Shared>, apps: Box<dyn Screen>) -> Page {
         let mut installed = Installed::new(shared);
@@ -368,15 +374,17 @@ impl Installed {
     fn load(&mut self) {
         let open = |s: &Self, ask| s.asked.iter().any(|a| a.1 == ask);
         if !open(self, Ask::Registry) {
-            self.work(Ask::Registry, || {
-                let read = |d| uninstall::list::registry(&d);
-                Answer::Installed(Desk::read().and_then(read))
+            let shared = self.shared.clone();
+            self.work(Ask::Registry, move || {
+                let apps = Desk::read().and_then(|d| uninstall::list::registry(&d));
+                Answer::Installed(apps.map(|a| used(a, &shared)))
             });
         }
         if !open(self, Ask::Store) {
-            self.work(Ask::Store, || {
-                let read = |d| uninstall::list::store(&d);
-                Answer::InstalledStore(Desk::read().and_then(read))
+            let shared = self.shared.clone();
+            self.work(Ask::Store, move || {
+                let apps = Desk::read().and_then(|d| uninstall::list::store(&d));
+                Answer::InstalledStore(apps.map(|a| used(a, &shared)))
             });
         }
         if !open(self, Ask::Backups) {
