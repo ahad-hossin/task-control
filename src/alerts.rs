@@ -29,11 +29,9 @@ use crate::ai::FlagState;
 use crate::ai::Level;
 use crate::recorder::{Reply, Shared};
 
-#[allow(unused_imports)] // Until the recorder calls it when a play has ended.
-pub(crate) use news::stutter;
-pub(crate) use news::{on_events, space};
+pub(crate) use news::{on_events, space, stutter};
 pub(crate) use store::adopt;
-pub(crate) use watch::{Now, Watch};
+pub(crate) use watch::{limits, Now, Watch};
 
 const DAY: i64 = 86_400;
 

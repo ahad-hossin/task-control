@@ -225,6 +225,7 @@ pub(crate) mod tests {
             since,
             left: None,
             sum,
+            stutters: Default::default(),
         });
         *lock(&shared.frames) = Live::Now(Sec {
             app,

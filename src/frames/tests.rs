@@ -16,7 +16,7 @@ use windows::Win32::System::Diagnostics::Etw::{
     CloseTrace, ControlTraceW, OpenTraceW, ProcessTrace, StartTraceW, EVENT_TRACE_CONTROL_STOP,
     EVENT_TRACE_FILE_MODE_SEQUENTIAL, EVENT_TRACE_LOGFILEW, EVENT_TRACE_PRIVATE_IN_PROC,
     EVENT_TRACE_PRIVATE_LOGGER_MODE, EVENT_TRACE_PROPERTIES, PROCESS_TRACE_MODE_EVENT_RECORD,
-    WNODE_FLAG_TRACED_GUID,
+    PROCESS_TRACE_MODE_RAW_TIMESTAMP, WNODE_FLAG_TRACED_GUID,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
@@ -148,7 +148,9 @@ fn pc_own_frames_are_read() {
         .unwrap();
     let (_, keyword, ids) = WANTED[0];
     enable(session, &DXGI, keyword, ids, &[std::process::id()]).unwrap();
+    let begin = super::now()[1];
     pictures.show(50);
+    let [counter, wall] = super::now();
     unsafe { pictures.chain.Present(0, DXGI_PRESENT_TEST) }.unwrap();
     let mut p = new();
     unsafe { ControlTraceW(session, name, &mut p.p, EVENT_TRACE_CONTROL_STOP) }
@@ -162,14 +164,21 @@ fn pc_own_frames_are_read() {
         Context: (&raw const shared).cast_mut().cast(),
         ..Default::default()
     };
-    log.Anonymous1.ProcessTraceMode = PROCESS_TRACE_MODE_EVENT_RECORD;
+    log.Anonymous1.ProcessTraceMode =
+        PROCESS_TRACE_MODE_EVENT_RECORD | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
     log.Anonymous2.EventRecordCallback = Some(etw::on_event::<Frames>);
     let trace = unsafe { OpenTraceW(&mut log) };
     unsafe { ProcessTrace(&[trace], None, None) }.ok().unwrap();
     let _ = unsafe { CloseTrace(trace) };
-    let us = lock(&shared.extra.chains).drain(&mut None);
-    assert_eq!(us.len(), 49, "the test present is no frame");
-    let sec = sec(1, us).unwrap();
+    let frames = lock(&shared.extra.chains).drain(&mut None);
+    assert_eq!(frames.len(), 49, "the test present is no frame");
+    // They were shown when the wall clock says so.
+    let mut clock = Clock::default();
+    clock.set([shared.extra.time(counter), wall]);
+    let shown: Vec<_> = frames.iter().map(|f| clock.wall(f.0) - begin).collect();
+    println!("shown after {shown:?} ms of {}", wall - begin);
+    assert!((8..60).contains(&shown[0]) && (0..60).contains(&(wall - begin - shown[48])));
+    let sec = sec(1, frames.iter().map(|f| f.1).collect()).unwrap();
     println!("{sec:?}");
     assert!((9_000..20_000).contains(&(sec.us / sec.frames)), "{sec:?}");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -241,12 +250,14 @@ fn hear(shared: &etw::Shared<Frames>, all: impl IntoIterator<Item = Made>) {
 
 fn game() -> etw::Shared<Frames> {
     let mut s = etw::Shared::<Frames>::new();
-    s.extra.pids = vec![7];
+    // As on most PCs, so that the numbers here are what they say.
+    (s.extra.pids, s.extra.freq) = (vec![7], 10_000_000);
     s
 }
 
 fn drained(s: &etw::Shared<Frames>) -> Vec<u32> {
-    lock(&s.extra.chains).drain(&mut None)
+    let frames = lock(&s.extra.chains).drain(&mut None);
+    frames.iter().map(|f| f.1).collect()
 }
 
 const MS: i64 = 10_000;
@@ -316,6 +327,49 @@ fn a_frame_takes_until_the_next_one() {
 }
 
 #[test]
+fn a_frame_has_the_time_of_its_end() {
+    let s = game();
+    hear(&s, [0, 16, 40, 5000, 5010].map(|t| dxgi(1, t * MS)));
+    let frames = lock(&s.extra.chains).drain(&mut None);
+    // The gap is none, and what follows does not hide it.
+    let want = [(16, 16_000), (40, 24_000), (5010, 10_000)];
+    assert_eq!(frames, want.map(|(end, us)| (end * MS, us)));
+    // A counter with other steps, after half a year.
+    let mut heard = Heard::default();
+    let half_a_year = 15_768_000;
+    heard.freq = 3_579_545;
+    assert_eq!(
+        heard.time(half_a_year * 3_579_545 + 3_579_545 / 2) / MS,
+        half_a_year * 1000 + 499
+    );
+}
+
+/// Eight hours with a wall clock that runs 80 us in a second faster, reads that come at any moment, and
+/// a clock that is set in between.
+#[test]
+fn the_time_of_a_frame_is_right_after_hours() {
+    let mut clock = Clock::default();
+    let begin = 1_790_000_000_000;
+    let (mut steps, mut last, mut set) = (0, None, 0);
+    for t in 0..8 * 3600 {
+        if t == 5 * 3600 {
+            set = -7_200_000;
+        }
+        let wall = |us: i64| begin + set + (us + us * 80 / 1_000_000) / 1000;
+        let now = t * 1_000_000 + t * 7919 % 9000;
+        clock.set([now * 10, wall(now)]);
+        steps += u32::from(last.is_some_and(|l| l != clock.0));
+        last = Some(clock.0);
+        for frame in [now - 990_000, now - 400_000, now] {
+            let off = clock.wall(frame * 10) - wall(frame);
+            assert!(off.abs() <= DRIFT + 1, "{off} ms after {t} s");
+        }
+    }
+    // Hardly ever, as each of these looks like a gap between two frames. One is the clock that was set.
+    assert!((20..=25).contains(&steps), "{steps}");
+}
+
+#[test]
 fn loading_is_no_frame() {
     let s = game();
     hear(
@@ -349,11 +403,12 @@ fn the_busiest_chain_counts_and_does_not_change_by_chance() {
     // An overlay with 10 frames beside a game with 100.
     let overlay = (0..11).map(|i| dxgi(2, i * 100 * MS));
     hear(&s, overlay.chain((0..101).map(|i| dxgi(1, i * 10 * MS))));
-    assert_eq!(drain(&s), vec![10_000; 100]);
+    let us = |frames: Vec<Frame>| frames.iter().map(|f| f.1).collect::<Vec<_>>();
+    assert_eq!(us(drain(&s)), vec![10_000; 100]);
     // Both have as many: it stays with the game.
     let both = (1..11).flat_map(|i| [dxgi(1, (1000 + i * 9) * MS), dxgi(2, (1000 + i * 10) * MS)]);
     hear(&s, both);
-    assert_eq!(drain(&s), vec![9_000; 10]);
+    assert_eq!(us(drain(&s)), vec![9_000; 10]);
 }
 
 #[test]
@@ -381,7 +436,7 @@ fn what_nobody_drains_does_not_grow_for_ever() {
     for i in 0..MOST_FRAMES as i64 + 100 {
         c.add((7, Api::Dxgi, 0), 1000 + i * 10);
     }
-    assert_eq!(c.0[0].us.len(), MOST_FRAMES);
+    assert_eq!(c.0[0].frames.len(), MOST_FRAMES);
     // Chains that have gone leave room for new ones.
     c.add((7, Api::Dxgi, 0), 100 * LONGEST);
     c.drain(&mut None);
@@ -759,8 +814,337 @@ fn a_play_has_its_own_average() {
     count(&s, one(1_000_000, 60, 25_000));
     w.choose(&s, front(2, Some(true), false), |_, _| true);
     assert_eq!(play().sum, Sum::default());
-    w.stop(&s);
+    w.stop(&s, true);
     assert_eq!(*lock(&s.play), None);
+}
+
+// ----- A whole evening -----
+
+const GAME: &str = r"D:\nowhere\Night City.exe";
+/// The clock of this PC runs so many us faster in a second than the counter.
+const FASTER: i64 = 100;
+
+/// A PC, second by second. The events of its game go in where Windows hands them over, and out comes
+/// what is in the table of the alerts.
+struct Evening {
+    s: Arc<Shared>,
+    db: (std::path::PathBuf, std::thread::JoinHandle<()>),
+    w: Watch,
+    heard: etw::Shared<Frames>,
+    game: u32,
+    drive: u32,
+    /// Seconds of Unix time that have passed, and when they began.
+    t: i64,
+    t0: i64,
+    /// When the next frame begins, in 100 ns of the counter.
+    next: i64,
+    lost: bool,
+}
+
+/// What happens in a second.
+#[derive(Clone, Copy, Default)]
+struct Is {
+    /// The game is not in front.
+    away: bool,
+    /// It has ended.
+    over: bool,
+    /// One frame takes 120 ms.
+    long: bool,
+    /// Cloud Drive uses the disk.
+    drive: bool,
+    /// The graphics memory is full.
+    full: bool,
+}
+
+impl Evening {
+    fn new(name: &str) -> Evening {
+        let (s, dir, thread) = crate::events::test_writer(name);
+        let app = |path: &str| {
+            let id = lock(&s.apps).intern(path);
+            let path = path.into();
+            let new = WriterMsg::NewApp { id, path };
+            s.writer.get().unwrap().send(new).unwrap();
+            id
+        };
+        let (game, drive) = (app(GAME), app(r"D:\nowhere\Cloud Drive.exe"));
+        let t0 = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let t0 = t0.as_secs() as i64 - 6 * 3600;
+        Evening {
+            s,
+            db: (dir, thread),
+            w: Watch::default(),
+            heard: self::game(),
+            game,
+            drive,
+            t: t0,
+            t0,
+            next: 0,
+            lost: false,
+        }
+    }
+
+    fn second(&mut self, is: Is) {
+        self.t += 1;
+        let counter = (self.t - self.t0) * (1_000_000 - FASTER) * 10;
+        let mut long = is.long;
+        let mut events = Vec::new();
+        while self.next <= counter {
+            events.push(dxgi(1, self.next));
+            // It is over half a second before the end of this one.
+            let now = long && self.next > counter - 700 * MS;
+            long &= !now;
+            self.next += if now { 120 * MS } else { 166_667 };
+        }
+        hear(&self.heard, events);
+        let mut front = front(self.game, Some(true), true);
+        if is.away || is.over {
+            front = self::front(99, None, false);
+        }
+        // From here on as in `tick`.
+        let game = self.w.choose(&self.s, front, |_, _| is.over);
+        let before = self.w.busiest;
+        let frames = lock(&self.heard.extra.chains).drain(&mut self.w.busiest);
+        if let Some(game) = game {
+            let other = self.w.busiest != before;
+            let now = [counter, self.t * 1000];
+            self.w
+                .measure(&self.s, game, now, &frames, self.lost, other);
+        }
+        let mut drive = Entry {
+            id: self.drive,
+            ..Entry::default()
+        };
+        drive.v[crate::model::A_DISK_R] = if is.drive { 90 << 20 } else { 0 };
+        let mut card = Entry {
+            id: 1,
+            ..Entry::default()
+        };
+        card.v[crate::model::D_VRAM_TOTAL] = 1000;
+        card.v[crate::model::D_VRAM] = if is.full { 990 } else { 500 };
+        card.mask = 1 << crate::model::D_VRAM_TOTAL | 1 << crate::model::D_VRAM;
+        let mut sys = crate::model::SysVals::default();
+        sys.v[crate::model::S_DISK_ACT] = Some(if is.drive { 9900 } else { 100 });
+        let now = alerts::Now {
+            t: self.t,
+            cores: 8,
+            sys: &sys,
+            dev: &pack::encode(&[card], true),
+            cur: &[drive],
+            apps: &HashMap::new(),
+            procs: &[],
+            net: true,
+        };
+        self.w.second(&self.s, &now, true);
+    }
+
+    fn play(&mut self, secs: i64, is: impl Fn(i64) -> Is) {
+        (0..secs).for_each(|i| self.second(is(i)));
+    }
+
+    /// Closes the game, and has a pause before the next one.
+    fn close(&mut self) {
+        self.play(5, |_| Is {
+            over: true,
+            ..Is::default()
+        });
+    }
+
+    fn stutters(&self) -> u32 {
+        lock(&self.s.play).map_or(0, |p| p.stutters.count)
+    }
+
+    /// How often it was told, and the facts of the last alert.
+    fn told(&self) -> (u32, String) {
+        let read = |db: &mut Connection| {
+            let sql = "SELECT count(*), coalesce(sum(count),0), coalesce(max(facts),'') FROM alert";
+            db.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+        };
+        let (rows, times, facts): (u32, u32, String) = crate::events::on_db(&self.s, read).unwrap();
+        assert!(rows <= 1);
+        (times, facts)
+    }
+
+    fn end(self) {
+        self.s.writer.get().unwrap().send(WriterMsg::Stop).unwrap();
+        self.db.1.join().unwrap();
+        let _ = std::fs::remove_dir_all(self.db.0);
+    }
+}
+
+/// It stutters every 40 seconds, mostly while the drive is busy, which it rarely is otherwise.
+fn beside_the_drive(i: i64) -> Is {
+    let long = i % 40 == 20;
+    Is {
+        long,
+        drive: long && i % 200 != 20 || i % 80 == 5,
+        ..Is::default()
+    }
+}
+
+#[test]
+fn an_evening_that_stutters_is_told_once() {
+    let mut e = Evening::new("frames-evening");
+    // Loading, with the game known from its start.
+    e.play(55, |i| Is {
+        long: i % 3 == 0,
+        ..Is::default()
+    });
+    assert_eq!(e.stutters(), 0);
+    // For hours, so that the clock is far from the counter.
+    e.play(3 * 3600, |_| Is::default());
+    e.play(1200, beside_the_drive);
+    let away = |_| Is {
+        away: true,
+        ..Is::default()
+    };
+    assert_eq!(e.stutters(), 30);
+    // Elsewhere for a moment, and for a while.
+    e.play(8, away);
+    e.play(60, |_| Is::default());
+    e.play(299, away);
+    assert_eq!((e.stutters(), e.told().0), (30, 0));
+    e.play(1, away);
+    let (times, facts) = e.told();
+    assert_eq!(times, 1);
+    let name = "At the same time: Cloud Drive used the disk, 24 of 30";
+    assert!(facts.contains("Stutters: 30 in 3 hours"), "{facts}");
+    assert!(facts.contains(name), "{facts}");
+    assert!(facts.contains("While it ran well: Under 1% of the time"));
+    // The user comes back: it is the same play, which goes on and is not told again.
+    e.play(900, away);
+    e.play(1200, beside_the_drive);
+    assert_eq!(e.stutters(), 60);
+    e.play(400, away);
+    e.close();
+    assert_eq!((e.stutters(), e.told()), (0, (1, facts)));
+    // The next one can be.
+    e.play(1300, beside_the_drive);
+    e.close();
+    assert_eq!(e.told().0, 2);
+    e.end();
+}
+
+#[test]
+fn an_evening_without_stutters_is_silent() {
+    let mut e = Evening::new("frames-calm");
+    let calm = |i: i64| Is {
+        // Looking elsewhere now and then, and something is always busy.
+        away: i % 900 < 7,
+        drive: i % 30 < 4,
+        full: true,
+        long: i < 50 || i % 900 == 8,
+        ..Is::default()
+    };
+    e.play(5400, calm);
+    assert_eq!(e.stutters(), 0);
+    e.close();
+    // A few are no reason to say anything.
+    e.play(1200, |i| Is {
+        long: i % 130 == 129,
+        ..Is::default()
+    });
+    assert_eq!(e.stutters(), 9);
+    e.close();
+    // Nor are those of a program of which the user says that it is no game.
+    e.play(1200, beside_the_drive);
+    mark(&e.s, GAME, false);
+    e.close();
+    // Nor what is not known: events were lost.
+    mark(&e.s, GAME, true);
+    e.lost = true;
+    e.play(1200, beside_the_drive);
+    e.close();
+    assert_eq!(e.told(), (0, String::new()));
+    e.end();
+}
+
+#[test]
+fn a_pause_ends_a_play_and_only_the_end_of_the_app_tells_it() {
+    let mut e = Evening::new("frames-ends");
+    let full = |i: i64| Is {
+        long: i % 40 == 20,
+        full: true,
+        ..Is::default()
+    };
+    e.play(900, full);
+    let s = e.s.clone();
+    e.w.stop(&s, false);
+    assert_eq!((e.stutters(), e.told().0), (0, 0));
+    e.play(900, full);
+    // Another game begins.
+    let game = std::mem::replace(&mut e.game, e.drive);
+    e.play(20, |_| Is::default());
+    assert_eq!((e.stutters(), e.told().0), (0, 1));
+    e.game = game;
+    e.play(900, full);
+    e.w.stop(&s, true);
+    let (times, facts) = e.told();
+    assert_eq!(times, 2);
+    let want = "Nearly all the time: The graphics memory was full";
+    assert!(facts.contains(want), "{facts}");
+    e.end();
+}
+
+/// What a second of play costs, with 500 apps and at 500 FPS. Nothing is locked for longer than it takes
+/// to move the frames out and the result in.
+#[test]
+#[ignore = "speed measurement; run in a release build"]
+fn bench_second_of_a_game() {
+    let s = Shared::new(None);
+    let mut w = Watch::default();
+    let id = lock(&s.apps).intern(GAME);
+    w.choose(&s, front(id, Some(true), true), |_, _| false);
+    let cur: Vec<Entry> = (0..500u32)
+        .map(|i| {
+            let mut e = Entry {
+                id: id + i,
+                ..Entry::default()
+            };
+            e.v[crate::model::A_CPU] = u64::from(i % 50) * 30;
+            e.v[crate::model::A_DISK_R] = u64::from(i % 40) << 20;
+            e
+        })
+        .collect();
+    let mut sys = crate::model::SysVals::default();
+    sys.v[crate::model::S_DISK_ACT] = Some(9900);
+    let dev = pack::encode(&[], true);
+    let (apps, mut all) = (HashMap::new(), Vec::new());
+    let game = w.rule.game.unwrap();
+    for t in 0..3600 {
+        let mut end = t * 1000 * MS;
+        // Every twentieth second has a long one.
+        let mut frames = vec![(0, 2000); 500];
+        if t % 20 == 0 {
+            frames.truncate(450);
+            frames[200].1 = 102_000;
+        }
+        for f in &mut frames {
+            end += i64::from(f.1) * 10;
+            f.0 = end;
+        }
+        let from = Instant::now();
+        let now = [(t + 1) * 1000 * MS, (t + 1) * 1000];
+        w.measure(&s, game, now, &frames, false, false);
+        let now = alerts::Now {
+            t: t + 1,
+            cores: 16,
+            sys: &sys,
+            dev: &dev,
+            cur: &cur,
+            apps: &apps,
+            procs: &[],
+            net: true,
+        };
+        w.second(&s, &now, true);
+        all.push(from.elapsed());
+    }
+    // From the second 80 to 3580: the first minute does not count.
+    assert_eq!(lock(&s.play).unwrap().stutters.count, 176);
+    let mean = all.iter().sum::<Duration>() / all.len() as u32;
+    all.sort_unstable();
+    println!("{mean:?} a second, the slowest {:?}", all[all.len() - 1]);
+    assert!(mean < Duration::from_micros(100) || cfg!(debug_assertions));
 }
 
 // ----- What was recorded -----
@@ -906,8 +1290,8 @@ fn admin_frames_of_an_own_window() {
     let pictures = Pictures::new();
     pictures.show(100);
     wait();
-    let us = lock(&trace.extra().chains).drain(&mut None);
-    let sec = sec(1, us).unwrap();
+    let frames = lock(&trace.extra().chains).drain(&mut None);
+    let sec = sec(1, frames.iter().map(|f| f.1).collect()).unwrap();
     println!("{sec:?}, lost {:?}", trace.lost());
     assert_eq!(sec.frames, 99);
     assert!((9_000..25_000).contains(&(sec.us / sec.frames)));

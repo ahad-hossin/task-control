@@ -158,7 +158,6 @@ const NEAR: u64 = 20;
 impl Signals {
     /// `gpu`: what apps do with the graphics card was read. `hot`: the limits of the processor and
     /// of the graphics card, in 0.1 °C, as the alert about heat has them.
-    #[allow(dead_code)] // Until the sampler feeds it.
     pub(crate) fn of(now: &Now, game: u32, gpu: bool, hot: [u64; 2]) -> Signals {
         let mut out = Signals::default();
         let v = &now.sys.v;

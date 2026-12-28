@@ -323,7 +323,6 @@ fn unsafe_item(
 
 /// The game was closed, or has been left for a while. Call it once for each play. Few stutters are not
 /// told.
-#[allow(dead_code)] // Until the recorder calls it.
 pub(crate) fn stutter(shared: &Arc<Shared>, game: u32, play: &Summary) {
     let found = {
         let apps = lock(&shared.apps);

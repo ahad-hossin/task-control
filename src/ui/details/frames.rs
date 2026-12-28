@@ -402,6 +402,7 @@ mod tests {
             since: Instant::now(),
             left: Some(Instant::now()),
             sum,
+            stutters: Default::default(),
         });
         assert!(p.live(Live::Off));
         let (said, on) = p.said();
