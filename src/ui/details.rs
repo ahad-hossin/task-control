@@ -1733,6 +1733,8 @@ mod tests {
     fn with_control(shared: &Arc<Shared>) -> Receiver<Job> {
         let (tx, rx) = channel();
         shared.control.set(tx).unwrap();
+        // Whether it is a game is asked here, and not again while there is no answer.
+        assert!(crate::frames::known::ask(shared, 1, true) && rx.try_recv().is_ok());
         rx
     }
 
@@ -2374,6 +2376,11 @@ mod tests {
                     draw(&mut d, t, 150, Some(&format!("{name}-game-150")));
                 }
             }
+
+            crate::frames::known::answer(&shared, 1, Some(crate::frames::known::Why::Windows));
+            *lock(&shared.frames) = crate::frames::Live::Off;
+            let mut d = Details::new(&shared, 1);
+            draw(&mut d, t, 100, Some(&format!("{name}-game-known")));
 
             // Everything at once, unsigned.
             let shared = pc(PATH, &[100, 104]);

@@ -414,30 +414,61 @@ fn the_slowest_one_percent() {
 
 // ----- What a game is -----
 
-fn front(app: u32, marked: Option<bool>, likely: bool) -> Option<Front> {
+fn front(app: u32, sure: Option<bool>, likely: bool) -> Option<Front> {
     let key = ProcKey {
         pid: app * 4,
         start: 1,
     };
     Some(Front {
         game: Game { key, app },
-        marked,
-        likely,
+        sure,
+        likely: Some(likely),
+    })
+}
+
+/// The second in which the rule takes app 1 for a game, whose use of the graphics card is `gpu`.
+fn taken(full: bool, gpu: impl Fn(usize) -> Option<u64>) -> Option<usize> {
+    let mut r = Rule::default();
+    (1..=600).find(|&i| {
+        let mut f = front(1, None, false).unwrap();
+        f.likely = likely(None, full, gpu(i));
+        r.tick(Some(f), false).is_some()
     })
 }
 
 #[test]
-fn a_game_is_what_fills_the_screen_for_five_seconds() {
+fn a_game_is_what_fills_the_screen_for_most_of_ten_seconds() {
+    assert_eq!(taken(true, |_| Some(6000)), Some(5));
+    assert_eq!(taken(false, |_| Some(6000)), None);
+    // One that is limited is below it now and then, and a graphics card that does not answer in
+    // time says nothing: neither may begin it again.
+    assert_eq!(
+        taken(true, |i| Some(if i % 4 == 0 { 0 } else { 1800 })),
+        Some(6)
+    );
+    assert_eq!(taken(true, |i| (i % 4 != 0).then_some(6000)), Some(6));
+    assert_eq!(taken(true, |i| (i % 2 != 0).then_some(6000)), Some(9));
+    assert_eq!(taken(true, |_| None), None);
+    // A film, slides and an editor are mostly below it.
+    assert_eq!(
+        taken(true, |i| Some(if i % 3 == 0 { 2000 } else { 700 })),
+        None
+    );
+    assert_eq!(
+        taken(true, |i| Some(if i % 60 < 4 { 5000 } else { 0 })),
+        None
+    );
+}
+
+#[test]
+fn a_game_goes_on_until_the_user_is_away_for_long() {
     let mut r = Rule::default();
     let app = |g: Option<Game>| g.map(|g| g.app);
+    // Another window for a moment, such as that of its launcher.
     for _ in 0..4 {
         assert_eq!(r.tick(front(1, None, true), false), None);
     }
-    // One quiet second, and it begins again.
-    assert_eq!(r.tick(front(1, None, false), false), None);
-    for _ in 0..4 {
-        assert_eq!(r.tick(front(1, None, true), false), None);
-    }
+    assert_eq!(r.tick(front(2, None, false), false), None);
     assert_eq!(app(r.tick(front(1, None, true), false)), Some(1));
     // In a menu it does not work much, and it goes on.
     assert_eq!(app(r.tick(front(1, None, false), false)), Some(1));
@@ -450,6 +481,87 @@ fn a_game_is_what_fills_the_screen_for_five_seconds() {
         assert_eq!(app(r.tick(None, false)), Some(1));
     }
     assert_eq!(r.tick(None, false), None);
+}
+
+#[test]
+fn a_hint_needs_the_screen_or_the_graphics_card() {
+    let steam = Some(Why::Steam);
+    for (why, full, gpu, want) in [
+        (steam, true, Some(0), Some(true)),
+        (steam, true, None, Some(true)),
+        (steam, false, Some(BUSY), Some(true)),
+        (steam, false, Some(BUSY - 1), Some(false)),
+        (steam, false, None, None),
+        (None, true, Some(BUSY), Some(true)),
+        (None, true, Some(BUSY - 1), Some(false)),
+        (None, true, None, None),
+        (None, false, None, Some(false)),
+    ] {
+        assert_eq!(likely(why, full, gpu), want, "{why:?} {full} {gpu:?}");
+    }
+}
+
+#[test]
+fn an_unreadable_use_is_not_zero() {
+    let mut live = Now::default();
+    let mut e = Entry {
+        id: 1,
+        ..Entry::default()
+    };
+    e.v[A_GPU] = 300;
+    live.now = vec![e];
+    live.sys_now.v[S_GPU] = Some(7000);
+    assert_eq!((gpu_use(&live, 1), gpu_use(&live, 2)), (Some(300), Some(0)));
+    // Its protection keeps us from asking: then the whole graphics card counts.
+    live.unknown.gpu_apps.insert(1);
+    assert_eq!(
+        (gpu_use(&live, 1), gpu_use(&live, 2)),
+        (Some(7000), Some(0))
+    );
+    live.sys_now.v[S_GPU] = None;
+    assert_eq!(gpu_use(&live, 1), None);
+    live.unknown.gpu = true;
+    assert_eq!(gpu_use(&live, 2), None);
+}
+
+/// From the window in front to the play, with a window that does not fill the screen.
+#[test]
+fn a_known_game_is_one_at_once_and_in_a_window() {
+    let s = Shared::new(None);
+    let (tx, jobs) = std::sync::mpsc::channel();
+    s.control.set(tx).unwrap();
+    let game = r"D:\A\a.exe";
+    let ids = [game, r"C:\Helium\chrome.exe"].map(|p| lock(&s.apps).intern(p));
+    let key = |i: u32| ProcKey {
+        pid: 4 + 4 * i,
+        start: 1,
+    };
+    let procs = HashMap::from([(key(0), ids[0]), (key(1), ids[1])]);
+    let mut w = Watch::default();
+    // One second with this process in front.
+    let mut tick = |i: u32| {
+        let front = look(&s, &procs, (0, key(i).pid)).unwrap();
+        w.ask(&s, &front);
+        w.choose(&s, Some(front), |_, _| false).map(|g| g.app)
+    };
+    let asked = || jobs.try_iter().count();
+    // A browser is none, and nobody is asked.
+    assert_eq!((tick(1), asked()), (None, 0));
+    // Asked once, and not again each second.
+    assert_eq!((tick(0), tick(0), asked()), (None, None, 1));
+    known::answer(&s, ids[0], Some(Why::Steam));
+    assert_eq!((tick(0), asked()), (None, 0));
+    known::answer(&s, ids[0], Some(Why::Windows));
+    assert_eq!((tick(0), asked()), (Some(ids[0]), 0));
+
+    // The user has the last word, both ways.
+    let sure = |i: u32| look(&s, &procs, (0, key(i).pid)).unwrap().sure;
+    mark(&s, game, false);
+    assert_eq!(sure(0), Some(false));
+    known::answer(&s, ids[1], Some(Why::Windows));
+    assert_eq!(sure(1), Some(false));
+    mark(&s, r"C:\Helium\chrome.exe", true);
+    assert_eq!(sure(1), Some(true));
 }
 
 #[test]
@@ -493,6 +605,7 @@ fn browsers_players_and_windows_itself_are_no_games() {
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         r"D:\VLC\VLC.exe",
         r"C:\Windows\System32\Ribbons.scr",
+        r"D:\S\steamapps\common\wallpaper_engine\wallpaper64.exe",
         "System",
     ] {
         assert!(!may_be_game(&meta(path)), "{path}");
@@ -521,12 +634,15 @@ fn a_maximized_window_does_not_fill_the_screen() {
         bottom,
     };
     let screen = r(0, 0, 1920, 1080);
-    assert!(fills(screen, screen, false));
-    assert!(fills(screen, screen, true)); // a Store game says that it is maximized
-    assert!(fills(r(-1, -1, 1921, 1081), screen, false));
-    assert!(!fills(r(-8, -8, 1928, 1088), screen, true));
-    assert!(!fills(r(0, 0, 1920, 1040), screen, false));
-    assert!(!fills(r(1920, 0, 3840, 1080), screen, false));
+    assert!(fills(screen, screen, false, false));
+    assert!(fills(screen, screen, true, true)); // a Store game says that it is maximized
+    assert!(fills(r(-1, -1, 1921, 1081), screen, false, false));
+    // So that Windows takes it for a window; and so that the taskbar can come back.
+    assert!(fills(r(0, 0, 1920, 1079), screen, false, false));
+    assert!(!fills(r(0, 0, 1920, 1079), screen, false, true));
+    assert!(!fills(r(-8, -8, 1928, 1088), screen, true, true));
+    assert!(!fills(r(0, 0, 1920, 1040), screen, false, false));
+    assert!(!fills(r(1920, 0, 3840, 1080), screen, false, false));
     assert!(!covers(0));
 }
 

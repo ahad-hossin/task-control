@@ -5,16 +5,16 @@ use std::ffi::c_void;
 use windows::core::{Owned, Result, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA, ERROR_MORE_DATA,
-    ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, E_INVALIDARG, HANDLE, WIN32_ERROR,
+    ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, E_INVALIDARG, FILETIME, HANDLE, WIN32_ERROR,
 };
 use windows::Win32::Security::Authorization::SE_REGISTRY_KEY;
 use windows::Win32::System::Registry::{
     RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegFlushKey,
-    RegGetValueW, RegOpenKeyExW, RegRenameKey, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-    HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_WOW64_64KEY, KEY_WRITE, REG_BINARY,
-    REG_CREATED_NEW_KEY, REG_DWORD, REG_MULTI_SZ, REG_OPTION_NON_VOLATILE, REG_OPTION_VOLATILE,
-    REG_ROUTINE_FLAGS, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_BINARY,
-    RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
+    RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegRenameKey, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_WOW64_64KEY, KEY_WRITE,
+    REG_BINARY, REG_CREATED_NEW_KEY, REG_DWORD, REG_MULTI_SZ, REG_OPTION_NON_VOLATILE,
+    REG_OPTION_VOLATILE, REG_ROUTINE_FLAGS, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND,
+    RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
 };
 
 use crate::single::{describe_handle, wide, Sd};
@@ -227,6 +227,35 @@ pub fn subkeys(r: Root, key: &str) -> Result<Vec<String>> {
     })
 }
 
+/// When a value or a key directly in it was last written, added or taken away. In 100 ns since 1601.
+pub fn written(r: Root, key: &str) -> Result<Option<u64>> {
+    let Some(key) = open(r, key, KEY_READ)? else {
+        return Ok(None);
+    };
+    let mut t = FILETIME::default();
+    // SAFETY: the key is open, and `t` outlives the call.
+    unsafe {
+        RegQueryInfoKeyW(
+            *key,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&mut t),
+        )
+    }
+    .ok()?;
+    Ok(Some(
+        u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime),
+    ))
+}
+
 fn names(
     r: Root,
     key: &str,
@@ -300,6 +329,7 @@ mod tests {
         let u = Root::User;
         assert_eq!(text(u, &key, "t").unwrap(), None);
         assert!(!exists(u, &key).unwrap());
+        assert_eq!(written(u, &key).unwrap(), None);
         assert!(values(u, &key).unwrap().is_empty());
         assert!(set_text(u, &key, "t", "x").is_err());
         assert!(create(u, &key, true).unwrap());
@@ -327,6 +357,10 @@ mod tests {
         names.sort();
         assert_eq!(names, ["b", "n", "t"]);
         assert_eq!(subkeys(u, &top).unwrap(), ["a"]);
+        let before = written(u, &top).unwrap().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        create(u, &format!(r"{top}\new"), true).unwrap();
+        assert!(written(u, &top).unwrap().unwrap() > before);
 
         delete_value(u, &key, "n").unwrap();
         delete_value(u, &key, "n").unwrap();
