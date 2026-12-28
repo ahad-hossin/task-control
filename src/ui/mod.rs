@@ -811,7 +811,7 @@ fn repeated(last: Option<u32>, now: u32, limit: u32) -> bool {
     last.is_some_and(|last| now.wrapping_sub(last) < limit)
 }
 
-/// Told once in the window, or else as a tray notification that leads to Notifications.
+/// Told once in the window, or else as a tray notification that leads to Alerts.
 fn of_ai(notice: &Notice) -> bool {
     matches!(notice, Notice::Flags(_) | Notice::AiAsks(_))
 }
@@ -892,15 +892,15 @@ fn notice_text(notice: &Notice) -> (&str, String) {
         ),
         Notice::Flags(n) => {
             let text = match n {
-                1 => "One flag is waiting in Notifications.".into(),
-                n => format!("{n} flags are waiting in Notifications."),
+                1 => "One flag is waiting in Alerts.".into(),
+                n => format!("{n} flags are waiting in Alerts."),
             };
             return ("Your AI flagged something", text);
         }
         Notice::AiAsks(name) => {
             return (
                 "An AI wants to look at this PC",
-                format!("{name} asks. Allow it or not in Notifications."),
+                format!("{name} asks. Allow it or not in Alerts."),
             );
         }
         Notice::HotkeyTaken => (

@@ -1,4 +1,4 @@
-//! The Notifications page: what waits for a decision of the user. T8.
+//! The page "Alerts": what waits for a decision of the user. T8.
 //!
 //! Widget IDs and actions from `0xC000_0000`, requests with owner 12: see `screens.rs`.
 //!
@@ -1542,7 +1542,7 @@ impl Notifications {
     fn note(&self) -> (&'static str, &'static str, Option<(u32, &'static str)>) {
         if self.failed && self.loaded.is_none() {
             return (
-                "Notifications cannot be read now",
+                "Alerts cannot be read now",
                 "The history file cannot be used. This page tries again by itself.",
                 None,
             );

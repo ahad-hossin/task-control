@@ -1084,7 +1084,7 @@ impl Screen for Flow {
             ),
         }
         if let Some(Cmd::Ask(dialog)) = self.out.get_mut(said).filter(|_| stays) {
-            dialog.text += "\n\nThe entry in Notifications stays as it was.";
+            dialog.text += "\n\nThe entry in Alerts stays as it was.";
         }
         true
     }

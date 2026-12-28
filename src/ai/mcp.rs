@@ -262,7 +262,7 @@ fn call(params: Option<&JsonObject>, ask: &dyn Fn(Ask) -> Answer) -> Result<Stri
 fn why(status: Status) -> &'static str {
     match status {
         Status::Ok => "",
-        Status::Wait => "The user has not allowed this AI yet. Ask them to open Notifications in Task Control and choose Allow, then try again.",
+        Status::Wait => "The user has not allowed this AI yet. Ask them to open Alerts in Task Control and choose Allow, then try again.",
         Status::Refused => "The user does not allow this AI to look. Do not try again unless the user asks.",
         Status::NoKey => "Task Control did not accept this AI's key. Ask the user to add this AI again in Task Control, under Your AI, and to copy the new text into this program's settings.",
         Status::Busy => "Too many requests. Wait a minute, then try again.",

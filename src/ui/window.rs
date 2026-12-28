@@ -91,9 +91,9 @@ const MINIMUM: (f32, f32) = (640.0, 600.0);
 const TITLE_H: f32 = 44.0;
 const BUTTON_W: f32 = 48.0;
 /// Width of the navigation rail at the left. The longest name fits into an item with some room.
-pub(super) const RAIL_W: f32 = 84.0;
+pub(super) const RAIL_W: f32 = 68.0;
 /// Room at both sides of an item.
-pub(super) const RAIL_EDGE: f32 = 4.0;
+pub(super) const RAIL_EDGE: f32 = 6.0;
 /// Height of an item of the rail, and the distance from one to the next.
 const RAIL_ITEM: (f32, f32) = (52.0, 56.0);
 /// The panel goes this much further out than it is wide, and its shadow with it.
@@ -112,7 +112,7 @@ const CLOSE: u32 = WINDOW_IDS + 4;
 /// Item of the first page in the rail, plus the place in `Page::ALL`.
 const NAV: u32 = WINDOW_IDS + 0x10;
 const DISMISS: u32 = WINDOW_IDS + 6;
-/// The strip that tells of something new in Notifications: its text and its buttons.
+/// The strip that tells of something new in Alerts: its text and its buttons.
 const STRIP: u32 = WINDOW_IDS + 7;
 const STRIP_SHOW: u32 = WINDOW_IDS + 8;
 const STRIP_CLOSE: u32 = WINDOW_IDS + 9;
@@ -859,7 +859,7 @@ impl Window {
         self.dirty = true;
     }
 
-    /// Tells of something new in Notifications. The keyboard stays where it is.
+    /// Tells of something new in Alerts. The keyboard stays where it is.
     fn tell(&mut self, notice: &Notice) {
         if matches!(notice, Notice::AiAsks(_)) {
             // A client is no flag, but the page looks again only when this changes.
@@ -1466,7 +1466,7 @@ impl Window {
             t,
         );
         if let Some(w) = self.ui.widgets.last_mut() {
-            w.name = "Show in Notifications".into();
+            w.name = "Show in Alerts".into();
         }
         let icon = ("close", 14.0);
         kit::icon_button(g, &mut self.ui, STRIP_CLOSE, close, icon, "Close", t);
@@ -3133,11 +3133,7 @@ mod tests {
         win.tell(&Notice::Flags(2));
         win.ui.focus = Some(TAB);
         for size in [DEFAULT, MINIMUM] {
-            let all = [
-                "2 flags of your AI wait for you",
-                "Show in Notifications",
-                "Close",
-            ];
+            let all = ["2 flags of your AI wait for you", "Show in Alerts", "Close"];
             assert_eq!(texts(&mut win, size), all);
         }
         assert_eq!(win.ui.focus, Some(TAB), "it takes the keyboard");
@@ -4140,7 +4136,7 @@ mod tests {
         Window::close(hwnd);
     }
 
-    /// "Notifications" once stuck out of its item.
+    /// A long name once stuck out of its item.
     #[test]
     fn names_fit_into_the_rail() {
         let room = RAIL_W - 2.0 * RAIL_EDGE - 8.0;

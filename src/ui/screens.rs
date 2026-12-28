@@ -124,7 +124,7 @@ impl Page {
             Page::Apps => "Apps",
             Page::System => "System",
             Page::Events => "Events",
-            Page::Notifications => "Notifications",
+            Page::Notifications => "Alerts",
         }
     }
 

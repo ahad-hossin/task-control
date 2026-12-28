@@ -294,7 +294,7 @@ impl AiPanel {
                         title: format!("Remove {name}?"),
                         text: "It cannot look at this PC any more, and its key stops working. To \
                                let it look again you have to add it again.\n\nWhat it has flagged \
-                               stays in Notifications."
+                               stays in Alerts."
                             .into(),
                         check: None,
                         buttons: vec![
@@ -451,7 +451,7 @@ impl AiPanel {
         y += 32.0 + 10.0;
         let mut text = String::from(
             "The text is shown only now, as it has the key for this AI. Then ask the AI to look at \
-             your PC. When it comes for the first time, Notifications asks you whether it may.",
+             your PC. When it comes for the first time, Alerts asks you whether it may.",
         );
         if !setup::installed() {
             text += "\n\nThis copy of Task Control is not installed. If you install or move it, \
