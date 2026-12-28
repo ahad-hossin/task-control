@@ -11,6 +11,7 @@ use super::{
     is_on, offered, set, setting, verify, News, Now, Refused, Trust, LAST, LATER, MAX_NEWS, MISSED,
     NEWS, ON,
 };
+use crate::lang;
 use crate::place::Progress;
 use crate::recorder::{lock, Notice, Shared};
 use crate::setup::{self, UPDATE};
@@ -64,7 +65,7 @@ fn shown_with(shared: &Shared, trust: &Trust, installed: bool) -> Shown {
         _ if !is_on(shared) => return Shown::Off,
         Now::Looking => return Shown::Looking,
         Now::Failed(why) => Some((why.clone(), true)),
-        Now::NotLooked(why) => Some((why.clone(), false)),
+        Now::NotLooked(why) => Some((lang::stored(why).into(), false)),
         Now::Idle => None,
     };
     let found = offered(shared, trust);
@@ -85,7 +86,10 @@ fn shown_with(shared: &Shared, trust: &Trust, installed: bool) -> Shown {
         (Some((why, false)), _) => Shown::Failed { why, news: None },
         _ if looked(shared).is_none() => Shown::Looking,
         _ => match setting(shared, MISSED).filter(|why| !why.is_empty()) {
-            Some(why) => Shown::Failed { why, news: None },
+            Some(why) => Shown::Failed {
+                why: lang::stored(&why).into(),
+                news: None,
+            },
             None => Shown::NothingNew,
         },
     }
@@ -175,8 +179,9 @@ fn look(shared: &Shared, trust: &Trust, fetch: Fetch, now: i64) {
     if !offline {
         set(shared, LAST, now.to_string());
     }
+    // The reason is stored, so it is English until `shown_with`.
     let kept = done
-        .map_err(reason)
+        .map_err(|failure| lang::english(|| reason(failure)))
         .and_then(|()| keep(shared, trust, text));
     if !offline {
         let why = kept.as_ref().err().cloned().unwrap_or_default();
@@ -193,11 +198,12 @@ fn look(shared: &Shared, trust: &Trust, fetch: Fetch, now: i64) {
     }
 }
 
-/// Stores what GitHub has sent. Returns what to tell, once for each version.
+/// Stores what GitHub has sent. Returns what to tell, once for each version. The error is English.
 fn keep(shared: &Shared, trust: &Trust, text: Vec<u8>) -> Result<Option<Notice>, String> {
-    let (news, offer) = trust
-        .judge(&text)
-        .map_err(|why| format!("What GitHub sent cannot be used. {why}"))?;
+    let (news, offer) = lang::english(|| {
+        let judged = trust.judge(&text);
+        judged.map_err(|why| tf!("What GitHub sent cannot be used. {why}", why = why))
+    })?;
     if offer == Err(Refused::Old) {
         // The usual case. What was found before stays: this may be older than that.
         return Ok(None);
@@ -209,11 +215,16 @@ fn keep(shared: &Shared, trust: &Trust, text: Vec<u8>) -> Result<Option<Notice>,
         return Ok(None);
     }
     let what = match offer {
-        Ok(()) => "Open Settings to install it.",
-        Err(_) => "It has to be installed by hand. Settings says where to get it.",
+        // lang: max 255
+        Ok(()) => t!("Open Settings to install it."),
+        Err(_) => t!("It has to be installed by hand. Settings says where to get it."),
     };
+
     Ok(Some(Notice::Say {
-        title: format!("Task Control {} is available", news.version),
+        title: tf!(
+            "Task Control {version} is available",
+            version = news.version
+        ), // lang: max 63
         text: what.into(),
         warning: false,
     }))

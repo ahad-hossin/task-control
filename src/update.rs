@@ -59,7 +59,7 @@ pub const MAX_NEWS: u64 = 8 * 1024;
 /// The program is never larger.
 pub const MAX_PROGRAM: u64 = 32 << 20;
 
-const TITLE: &str = "Task Control update 1";
+const TITLE: &str = "Task Control update 1"; // lang: no
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version([u32; 3]);
@@ -350,7 +350,7 @@ impl Trust<'_> {
     /// played back later. So it is an error if that cannot be noted.
     pub fn judge(&self, text: &[u8]) -> Result<(News, Result<(), Refused>), String> {
         let news =
-            verify(text, self.keys).ok_or("It is not signed by the maker of Task Control.")?;
+            verify(text, self.keys).ok_or(t!("It is not signed by the maker of Task Control."))?;
         let noted = reg::text(self.root, self.book, SEEN).map_err(setup::plain)?;
         let noted: Option<Version> = noted.and_then(|v| v.parse().ok());
         if noted.is_none_or(|noted| noted < news.version) {

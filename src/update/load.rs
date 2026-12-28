@@ -23,6 +23,7 @@ use super::fetch::{fetch, Failure, Wanted};
 use super::{is_on, offered, News, Now, State, Trust, BASE};
 use crate::dump;
 use crate::facts::sha256;
+use crate::lang;
 use crate::place::{self, Progress};
 use crate::recorder::{lock, Shared};
 use crate::setup::{self, for_5_s, UPDATE};
@@ -61,30 +62,34 @@ impl<W: Write, F: FnMut(u64) -> bool> Write for Gate<W, F> {
 pub(super) fn reason(failure: Failure) -> String {
     match failure {
         Failure::NoConnection => {
-            "GitHub cannot be reached. Is this PC connected to the internet?".into()
+            t!("GitHub cannot be reached. Is this PC connected to the internet?").into()
         }
         Failure::NewPlace => {
-            format!("GitHub sends downloads from a new place. Get this version by hand: {BASE}")
+            // Settings looks for the address in it.
+            tf!(
+                "GitHub sends downloads from a new place. Get this version by hand: {address}",
+                address = BASE
+            )
         }
-        Failure::BadAnswer => "GitHub did not send the file. Try again later.".into(),
-        Failure::TooLong => WRONG.into(),
-        Failure::NotWritten => "The file could not be written to the disk.".into(),
+        Failure::BadAnswer => t!("GitHub did not send the file. Try again later.").into(),
+        Failure::TooLong => lang::get(WRONG).into(),
+        Failure::NotWritten => t!("The file could not be written to the disk.").into(),
         Failure::Off | Failure::Broken => {
-            "The part of Task Control that asks GitHub did not work.".into()
+            t!("The part of Task Control that asks GitHub did not work.").into()
         }
     }
 }
 
-const WRONG: &str = "What came is not the file that we have signed, so it was deleted.";
+const WRONG: &str = n!("What came is not the file that we have signed, so it was deleted.");
 
 /// Installs the version that is offered. Call it only when the user has clicked. It goes on in a
 /// thread of its own, one at a time; an error says why it does not even begin.
 pub fn start(shared: &Arc<Shared>) -> Done {
     if !setup::installed() || !is_on(shared) {
-        return Err("Updates are off.".into());
+        return Err(t!("Updates are off.").into());
     }
     let Some((news, Ok(()))) = offered(shared, &Trust::real()) else {
-        return Err("There is no new version.".into());
+        return Err(t!("There is no new version.").into());
     };
     may_update(shared)?;
     claim(shared, Now::Loading(progress(&news)))?;
@@ -130,7 +135,7 @@ pub(super) fn claim(shared: &Shared, now: Now) -> Done {
     {
         let mut state = lock(&shared.update);
         if matches!(state.now, Now::Looking | Now::Loading(_)) {
-            return Err("Task Control is busy with updates already.".into());
+            return Err(t!("Task Control is busy with updates already.").into());
         }
         *state = State { now, cancel: false };
     }
@@ -151,7 +156,7 @@ pub(super) fn finish(shared: &Shared, done: Done) {
 }
 
 pub(crate) const INSTALLING: &str =
-    "Task Control is being updated and closes for that. Try again afterwards.";
+    n!("Task Control is being updated and closes for that. Try again afterwards.");
 
 /// The new version is being installed, so nothing begins that the end of this copy would cut off. The
 /// other way round `may_update` looks.
@@ -165,14 +170,14 @@ fn may_update(shared: &Shared) -> Done {
     let flow = lock(&shared.uninstall);
     let done = |step: &Step| matches!(step, Step::Done(_) | Step::Failed(_));
     if flow.as_ref().is_some_and(|flow| !done(&flow.step)) {
-        return Err("An app is being uninstalled. Finish that first, then try again.".into());
+        return Err(t!("An app is being uninstalled. Finish that first, then try again.").into());
     }
     drop(flow);
     if dump::now().is_some() {
-        return Err("A memory dump is being saved. Try again when it is finished.".into());
+        return Err(t!("A memory dump is being saved. Try again when it is finished.").into());
     }
     if place::now().is_some() {
-        return Err(dump::MOVING.into());
+        return Err(lang::get(dump::MOVING).into());
     }
     Ok(())
 }
@@ -191,7 +196,7 @@ struct Way<'a> {
 
 /// `news` comes from `Trust::judge`.
 fn load(shared: &Shared, news: &News, way: &Way) -> Done {
-    let same = |why| format!("Nothing was changed. {why}");
+    let same = |why| format!("{} {why}", t!("Nothing was changed."));
     let _folder = (way.hold)().map_err(same)?;
     let held = bring(way, news, &mut |bytes| step(shared, bytes)).and_then(|held| {
         last(shared)?;
@@ -230,10 +235,10 @@ fn bring(way: &Way, news: &News, go_on: &mut dyn FnMut(u64) -> bool) -> Done<Fil
         held = Some(open.open(way.file).map_err(|e| e.to_string())?);
         Ok(())
     })?;
-    let mut held = held.ok_or(WRONG)?;
+    let mut held = held.ok_or(lang::get(WRONG))?;
     let size = held.metadata().map_err(|e| e.to_string())?.len();
     if size != news.size || sha256(&mut held) != Some(news.sha256) {
-        return Err(WRONG.into());
+        return Err(lang::get(WRONG).into());
     }
     Ok(held)
 }
@@ -259,11 +264,11 @@ fn step(shared: &Shared, bytes: u64) -> bool {
 /// The last moment to cancel.
 fn last(shared: &Shared) -> Done {
     if !step(shared, 0) {
-        return Err("Cancelled.".into());
+        return Err(t!("Cancelled.").into());
     }
     let mut state = lock(&shared.update);
     if state.cancel {
-        return Err("Cancelled.".into());
+        return Err(t!("Cancelled.").into());
     }
     if let Now::Loading(p) = &mut state.now {
         p.last = true;
