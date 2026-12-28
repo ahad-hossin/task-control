@@ -4,14 +4,4 @@ src/frames.rs
 src/frames/known.rs
 src/frames/probe.rs
 src/measure.rs
-src/sample/disk.rs
-src/sample/nt.rs
-src/sensors/driver.rs
-src/sensors/mod.rs
-src/sensors/pawnio.rs
 src/steady/hang.rs
-src/system/disks.rs
-src/system/locks.rs
-src/system/pagefile.rs
-src/system/services.rs
-src/system/startup.rs

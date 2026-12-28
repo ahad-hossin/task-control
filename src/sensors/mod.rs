@@ -467,7 +467,9 @@ impl Work {
                 tell(driver::ready());
             }
         } else if was_open && self.pawn.open.is_none() {
-            tell(State::NoAnswer("The driver gives no temperature".into()));
+            tell(State::NoAnswer(
+                t!("The driver gives no temperature").into(),
+            ));
         }
         temp
     }
@@ -604,9 +606,9 @@ pub fn set_cpu_temp(shared: &Arc<Shared>, on: bool) -> Result<(), String> {
 fn words(state: &State) -> String {
     match state {
         State::NoAnswer(why) => why.clone(),
-        State::Unsupported => "This processor is not supported".into(),
-        State::NotInstalled => "The driver is not installed".into(),
-        _ => "CPU temperature is off".into(),
+        State::Unsupported => t!("This processor is not supported").into(),
+        State::NotInstalled => t!("The driver is not installed").into(),
+        _ => t!("CPU temperature is off").into(),
     }
 }
 
@@ -643,10 +645,10 @@ pub fn calibrate(shared: &Arc<Shared>, wall_w: Option<u32>) -> Result<u32, Strin
             // A new estimate reaches the rows within a few seconds.
             let rest = without_board(live.ring.iter(), since + 3, board_w);
             drop(live);
-            let rest = rest.ok_or("Not enough readings yet. Try again in a minute.")?;
+            let rest = rest.ok_or(t!("Not enough readings yet. Try again in a minute."))?;
             split::board_from_wall(wall, efficiency(shared), rest)
         }
-        Some(_) => return Err("Enter a reading from 1 to 5000 watts.".into()),
+        Some(_) => return Err(t!("Enter a reading from 1 to 5000 watts.").into()),
     };
     store(shared, "board_watts", format!("{watts} {}", unix_now()));
     store(

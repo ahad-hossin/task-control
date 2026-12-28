@@ -43,6 +43,7 @@ use crate::alerts;
 use crate::apps::clean;
 use crate::db::device_id;
 use crate::events::{self, Event, Kind, Who};
+use crate::lang;
 use crate::recorder::{Notice, Reply, Shared, DEV_DISK, DEV_VOLUME};
 use crate::sample::disk::{identity, unique};
 use crate::update;
@@ -595,7 +596,9 @@ pub fn watch(shared: Arc<Shared>) {
 }
 
 /// The drives with a warning: key, name and text.
-type Warnings = Vec<(String, String, String)>;
+type Warnings = Vec<(String, String, Text)>;
+/// In English for the history, and in the language of the user.
+type Text = [String; 2];
 type Rows = Vec<(i64, Health)>;
 
 /// Stores what was found and warns. `unstored` stands in for the database while that cannot be used:
@@ -621,7 +624,7 @@ fn keep(
         let mut out = Vec::new();
         for (d, h) in drives.iter().filter_map(|d| Some((d, d.health.as_ref()?))) {
             let rows = unstored.entry(d.key.clone()).or_default();
-            if let Some(text) = judge(before(rows, now).as_ref(), h) {
+            if let Some(text) = warning(before(rows, now).as_ref(), h) {
                 out.push((d.key.clone(), d.name.clone(), text));
             }
             if worth_a_row(rows.last(), h, now) {
@@ -630,7 +633,7 @@ fn keep(
         }
         out
     });
-    for (key, name, text) in warnings {
+    for (key, name, [stored, text]) in warnings {
         let name = clean(&name, 128);
         events::record(
             shared,
@@ -641,12 +644,12 @@ fn keep(
                 who: Who::Nobody,
                 key,
                 subject: name.clone(),
-                detail: format!("The drive reports: {text}"),
+                detail: format!("The drive reports: {stored}"), // lang: no
                 n: 1,
             },
         );
         shared.notify(Notice::Say {
-            title: format!("Problem with {name}"),
+            title: tf!("Problem with {drive}", drive = name), // lang: max 63
             text,
             warning: true,
         });
@@ -693,17 +696,22 @@ fn before(rows: &[(i64, Health)], now: i64) -> Option<Health> {
     Some(told)
 }
 
+fn warning(prev: Option<&Health>, cur: &Health) -> Option<Text> {
+    let text = || judge(prev, cur);
+    Some([lang::english(text)?, text()?])
+}
+
 /// The text of the warning, if `cur` is worth one. It goes under the name of the drive.
 pub fn judge(prev: Option<&Health>, cur: &Health) -> Option<String> {
     let new = cur.state & !prev.map_or(0, |p| p.state);
     let mut text: Vec<String> = [
-        (FAIL_PREDICTED, "It expects to fail soon."),
-        (READ_ONLY, "It no longer accepts changes."),
-        (UNRELIABLE, "It is no longer reliable."),
-        (SPARE_LOW, "Its spare memory is almost used up."),
+        (FAIL_PREDICTED, t!("It expects to fail soon.")),
+        (READ_ONLY, t!("It no longer accepts changes.")),
+        (UNRELIABLE, t!("It is no longer reliable.")),
+        (SPARE_LOW, t!("Its spare memory is almost used up.")),
         (
             BACKUP_FAILED,
-            "Its protection against power loss has failed.",
+            t!("Its protection against power loss has failed."),
         ),
     ]
     .iter()
@@ -712,13 +720,17 @@ pub fn judge(prev: Option<&Health>, cur: &Health) -> Option<String> {
     .collect();
     if let (Some(old), Some(now)) = (prev.and_then(|p| p.errors), cur.errors) {
         if now > old {
-            text.push(format!("Its errors went up from {old} to {now}."));
+            text.push(tf!(
+                "Its errors went up from {old} to {now}.",
+                old = old,
+                now = now
+            ));
         }
     }
     if text.is_empty() {
         return None;
     }
-    text.push("Copy your important files to another drive now.".into());
+    text.push(t!("Copy your important files to another drive now.").into());
     Some(text.join(" "))
 }
 
@@ -769,7 +781,7 @@ fn store(
                 Ok((r.get(0)?, health_from(r, 1)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
-        if let Some(text) = judge(before(&rows, now).as_ref(), h) {
+        if let Some(text) = warning(before(&rows, now).as_ref(), h) {
             warnings.push((d.key.clone(), d.name.clone(), text));
         }
         if worth_a_row(rows.last(), h, now) {
