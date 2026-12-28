@@ -2071,840 +2071,840 @@ en: {app}: efficiency mode
 es: {app}: modo de eficiencia
 
 en: {app}: automatic rule
-es:
+es: {app}: regla automática
 
 en: {app}: processor cores
-es:
+es: {app}: núcleos del procesador
 
 en: This folder is not repaired: {why}. Choose another one.
-es:
+es: Esta carpeta no se repara: {why}. Elige otra.
 
 en: The rules in the history could not be removed, so it is not used.
-es:
+es: No se pudieron quitar las reglas del historial, así que no se usa.
 
 en: Repaired. Only administrators can open the folder, and recording goes on.
-es:
+es: Reparado. Solo los administradores pueden abrir la carpeta y el registro continúa.
 
 [src/sensors/driver.rs]
 
 en: Windows does not say which drivers are installed. {why}
-es:
+es: Windows no dice qué controladores están instalados. {why}
 
 en: The note about the driver could not be deleted. {why}
-es:
+es: No se pudo eliminar la nota sobre el controlador. {why}
 
 en: Only an administrator can install or remove a driver.
-es:
+es: Solo un administrador puede instalar o quitar un controlador.
 
 en: Another program has installed PawnIO, but it does not run. Restart the PC, or install PawnIO again with that program.
-es:
+es: Otro programa ha instalado PawnIO, pero no se ejecuta. Reinicia el PC o instala PawnIO de nuevo con ese programa.
 
 en: Another program is using the driver.
-es:
+es: Otro programa está usando el controlador.
 
 en: Restart the PC, then try again.
-es:
+es: Reinicia el PC y vuelve a intentarlo.
 
 en: The registry cannot be written, so nothing was installed. {why}
-es:
+es: No se puede escribir en el Registro, así que no se instaló nada. {why}
 
 en: Nothing was installed.
-es:
+es: No se instaló nada.
 
 en: Restart the PC to remove what is left.
-es:
+es: Reinicia el PC para quitar lo que queda.
 
 en: The driver stays, because another program uses it.
-es:
+es: El controlador se queda porque otro programa lo usa.
 
 en: Something is left of the driver.
-es:
+es: Queda algo del controlador.
 
 en: Windows did not add the device. {why}
-es:
+es: Windows no añadió el dispositivo. {why}
 
 en: Windows did not install the driver. {why}
-es:
+es: Windows no instaló el controlador. {why}
 
 en: The driver was installed but does not run. {why}
-es:
+es: El controlador se instaló, pero no se ejecuta. {why}
 
 en: Windows does not accept the signature of the driver. {why}
-es:
+es: Windows no acepta la firma del controlador. {why}
 
 en: The driver is not signed by Microsoft.
-es:
+es: El controlador no está firmado por Microsoft.
 
 en: Windows did not remove the device. {why}
-es:
+es: Windows no quitó el dispositivo. {why}
 
 en: Error {code}.
-es:
+es: Error {code}.
 
 en: Windows does not name the driver package.
-es:
+es: Windows no da el nombre del paquete del controlador.
 
 en: Windows does not say if it has the driver. {why}
-es:
+es: Windows no dice si tiene el controlador. {why}
 
 en: Windows did not remove the driver package. {why}
-es:
+es: Windows no quitó el paquete del controlador. {why}
 
 en: Windows did not remove the service of the driver. {why}
-es:
+es: Windows no quitó el servicio del controlador. {why}
 
 en: The folder {folder} is not safe for a driver, because it is a link or others may write to it ({why}).
-es:
+es: La carpeta {folder} no es segura para un controlador, porque es un vínculo o porque otros pueden escribir en ella ({why}).
 
 en: Delete it and try again.
-es:
+es: Elimínala y vuelve a intentarlo.
 
 en: The driver files could not be written. {why}
-es:
+es: No se pudieron escribir los archivos del controlador. {why}
 
 en: They were changed by another program.
-es:
+es: Otro programa los cambió.
 
 [src/sensors/mod.rs]
 
 en: The driver gives no temperature
-es:
+es: El controlador no da ninguna temperatura
 
 en: This processor is not supported
-es:
+es: Este procesador no es compatible
 
 en: The driver is not installed
-es:
+es: El controlador no está instalado
 
 en: CPU temperature is off
-es:
+es: La temperatura de la CPU está desactivada
 
 en: Not enough readings yet. Try again in a minute.
-es:
+es: Aún no hay suficientes lecturas. Inténtalo de nuevo en un minuto.
 
 en: Enter a reading from 1 to 5000 watts.
-es:
+es: Escribe una lectura de 1 a 5000 vatios.
 
 [src/sensors/pawnio.rs]
 
 en: Another program keeps Task Control from taking turns.
-es:
+es: Otro programa no deja que Task Control tome su turno.
 
 en: The PawnIO driver works, but it gives no temperature for this processor.
-es:
+es: El controlador PawnIO funciona, pero no da ninguna temperatura para este procesador.
 
 en: Only an administrator may use the PawnIO driver.
-es:
+es: Solo un administrador puede usar el controlador PawnIO.
 
 en: The PawnIO driver cannot be opened.
-es:
+es: No se puede abrir el controlador PawnIO.
 
 en: The file that reads the temperature is damaged. Install Task Control again.
-es:
+es: El archivo que lee la temperatura está dañado. Instala Task Control de nuevo.
 
 en: The PawnIO driver refuses the module that reads the temperature.
-es:
+es: El controlador PawnIO rechaza el módulo que lee la temperatura.
 
 [src/setup.rs]
 
 en: Task Control is installed. It starts when you sign in.
-es:
+es: Task Control está instalado. Se inicia cuando inicias sesión.
 
 en: Task Control was not installed.
-es:
+es: Task Control no se instaló.
 
 en: The installation did not start.
-es:
+es: La instalación no se inició.
 
 en: Task Control was not removed.
-es:
+es: Task Control no se quitó.
 
 en: Windows could not show the question.
-es:
+es: Windows no pudo mostrar la pregunta.
 
 en: This asks nothing and keeps your history:
-es:
+es: Esto no pregunta nada y conserva tu historial:
 
 en: Delete the folder {folder} yourself.
-es:
+es: Elimina tú la carpeta {folder}.
 
 en: Task Control has stored no data on this PC.
-es:
+es: Task Control no ha guardado datos en este PC.
 
 en: Task Control has stored on this PC:
-es:
+es: Task Control ha guardado en este PC:
 
 en: Uninstall Task Control?
-es:
+es: ¿Desinstalar Task Control?
 
 en: Uninstall
-es:
+es: Desinstalar
 
 en: Keeps your history and settings.
-es:
+es: Conserva tu historial y tu configuración.
 
 en: Uninstall and remove everything
-es:
+es: Desinstalar y eliminar todo
 
 en: Deletes the data above too. It cannot be brought back.
-es:
+es: También elimina los datos de arriba. No se pueden recuperar.
 
 en: A part of it is missing.
-es:
+es: Falta una parte.
 
 en: Task Control was removed.
-es:
+es: Task Control se quitó.
 
 en: Task Control was removed, but this is left:
-es:
+es: Task Control se quitó, pero queda esto:
 
 en: Task Control was not removed. This failed:
-es:
+es: Task Control no se quitó. Esto falló:
 
 en: This is in use and goes when the PC restarts. Restart before you install Task Control again:
-es:
+es: Esto está en uso y desaparece al reiniciar el PC. Reinicia antes de volver a instalar Task Control:
 
 en: The program is still there. You can run the uninstall again.
-es:
+es: El programa sigue ahí. Puedes volver a ejecutar la desinstalación.
 
 en: Your history is still in {folder}.
-es:
+es: Tu historial sigue en {folder}.
 
 en: Startup apps that you switched off stay off. You can switch them on in the Settings of Windows.
-es:
+es: Las aplicaciones de inicio que desactivaste siguen desactivadas. Puedes activarlas en la Configuración de Windows.
 
 en: The history could not be told.
-es:
+es: No se pudo informar sobre el historial.
 
 en: Windows Task Manager
-es:
+es: Administrador de tareas de Windows
 
 en: These work as before again:
-es:
+es: Esto vuelve a funcionar como antes:
 
 en: Not everything was restored.
-es:
+es: No se restauró todo.
 
 en: There was nothing to restore.
-es:
+es: No había nada que restaurar.
 
 en: Everything is as it was before.
-es:
+es: Todo está como antes.
 
 en: Still to do:
-es:
+es: Falta por hacer:
 
 en: The old version is kept as {file}. To go back to it, copy that file to another folder and start it there.
-es:
+es: La versión antigua se conserva como {file}. Para volver a ella, copia ese archivo a otra carpeta e inícialo allí.
 
 en: This is the installed copy already. To update, start the new file.
-es:
+es: Esta ya es la copia instalada. Para actualizar, inicia el archivo nuevo.
 
 en: Sign in with the administrator account that will use Task Control, and install it there.
-es:
+es: Inicia sesión con la cuenta de administrador que va a usar Task Control e instálalo allí.
 
 en: A newer version is installed. Uninstall it first.
-es:
+es: Hay instalada una versión más reciente. Desinstálala primero.
 
 en: Restart the PC first. It still has to delete the old data of Task Control, and would delete the new data too.
-es:
+es: Reinicia el PC primero. Todavía tiene que eliminar los datos antiguos de Task Control y eliminaría también los nuevos.
 
 en: Delete the folder {folder}.
-es:
+es: Elimina la carpeta {folder}.
 
 en: The program could not be copied.
-es:
+es: No se pudo copiar el programa.
 
 en: The old version could not be kept.
-es:
+es: No se pudo conservar la versión antigua.
 
 en: Start Task Control again.
-es:
+es: Inicia Task Control de nuevo.
 
 en: Task Control was running and was closed. Start it again.
-es:
+es: Task Control se estaba ejecutando y se cerró. Inícialo de nuevo.
 
 en: The scheduled task could not be put back.
-es:
+es: No se pudo restablecer la tarea programada.
 
 en: The scheduled task could not be made.
-es:
+es: No se pudo crear la tarea programada.
 
 en: The entry in Installed apps is wrong.
-es:
+es: La entrada en Aplicaciones instaladas es incorrecta.
 
 en: The entry in Installed apps could not be made.
-es:
+es: No se pudo crear la entrada en Aplicaciones instaladas.
 
 en: The start menu entry could not be made.
-es:
+es: No se pudo crear la entrada del menú Inicio.
 
 en: {file} could not be written.
-es:
+es: No se pudo escribir {file}.
 
 en: What the new version has recorded is kept in {file}. You can delete that file.
-es:
+es: Lo que ha registrado la versión nueva se conserva en {file}. Puedes eliminar ese archivo.
 
 en: The registry could not be written.
-es:
+es: No se pudo escribir en el Registro.
 
 en: The installed copy did not start.
-es:
+es: La copia instalada no se inició.
 
 en: The installed copy started but did not answer.
-es:
+es: La copia instalada se inició, pero no respondió.
 
 en: The installed copy could not take over the history.
-es:
+es: La copia instalada no pudo hacerse cargo del historial.
 
 en: The installed copy started but did not get the history open in time.
-es:
+es: La copia instalada se inició, pero no abrió el historial a tiempo.
 
 en: The installed copy started but was not ready in time.
-es:
+es: La copia instalada se inició, pero no estuvo lista a tiempo.
 
 en: The installed copy ended again right after its start.
-es:
+es: La copia instalada terminó justo después de iniciarse.
 
 en: Another program is using the data folder of Task Control.
-es:
+es: Otro programa está usando la carpeta de datos de Task Control.
 
 en: The data folder of Task Control cannot be opened now.
-es:
+es: La carpeta de datos de Task Control no se puede abrir ahora.
 
 en: The history cannot be read now. Try again later.
-es:
+es: El historial no se puede leer ahora. Inténtalo más tarde.
 
 en: The history is complete, but the old version cannot open it. Install the new version again to use it.
-es:
+es: El historial está completo, pero la versión antigua no puede abrirlo. Instala de nuevo la versión nueva para usarlo.
 
 en: The folder {folder} is a link to another place. Delete it and try again.
-es:
+es: La carpeta {folder} es un vínculo a otro lugar. Elimínala y vuelve a intentarlo.
 
 en: The folder {folder} is a file. Delete it and try again.
-es:
+es: La carpeta {folder} es un archivo. Elimínalo y vuelve a intentarlo.
 
 en: The folder {folder} could not be opened ({why}).
-es:
+es: No se pudo abrir la carpeta {folder} ({why}).
 
 en: The folder {folder} was not made by Task Control or has other rights. Delete it and try again.
-es:
+es: La carpeta {folder} no la creó Task Control o tiene otros derechos. Elimínala y vuelve a intentarlo.
 
 en: The program file could not be read.
-es:
+es: No se pudo leer el archivo del programa.
 
 en: The program file was moved. Start it again.
-es:
+es: El archivo del programa se movió. Inícialo de nuevo.
 
 en: Windows did not say where the program file is.
-es:
+es: Windows no dijo dónde está el archivo del programa.
 
 en: Windows or a virus scanner does not let it run.
-es:
+es: Windows o un antivirus no deja que se ejecute.
 
 en: It did not answer.
-es:
+es: No respondió.
 
 en: It ended with {code}.
-es:
+es: Terminó con {code}.
 
 en: Windows did not say where the start menu is.
-es:
+es: Windows no dijo dónde está el menú Inicio.
 
 en: It is not installed.
-es:
+es: No está instalado.
 
 en: {what} is still there.
-es:
+es: {what} sigue ahí.
 
 en: Windows made these files when a program with our name crashed. They belong to another user or do not say which program it was, so they were not deleted:
-es:
+es: Windows creó estos archivos cuando se bloqueó un programa con nuestro nombre. Pertenecen a otro usuario o no dicen qué programa fue, así que no se eliminaron:
 
 en: Apps are still disabled or blocked.
-es:
+es: Todavía hay aplicaciones deshabilitadas o bloqueadas.
 
 en: The scheduled task could not be removed.
-es:
+es: No se pudo quitar la tarea programada.
 
 en: Windows Task Manager is still replaced.
-es:
+es: El Administrador de tareas de Windows sigue reemplazado.
 
 en: {what} was not removed.
-es:
+es: {what} no se quitó.
 
 en: Another program is using it. Close that program.
-es:
+es: Otro programa lo está usando. Cierra ese programa.
 
 en: The registry key {key} could not be deleted.
-es:
+es: No se pudo eliminar la clave del Registro {key}.
 
 en: The entry in Installed apps could not be removed.
-es:
+es: No se pudo quitar la entrada en Aplicaciones instaladas.
 
 en: The folder {folder} stays, because other files are in it.
-es:
+es: La carpeta {folder} se queda porque hay otros archivos en ella.
 
 en: Windows did not say where it is.
-es:
+es: Windows no dijo dónde está.
 
 en: A running copy of Task Control does not close. End it and try again.
-es:
+es: Una copia de Task Control en ejecución no se cierra. Finalízala y vuelve a intentarlo.
 
 en: {file} could not be deleted.
-es:
+es: No se pudo eliminar {file}.
 
 en: {file} could not be replaced.
-es:
+es: No se pudo reemplazar {file}.
 
 en: Windows refused our rights.
-es:
+es: Windows rechazó nuestros derechos.
 
 en: Task Control is being installed or removed already.
-es:
+es: Task Control ya se está instalando o quitando.
 
 [src/setup/leftovers.rs]
 
 en: History and settings
-es:
+es: Historial y configuración
 
 en: Memory dumps
-es:
+es: Volcados de memoria
 
 en: Temporary files
-es:
+es: Archivos temporales
 
 en: The replacement of Windows Task Manager
-es:
+es: El reemplazo del Administrador de tareas de Windows
 
 en: The rule for {path}
-es:
+es: La regla de {path}
 
 en: The scheduled task {name}
-es:
+es: La tarea programada {name}
 
 en: Crash reports of Windows
-es:
+es: Informes de errores de Windows
 
 en: The entry in Installed apps
-es:
+es: La entrada en Aplicaciones instaladas
 
 en: The driver for the CPU temperature
-es:
+es: El controlador de la temperatura de la CPU
 
 en: {file} could not be read.
-es:
+es: No se pudo leer {file}.
 
 en: {file} is not from Task Control
-es:
+es: {file} no es de Task Control
 
 en: there is no history in it
-es:
+es: no contiene ningún historial
 
 en: it could not be read ({why})
-es:
+es: no se pudo leer ({why})
 
 en: The history in {folder} was not deleted, because its drive is missing. Delete that folder yourself.
-es:
+es: El historial de {folder} no se eliminó porque falta su unidad. Elimina tú esa carpeta.
 
 en: The history was not deleted. The folder {folder} is a link or has other rights ({why}). Look into it and delete what you do not need.
-es:
+es: El historial no se eliminó. La carpeta {folder} es un vínculo o tiene otros derechos ({why}). Revísala y elimina lo que no necesites.
 
 en: Windows did not say where the history is.
-es:
+es: Windows no dijo dónde está el historial.
 
 en: The old data in {folder} was not deleted: the folder is a link or has other rights ({why}).
-es:
+es: Los datos antiguos de {folder} no se eliminaron: la carpeta es un vínculo o tiene otros derechos ({why}).
 
 en: Windows did not say where the old data is.
-es:
+es: Windows no dijo dónde están los datos antiguos.
 
 en: It is in use.
-es:
+es: Está en uso.
 
 en: It was changed just now.
-es:
+es: Se acaba de cambiar.
 
 [src/setup/task.rs]
 
 en: Windows did not keep the rights of the task.
-es:
+es: Windows no conservó los derechos de la tarea.
 
 en: The scheduled task "{name}" was not made by Task Control. Delete it in Task Scheduler and try again.
-es:
+es: La tarea programada "{name}" no la creó Task Control. Elimínala en el Programador de tareas y vuelve a intentarlo.
 
 [src/setup/taskmgr.rs]
 
 en: Antivirus programs may report this setting. The shortcut of Task Control works without it.
-es:
+es: Los antivirus pueden avisar sobre este ajuste. El atajo de Task Control funciona sin él.
 
 en: Task Control opens in place of Task Manager while it runs.
-es:
+es: Task Control se abre en lugar del Administrador de tareas mientras se ejecuta.
 
 en: Install Task Control to use this.
-es:
+es: Instala Task Control para usar esto.
 
 en: Another program has changed how Task Manager opens. Task Control leaves that as it is.
-es:
+es: Otro programa ha cambiado cómo se abre el Administrador de tareas. Task Control lo deja como está.
 
 en: Another program has changed how Task Manager opens
-es:
+es: Otro programa ha cambiado cómo se abre el Administrador de tareas
 
 en: Windows did not keep the setting
-es:
+es: Windows no conservó el ajuste
 
 en: Task Manager
-es:
+es: Administrador de tareas
 
 en: Task Control does not open in place of Task Manager.
-es:
+es: Task Control no se abre en lugar del Administrador de tareas.
 
 en: Another program switched off "Replace Task Manager". You can switch it on again in Settings.
-es:
+es: Otro programa desactivó "Reemplazar el Administrador de tareas". Puedes volver a activarlo en Configuración.
 
 en: Windows Task Manager could not be opened.
-es:
+es: No se pudo abrir el Administrador de tareas de Windows.
 
 en: If it never opens, open this file to get it back:
-es:
+es: Si nunca se abre, abre este archivo para recuperarlo:
 
 [src/single.rs]
 
 en: {folder} is not a folder of Task Control.
-es:
+es: {folder} no es una carpeta de Task Control.
 
 en: {path} could not be opened. {why}
-es:
+es: No se pudo abrir {path}. {why}
 
 en: {path} is a link to another place. Delete it and try again.
-es:
+es: {path} es un vínculo a otro lugar. Elimínalo y vuelve a intentarlo.
 
 en: {path} could not be read. {why}
-es:
+es: No se pudo leer {path}. {why}
 
 en: Another program is using {path}. Close it and try again.
-es:
+es: Otro programa está usando {path}. Ciérralo y vuelve a intentarlo.
 
 en: The rights of {path} could not be set. {why}
-es:
+es: No se pudieron establecer los derechos de {path}. {why}
 
 [src/stutter.rs]
 
 en: This part of Windows handles power and temperature. The cause may be the BIOS of the PC.
-es:
+es: Esta parte de Windows gestiona la energía y la temperatura. La causa puede ser la BIOS del PC.
 
 en: This is Windows itself. The cause may be a driver it worked for.
-es:
+es: Esto es el propio Windows. La causa puede ser un controlador para el que trabajaba.
 
 en: This part of Windows handles disks. The cause may be the driver of a disk or its controller.
-es:
+es: Esta parte de Windows gestiona los discos. La causa puede ser el controlador de un disco o de su controladora.
 
 en: This part of Windows handles disks. The cause may be a disk or its cable.
-es:
+es: Esta parte de Windows gestiona los discos. La causa puede ser un disco o su cable.
 
 en: This part of Windows handles disks. The cause may be a disk.
-es:
+es: Esta parte de Windows gestiona los discos. La causa puede ser un disco.
 
 en: Many drivers work through this part of Windows. The cause may be one of them.
-es:
+es: Muchos controladores trabajan a través de esta parte de Windows. La causa puede ser uno de ellos.
 
 en: This part of Windows handles graphics. The cause may be the driver of the graphics card.
-es:
+es: Esta parte de Windows gestiona los gráficos. La causa puede ser el controlador de la tarjeta gráfica.
 
 en: This part of Windows handles sound. The cause may be the driver of a sound device.
-es:
+es: Esta parte de Windows gestiona el sonido. La causa puede ser el controlador de un dispositivo de sonido.
 
 en: This part of Windows handles the network. The cause may be the driver of the network adapter.
-es:
+es: Esta parte de Windows gestiona la red. La causa puede ser el controlador del adaptador de red.
 
 en: This part of Windows handles USB. The cause may be a USB device or its driver.
-es:
+es: Esta parte de Windows gestiona el USB. La causa puede ser un dispositivo USB o su controlador.
 
 en: A driver that could not be named
-es:
+es: Un controlador al que no se le puede poner nombre
 
 en: {driver}: once, up to {time}
-es:
+es: {driver}: una vez, hasta {time}
 
 en: {driver}: {n} times, up to {time}
-es:
+es: {driver}: {n} veces, hasta {time}
 
 en: No driver held up the PC in these {secs} seconds.
-es:
+es: Ningún controlador detuvo el PC en estos {secs} segundos.
 
 en: No driver was seen holding up the PC, but some moments are missing.
-es:
+es: No se vio ningún controlador que detuviera el PC, pero faltan algunos momentos.
 
 en: The longest turn of a driver took {time}. It is felt from about 1 ms on. If the PC stutters at other times, check again while it does.
-es:
+es: El turno más largo de un controlador duró {time}. Se nota a partir de 1 ms aproximadamente. Si el PC da tirones en otros momentos, vuelve a comprobarlo mientras ocurre.
 
 en: That is rare, so it need not be what you notice. Check again while it stutters.
-es:
+es: Es poco frecuente, así que no tiene por qué ser lo que notas. Vuelve a comprobarlo mientras haya tirones.
 
 en: Some moments are missing: there was too much to count.
-es:
+es: Faltan algunos momentos: había demasiado que contar.
 
 en: The check could not start. {why}
-es:
+es: No se pudo iniciar la comprobación. {why}
 
 en: Another program ended the check.
-es:
+es: Otro programa terminó la comprobación.
 
 en: The PC was asleep or stood still during the check.
-es:
+es: El PC estuvo en suspensión o parado durante la comprobación.
 
 en: Windows reported nothing about its drivers.
-es:
+es: Windows no informó de nada sobre sus controladores.
 
 en: Too many programs measure Windows at the same time. Close one of them. These run now: {names}.
-es:
+es: Hay demasiados programas midiendo Windows a la vez. Cierra uno de ellos. Ahora se están ejecutando estos: {names}.
 
 [src/system/disks.rs]
 
 en: Problem with {drive}
-es:
+es: Problema con {drive}
 
 en: It expects to fail soon.
-es:
+es: Prevé fallar pronto.
 
 en: It no longer accepts changes.
-es:
+es: Ya no acepta cambios.
 
 en: It is no longer reliable.
-es:
+es: Ya no es fiable.
 
 en: Its spare memory is almost used up.
-es:
+es: Su memoria de reserva está casi agotada.
 
 en: Its protection against power loss has failed.
-es:
+es: Su protección contra cortes de luz ha fallado.
 
 en: Its errors went up from {old} to {now}.
-es:
+es: Sus errores subieron de {old} a {now}.
 
 en: Copy your important files to another drive now.
-es:
+es: Copia ahora tus archivos importantes a otra unidad.
 
 [src/system/locks.rs]
 
 en: This is on another PC or a network drive. Task Control can only check drives of this PC.
-es:
+es: Esto está en otro PC o en una unidad de red. Task Control solo puede comprobar unidades de este PC.
 
 en: It can still be in use: Windows itself, drivers such as a virus scanner, other PCs, WSL and virtual machines are not shown here.
-es:
+es: Aún puede estar en uso: aquí no se muestran el propio Windows, controladores como los de un antivirus, otros PC, WSL ni máquinas virtuales.
 
 en: No program was found that has it open.
-es:
+es: No se encontró ningún programa que lo tenga abierto.
 
 en: {n} program has it open.
-es:
+es: {n} programa lo tiene abierto.
 
 en: {n} programs have it open.
-es:
+es: {n} programas lo tienen abierto.
 
 en: Only {n} files were checked: there are too many, or some could not be read.
-es:
+es: Solo se comprobaron {n} archivos: hay demasiados o algunos no se pudieron leer.
 
 en: This file or folder does not exist.
-es:
+es: Este archivo o carpeta no existe.
 
 en: Windows does not let Task Control look at this file or folder.
-es:
+es: Windows no deja que Task Control mire este archivo o carpeta.
 
 en: There is no disk in this drive.
-es:
+es: No hay ningún disco en esta unidad.
 
 en: This drive is locked. Unlock it first.
-es:
+es: Esta unidad está bloqueada. Desbloquéala primero.
 
 en: Windows could not look at it: {why}
-es:
+es: Windows no pudo examinarlo: {why}
 
 en: Type the whole path, such as C:\\Folder\\File.txt.
-es:
+es: Escribe la ruta completa, como C:\\Carpeta\\Archivo.txt.
 
 en: This is not a file or folder.
-es:
+es: Esto no es un archivo ni una carpeta.
 
 en: Windows has no room for another thread. Try again.
-es:
+es: Windows no tiene sitio para otro subproceso. Inténtalo de nuevo.
 
 en: This drive does not answer. Try again later.
-es:
+es: Esta unidad no responde. Inténtalo más tarde.
 
 en: Choose a folder
-es:
+es: Elegir una carpeta
 
 en: Choose a file
-es:
+es: Elegir un archivo
 
 [src/system/pagefile.rs]
 
 en: Windows decides
-es:
+es: Lo decide Windows
 
 en: No page file
-es:
+es: Sin archivo de paginación
 
 en: {drive}: Windows chooses
-es:
+es: {drive}: lo elige Windows
 
 en: {drive}: {min} to {max} GB
-es:
+es: {drive}: de {min} a {max} GB
 
 en: Windows did not answer: {why}
-es:
+es: Windows no respondió: {why}
 
 en: Windows did not say when it started.
-es:
+es: Windows no dijo cuándo se inició.
 
 en: Locked by BitLocker. Unlock it first.
-es:
+es: Bloqueada con BitLocker. Desbloquéala primero.
 
 en: Cannot be read now.
-es:
+es: No se puede leer ahora.
 
 en: Not possible: it is formatted as {system}, not NTFS.
-es:
+es: No es posible: tiene el formato {system}, no NTFS.
 
 en: Not possible: it can only be read.
-es:
+es: No es posible: solo se puede leer.
 
 en: Not possible: it can be unplugged.
-es:
+es: No es posible: se puede desconectar.
 
 en: Not possible: it is a file that Windows opens later.
-es:
+es: No es posible: es un archivo que Windows abre más tarde.
 
 en: This drive is gone.
-es:
+es: Esta unidad ya no está.
 
 en: How much is free is not known.
-es:
+es: No se sabe cuánto espacio libre hay.
 
 en: There is room for {most} GB at most. 1 GB has to stay free.
-es:
+es: Caben {most} GB como máximo. Tiene que quedar 1 GB libre.
 
 en: The least is {least} GB.
-es:
+es: El mínimo es {least} GB.
 
 en: The second number has to be at least as large as the first.
-es:
+es: El segundo número debe ser al menos igual de grande que el primero.
 
 en: The most on this PC is {most} GB.
-es:
+es: El máximo en este PC es de {most} GB.
 
 en: Without a page file, programs can crash when the memory is full.
-es:
+es: Sin archivo de paginación, los programas pueden bloquearse cuando la memoria está llena.
 
 en: {drive}: is a hard disk. It is much slower than an SSD, and so is the PC when its memory is full.
-es:
+es: {drive}: es un disco duro. Es mucho más lento que un SSD, y el PC también cuando la memoria está llena.
 
 en: {drive}: has little free space, so the page file may stay too small.
-es:
+es: {drive}: tiene poco espacio libre, así que el archivo de paginación puede quedarse demasiado pequeño.
 
 en: Without a page file on the Windows drive ({drive}:), Windows may not be able to save a report after a blue screen.
-es:
+es: Sin archivo de paginación en la unidad de Windows ({drive}:), puede que Windows no pueda guardar un informe tras una pantalla azul.
 
 en: The setting cannot be read: {why}
-es:
+es: No se puede leer el ajuste: {why}
 
 en: Something else has changed the setting in the meantime. Nothing was saved: look at it again.
-es:
+es: Entretanto, otra cosa ha cambiado el ajuste. No se guardó nada: vuelve a revisarlo.
 
 en: Windows did not allow it. Nothing was changed.
-es:
+es: Windows no lo permitió. No se cambió nada.
 
 en: Nothing was changed: {why}
-es:
+es: No se cambió nada: {why}
 
 en: Windows did not keep the new setting. Another program may watch over it.
-es:
+es: Windows no conservó el nuevo ajuste. Puede que otro programa lo vigile.
 
 [src/system/services.rs]
 
 en: Windows cannot run without it
-es:
+es: Windows no puede funcionar sin él
 
 en: Nobody can sign in without it
-es:
+es: Nadie puede iniciar sesión sin él
 
 en: Windows cannot check or install updates without it
-es:
+es: Sin él, Windows no puede buscar ni instalar actualizaciones
 
 en: The firewall is off without it
-es:
+es: El firewall está desactivado sin él
 
 en: It protects this PC from harmful programs
-es:
+es: Protege este PC contra programas dañinos
 
 en: Windows protects it from being stopped
-es:
+es: Windows impide que se detenga
 
 en: Stopping a driver can crash Windows
-es:
+es: Detener un controlador puede bloquear Windows
 
 en: The network and the internet may stop working
-es:
+es: La red e internet pueden dejar de funcionar
 
 en: Shared folders and printers in your network may stop working
-es:
+es: Las carpetas compartidas y las impresoras de tu red pueden dejar de funcionar
 
 en: There is no sound without it
-es:
+es: No hay sonido sin él
 
 en: Windows may look different or get slower
-es:
+es: Windows puede verse distinto o volverse más lento
 
 en: Windows does not download updates while it is stopped
-es:
+es: Windows no descarga actualizaciones mientras está detenido
 
 en: It belongs to a device, which may stop working
-es:
+es: Pertenece a un dispositivo, que puede dejar de funcionar
 
 en: It is part of Windows, and something in Windows may stop working
-es:
+es: Es parte de Windows y algo de Windows puede dejar de funcionar
 
 en: Its file is in the Windows folder, so Windows may need it
-es:
+es: Su archivo está en la carpeta de Windows, así que puede que Windows lo necesite
 
 en: Windows does not say which file it runs
-es:
+es: Windows no dice qué archivo ejecuta
 
 en: It has the name of a part of Windows but is not one
-es:
+es: Tiene el nombre de una parte de Windows, pero no lo es
 
 en: Many programs get facts about this PC from it
-es:
+es: Muchos programas obtienen de él datos sobre este PC
 
 en: Programs cannot ask for administrator rights without it
-es:
+es: Sin él, los programas no pueden pedir derechos de administrador
 
 en: No notifications arrive without it
-es:
+es: Sin él no llegan las notificaciones
 
 en: Remote Desktop ends, also if you are using it right now
-es:
+es: Escritorio remoto se termina, también si lo estás usando ahora
 
 en: Nothing can be printed without it
-es:
+es: No se puede imprimir nada sin él
 
 en: Backups and restore points fail without it
-es:
+es: Sin él fallan las copias de seguridad y los puntos de restauración
 
 en: {name} is a driver. Windows starts drivers itself
-es:
+es: {name} es un controlador. Windows inicia los controladores por sí mismo
 
 en: {name} is still stopping. Try again later
-es:
+es: {name} todavía se está deteniendo. Inténtalo más tarde
 
 en: {name} is disabled, so Windows does not start it. You can change that in the Services window of Windows
-es:
+es: {name} está deshabilitado, así que Windows no lo inicia. Puedes cambiarlo en la ventana Servicios de Windows
 
 en: {name} did not start: {why}
-es:
+es: {name} no se inició: {why}
 
 en: {name} started and ended by itself. Some services do that when there is nothing to do
-es:
+es: {name} se inició y terminó solo. Algunos servicios hacen eso cuando no hay nada que hacer
 
 en: {name} started and ended with error {error}
 es:
