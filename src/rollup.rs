@@ -15,10 +15,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::model::{
     DevUse, Entry, Kind, Row, SysVals, A_CPU, A_CPU_PK, A_DISK_PK, A_DISK_R, A_DISK_W, A_ENERGY,
-    A_GPU, A_GPU_PK, A_MEM, A_MEM_PK, A_NET_PK, A_NET_RX, A_NET_TX, A_PROCS, A_VRAM, A_VRAM_PK,
-    D_DISK_ACT_PK, D_DISK_PK, D_DISK_R, D_DISK_W, D_GPU_PK, D_TEMP, D_TEMP_PK, D_VRAM_PK, NF, NS,
-    SYS_KIND, S_DISK_PK, S_DISK_R, S_DISK_W, S_E_CPU, S_E_EST, S_E_GPU, S_E_LOSS, S_NET_PK,
-    S_NET_RX, S_NET_TX, S_POWER_PK,
+    A_FRAMES, A_GPU, A_GPU_PK, A_MEM, A_MEM_PK, A_NET_PK, A_NET_RX, A_NET_TX, A_PROCS, A_VRAM,
+    A_VRAM_PK, D_DISK_ACT_PK, D_DISK_PK, D_DISK_R, D_DISK_W, D_GPU_PK, D_TEMP, D_TEMP_PK,
+    D_VRAM_PK, NF, NS, SYS_KIND, S_DISK_PK, S_DISK_R, S_DISK_W, S_E_CPU, S_E_EST, S_E_GPU,
+    S_E_LOSS, S_NET_PK, S_NET_RX, S_NET_TX, S_POWER_PK,
 };
 use crate::pack;
 
@@ -31,7 +31,8 @@ const ACTIVE_MASK: u32 = 1 << A_CPU
     | 1 << A_GPU
     | 1 << A_NET_RX
     | 1 << A_NET_TX
-    | 1 << A_ENERGY;
+    | 1 << A_ENERGY
+    | 1 << A_FRAMES;
 
 /// How each app field rolls up. A `Peak` field is fed by its `Avg` field or by `APP_RATE`.
 const APP_KIND: [Kind; NF] = [
@@ -51,6 +52,9 @@ const APP_KIND: [Kind; NF] = [
     Kind::Peak,
     Kind::Peak,
     Kind::Sum, // energy
+    Kind::Sum, // frames
+    Kind::Sum, // frame time
+    Kind::Sum, // slow frame time
 ];
 const DEV_KIND: [Kind; NF] = [
     Kind::Sum,                      // disk_r
@@ -64,6 +68,9 @@ const DEV_KIND: [Kind; NF] = [
     Kind::Max, // vram_total
     Kind::Peak,
     Kind::Avg(Some(D_TEMP_PK)), // temperature
+    Kind::Peak,
+    Kind::Peak,
+    Kind::Peak,
     Kind::Peak,
     Kind::Peak,
     Kind::Peak,
@@ -491,6 +498,32 @@ mod tests {
         assert_eq!((a.v[A_DISK_R], a.v[A_DISK_PK]), (10, 10));
         // Zero fields are dropped.
         assert!(!has(&a, A_DISK_W) && !has(&a, A_NET_PK));
+    }
+
+    /// Frames are sums: half a minute of play in a minute keeps its FPS, and seconds without frames
+    /// do not count as 0.
+    #[test]
+    fn half_a_minute_of_play_keeps_its_fps() {
+        use crate::model::{A_FRAMES, A_FRAME_US, A_SLOW_US};
+        let play = entry(
+            7,
+            &[
+                (A_PROCS, 1),
+                (A_FRAMES, 60),
+                (A_FRAME_US, 1_000_000),
+                (A_SLOW_US, 25_000),
+            ],
+        );
+        let idle = entry(7, &[(A_PROCS, 1)]);
+        let rows: Vec<Row> = (0..60)
+            .map(|i| row(600 + i, 1, true, &[if i < 30 { play } else { idle }]))
+            .collect();
+        let a = app(&rollup(&rows, 600, true), 7);
+        assert_eq!(a.v[A_FRAMES] * 1_000_000 / a.v[A_FRAME_US], 60);
+        assert_eq!(a.v[A_SLOW_US] * 1_000_000 / a.v[A_FRAME_US], 25_000);
+        // Frames alone keep an app in a list.
+        let mut last = HashMap::new();
+        assert_eq!(sparse(&mut last, &[play], false)[0].v[A_FRAMES], 60);
     }
 
     #[test]

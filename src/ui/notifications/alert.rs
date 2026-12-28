@@ -32,9 +32,11 @@ pub(super) enum On {
     App,
     Events,
     Graph,
+    /// Its details, which ask what it waits for.
+    Waits,
 }
 
-const ONS: [On; 17] = [
+const ONS: [On; 18] = [
     On::Act(Act::End),
     On::Act(Act::Restart),
     On::Act(Act::Open),
@@ -52,6 +54,7 @@ const ONS: [On; 17] = [
     On::App,
     On::Events,
     On::Graph,
+    On::Waits,
 ];
 
 /// What it is called in a button. The same thing has the same word everywhere, but some causes
@@ -275,6 +278,9 @@ impl Notifications {
 
     fn links(&self, a: &Alert, out: &mut Vec<Part>) {
         let mut all = Vec::new();
+        if a.app.is_some() && a.live && a.cause == Cause::NotResponding {
+            all.push(self.alert_button(a, On::Waits, crate::ui::details::QUESTION));
+        }
         if a.app.is_some() {
             all.push(self.alert_button(a, On::App, "App details"));
             all.push(self.alert_button(a, On::Events, "Its events"));
@@ -433,6 +439,12 @@ impl Notifications {
             On::Act(what) => {
                 if let (Some(verb), Some(app)) = (verb(what), a.app) {
                     run(self, app, verb);
+                }
+            }
+            On::Waits => {
+                if let Some(app) = a.app {
+                    crate::ui::details::ask_next(app);
+                    self.out.push(Cmd::Open(Panel::App(app)));
                 }
             }
             On::App => self.out.extend(a.app.map(|app| Cmd::Open(Panel::App(app)))),

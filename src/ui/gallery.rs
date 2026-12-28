@@ -712,6 +712,18 @@ fn gallery_apps_visual() {
 /// The main control of each tab, at the right end of the headline.
 #[test]
 #[ignore = "writes pictures to the temp folder"]
+fn gallery_parts_visual() {
+    use crate::ui::details::SampleParts;
+    for (theme, t) in themes() {
+        for (size, zoom, how) in [(DEFAULT, 100, "normal"), (SMALLEST, 150, "small")] {
+            let name = format!("parts-{how}-{theme}");
+            frame(&name, Page::Monitor, &mut SampleParts, None, size, zoom, &t);
+        }
+    }
+}
+
+#[test]
+#[ignore = "writes pictures to the temp folder"]
 fn gallery_control_visual() {
     use crate::ui::monitor::tests::{open, warm_disks};
     use crate::ui::monitor::{Monitor, View, DEVICE};

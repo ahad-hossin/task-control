@@ -232,6 +232,23 @@ mod tests {
         assert_eq!(get_varint(&[0], &mut pos), Err(PackError::Truncated));
     }
 
+    /// A row from before the frame fields reads as before, without them. A build from before them
+    /// leaves their bits out the same way.
+    #[test]
+    fn a_row_without_frames_reads_as_before() {
+        use crate::model::A_FRAMES;
+        let old = sample();
+        let bytes = encode(&[old], true);
+        let (_, read) = decode(&bytes).unwrap();
+        assert_eq!(read, [old]);
+        assert_eq!(read[0].mask >> A_FRAMES, 0);
+
+        let mut new = old;
+        new.v[A_FRAMES] = 90;
+        new.mask |= 1 << A_FRAMES;
+        assert_eq!(decode(&encode(&[new], true)).unwrap().1, [new]);
+    }
+
     #[test]
     fn known_bytes() {
         assert_eq!(

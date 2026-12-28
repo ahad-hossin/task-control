@@ -18,7 +18,7 @@ use crate::recorder::{Reply, Shared};
 pub use store::{Mark, Stored};
 pub use watch::Watcher;
 
-/// The numbers are stored and never change. 40 and up are kept for phase 6.
+/// The numbers are stored and never change. 42 and up are free.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
@@ -47,11 +47,13 @@ pub enum Kind {
     Wake = 23,
     Unexpected = 24,
     DiskHealth = 25,
+    RuleActed = 40,
+    Stutter = 41,
 }
 
 impl Kind {
-    /// In the order of their numbers, which begin at 1 and have no gaps.
-    pub const ALL: [Kind; 25] = [
+    /// In the order of their numbers, which can have gaps.
+    pub const ALL: [Kind; 27] = [
         Kind::NewApp,
         Kind::AppUpdated,
         Kind::Camera,
@@ -77,11 +79,13 @@ impl Kind {
         Kind::Wake,
         Kind::Unexpected,
         Kind::DiskHealth,
+        Kind::RuleActed,
+        Kind::Stutter,
     ];
 
     /// `None` for a number of a later version.
     pub fn from_u8(n: u8) -> Option<Kind> {
-        Kind::ALL.get(usize::from(n).checked_sub(1)?).copied()
+        Kind::ALL.into_iter().find(|k| *k as u8 == n)
     }
 
     pub fn title(self) -> &'static str {
@@ -111,6 +115,8 @@ impl Kind {
             Kind::Wake => "PC woke up",
             Kind::Unexpected => "Unexpected shutdown",
             Kind::DiskHealth => "Disk health warning",
+            Kind::RuleActed => "A rule acted",
+            Kind::Stutter => "Stutter check",
         }
     }
 
@@ -200,6 +206,13 @@ impl Kind {
                 "This drive reports a problem, or its errors have gone up. Make a copy of your \
                  important files now."
             }
+            Kind::RuleActed => {
+                "An app used more than your automatic rule allows, or is back under its limit."
+            }
+            Kind::Stutter => {
+                "You had Task Control look for a driver that makes the PC stutter. This is what \
+                 it found."
+            }
         }
     }
 
@@ -224,6 +237,8 @@ impl Kind {
             Kind::Wake => "sun",
             Kind::Unexpected => "danger_triangle",
             Kind::DiskHealth => "ssd_round",
+            Kind::RuleActed => "speedometer_middle",
+            Kind::Stutter => "cpu",
         }
     }
 
@@ -231,7 +246,7 @@ impl Kind {
     pub fn gap(self) -> i64 {
         match self {
             Kind::Crash | Kind::Hang => 86_400,
-            Kind::AppUpdated | Kind::Location => 3600,
+            Kind::AppUpdated | Kind::Location | Kind::RuleActed => 3600,
             Kind::NewApp | Kind::Camera | Kind::Mic | Kind::Hosts => 600,
             Kind::Slow | Kind::TempHigh | Kind::TempOk => 300,
             _ => 0,
@@ -258,7 +273,7 @@ impl Kind {
             | Kind::DriverRemoved
             | Kind::Hosts => Group::Startup,
             Kind::ExtAdded | Kind::ExtPermissions => Group::Browser,
-            Kind::Slow => Group::Slow,
+            Kind::Slow | Kind::RuleActed | Kind::Stutter => Group::Slow,
             Kind::Crash
             | Kind::Hang
             | Kind::Start
@@ -380,14 +395,16 @@ mod tests {
 
     #[test]
     fn kinds_are_complete() {
-        for (i, k) in Kind::ALL.into_iter().enumerate() {
-            assert_eq!(k as usize, i + 1);
+        let mut last = 0;
+        for k in Kind::ALL {
+            assert!(k as u8 > last, "{k:?}");
+            last = k as u8;
             assert_eq!(Kind::from_u8(k as u8), Some(k));
             assert!(!k.title().is_empty() && k.about().ends_with('.'), "{k:?}");
             let icons = crate::ui::icons::ICONS;
             assert!(icons.iter().any(|(name, _)| *name == k.icon()), "{k:?}");
         }
-        for n in [0, 26, 40, 255] {
+        for n in [0, 26, 39, 42, 255] {
             assert_eq!(Kind::from_u8(n), None);
         }
     }

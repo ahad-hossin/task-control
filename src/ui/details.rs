@@ -8,6 +8,15 @@
 //!
 //! What a file says of itself is marked as that. Only `Sign` tells who it is from.
 
+mod auto;
+mod frames;
+mod freeze;
+mod links;
+mod totals;
+
+pub(super) use freeze::{ask_next, QUESTION};
+
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::take;
 use std::sync::atomic::Ordering::Acquire;
@@ -32,6 +41,7 @@ use crate::ui::actions::{prio_name, Verb};
 use crate::ui::apps::{unix_now, used, Used, ACTIVITIES};
 use crate::ui::fmt;
 use crate::ui::gfx::{Align, Gfx, Rect};
+use crate::ui::graph;
 use crate::ui::kit::{self, edge, faded, font, rect, Look};
 use crate::ui::list::{draw_marks, state_marks};
 use crate::ui::notifications::{self, Key};
@@ -73,6 +83,50 @@ const CARD: u32 = 0x1_0000;
 /// The line of a process, plus its ID.
 const PROCS: u32 = 0x4800_0000;
 const PROC_MASK: u32 = 0x07FF_FFFF;
+
+/// The IDs of the widgets of a card begin here, plus its slot times `CARD_ID_STEP`.
+pub const CARD_IDS: u32 = 0x4010_0000;
+pub const CARD_ID_STEP: u32 = 0x1000;
+/// The slots of the cards that have a file of their own in `details/`, in the order of `extra`.
+const SLOTS: [u32; 5] = [10, 11, 12, 13, 14];
+
+/// What a card may know of the panel.
+#[allow(dead_code)] // the cards that read it are still to be written
+struct Seen<'a> {
+    shared: &'a Arc<Shared>,
+    app: u32,
+    meta: &'a AppMeta,
+    state: &'a State,
+    /// As `Details::guards`.
+    guards: (Option<Guard>, Option<Guard>),
+    procs: &'a [ProcKey],
+}
+
+/// A card with a state of its own. Its widgets are numbered from `CARD_IDS`.
+trait Card {
+    /// On each tick and when a thread has something new. True when what it shows has changed.
+    fn tick(&mut self, d: &Seen) -> bool;
+    /// Empty: nothing is shown.
+    fn parts(&self, d: &Seen) -> Vec<Part>;
+    /// True when the action was its own. `at`: where the widget was drawn.
+    fn action(&mut self, a: u32, at: Rect, d: &Seen, out: &mut Vec<Cmd>) -> bool;
+    /// True when the answer was its own.
+    fn reply(&mut self, id: u64, r: &Reply) -> bool;
+}
+
+/// Borrows the panel but for `extra`, so that a card can be changed meanwhile.
+macro_rules! seen {
+    ($d:ident) => {
+        Seen {
+            shared: &$d.shared,
+            app: $d.app,
+            meta: &$d.meta,
+            state: &$d.state,
+            guards: $d.guards(),
+            procs: &$d.procs,
+        }
+    };
+}
 
 /// The database is asked again this long after it gave no answer.
 const RETRY: Duration = Duration::from_secs(3);
@@ -126,6 +180,8 @@ struct Kept {
 }
 
 struct Details {
+    /// By `SLOTS`.
+    extra: [Box<dyn Card>; 5],
     shared: Arc<Shared>,
     app: u32,
     meta: AppMeta,
@@ -190,6 +246,13 @@ struct Details {
 impl Details {
     fn new(shared: &Arc<Shared>, app: u32) -> Details {
         let mut d = Details {
+            extra: [
+                Box::<freeze::Card>::default(),
+                Box::<auto::Card>::default(),
+                Box::<frames::Card>::default(),
+                Box::<links::Card>::default(),
+                Box::<totals::Card>::default(),
+            ],
             shared: shared.clone(),
             app,
             meta: AppMeta::default(),
@@ -230,6 +293,7 @@ impl Details {
         d.look_at_ring();
         d.update();
         d.ask_look();
+        d.tick_cards();
         d
     }
 
@@ -351,6 +415,21 @@ impl Details {
             new = true;
         }
         new
+    }
+
+    fn tick_cards(&mut self) -> bool {
+        let guards = self.guards();
+        let seen = Seen {
+            shared: &self.shared,
+            app: self.app,
+            meta: &self.meta,
+            state: &self.state,
+            guards,
+            procs: &self.procs,
+        };
+        // Every card gets its tick, whatever the ones before answer.
+        let cards = self.extra.iter_mut();
+        cards.fold(false, |new, c| c.tick(&seen) | new)
     }
 
     fn take_rules(&mut self) {
@@ -533,7 +612,7 @@ fn last_use(last: i64) -> Option<String> {
 /// A button in a card.
 struct Press {
     id: u32,
-    label: &'static str,
+    label: Cow<'static, str>,
     /// What it is for a screen reader.
     name: String,
     enabled: bool,
@@ -560,6 +639,12 @@ enum Part {
     Switch(u32, &'static str, bool, bool),
     /// The first one is the main one.
     Buttons(Vec<Press>),
+    #[allow(dead_code)] // for the automatic rule
+    /// Values to choose, side by side and wrapped: ID, text and spoken name.
+    Choices(Vec<(u32, String, String)>),
+    #[allow(dead_code)] // for the frame rate
+    /// A small graph, and what a screen reader says of it.
+    Chart(Vec<graph::Pt>, String),
 }
 
 /// A word after a value: good, bad or neither.
@@ -617,6 +702,11 @@ impl Part {
             Part::Cores(all, ..) => all.count_ones().div_ceil(CORES_WIDE) as f32 * CORE_H + 6.0,
             Part::Switch(..) => 36.0,
             Part::Buttons(_) => 40.0,
+            Part::Choices(all) => {
+                let places = choice_places(g, all, w);
+                places.last().map_or(0.0, |p| p.1 + CHOICE_LINE) + 4.0
+            }
+            Part::Chart(..) => CHART_H + 8.0,
         }
     }
 
@@ -627,7 +717,7 @@ impl Part {
             Part::Head(text, press) => {
                 let w = press
                     .as_ref()
-                    .map_or(0.0, |p| kit::button_width(g, p.label));
+                    .map_or(0.0, |p| kit::button_width(g, &p.label));
                 let at = rect(r.x, r.y + if w > 0.0 { 4.0 } else { 0.0 }, r.w - w, 20.0);
                 kit::heading(g, ui, id, at, text, t);
                 if let Some(p) = press {
@@ -674,7 +764,7 @@ impl Part {
                         end -= w + 12.0;
                     }
                     Err(all) => {
-                        let widths = all.iter().map(|p| kit::button_width(g, p.label));
+                        let widths = all.iter().map(|p| kit::button_width(g, &p.label));
                         end -= widths.sum::<f32>() + 8.0 * all.len() as f32 + 4.0;
                     }
                 }
@@ -686,7 +776,7 @@ impl Part {
                         ui.add(Widget::new(id, Role::Text, room, text.clone()));
                         let mut x = end + 12.0;
                         for p in all {
-                            let w = kit::button_width(g, p.label);
+                            let w = kit::button_width(g, &p.label);
                             p.draw(g, ui, rect(x, r.y + 2.0, w, 28.0), Look::Plain, t);
                             x += w + 8.0;
                         }
@@ -718,10 +808,30 @@ impl Part {
                 let mut x = r.x;
                 for (i, p) in all.iter().enumerate() {
                     let look = if i == 0 { Look::Main } else { Look::Plain };
-                    let w = kit::button_width(g, p.label).max(80.0);
+                    let w = kit::button_width(g, &p.label).max(80.0);
                     p.draw(g, ui, rect(x, r.y + 4.0, w, 28.0), look, t);
                     x += w + 8.0;
                 }
+            }
+            Part::Choices(all) => {
+                let places = choice_places(g, all, r.w);
+                for ((id, text, name), (x, y, w)) in all.iter().zip(places) {
+                    let at = rect(r.x + x, r.y + y + 2.0, w, 28.0);
+                    kit::choice(g, ui, *id, at, text, name.clone(), t);
+                }
+            }
+            Part::Chart(pts, said) => {
+                let at = rect(r.x, r.y, r.w, CHART_H);
+                let top = pts.iter().map(|p| p.avg.max(p.peak)).fold(1.0, f64::max);
+                let scale = graph::Scale {
+                    top,
+                    mid: None,
+                    kb: None,
+                };
+                // The closest two points are a row of the database apart.
+                let step = pts.windows(2).map(|p| p[1].t - p[0].t).min();
+                graph::draw_small(g, at, pts, &scale, None, step.unwrap_or(1).max(1), t);
+                ui.add(Widget::new(id, Role::Image, at, said.clone()));
             }
             Part::Numbers(all) => {
                 let w = r.w / 3.0;
@@ -743,6 +853,24 @@ impl Part {
             }
         }
     }
+}
+
+const CHOICE_LINE: f32 = 34.0;
+const CHART_H: f32 = 56.0;
+
+/// Where each choice goes in a card `w` wide: x, y and width.
+fn choice_places(g: &mut Gfx, all: &[(u32, String, String)], w: f32) -> Vec<(f32, f32, f32)> {
+    let (mut x, mut y) = (0.0, 0.0);
+    let one = |(_, text, _): &(u32, String, String)| {
+        let wide = kit::choice_width(g, text).min(w);
+        if x > 0.0 && x + wide > w {
+            (x, y) = (0.0, y + CHOICE_LINE);
+        }
+        let at = (x, y, wide);
+        x += wide + 8.0;
+        at
+    };
+    all.iter().map(one).collect()
 }
 
 /// One key for each logical processor. Tab stops at one of them, the arrow keys go to the others.
@@ -788,17 +916,22 @@ fn proc_id(pid: u32) -> u32 {
 }
 
 impl Press {
-    fn new(id: u32, label: &'static str, name: impl Into<String>, enabled: bool) -> Press {
+    fn new(
+        id: u32,
+        label: impl Into<Cow<'static, str>>,
+        name: impl Into<String>,
+        enabled: bool,
+    ) -> Press {
         Press {
             id,
-            label,
+            label: label.into(),
             name: name.into(),
             enabled,
         }
     }
 
     fn draw(&self, g: &mut Gfx, ui: &mut Ui, r: Rect, look: Look, t: &Theme) {
-        kit::button(g, ui, self.id, r, self.label, look, self.enabled, t);
+        kit::button(g, ui, self.id, r, &self.label, look, self.enabled, t);
         if let Some(w) = ui.widgets.last_mut() {
             w.name.clone_from(&self.name);
         }
@@ -809,6 +942,13 @@ impl Details {
     /// The cards, each with a number of its own that does not depend on which others there are.
     fn cards(&self) -> Vec<(u32, Vec<Part>)> {
         let mut out = Vec::new();
+        let seen = seen!(self);
+        let slot = |at: usize| {
+            let parts = self.extra[at].parts(&seen);
+            (!parts.is_empty()).then_some((SLOTS[at], parts))
+        };
+        let [freeze, auto, frames, links, totals] = [0, 1, 2, 3, 4].map(slot);
+        out.extend(freeze);
         if self.meta.path == COMPRESSED {
             let head = Part::Head("What this is".into(), None);
             let text = "Windows packs memory that has not been used for a while, so that more fits in. This is that memory, not a program.";
@@ -826,14 +966,18 @@ impl Details {
             }
             out.push((0, card));
         }
+        out.extend(frames);
         if !self.rules.is_empty() {
             out.push((1, self.rules_card()));
         }
+        out.extend(auto);
         // What it does now, before what its file is.
         if !self.procs.is_empty() {
             out.push((5, self.procs_card()));
         }
+        out.extend(links);
         out.extend(self.cores_card().map(|c| (7, c)));
+        out.extend(totals);
         out.push((6, self.activity_card()));
         if self.meta.path == COMPRESSED {
             return out;
@@ -858,6 +1002,8 @@ impl Details {
                 RuleKind::Network => "wi_fi_off",
                 RuleKind::Priority => "speedometer_middle",
                 RuleKind::Cores => "cpu",
+                RuleKind::Efficiency => "speedometer_middle",
+                RuleKind::Auto => "speedometer_middle",
             };
             let mut buttons = Vec::new();
             let (kind, name) = (rule.kind as u32, &rule.text);
@@ -1196,7 +1342,11 @@ impl Screen for Details {
             let mut at = y;
             for (i, (part, h)) in parts.iter().zip(heights).enumerate() {
                 let id = TEXTS + card * CARD + i as u32 * 8;
+                let drawn = ui.widgets.len();
                 part.draw(g, ui, id, rect(r.x, at, r.w, h), t);
+                let own = CARD_IDS..CARD_IDS + CARD_ID_STEP * 16;
+                let new = ui.widgets[drawn..].iter().filter(|w| own.contains(&w.id));
+                self.places.extend(new.map(|w| (w.id, w.rect)));
                 if let Part::Process(p, ..) = part {
                     let place = rect(r.x, at, r.w, h);
                     self.places.push((proc_id(p.key.pid), place));
@@ -1210,7 +1360,7 @@ impl Screen for Details {
 
     fn on_event(&mut self, ev: &Event) -> bool {
         match *ev {
-            Event::Tick | Event::QueryDone => self.update(),
+            Event::Tick | Event::QueryDone => self.update() | self.tick_cards(),
             Event::Action(a) => self.action(a),
             Event::Context { id: MORE, .. } => self.action(MORE),
             Event::Context { id, x, y } => {
@@ -1242,6 +1392,9 @@ impl Screen for Details {
     }
 
     fn on_reply(&mut self, id: u64, reply: Reply) -> bool {
+        if self.extra.iter_mut().any(|c| c.reply(id, &reply)) {
+            return true;
+        }
         // An answer for the app that was shown before has an ID that is none of these.
         if self.asked == Some(id) {
             self.asked = None;
@@ -1325,7 +1478,28 @@ impl Details {
         self.tree.find(id.checked_sub(PROCS)?)
     }
 
+    /// Offers an action to each card with a state of its own.
+    fn card_action(&mut self, a: u32) -> bool {
+        let at = self.places.iter().find(|p| p.0 == a).map(|p| p.1);
+        let at = at.unwrap_or_default();
+        let guards = self.guards();
+        let seen = Seen {
+            shared: &self.shared,
+            app: self.app,
+            meta: &self.meta,
+            state: &self.state,
+            guards,
+            procs: &self.procs,
+        };
+        let out = &mut self.commands;
+        let mut cards = self.extra.iter_mut();
+        cards.any(|c| c.action(a, at, &seen, out))
+    }
+
     fn action(&mut self, a: u32) -> bool {
+        if (CARD_IDS..CARD_IDS + CARD_ID_STEP * 16).contains(&a) {
+            return self.card_action(a);
+        }
         let act = |s: &mut Self, verb| s.commands.push(Cmd::Act(s.app, verb));
         const DISABLED: u32 = RuleKind::Disable as u32;
         const NETWORK: u32 = RuleKind::Network as u32;
@@ -1409,6 +1583,55 @@ impl Details {
             _ => return false,
         }
         true
+    }
+}
+
+/// The parts no card uses yet, for the gallery.
+#[cfg(test)]
+pub(super) struct SampleParts;
+
+#[cfg(test)]
+impl Screen for SampleParts {
+    fn draw(&mut self, g: &mut Gfx, ui: &mut Ui, r: Rect, t: &Theme) {
+        let choice =
+            |i: u32, text: &str| (CARD_IDS + i, text.to_string(), format!("Choose {text}"));
+        let choices = [
+            "CPU",
+            "25%",
+            "10 minutes",
+            "Turn on efficiency mode",
+            "Tell me",
+        ];
+        let choices = (0..).zip(choices).map(|(i, text)| choice(i, text));
+        // A second without a value in the middle breaks the line.
+        let pts = (0..60).map(|i| graph::Pt {
+            t: i,
+            avg: 60.0 + f64::from((i % 7) as u8),
+            peak: 70.0,
+            n: u32::from(!(30..35).contains(&i)),
+        });
+        let parts = [
+            Part::Head("Choices and a chart".into(), None),
+            Part::Choices(choices.collect()),
+            Part::Chart(pts.collect(), "Frames in the last minute".into()),
+        ];
+        let mut y = r.y;
+        for (i, part) in (0..).zip(&parts) {
+            let h = part.height(g, r.w);
+            part.draw(g, ui, TEXTS + i * 8, rect(r.x, y, r.w, h), t);
+            y += h;
+        }
+    }
+
+    fn on_event(&mut self, _ev: &Event) -> bool {
+        false
+    }
+
+    fn title(&self) -> Title {
+        Title {
+            icon: TitleIcon::None,
+            text: "Parts".into(),
+        }
     }
 }
 
@@ -2025,12 +2248,16 @@ mod tests {
 
     /// Draws the panel as the window does, as high as it is, and checks its widgets.
     fn draw(d: &mut Details, t: &Theme, zoom: u32, name: Option<&str>) -> Ui {
+        draw_wide(d, t, zoom, 468.0, name)
+    }
+
+    fn draw_wide(d: &mut Details, t: &Theme, zoom: u32, w: f32, name: Option<&str>) -> Ui {
         let s = zoom as f32 / 100.0;
         let mut ui = Ui::default();
-        let r = rect(16.0, 60.0, 468.0, 700.0);
+        let r = rect(16.0, 60.0, w, 700.0);
         let mut high = 800.0;
         for _ in 0..2 {
-            let size = ((500.0 * s) as u32, (high * s) as u32);
+            let size = (((w + 32.0) * s) as u32, (high * s) as u32);
             let mut g = Gfx::offscreen(size.0, size.1, 96.0 * s).expect("gfx");
             g.begin(t.panel);
             ui.begin();
@@ -2098,6 +2325,80 @@ mod tests {
             draw(&mut d, t, 100, Some(&format!("{name}-rules")));
             let mut d = Details::new(&pc("System", &[4]), 1);
             draw(&mut d, t, 100, Some(&format!("{name}-system")));
+        }
+    }
+
+    fn waiting(n: u8, answer: Option<crate::freeze::Answer>) -> Details {
+        let shared = pc(PATH, &[100]);
+        lock(&shared.apps).set_facts(1, &facts(Sign::Valid, "Harbor Labs LLC"));
+        lock(&shared.alerts.hung).push(100);
+        let mut d = Details::new(&shared, 1);
+        let mut card = freeze::Card::default();
+        freeze::tests::answered(&mut card, answer);
+        d.extra[0] = Box::new(card);
+        let mut card = links::Card::default();
+        links::tests::open(&mut card, n);
+        d.extra[3] = Box::new(card);
+        d
+    }
+
+    #[test]
+    fn the_new_cards_stand_where_they_belong() {
+        let text = said(&mut Details::new(&pc(PATH, &[100]), 1));
+        assert!(!text.contains("Not responding"), "{text}");
+        let shared = pc(PATH, &[100]);
+        lock(&shared.alerts.hung).push(100);
+        let mut d = Details::new(&shared, 1);
+        let text = said(&mut d);
+        assert!(
+            text.contains("Not responding\n[What is it waiting for?]\nUses now"),
+            "{text}"
+        );
+        // It asks, and shows nothing of the old time once the app responds.
+        assert!(d.on_event(&Event::Action(CARD_IDS + 10 * CARD_ID_STEP)));
+        assert!(said(&mut d).contains("Asking Windows"));
+        lock(&shared.alerts.hung).clear();
+        assert!(d.on_event(&Event::Tick));
+        assert!(!said(&mut d).contains("Asking"));
+
+        let bar = freeze::tests::waits(2, "Bar", false);
+        let mut d = waiting(20, Some(bar));
+        let text = said(&mut d);
+        for want in [
+            "Harbor Browser waits for Bar\n",
+            "[Details of Bar]\n[Ask again]",
+            "29 connections",
+            "[Hide: connections]",
+            "[Show all 26: connections]",
+            "203.0.113.7: web, internet, 6 times",
+        ] {
+            assert!(text.contains(want), "{want} in {text}");
+        }
+        assert!(d.on_event(&Event::Action(CARD_IDS + 10 * CARD_ID_STEP + 1)));
+        assert_eq!(d.commands(), [Cmd::Open(crate::ui::screens::Panel::App(2))]);
+        assert!(d.on_event(&Event::Action(CARD_IDS + 13 * CARD_ID_STEP + 1)));
+        assert!(said(&mut d).contains("198.51.100.19"));
+    }
+
+    #[test]
+    #[ignore = "writes pictures to the temp folder"]
+    fn freeze_and_links_visual() {
+        let themes = [
+            ("light", resolve(Mode::Light, Accent::Teal)),
+            ("dark", resolve(Mode::Dark, Accent::Teal)),
+            ("contrast", contrast()),
+        ];
+        for (name, t) in &themes {
+            let bar = freeze::tests::waits(2, "Harbor Sync Service", false);
+            let mut d = waiting(10, Some(bar));
+            draw(&mut d, t, 100, Some(&format!("new-{name}")));
+            draw(&mut d, t, 150, Some(&format!("new-{name}-150")));
+            // As narrow as the panel of the smallest window.
+            draw_wide(&mut d, t, 100, 400.0, Some(&format!("new-{name}-small")));
+            let mut d = waiting(0, None);
+            draw(&mut d, t, 100, Some(&format!("new-{name}-ask")));
+            let mut d = waiting(0, Some(crate::freeze::Answer::Unknown));
+            draw(&mut d, t, 100, Some(&format!("new-{name}-unknown")));
         }
     }
 

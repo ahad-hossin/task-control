@@ -1099,7 +1099,11 @@ pub(crate) fn rules_to_go(place: &Place) -> Vec<String> {
         let app = r.path.rsplit('\\').next().unwrap_or_default().to_string();
         match Prio::from_stored(r.value).filter(|_| r.kind == RuleKind::Priority) {
             Some(prio) => format!("{app}: priority {}", prio_name(prio)),
-            None => format!("{app}: processor cores"),
+            None => match r.kind {
+                RuleKind::Efficiency => format!("{app}: efficiency mode"),
+                RuleKind::Auto => format!("{app}: automatic rule"),
+                _ => format!("{app}: processor cores"),
+            },
         }
     };
     read().unwrap_or_default().into_iter().map(words).collect()
@@ -1129,6 +1133,12 @@ fn take_rules(dir: &Path) -> rusqlite::Result<()> {
     }
     if !control::rules_of_ours_alone(&conn)?.is_empty() {
         return Err(rusqlite::Error::StatementChangedRows(0));
+    }
+    // What an automatic rule has changed: it too would be carried out with our rights. A file from
+    // before version 6 has no such table.
+    let held = "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='held'";
+    if conn.query_row(held, [], |r| r.get::<_, i64>(0))? > 0 {
+        conn.execute("DELETE FROM held", [])?;
     }
     // The whole file is checked at the next start, whatever it says of itself.
     conn.execute("UPDATE meta SET value=0 WHERE key='clean'", [])?;

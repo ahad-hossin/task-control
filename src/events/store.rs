@@ -503,7 +503,7 @@ mod tests {
         put(&c, &[ev(Kind::Hosts, "a", 1, 1, 1)]).unwrap();
         c.execute_batch(
             "INSERT INTO event(t,until,kind,key,subject,detail,n,read) VALUES
-             (2,2,40,'','','',1,0),(3,3,999,'','','',1,0)",
+             (2,2,42,'','','',1,0),(3,3,999,'','','',1,0)",
         )
         .unwrap();
         let first = page(&c, &Filter::default(), None, 1).unwrap();

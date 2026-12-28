@@ -7,6 +7,7 @@ pub mod apps;
 pub mod axis;
 pub mod badges;
 pub mod choices;
+pub mod compare;
 pub mod cost;
 pub mod details;
 pub mod dialog;
