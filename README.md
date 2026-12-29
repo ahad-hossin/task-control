@@ -241,12 +241,16 @@ changed by administrators only.
 
 These are limits the project sets itself, not promises for every PC. `tools\budget.ps1` checks them.
 
-| | Limit |
-|---|---|
-| Memory in the tray | under 15 MB |
-| Memory with the window open | under 40 MB |
-| CPU, of the whole processor | under 0.5% |
-| Program file | under 7 MB |
+| | Limit | Measured, on average |
+|---|---|---|
+| Memory in the tray | under 15 MB | 11 MB |
+| Memory with the window open | under 40 MB | 23 MB |
+| CPU, of the whole processor | under 0.5% | 0.05% in the tray, 0.1% with the window |
+| Program file | under 7 MB | 6.9 MB |
+
+The averages are from version 0.2.2 during 20 hours of real use, on a PC with 24 logical processors. Single readings
+in the tray reached 19 MB. While the PC itself runs out of memory, Task Control holds on to about 13 MB more, on
+purpose: it has to answer at once when you need to end something. On that PC this was the case a third of the time.
 
 The history needs space too. These numbers were measured with made-up data of 130 apps, not with real use.
 
@@ -254,7 +258,7 @@ The history needs space too. These numbers were measured with made-up data of 13
 |---|---|
 | Seconds and minutes together | about 190 MB |
 | 5-minute steps, on a PC that is always on | about 240 MB a year |
-| Written to the disk while recording | about 11 MB an hour |
+| Written to the disk while recording | about 11 MB an hour; 20 MB in the real use above |
 
 Settings shows how large your history really is.
 

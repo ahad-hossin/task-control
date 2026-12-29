@@ -462,6 +462,17 @@ pub(crate) fn leave_hang() {
     let _ = unsafe { TerminateProcess(GetCurrentProcess(), 1) };
 }
 
+/// Ends the program once `run` has returned, when everything is saved and closed.
+///
+/// Not `exit`, which lets every library clean up first. After the window had been open, Windows' own
+/// `CoreUIComponents.dll` failed at that each time, and Windows recorded a crash of Task Control.
+pub fn leave(code: i32) -> ! {
+    let _ = std::io::stdout().flush();
+    // SAFETY: plain call. It does not return.
+    let _ = unsafe { TerminateProcess(GetCurrentProcess(), code as u32) };
+    std::process::exit(code)
+}
+
 fn wait_for_end(pid: u32) {
     // SAFETY: plain calls on a handle that is closed once. A process that is gone has none.
     unsafe {
@@ -652,6 +663,37 @@ pub(crate) fn info(path: &Path) -> rusqlite::Result<String> {
 mod tests {
     use super::*;
     use crate::recorder::{spawn_writer, test_dir, WriterMsg};
+    use std::ffi::c_void;
+
+    /// A library that fails while the program ends, as one of Windows did, is not asked any more.
+    #[test]
+    fn the_end_leaves_libraries_alone_and_keeps_the_code() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "app::tests::child_leaves", "--ignored"])
+            .arg("--nocapture")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&child.stdout);
+        assert_eq!(child.status.code(), Some(7), "{out}");
+        assert!(out.ends_with("the last words"), "{out}");
+    }
+
+    #[test]
+    #[ignore = "only as the child of the test before"]
+    fn child_leaves() {
+        windows::core::link!("kernel32.dll" "system" fn FlsAlloc(
+            f: unsafe extern "system" fn(*const c_void)) -> u32);
+        windows::core::link!("kernel32.dll" "system" fn FlsSetValue(i: u32, v: *const c_void) -> i32);
+        /// Windows calls it at the same moment as the libraries.
+        unsafe extern "system" fn fails(_: *const c_void) {
+            let _ = unsafe { TerminateProcess(GetCurrentProcess(), 3) };
+        }
+        // SAFETY: the function lives as long as the program, and the value is only compared with 0.
+        let set = unsafe { FlsSetValue(FlsAlloc(fails), std::ptr::dangling()) };
+        assert_ne!(set, 0);
+        print!("the last words");
+        leave(7);
+    }
 
     #[test]
     fn dbinfo_reads_beside_a_running_copy_and_changes_nothing() {
